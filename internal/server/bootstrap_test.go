@@ -20,10 +20,15 @@ func TestEffectiveBindFirstRunForcesLoopback(t *testing.T) {
 		{"no password, wildcard host", false, "0.0.0.0:9000", "", "127.0.0.1:9000", true},
 		{"no password, lan host", false, "192.168.1.5:8080", "", "127.0.0.1:8080", true},
 		{"no password, loopback config unchanged", false, "127.0.0.1:8080", "", "127.0.0.1:8080", true},
+		{"no password, lan flag narrows to its port on loopback", false, ":8080", "0.0.0.0:1234", "127.0.0.1:1234", true},
+		{"no password, all-interfaces flag narrows to its port on loopback", false, "127.0.0.1:8080", ":9999", "127.0.0.1:9999", true},
+		{"no password, loopback flag kept verbatim", false, ":8080", "127.0.0.1:7777", "127.0.0.1:7777", true},
+		{"no password, ipv6 loopback flag kept verbatim", false, ":8080", "[::1]:9999", "[::1]:9999", true},
+		{"no password, localhost flag kept verbatim", false, ":8080", "localhost:9999", "localhost:9999", true},
+		{"no password, lan flag forced to loopback", false, ":8080", "10.1.2.3:4321", "127.0.0.1:4321", true},
 		{"password set, all-interfaces config applies", true, ":8080", "", ":8080", false},
 		{"password set, lan config applies", true, "10.0.0.4:8080", "", "10.0.0.4:8080", false},
-		{"flag beats everything", true, ":8080", "0.0.0.0:1234", "0.0.0.0:1234", false},
-		{"flag beats first-run too", false, ":8080", "[::1]:9999", "[::1]:9999", false},
+		{"password set, flag beats everything", true, ":8080", "0.0.0.0:1234", "0.0.0.0:1234", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -12,31 +12,56 @@ import (
 // Until an admin password exists the panel and admin API are wide open by
 // definition (the session guard passes while password_hash is empty), so a
 // fresh instance must not bind on anything the outside world can reach. The
-// effective bind is therefore loopback-only while no password is set; once a
-// password exists, server.bind from config applies verbatim — including
-// ":8080", which is a deliberate opt-in to LAN exposure.
+// effective bind is therefore loopback-only while no password is set — no
+// flag can widen it; once a password exists, server.bind (or --bind) applies
+// verbatim — including ":8080", which is a deliberate opt-in to LAN
+// exposure.
 
 // EffectiveBind decides the address `serve` listens on.
 //
-// flagBind (from --bind) always wins verbatim: an operator typing an address
-// is explicit intent. Otherwise, while admin.password_hash is empty the
-// config bind is forced to 127.0.0.1 on the same port; with a password set
-// the config bind applies as-is. The second return value reports whether the
-// loopback override kicked in (first-run state).
+// With an admin password set, flagBind wins verbatim (an operator typing an
+// address is explicit intent), then server.bind from config.
+//
+// While admin.password_hash is empty the listener stays loopback no matter
+// what: the flag (or config) may pick the port or another loopback host,
+// never a wider one — "0.0.0.0:1234" becomes "127.0.0.1:1234". The second
+// return value reports whether this first-run loopback lock is active.
 func EffectiveBind(cfg *config.Config, flagBind string) (string, bool) {
-	if flagBind != "" {
-		return flagBind, false
-	}
-	bind := cfg.Server.Bind
 	if cfg.Admin.PasswordHash != "" {
-		return bind, false
+		if flagBind != "" {
+			return flagBind, false
+		}
+		return cfg.Server.Bind, false
 	}
-	_, port, err := net.SplitHostPort(bind)
+	// First run: loopback only. The flag/config chooses the port.
+	base := flagBind
+	if base == "" {
+		base = cfg.Server.Bind
+	}
+	host, port, err := net.SplitHostPort(base)
 	if err != nil {
-		// Let the listener produce the error; do not silently change it.
-		return bind, false
+		// Not host:port (e.g. bare port): let the listener produce the
+		// error rather than silently rewriting the operator's input.
+		return base, true
+	}
+	if IsLoopbackHost(host) {
+		return base, true
 	}
 	return net.JoinHostPort("127.0.0.1", port), true
+}
+
+// IsLoopbackHost reports whether a host part (no port) only accepts
+// connections from the machine itself (127.x, ::1, localhost). "" and
+// wildcard names are reachable from the network and therefore not loopback.
+func IsLoopbackHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // IsLoopbackBind reports whether bind only accepts connections from the
@@ -47,9 +72,5 @@ func IsLoopbackBind(bind string) bool {
 	if err != nil {
 		return false
 	}
-	if host == "" || strings.EqualFold(host, "localhost") {
-		return strings.EqualFold(host, "localhost")
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return IsLoopbackHost(host)
 }

@@ -43,18 +43,22 @@ func cmdServe(args []string) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
+	// --bind overrides the listen address for THIS run only: validate it
+	// early (typos die before the watcher starts) but never write it into
+	// the config snapshot — a later panel/wizard save must not persist a
+	// one-shot flag. EffectiveBind folds it in below.
 	if *bind != "" {
-		cfg := cfgMgr.Current().Clone()
-		cfg.Server.Bind = *bind
-		if err := cfg.Validate(); err != nil {
+		probe := cfgMgr.Current().Clone()
+		probe.Server.Bind = *bind
+		if err := probe.Validate(); err != nil {
 			return err
 		}
-		cfgMgr.Update(cfg)
 	}
 
 	// First-run security: while no admin password exists the panel and admin
-	// API are open by definition, so the listener stays on loopback — the
-	// configured bind applies after a password is set.
+	// API are open by definition, so the listener stays on loopback — no
+	// flag can widen it; the configured bind applies after a password is
+	// set (via the wizard above or the printed bootstrap curl).
 	effectiveBind, forcedLoopback := server.EffectiveBind(cfgMgr.Current(), *bind)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -111,10 +115,10 @@ func cmdServe(args []string) error {
 
 	if forcedLoopback {
 		logger.Warn("first run: no admin password set — panel and API stay loopback-only",
-			"bind", effectiveBind, "configured_bind", cfgMgr.Current().Server.Bind)
+			"bind", effectiveBind, "configured_bind", cfgMgr.Current().Server.Bind, "flag_bind", boolStr(*bind != ""))
 		logger.Info("set the admin password (>= 8 chars) to finish setup:")
 		logger.Info(fmt.Sprintf("  curl -X POST http://%s/api/admin/password -H 'Content-Type: application/json' -d '{\"password\":\"<choose-a-password>\"}'", effectiveBind))
-		logger.Info("after setting it, restart hangar to bind as configured (server.bind applies verbatim; ':8080' exposes the panel to the network on purpose)")
+		logger.Info("after setting it, restart hangar to bind as configured (server.bind / --bind applies verbatim; ':8080' exposes the panel to the network on purpose)")
 	} else if !server.IsLoopbackBind(effectiveBind) {
 		logger.Warn("server.bind is not loopback — the panel and API are reachable from the network",
 			"bind", effectiveBind, "admin_password", boolStr(cfgMgr.Current().Admin.PasswordHash != ""))
