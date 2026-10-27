@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+/*
+  Hangar panel design tokens.
+
+  One accent hue (signal amber, avionics backlight). Graphite layer stack
+  carries structure with 1px borders, not shadows. Provider colors are
+  semantic identity (codex / claude / gemini), never decoration.
+*/
+@theme {
+  --font-sans: "Archivo", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* graphite stack */
+  --color-bg0: #0a0c10; /* page */
+  --color-bg1: #10141b; /* panels */
+  --color-bg2: #151b25; /* raised */
+  --color-bg3: #1c2430; /* highest */
+  --color-line: #1e2530;
+  --color-line2: #2a3444;
+
+  /* ink */
+  --color-hi: #e9edf5;
+  --color-mid: #97a1b4;
+  --color-low: #5b6579;
+
+  /* the one accent */
+  --color-accent: #e8a33d;
+  --color-accent-hi: #f6b955;
+
+  /* status */
+  --color-ok: #46b586;
+  --color-warn: #e8a33d;
+  --color-err: #e05a60;
+
+  /* provider identity */
+  --color-codex: #35b489;
+  --color-claude: #e08a6d;
+  --color-gemini: #7b9de8;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-bg0 text-hi font-sans text-sm antialiased;
+    font-feature-settings: "ss01";
+  }
+  ::selection {
+    background: rgb(232 163 61 / 0.28);
+  }
+  *:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+  input,
+  textarea,
+  select,
+  button {
+    font: inherit;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #232b38;
+    border-radius: 5px;
+    border: 2px solid #0a0c10;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* tabular numerals for anything that ticks or aligns in columns */
+@utility tnum {
+  font-variant-numeric: tabular-nums;
+}

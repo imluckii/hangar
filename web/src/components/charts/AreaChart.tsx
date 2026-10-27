@@ -1,0 +1,208 @@
+import { useId, useState } from "react";
+import type { PointerEvent } from "react";
+import { useMeasure } from "../../lib/hooks";
+import { fmtAxis } from "../../lib/format";
+
+export interface SeriesPoint {
+  t: string;
+  v: number;
+}
+
+/**
+ * Hand-rolled SVG area chart with hover crosshair and tooltip.
+ * One primary series (filled) plus an optional secondary line (errors).
+ */
+export function AreaChart({
+  points,
+  secondary,
+  height = 216,
+  formatValue,
+  primaryLabel = "requests",
+  secondaryLabel,
+}: {
+  points: SeriesPoint[];
+  secondary?: SeriesPoint[];
+  height?: number;
+  formatValue: (n: number) => string;
+  primaryLabel: string;
+  secondaryLabel?: string;
+}) {
+  const { ref, width } = useMeasure<HTMLDivElement>();
+  const [hover, setHover] = useState<number | null>(null);
+  const gradId = useId();
+
+  const padL = 38;
+  const padR = 10;
+  const padT = 12;
+  const padB = 22;
+  const innerW = Math.max(width - padL - padR, 0);
+  const innerH = height - padT - padB;
+  const n = points.length;
+
+  const maxV =
+    Math.max(...points.map((p) => p.v), ...(secondary?.map((p) => p.v) ?? [0]), 1) * 1.15;
+  const spanMs = n > 1 ? +new Date(points[n - 1].t) - +new Date(points[0].t) : 0;
+  const longSpan = spanMs > 36 * 3600_000;
+
+  const x = (i: number) => padL + (n > 1 ? (innerW * i) / (n - 1) : 0);
+  const y = (v: number) => padT + innerH * (1 - v / maxV);
+
+  const line = (data: SeriesPoint[]) =>
+    data.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
+  const area = `${line(points)} L${x(n - 1).toFixed(1)},${(padT + innerH).toFixed(1)} L${x(0).toFixed(1)},${(padT + innerH).toFixed(1)} Z`;
+
+  const onMove = (e: PointerEvent<SVGRectElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const i = Math.round(((px - padL) / (rect.width - padL - padR)) * (n - 1));
+    setHover(Math.max(0, Math.min(n - 1, i)));
+  };
+
+  const tickIdx = [0, Math.round((n - 1) / 3), Math.round((2 * (n - 1)) / 3), n - 1].filter(
+    (v, i, a) => a.indexOf(v) === i,
+  );
+
+  const tip = hover != null && points[hover] ? points[hover] : null;
+  const tipX = hover != null ? x(hover) : 0;
+  const tipLeft = Math.min(Math.max(tipX - 70, 0), Math.max(width - 156, 0));
+
+  return (
+    <div ref={ref} className="relative w-full" style={{ height }}>
+      {width > 0 && (
+        <svg width={width} height={height} className="block">
+          <defs>
+            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.16" />
+              <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+
+          {[0, 0.5, 1].map((f) => {
+            const gy = padT + innerH * (1 - f);
+            return (
+              <g key={f}>
+                <line
+                  x1={padL}
+                  x2={width - padR}
+                  y1={gy}
+                  y2={gy}
+                  stroke="var(--color-line)"
+                  strokeWidth="1"
+                />
+                <text
+                  x={padL - 8}
+                  y={gy + 3}
+                  textAnchor="end"
+                  fontSize="10"
+                  fill="var(--color-low)"
+                  className="tnum font-mono"
+                >
+                  {f === 0 ? "0" : compact(maxV * f)}
+                </text>
+              </g>
+            );
+          })}
+
+          {tickIdx.map((i) => (
+            <text
+              key={i}
+              x={x(i)}
+              y={height - 6}
+              textAnchor={i === 0 ? "start" : i === n - 1 ? "end" : "middle"}
+              fontSize="10"
+              fill="var(--color-low)"
+              className="font-mono"
+            >
+              {fmtAxis(points[i].t, longSpan)}
+            </text>
+          ))}
+
+          <path d={area} fill={`url(#${gradId})`} />
+          {secondary && (
+            <path
+              d={line(secondary)}
+              fill="none"
+              stroke="var(--color-err)"
+              strokeWidth="1"
+              opacity="0.75"
+            />
+          )}
+          <path
+            d={line(points)}
+            fill="none"
+            stroke="var(--color-accent)"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+
+          {hover != null && (
+            <g>
+              <line
+                x1={x(hover)}
+                x2={x(hover)}
+                y1={padT}
+                y2={padT + innerH}
+                stroke="var(--color-line2)"
+                strokeWidth="1"
+              />
+              {secondary?.[hover] && secondary[hover].v > 0 && (
+                <circle cx={x(hover)} cy={y(secondary[hover].v)} r="3" fill="var(--color-err)" />
+              )}
+              <circle
+                cx={x(hover)}
+                cy={y(points[hover].v)}
+                r="3.5"
+                fill="var(--color-bg0)"
+                stroke="var(--color-accent)"
+                strokeWidth="2"
+              />
+            </g>
+          )}
+
+          <rect
+            x={padL}
+            y={padT}
+            width={innerW}
+            height={innerH}
+            fill="transparent"
+            onPointerMove={onMove}
+            onPointerLeave={() => setHover(null)}
+          />
+        </svg>
+      )}
+
+      {tip && (
+        <div
+          className="pointer-events-none absolute top-1 w-[148px] rounded-md border border-line2 bg-bg2 px-2.5 py-2"
+          style={{ left: tipLeft }}
+        >
+          <div className="font-mono text-[10.5px] text-low">{fmtAxis(tip.t, longSpan)}</div>
+          <div className="mt-1 flex items-baseline justify-between gap-3">
+            <span className="flex items-center gap-1.5 text-[11.5px] text-mid">
+              <span className="size-1.5 rounded-full bg-accent" />
+              {primaryLabel}
+            </span>
+            <span className="tnum font-mono text-[11.5px] text-hi">{formatValue(tip.v)}</span>
+          </div>
+          {secondaryLabel && secondary?.[hover!] != null && (
+            <div className="mt-0.5 flex items-baseline justify-between gap-3">
+              <span className="flex items-center gap-1.5 text-[11.5px] text-mid">
+                <span className="size-1.5 rounded-full bg-err" />
+                {secondaryLabel}
+              </span>
+              <span className="tnum font-mono text-[11.5px] text-hi">
+                {formatValue(secondary[hover!].v)}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function compact(n: number): string {
+  if (n >= 1_000_000) return `${Math.round(n / 100_000) / 10}M`;
+  if (n >= 1_000) return `${Math.round(n / 100) / 10}k`;
+  return String(Math.round(n));
+}
