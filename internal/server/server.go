@@ -24,21 +24,31 @@ import (
 
 // Options wires the server together.
 type Options struct {
-	Config  *config.Manager
-	Pool    *pool.Pool
-	Version string
-	Logger  *slog.Logger
-	Usage   usage.Sink // optional; nil disables event recording
+	Config *config.Manager
+	Pool   *pool.Pool
+	// Keys owns consumer-key state (rate limits, last_used). Nil builds a
+	// default store over Config.
+	Keys *auth.KeyStore
+	// AdminSessions mints/validates admin sessions. Nil builds one.
+	AdminSessions *auth.SessionStore
+	// UsageQuery feeds the admin usage endpoints. Nil disables them.
+	UsageQuery usage.Query
+	Version    string
+	Logger     *slog.Logger
+	Usage      usage.Sink // optional; nil disables event recording
 }
 
 // Server is the Hangar HTTP handler plus lifecycle helpers.
 type Server struct {
-	cfg     *config.Manager
-	pool    *pool.Pool
-	version string
-	logger  *slog.Logger
-	usage   usage.Sink
-	handler http.Handler
+	cfg      *config.Manager
+	pool     *pool.Pool
+	keys     *auth.KeyStore
+	sessions *auth.SessionStore
+	usageQ   usage.Query
+	version  string
+	logger   *slog.Logger
+	usage    usage.Sink
+	handler  http.Handler
 }
 
 // New builds the server (an http.Handler).
@@ -52,12 +62,21 @@ func New(opts Options) *Server {
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
+	if opts.Keys == nil {
+		opts.Keys = auth.NewKeyStore(opts.Config, opts.Logger)
+	}
+	if opts.AdminSessions == nil {
+		opts.AdminSessions = auth.NewSessionStore(24 * time.Hour)
+	}
 	s := &Server{
-		cfg:     opts.Config,
-		pool:    opts.Pool,
-		version: opts.Version,
-		logger:  opts.Logger,
-		usage:   opts.Usage,
+		cfg:      opts.Config,
+		pool:     opts.Pool,
+		keys:     opts.Keys,
+		sessions: opts.AdminSessions,
+		usageQ:   opts.UsageQuery,
+		version:  opts.Version,
+		logger:   opts.Logger,
+		usage:    opts.Usage,
 	}
 
 	mux := http.NewServeMux()
@@ -65,14 +84,14 @@ func New(opts Options) *Server {
 	mux.HandleFunc("GET /health", s.handleHealth)
 
 	// Proxy faces (consumer API key auth when keys are configured).
-	proxy := auth.ConsumerKeyAuth(opts.Config)(http.HandlerFunc(s.handleProxy))
+	proxy := auth.ConsumerKeyAuth(s.keys)(http.HandlerFunc(s.handleProxy))
 	mux.Handle("GET /v1/models", proxy)
 	mux.Handle("GET /models", proxy) // codex CLI hits {base}/models directly
 	mux.Handle("POST /v1/chat/completions", proxy)
 	mux.Handle("POST /v1/responses", proxy)
 
-	// Admin API group: reserved for the panel; password-session gated.
-	admin := auth.AdminAuth(opts.Config)(http.HandlerFunc(s.handleAdmin))
+	// Admin API group: password-session gated.
+	admin := auth.AdminAuth(opts.Config, s.sessions)(http.HandlerFunc(s.handleAdmin))
 	mux.Handle("/api/admin/", admin)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

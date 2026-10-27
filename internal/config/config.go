@@ -27,6 +27,7 @@ type Config struct {
 	Accounts []Account `yaml:"accounts"`
 	Routing  Routing   `yaml:"routing"`
 	APIKeys  []APIKey  `yaml:"api_keys"`
+	Usage    Usage     `yaml:"usage"`
 
 	Providers Providers `yaml:"providers"`
 }
@@ -79,12 +80,24 @@ type Failover struct {
 	TransientStatuses []int `yaml:"transient_statuses"`
 }
 
-// APIKey is a consumer key for the /v1/* proxy faces.
+// APIKey is a consumer key for the /v1/* proxy faces. Only the SHA-256 of
+// the raw key is stored (the yaml is the truth but never holds plaintext
+// credentials); the raw key is shown exactly once when minted.
 type APIKey struct {
-	Name     string   `yaml:"name"`
-	Key      string   `yaml:"key"`
-	Accounts []string `yaml:"accounts"` // account IDs this key may use; empty = all
-	Disabled bool     `yaml:"disabled"`
+	Name     string    `yaml:"name"`
+	KeyHash  string    `yaml:"key_hash"` // sha256 hex of the raw key
+	Accounts []string  `yaml:"accounts"` // account IDs this key may use; empty = all
+	Disabled bool      `yaml:"disabled,omitempty"`
+	RPM      int       `yaml:"rpm,omitempty"` // max requests per minute; 0 = unlimited
+	LastUsed time.Time `yaml:"last_used,omitempty"`
+	Created  time.Time `yaml:"created,omitempty"`
+}
+
+// Usage configures the usage event store.
+type Usage struct {
+	// Retention drops usage rows older than this on boot and daily after.
+	// Unset defaults to 30d; set a very large value to keep everything.
+	Retention Duration `yaml:"retention"`
 }
 
 // Providers groups per-provider settings.
@@ -163,13 +176,14 @@ func Default() *Config {
 		Routing: Routing{
 			Strategy:        StrategyFillFirst,
 			SessionAffinity: true,
-			AffinityTTL:     Duration(30 * time.Minute),
+			AffinityTTL:     Duration(24 * time.Hour),
 			Failover: Failover{
 				MaxAttempts:       2,
 				Cooldown:          Duration(5 * time.Minute),
 				TransientStatuses: []int{408, 500, 502, 503, 504},
 			},
 		},
+		Usage: Usage{Retention: Duration(30 * 24 * time.Hour)},
 		Providers: Providers{
 			Codex: CodexSettings{
 				BaseURL:       "https://chatgpt.com/backend-api/codex",
@@ -233,20 +247,28 @@ func (c *Config) Validate() error {
 		seenAccount[a.ID] = path
 	}
 
-	seenKey := map[string]bool{}
+	seenKey := map[string]string{}
+	seenKeyName := map[string]bool{}
 	for i := range c.APIKeys {
 		k := &c.APIKeys[i]
 		path := fmt.Sprintf("api_keys[%d]", i)
 		if k.Name == "" {
 			return fmt.Errorf("%s.name: must not be empty", path)
 		}
-		if k.Key == "" {
-			return fmt.Errorf("%s.key: must not be empty", path)
+		if seenKeyName[k.Name] {
+			return fmt.Errorf("%s.name: duplicate name %q (also used by another api key entry)", path, k.Name)
 		}
-		if seenKey[k.Key] {
-			return fmt.Errorf("%s.key: duplicate key value (also used by another api key entry)", path)
+		seenKeyName[k.Name] = true
+		if err := validateKeyHash(k.KeyHash); err != nil {
+			return fmt.Errorf("%s.key_hash: %w", path, err)
 		}
-		seenKey[k.Key] = true
+		if prev, dup := seenKey[k.KeyHash]; dup {
+			return fmt.Errorf("%s.key_hash: duplicate key hash (also used by %s)", path, prev)
+		}
+		seenKey[k.KeyHash] = path
+		if k.RPM < 0 {
+			return fmt.Errorf("%s.rpm: must not be negative, got %d", path, k.RPM)
+		}
 		for j, id := range k.Accounts {
 			if _, ok := seenAccount[id]; !ok {
 				return fmt.Errorf("%s.accounts[%d]: unknown account id %q", path, j, id)
@@ -254,8 +276,32 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if c.Usage.Retention.D() < 0 {
+		return fmt.Errorf("usage.retention: must not be negative (0 keeps rows forever)")
+	}
+
 	if c.DataDir == "" {
 		return fmt.Errorf("data_dir: must not be empty")
+	}
+	return nil
+}
+
+// validateKeyHash enforces the stored form: 64 lowercase hex chars (sha256).
+// A malformed hash would silently never match any presented key, so configs
+// get a precise error instead.
+func validateKeyHash(h string) error {
+	if h == "" {
+		return fmt.Errorf("must not be empty")
+	}
+	if len(h) != 64 {
+		return fmt.Errorf("must be 64 hex characters (sha256), got %d", len(h))
+	}
+	for _, r := range h {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f':
+		default:
+			return fmt.Errorf("must be lowercase hex, got %q", r)
+		}
 	}
 	return nil
 }
@@ -326,6 +372,9 @@ func (c *Config) ApplyDefaults() *Config {
 	}
 	if len(c.Routing.Failover.TransientStatuses) == 0 {
 		c.Routing.Failover.TransientStatuses = def.Routing.Failover.TransientStatuses
+	}
+	if c.Usage.Retention == 0 {
+		c.Usage.Retention = def.Usage.Retention
 	}
 	if c.Providers.Codex.BaseURL == "" {
 		c.Providers.Codex.BaseURL = def.Providers.Codex.BaseURL

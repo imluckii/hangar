@@ -1,7 +1,10 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,8 +32,8 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.Routing.Strategy != StrategyFillFirst {
 		t.Errorf("routing.strategy default = %q, want fill-first", cfg.Routing.Strategy)
 	}
-	if cfg.Routing.AffinityTTL.D() != 30*time.Minute {
-		t.Errorf("affinity_ttl default = %v, want 30m", cfg.Routing.AffinityTTL.D())
+	if cfg.Routing.AffinityTTL.D() != 24*time.Hour {
+		t.Errorf("affinity_ttl default = %v, want 24h", cfg.Routing.AffinityTTL.D())
 	}
 	if cfg.Routing.Failover.MaxAttempts != 2 {
 		t.Errorf("max_attempts default = %d, want 2", cfg.Routing.Failover.MaxAttempts)
@@ -38,13 +41,16 @@ func TestParseDefaults(t *testing.T) {
 	if got := cfg.Routing.Failover.Cooldown.D(); got != 5*time.Minute {
 		t.Errorf("cooldown default = %v, want 5m", got)
 	}
+	if got := cfg.Usage.Retention.D(); got != 30*24*time.Hour {
+		t.Errorf("usage.retention default = %v, want 720h", got)
+	}
 	if !strings.HasPrefix(cfg.Providers.Codex.BaseURL, "https://chatgpt.com/backend-api/codex") {
 		t.Errorf("codex base_url default = %q", cfg.Providers.Codex.BaseURL)
 	}
 }
 
 func TestParseFullSurface(t *testing.T) {
-	cfg := mustParse(t, `
+	cfg := mustParse(t, fmt.Sprintf(`
 server:
   bind: "127.0.0.1:9000"
   base_url: "https://hangar.example"
@@ -71,13 +77,21 @@ routing:
     transient_statuses: [408, 500, 502]
 api_keys:
   - name: fleet
-    key: hk-fleet-secret
+    key_hash: %s
     accounts: [main]
+    rpm: 60
+    last_used: 2026-10-27T09:30:00Z
+    created: 2026-10-01T08:00:00Z
+  - name: paused
+    key_hash: %s
+    disabled: true
+usage:
+  retention: 168h
 providers:
   codex:
     base_url: "https://example.internal/codex"
     client_version: "0.1.0"
-`)
+`, hashA, hashB))
 	if cfg.Server.Bind != "127.0.0.1:9000" {
 		t.Errorf("bind = %q", cfg.Server.Bind)
 	}
@@ -98,6 +112,18 @@ providers:
 	}
 	if cfg.APIKeys[0].Accounts[0] != "main" {
 		t.Errorf("api key accounts = %v", cfg.APIKeys[0].Accounts)
+	}
+	if cfg.APIKeys[0].RPM != 60 {
+		t.Errorf("api key rpm = %d, want 60", cfg.APIKeys[0].RPM)
+	}
+	if !cfg.APIKeys[1].Disabled {
+		t.Errorf("api key disabled flag lost")
+	}
+	if got := cfg.APIKeys[0].LastUsed; got.UTC().Format(time.RFC3339) != "2026-10-27T09:30:00Z" {
+		t.Errorf("api key last_used = %v", got)
+	}
+	if cfg.Usage.Retention.D() != 168*time.Hour {
+		t.Errorf("usage.retention = %v, want 168h", cfg.Usage.Retention.D())
 	}
 	if cfg.Providers.Codex.BaseURL != "https://example.internal/codex" {
 		t.Errorf("codex base override lost: %q", cfg.Providers.Codex.BaseURL)
@@ -128,19 +154,15 @@ accounts:
   - {id: a, provider: codex, auth_file: x.json}
   - {id: a, provider: codex, auth_file: y.json}
 `, "duplicate account id"},
-		{"api key no name", "api_keys:\n  - key: k", "api_keys[0].name"},
-		{"api key no value", "api_keys:\n  - name: n", "api_keys[0].key"},
-		{"duplicate api keys", `
-api_keys:
-  - {name: a, key: same}
-  - {name: b, key: same}
-`, "duplicate key value"},
-		{"api key unknown account", `
-accounts:
-  - {id: real, provider: codex, auth_file: x.json}
-api_keys:
-  - {name: a, key: k, accounts: [ghost]}
-`, "unknown account id"},
+		{"api key no name", "api_keys:\n  - key_hash: k", "api_keys[0].name"},
+		{"api key no hash", "api_keys:\n  - name: n", "api_keys[0].key_hash"},
+		{"api key short hash", "api_keys:\n  - {name: a, key_hash: abc123}", "api_keys[0].key_hash"},
+		{"api key non-hex hash", "api_keys:\n  - {name: a, key_hash: " + hashNonHex64 + "}", "api_keys[0].key_hash"},
+		{"duplicate api keys", fmt.Sprintf("api_keys:\n  - {name: a, key_hash: %s}\n  - {name: b, key_hash: %s}\n", hashA, hashA), "duplicate key hash"},
+		{"duplicate api key names", fmt.Sprintf("api_keys:\n  - {name: a, key_hash: %s}\n  - {name: a, key_hash: %s}\n", hashA, hashB), "duplicate name"},
+		{"negative rpm", fmt.Sprintf("api_keys:\n  - {name: a, key_hash: %s, rpm: -5}\n", hashA), "rpm"},
+		{"negative retention", "usage:\n  retention: -1h", "usage.retention"},
+		{"api key unknown account", fmt.Sprintf("accounts:\n  - {id: real, provider: codex, auth_file: x.json}\napi_keys:\n  - {name: a, key_hash: %s, accounts: [ghost]}\n", hashA), "unknown account id"},
 		{"bad bind", `server: {bind: "not an addr:port"}`, "server.bind"},
 		{"unknown field", "bogus_field: 1\n", "field bogus_field"},
 		{"bad duration", "routing:\n  affinity_ttl: soonish", "invalid duration"},
@@ -209,6 +231,67 @@ func TestSaveRoundTripAtomic(t *testing.T) {
 	}
 }
 
+// hashHex builds a valid key_hash for tests.
+func hashHex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+var (
+	hashA        = hashHex("raw-a")
+	hashB        = hashHex("raw-b")
+	hashNonHex64 = "Z" + strings.Repeat("a", 63) // 64 chars, not hex
+)
+
+// TestRoundTripIdentity proves write-back then reload is an identity for the
+// full config surface — every M2 field included. The panel edits config
+// through Save, so a lossy field would silently reset on the next edit.
+func TestRoundTripIdentity(t *testing.T) {
+	enabled, disabled := true, false
+	now := time.Now().UTC().Truncate(time.Second) // RFC3339 nanos survive, keep it boring
+	cfg := Default()
+	cfg.Server = Server{Bind: "127.0.0.1:9090", BaseURL: "https://hangar.example"}
+	cfg.Admin.PasswordHash = "$2a$10$examplehashexamplehashexamplehash"
+	cfg.DataDir = "/var/lib/hangar"
+	cfg.LogLevel = "debug"
+	cfg.Accounts = []Account{
+		{ID: "main", Provider: "codex", Label: "Work", AuthFile: "data/codex-main.json", Enabled: &enabled},
+		{ID: "backup", Provider: "codex", AuthFile: "data/codex-backup.json", Enabled: &disabled},
+	}
+	cfg.Routing = Routing{
+		Strategy:        StrategyRoundRobin,
+		SessionAffinity: true,
+		AffinityTTL:     Duration(7 * time.Hour),
+		Failover:        Failover{MaxAttempts: 4, Cooldown: Duration(90 * time.Second), TransientStatuses: []int{408, 503}},
+	}
+	cfg.APIKeys = []APIKey{
+		{Name: "fleet", KeyHash: hashHex("raw-fleet"), Accounts: []string{"main"}, RPM: 120,
+			LastUsed: now, Created: now},
+		{Name: "lab", KeyHash: hashHex("raw-lab"), Disabled: true},
+	}
+	cfg.Usage = Usage{Retention: Duration(48 * time.Hour)}
+
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	// Second save from the loaded copy must be byte-identical: the yaml is
+	// the truth, so write-back then reload (then write-back again) must be
+	// a fixed point.
+	first, _ := yamlMarshal(cfg)
+	second, _ := yamlMarshal(loaded)
+	if string(first) != string(second) {
+		t.Fatalf("round trip is not identity:\n--- first ---\n%s\n--- second ---\n%s", first, second)
+	}
+	if !loaded.APIKeys[0].LastUsed.Equal(cfg.APIKeys[0].LastUsed) {
+		t.Errorf("last_used did not survive: %v vs %v", loaded.APIKeys[0].LastUsed, cfg.APIKeys[0].LastUsed)
+	}
+}
+
 func TestEnabledAccounts(t *testing.T) {
 	f := false
 	cfg := &Config{Accounts: []Account{
@@ -230,7 +313,7 @@ func TestHotReload(t *testing.T) {
 	logger := newTestLogger(t)
 
 	cfg := Default()
-	cfg.APIKeys = []APIKey{{Name: "first", Key: "hk-one"}}
+	cfg.APIKeys = []APIKey{{Name: "first", KeyHash: hashHex("hk-one")}}
 	if err := Save(path, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +332,7 @@ func TestHotReload(t *testing.T) {
 
 	// Edit through the atomic write-back helper (the panel path).
 	if _, err := mgr.Edit(func(c *Config) {
-		c.APIKeys = []APIKey{{Name: "second", Key: "hk-two"}}
+		c.APIKeys = []APIKey{{Name: "second", KeyHash: hashHex("hk-two")}}
 		c.Routing.Strategy = StrategyRoundRobin
 	}); err != nil {
 		t.Fatal(err)
@@ -269,7 +352,7 @@ func TestHotReload(t *testing.T) {
 
 	// A plain in-place write (some editors) must also reload.
 	plain := Default()
-	plain.APIKeys = []APIKey{{Name: "third", Key: "hk-three"}}
+	plain.APIKeys = []APIKey{{Name: "third", KeyHash: hashHex("hk-three")}}
 	raw, _ := yamlMarshal(plain)
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)

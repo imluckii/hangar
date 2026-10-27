@@ -44,6 +44,15 @@ type Options struct {
 	Now func() time.Time
 }
 
+// Query is the read side of the store, consumed by the admin API. *Store
+// implements it; nil disables the admin usage endpoints.
+type Query interface {
+	Recent(ctx context.Context, limit int) ([]Event, error)
+	Aggregate(ctx context.Context, q AggregateQuery) ([]AggRow, error)
+	StatsSince(ctx context.Context, since time.Time) (TimeStats, error)
+	Subscribe(fn func(Event)) (cancel func())
+}
+
 // writeQueueSize bounds buffered events; beyond that events are counted and
 // dropped rather than blocking request serving.
 const writeQueueSize = 1024

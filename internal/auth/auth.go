@@ -1,12 +1,13 @@
 // Package auth holds Hangar's two auth surfaces: the single admin password
-// session guarding /api/admin/* (fully wired in M4 with the panel) and the
-// consumer API keys guarding the /v1/* proxy faces. Credentials live in
-// config.yaml (the file is the truth), so both checkers read the live
-// config snapshot.
+// session guarding /api/admin/* and the consumer API keys guarding the
+// /v1/* proxy faces. Credentials live in config.yaml (the file is the
+// truth): consumer keys are stored hashed, admin sessions are ephemeral
+// in-memory tokens.
 package auth
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -30,15 +31,14 @@ func HashPassword(password string) (string, error) {
 	return string(hash), err
 }
 
-// AdminSessionCookie is the cookie name carrying the admin session once M4
-// introduces login.
+// AdminSessionCookie is the cookie name carrying the admin session.
 const AdminSessionCookie = "hangar_admin_session"
 
-// AdminAuth gates the /api/admin/* route group. Until the M4 login endpoint
-// exists, a configured password hash keeps the group locked (401); with no
-// hash set the instance is in first-run state and the group stays open for
-// the setup wizard.
-func AdminAuth(cfg *config.Manager) func(http.Handler) http.Handler {
+// AdminAuth gates the /api/admin/* route group. With no password hash
+// configured the instance is in first-run state and the group stays open
+// for the setup wizard; otherwise a valid session cookie is required
+// (minted by POST /api/admin/login).
+func AdminAuth(cfg *config.Manager, sessions *SessionStore) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			current := cfg.Current()
@@ -47,53 +47,51 @@ func AdminAuth(cfg *config.Manager) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			// M4 replaces this branch with session-cookie validation.
-			if session, err := r.Cookie(AdminSessionCookie); err == nil && validAdminSession(current, session.Value) {
-				next.ServeHTTP(w, r)
-				return
+			if sessions != nil {
+				if cookie, err := r.Cookie(AdminSessionCookie); err == nil && sessions.Valid(cookie.Value) {
+					next.ServeHTTP(w, r)
+					return
+				}
 			}
-			writeUnauthorized(w, "admin session required")
+			writeJSONError(w, http.StatusUnauthorized, "admin session required")
 		})
 	}
 }
 
-// validAdminSession is the M0 stub: no sessions are issued yet, so nothing
-// validates. M4 mints expiring signed sessions on POST /api/admin/login.
-func validAdminSession(cfg *config.Config, token string) bool {
-	return false
-}
-
 // ConsumerKeyAuth guards the /v1/* faces. When api_keys are configured every
-// request must carry a matching Bearer token; with no keys configured the
-// proxy stays open (single-user / lab mode) — the panel's first-run wizard
-// is expected to create keys.
-func ConsumerKeyAuth(cfg *config.Manager) func(http.Handler) http.Handler {
+// request must carry a matching Bearer token (hash compared in constant
+// time); with no keys configured the proxy stays open (single-user / lab
+// mode) — the panel's first-run wizard is expected to create keys. Rate
+// limits (requests per minute) are enforced per key.
+func ConsumerKeyAuth(keys *KeyStore) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			current := cfg.Current()
+			current := keys.Config()
 			if len(current.APIKeys) == 0 {
 				next.ServeHTTP(w, r)
 				return
 			}
-			token := bearerToken(r)
-			for _, k := range current.APIKeys {
-				if k.Disabled || k.Key != token {
-					continue
-				}
-				// Scope the request to this key's accounts via context.
-				next.ServeHTTP(w, withKeyScope(r, k))
+			key, ok := keys.Authenticate(bearerToken(r))
+			if !ok {
+				writeJSONError(w, http.StatusUnauthorized, "invalid or missing API key")
 				return
 			}
-			writeUnauthorized(w, "invalid or missing API key")
+			if !keys.Allow(key) {
+				w.Header().Set("Retry-After", "60")
+				writeJSONError(w, http.StatusTooManyRequests, "API key rate limit exceeded")
+				return
+			}
+			next.ServeHTTP(w, withKeyScope(withKeyName(r, key.Name), key.Accounts))
 		})
 	}
 }
 
 type keyScopeKey struct{}
+type keyNameKey struct{}
 
 // withKeyScope attaches the consumer key's account scope to the request.
-func withKeyScope(r *http.Request, k config.APIKey) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), keyScopeKey{}, k.Accounts))
+func withKeyScope(r *http.Request, accounts []string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), keyScopeKey{}, accounts))
 }
 
 // KeyScope returns the account ids the current request may route to
@@ -101,6 +99,18 @@ func withKeyScope(r *http.Request, k config.APIKey) *http.Request {
 func KeyScope(r *http.Request) []string {
 	ids, _ := r.Context().Value(keyScopeKey{}).([]string)
 	return ids
+}
+
+// withKeyName attaches the consumer key's name (for usage attribution).
+func withKeyName(r *http.Request, name string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), keyNameKey{}, name))
+}
+
+// KeyName returns the consumer key name serving the request ("" when the
+// proxy runs keyless lab mode or on non-/v1 routes).
+func KeyName(r *http.Request) string {
+	name, _ := r.Context().Value(keyNameKey{}).(string)
+	return name
 }
 
 func bearerToken(r *http.Request) string {
@@ -112,8 +122,14 @@ func bearerToken(r *http.Request) string {
 	return ""
 }
 
-func writeUnauthorized(w http.ResponseWriter, msg string) {
+func writeJSONError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]any{
+		"error": map[string]any{"message": msg, "type": "authentication_error"},
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusUnauthorized)
-	_, _ = w.Write([]byte(`{"error":{"message":"` + msg + `","type":"authentication_error"}}`))
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
 }

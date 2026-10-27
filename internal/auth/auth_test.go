@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/imluckii/hangar/internal/config"
 )
@@ -25,36 +27,56 @@ func newMgr(t *testing.T, cfg *config.Config) *config.Manager {
 }
 
 func TestAdminAuthGate(t *testing.T) {
-	cfg := config.Default()
-	mgr := newMgr(t, cfg)
-	guard := AdminAuth(mgr)
-	handler := guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
+	handlerFor := func(mgr *config.Manager, sessions *SessionStore) http.Handler {
+		return AdminAuth(mgr, sessions)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+	}
 
 	// No password hash yet: first-run wizard state, group is open.
+	mgr := newMgr(t, config.Default())
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/api/admin/version", nil))
+	handlerFor(mgr, NewSessionStore(0)).ServeHTTP(rec, httptest.NewRequest("GET", "/api/admin/version", nil))
 	if rec.Code != http.StatusOK {
 		t.Errorf("first-run code = %d, want 200", rec.Code)
 	}
 
-	// With a hash set the group is locked until M4 sessions exist.
+	// With a hash set the group locks until a session cookie is presented.
 	hash, err := HashPassword("hunter2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg2 := config.Default()
-	cfg2.Admin.PasswordHash = hash
-	mgr2 := newMgr(t, cfg2)
-	guard2 := AdminAuth(mgr2)
-	handler2 := guard2(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
+	cfg := config.Default()
+	cfg.Admin.PasswordHash = hash
+	mgr2 := newMgr(t, cfg)
+	sessions := NewSessionStore(time.Hour)
+
 	rec2 := httptest.NewRecorder()
-	handler2.ServeHTTP(rec2, httptest.NewRequest("GET", "/api/admin/version", nil))
+	handlerFor(mgr2, sessions).ServeHTTP(rec2, httptest.NewRequest("GET", "/api/admin/version", nil))
 	if rec2.Code != http.StatusUnauthorized {
 		t.Errorf("locked code = %d, want 401", rec2.Code)
+	}
+
+	token, err := sessions.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/api/admin/version", nil)
+	req.AddCookie(&http.Cookie{Name: AdminSessionCookie, Value: token})
+	rec3 := httptest.NewRecorder()
+	handlerFor(mgr2, sessions).ServeHTTP(rec3, req)
+	if rec3.Code != http.StatusOK {
+		t.Errorf("session cookie code = %d, want 200", rec3.Code)
+	}
+
+	// Revoked (logged out) sessions stop working.
+	sessions.Revoke(token)
+	req2 := httptest.NewRequest("GET", "/api/admin/version", nil)
+	req2.AddCookie(&http.Cookie{Name: AdminSessionCookie, Value: token})
+	rec4 := httptest.NewRecorder()
+	handlerFor(mgr2, sessions).ServeHTTP(rec4, req2)
+	if rec4.Code != http.StatusUnauthorized {
+		t.Errorf("revoked session code = %d, want 401", rec4.Code)
 	}
 }
 
@@ -76,58 +98,203 @@ func TestVerifyAdminPassword(t *testing.T) {
 	}
 }
 
-func TestConsumerKeyAuth(t *testing.T) {
+func TestSessionStoreExpiry(t *testing.T) {
+	s := NewSessionStore(50 * time.Millisecond)
+	token, err := s.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Valid(token) {
+		t.Fatal("fresh session invalid")
+	}
+	time.Sleep(70 * time.Millisecond)
+	if s.Valid(token) {
+		t.Error("expired session still valid")
+	}
+}
+
+func TestGenerateKeyFormat(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 32; i++ {
+		raw, hash, err := GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) != len("sk-hangar-")+48 {
+			t.Errorf("key length = %d (%q)", len(raw), raw)
+		}
+		if raw[:10] != "sk-hangar-" {
+			t.Errorf("key prefix missing: %q", raw)
+		}
+		if hash != HashKey(raw) || len(hash) != 64 {
+			t.Errorf("hash mismatch: %q", hash)
+		}
+		if seen[raw] {
+			t.Fatalf("duplicate key generated: %q", raw)
+		}
+		seen[raw] = true
+	}
+}
+
+func keyConfig(t *testing.T, keys ...config.APIKey) *config.Config {
+	t.Helper()
 	cfg := config.Default()
+	cfg.Accounts = []config.Account{{ID: "main", Provider: "codex", AuthFile: "data/codex-main.json"}}
+	cfg.APIKeys = keys
+	return cfg
+}
+
+func TestKeyStoreAuthenticate(t *testing.T) {
+	good, goodHash, _ := GenerateKey()
+	off, offHash, _ := GenerateKey()
+	mgr := newMgr(t, keyConfig(t,
+		config.APIKey{Name: "fleet", KeyHash: goodHash, Accounts: []string{"main"}},
+		config.APIKey{Name: "off", KeyHash: offHash, Disabled: true},
+	))
+	ks := NewKeyStore(mgr, nil)
+
+	if k, ok := ks.Authenticate(good); !ok || k.Name != "fleet" {
+		t.Errorf("good key: ok=%v key=%+v", ok, k)
+	}
+	if _, ok := ks.Authenticate(off); ok {
+		t.Error("disabled key accepted")
+	}
+	if _, ok := ks.Authenticate("sk-hangar-notarealkey"); ok {
+		t.Error("unknown key accepted")
+	}
+	if _, ok := ks.Authenticate(""); ok {
+		t.Error("empty token accepted")
+	}
+}
+
+func TestKeyStoreRateLimit(t *testing.T) {
+	_, hash, _ := GenerateKey()
+	key := config.APIKey{Name: "busy", KeyHash: hash, RPM: 3}
+	ks := NewKeyStore(newMgr(t, keyConfig(t, key)), nil)
+
+	for i := 0; i < 3; i++ {
+		if !ks.Allow(key) {
+			t.Fatalf("request %d refused under the limit", i+1)
+		}
+	}
+	if ks.Allow(key) {
+		t.Error("4th request in a minute accepted with rpm=3")
+	}
+	// Unlimited keys never trip.
+	_, hash2, _ := GenerateKey()
+	free := config.APIKey{Name: "free", KeyHash: hash2}
+	for i := 0; i < 100; i++ {
+		if !ks.Allow(free) {
+			t.Fatal("unlimited key refused")
+		}
+	}
+}
+
+func TestKeyStoreFlushLastUsed(t *testing.T) {
+	raw, hash, _ := GenerateKey()
+	mgr := newMgr(t, keyConfig(t, config.APIKey{Name: "fleet", KeyHash: hash}))
+	ks := NewKeyStore(mgr, nil)
+
+	key, ok := ks.Authenticate(raw)
+	if !ok {
+		t.Fatal("key rejected")
+	}
+	if !ks.Allow(key) {
+		t.Fatal("allow refused")
+	}
+	if err := ks.FlushNow(); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := config.Load(mgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.APIKeys[0].LastUsed.IsZero() {
+		t.Error("last_used not persisted to config.yaml")
+	}
+	// A second flush with no new uses writes nothing and succeeds.
+	if err := ks.FlushNow(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConsumerKeyAuthMiddleware(t *testing.T) {
+	good, goodHash, _ := GenerateKey()
+	disabled, disabledHash, _ := GenerateKey()
+	limited, limitedHash, _ := GenerateKey()
+
+	cfg := keyConfig(t,
+		config.APIKey{Name: "fleet", KeyHash: goodHash, Accounts: []string{"main"}},
+		config.APIKey{Name: "off", KeyHash: disabledHash, Disabled: true},
+		config.APIKey{Name: "limited", KeyHash: limitedHash, RPM: 2},
+	)
 	mgr := newMgr(t, cfg)
-	called := false
-	handler := ConsumerKeyAuth(mgr)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
+
+	var mu sync.Mutex
+	var scope []string
+	var name string
+	handler := ConsumerKeyAuth(NewKeyStore(mgr, nil))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		scope, name = KeyScope(r), KeyName(r)
+		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
 
 	// No keys configured: open access (lab mode).
+	open := ConsumerKeyAuth(NewKeyStore(newMgr(t, config.Default()), nil))(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", nil))
-	if rec.Code != http.StatusOK || !called {
-		t.Fatalf("open mode: code=%d called=%v", rec.Code, called)
+	open.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("open mode: code=%d", rec.Code)
 	}
 
-	// Keys configured: only bearers match.
-	called = false
-	cfg2 := config.Default()
-	cfg2.Accounts = []config.Account{{ID: "main", Provider: "codex", AuthFile: "data/codex-main.json"}}
-	cfg2.APIKeys = []config.APIKey{
-		{Name: "fleet", Key: "hk-good", Accounts: []string{"main"}},
-		{Name: "off", Key: "hk-disabled", Disabled: true},
+	// One good request to verify scope/name attribution.
+	recGood := httptest.NewRecorder()
+	reqGood := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	reqGood.Header.Set("Authorization", "Bearer "+good)
+	handler.ServeHTTP(recGood, reqGood)
+	if recGood.Code != http.StatusOK {
+		t.Fatalf("good key: code = %d", recGood.Code)
 	}
-	mgr2 := newMgr(t, cfg2)
-	handler2 := ConsumerKeyAuth(mgr2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		scope := KeyScope(r)
-		if len(scope) != 1 || scope[0] != "main" {
-			t.Errorf("key scope = %v", scope)
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
+	mu.Lock()
+	gotScope, gotName := scope, name
+	mu.Unlock()
+	if len(gotScope) != 1 || gotScope[0] != "main" {
+		t.Errorf("key scope = %v", gotScope)
+	}
+	if gotName != "fleet" {
+		t.Errorf("key name = %q", gotName)
+	}
 
 	for _, tc := range []struct {
 		name   string
-		header string
+		key    string
+		repeat int
 		want   int
 	}{
-		{"good key", "Bearer hk-good", 200},
-		{"wrong key", "Bearer hk-bad", 401},
-		{"disabled key", "Bearer hk-disabled", 401},
-		{"missing header", "", 401},
+		{"good key", good, 1, 200},
+		{"good key again", good, 1, 200},
+		{"wrong key", "sk-hangar-nope", 1, 401},
+		{"disabled key", disabled, 1, 401},
+		{"missing key", "", 1, 401},
+		{"rate limited 3rd use", limited, 3, 429},
 	} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
-		if tc.header != "" {
-			req.Header.Set("Authorization", tc.header)
-		}
-		handler2.ServeHTTP(rec, req)
-		if rec.Code != tc.want {
-			t.Errorf("%s: code = %d, want %d", tc.name, rec.Code, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			var last int
+			for i := 0; i < tc.repeat; i++ {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+				if tc.key != "" {
+					req.Header.Set("Authorization", "Bearer "+tc.key)
+				}
+				handler.ServeHTTP(rec, req)
+				last = rec.Code
+			}
+			if last != tc.want {
+				t.Errorf("code = %d, want %d", last, tc.want)
+			}
+		})
 	}
 }

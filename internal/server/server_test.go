@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/imluckii/hangar/internal/auth"
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/pool"
 	"github.com/imluckii/hangar/internal/provider"
@@ -334,7 +335,7 @@ func TestNoAccountsConfigured(t *testing.T) {
 
 func TestAPIKeyEnforcedOnV1(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) {
-		c.APIKeys = []config.APIKey{{Name: "fleet", Key: "hk-fleet"}}
+		c.APIKeys = []config.APIKey{{Name: "fleet", KeyHash: auth.HashKey("hk-fleet")}}
 	})
 	resp, err := http.Post(h.srv.URL+"/v1/chat/completions", "application/json",
 		strings.NewReader(`{"model":"gpt-5.5","messages":[{"role":"user","content":"x"}]}`))
