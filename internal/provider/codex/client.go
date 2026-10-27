@@ -298,6 +298,8 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 		upstreamBody, err = translateChatRequest(req.Model, req.Body)
 	case provider.FaceResponses:
 		upstreamBody, err = translateResponsesRequest(req.Model, req.Body)
+	case provider.FaceMessages:
+		upstreamBody, err = translateMessagesRequest(req.Model, req.Body)
 	default:
 		return nil, fmt.Errorf("codex: unsupported face %q", req.Face)
 	}
@@ -336,6 +338,8 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 			switch req.Face {
 			case provider.FaceResponses:
 				err = streamResponses(resp.Body, pw, req.Model)
+			case provider.FaceMessages:
+				err = streamMessages(resp.Body, pw, req.Model)
 			default:
 				err = streamChat(resp.Body, pw, req.Model)
 			}
@@ -360,20 +364,14 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 		// The terminal event's response object *is* the Responses reply.
 		return responsesJSON(agg, req.Model)
 	}
-
-	out := map[string]any{
-		"id":      agg.id,
-		"object":  "chat.completion",
-		"created": agg.created,
-		"model":   agg.model,
-		"choices": []any{map[string]any{
-			"index":         0,
-			"message":       agg.aggregatedMessage(),
-			"finish_reason": agg.finishReason(),
-		}},
+	if req.Face == provider.FaceMessages {
+		// Anthropic reply built from the folded chat completion.
+		return messagesJSON(agg, req.Model)
 	}
-	if agg.usage != nil {
-		out["usage"] = agg.usage
+
+	out, err := chatCompletionDoc(agg)
+	if err != nil {
+		return nil, err
 	}
 	body, err := json.Marshal(out)
 	if err != nil {
