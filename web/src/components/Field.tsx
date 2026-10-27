@@ -26,7 +26,9 @@ export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputEleme
     <input
       {...rest}
       className={cn(
-        "h-9 w-full rounded-md border border-line2 bg-bg0 px-3 text-[13.5px] text-hi",
+        // 16px under lg so iOS never zooms on focus; desktop keeps the compact size
+        "h-11 w-full rounded-md border border-line2 bg-bg0 px-3.5 text-[16px] text-hi",
+        "sm:h-10 lg:h-9 lg:px-3 lg:text-[13.5px]",
         "placeholder:text-low transition-colors duration-150",
         "focus:border-accent/70 focus:outline-none",
         className,

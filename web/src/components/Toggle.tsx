@@ -21,7 +21,7 @@ export function Toggle({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative h-[18px] w-8 shrink-0 cursor-pointer rounded-full border transition-colors duration-200",
+        "hit-lg relative h-[18px] w-8 shrink-0 cursor-pointer rounded-full border transition-colors duration-200",
         checked ? "border-accent/60 bg-accent" : "border-line2 bg-bg3",
         disabled && "pointer-events-none opacity-40",
       )}

@@ -38,8 +38,11 @@ export function Segmented<T extends string>({
             aria-selected={active}
             onClick={() => onChange(opt.value)}
             className={cn(
-              "relative cursor-pointer rounded-[5px] text-mid transition-colors duration-150",
-              size === "sm" ? "px-2.5 py-1 text-[12px]" : "px-3 py-1.5 text-[13px]",
+              "hit relative cursor-pointer rounded-[5px] text-mid transition-colors duration-150 active:opacity-75",
+              // 44px targets on touch; compact from sm
+              size === "sm"
+                ? "min-h-11 px-3 text-[13px] sm:min-h-0 sm:px-2.5 sm:py-1 sm:text-[12px]"
+                : "min-h-11 px-3.5 text-[13.5px] sm:min-h-0 sm:px-3 sm:py-1.5 sm:text-[13px]",
               active && "text-hi",
               !active && "hover:text-hi",
             )}

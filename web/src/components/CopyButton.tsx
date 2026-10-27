@@ -27,8 +27,8 @@ export function CopyButton({
         setTimeout(() => setCopied(false), 1200);
       }}
       className={cn(
-        "inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-low",
-        "transition-colors duration-150 hover:bg-bg2 hover:text-hi",
+        "hit inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-low",
+        "transition-colors duration-150 hover:bg-bg2 hover:text-hi active:bg-bg3",
         className,
       )}
     >

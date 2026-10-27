@@ -31,7 +31,7 @@ export function Modal({
     <AnimatePresence>
       {open && (
         <motion.div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center p-3 sm:items-center sm:p-4"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -46,19 +46,19 @@ export function Modal({
             role="dialog"
             aria-modal="true"
             aria-label={title}
-            className={`relative w-full ${width} rounded-xl border border-line2 bg-bg1 shadow-[0_24px_80px_-16px_rgba(0,0,0,0.7)]`}
-            initial={{ opacity: 0, scale: 0.97, y: 8 }}
+            className={`relative flex max-h-[calc(100dvh-1.5rem)] w-full flex-col overflow-hidden rounded-xl border border-line2 bg-bg1 shadow-[0_24px_80px_-16px_rgba(0,0,0,0.7)] sm:max-h-[calc(100dvh-4rem)] ${width}`}
+            initial={{ opacity: 0, scale: 0.97, y: 14 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.98, y: 4 }}
+            exit={{ opacity: 0, scale: 0.98, y: 8 }}
             transition={{ duration: 0.18, ease: [0.2, 0.8, 0.3, 1] }}
           >
-            <header className="flex h-13 items-center justify-between border-b border-line px-5">
+            <header className="flex h-13 shrink-0 items-center justify-between border-b border-line px-5">
               <h2 className="text-[13.5px] font-medium text-hi">{title}</h2>
-              <IconButton label="Close" onClick={onClose}>
+              <IconButton label="Close" className="hit" onClick={onClose}>
                 <X size={15} />
               </IconButton>
             </header>
-            <div className="px-5 py-5">{children}</div>
+            <div className="overflow-y-auto px-5 py-5">{children}</div>
             {footer && (
               <footer className="flex justify-end gap-2 border-t border-line px-5 py-4">
                 {footer}

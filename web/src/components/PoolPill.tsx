@@ -3,9 +3,10 @@ import { api } from "../api/client";
 import type { Summary } from "../api/types";
 import { Ticker } from "./Ticker";
 import { useInterval } from "../lib/hooks";
+import { cn } from "../lib/cn";
 
 /** Global pool pulse for the topbar: dot + "N up" + exceptions, and rpm. */
-export function PoolPill() {
+export function PoolPill({ className }: { className?: string }) {
   const [s, setS] = useState<Summary | null>(null);
 
   useEffect(() => {
@@ -28,12 +29,17 @@ export function PoolPill() {
   if (p.errorAccounts) exceptions.push(`${p.errorAccounts} error`);
 
   return (
-    <div className="flex items-center gap-4">
-      <div className="flex h-7 items-center gap-2 rounded-full border border-line bg-bg1 px-3">
-        <span className={`size-1.5 rounded-full ${tone}`} />
-        <span className="tnum text-[12px] text-hi">{p.activeAccounts} up</span>
+    <div className={cn("flex min-w-0 items-center gap-4", className)}>
+      <div className="flex h-7 min-w-0 items-center gap-2 overflow-hidden rounded-full border border-line bg-bg1 px-3">
+        <span className={`size-1.5 shrink-0 rounded-full ${tone}`} />
+        <span className="tnum shrink-0 text-[12px] text-hi">{p.activeAccounts} up</span>
         {exceptions.length > 0 && (
-          <span className="text-[12px] text-low">{exceptions.join(" · ")}</span>
+          <span
+            className="truncate text-[12px] text-low"
+            title={exceptions.join(" · ")}
+          >
+            {exceptions.join(" · ")}
+          </span>
         )}
       </div>
       <span className="tnum hidden text-[12px] text-mid sm:inline">
@@ -43,12 +49,12 @@ export function PoolPill() {
   );
 }
 
-export function Clock() {
+export function Clock({ className }: { className?: string }) {
   const [now, setNow] = useState(() => new Date());
   useInterval(() => setNow(new Date()), 1000);
   const p = (n: number) => String(n).padStart(2, "0");
   return (
-    <span className="tnum font-mono text-[12px] text-low">
+    <span className={cn("tnum font-mono text-[12px] text-low", className)}>
       {p(now.getHours())}:{p(now.getMinutes())}:{p(now.getSeconds())}
     </span>
   );
