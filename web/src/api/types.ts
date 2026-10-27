@@ -1,74 +1,66 @@
 /**
- * Admin API shapes for the Hangar panel.
- *
- * These are the exact payloads the panel expects from `/api/admin/*`.
- * The mock client (mock.ts) produces fixtures with these shapes; the real
- * Go backend must match them field-for-field. See web/README.md.
+ * Admin API shapes — these mirror the Go handlers field-for-field
+ * (snake_case, as the engine emits them). See internal/server/admin.go and
+ * internal/server/panel.go.
  */
 
-export type Provider = "codex" | "claude" | "gemini";
+export type Provider = "codex" | "claude";
 
-export type AccountStatus = "up" | "paused" | "cooldown" | "error";
+export type AccountState = "active" | "paused" | "cooldown" | "error";
 
-export interface QuotaWindow {
-  /** Percent of the window consumed, 0-100. */
-  usedPct: number;
-  /** ISO timestamp when the window resets. */
-  resetsAt: string;
-}
-
+/** One fleet card: pool state + auth-file identity + 24h burn. */
 export interface Account {
   id: string;
-  label: string;
   provider: Provider;
-  plan: string;
-  email: string;
-  status: AccountStatus;
-  /** Routing weight, 0-100. */
-  weight: number;
-  fiveHour: QuotaWindow;
-  weekly: QuotaWindow;
-  tokensToday: { in: number; out: number };
-  requests24h: number;
-  /** Last successful OAuth token refresh. */
-  lastRefreshAt: string;
-  lastUsedAt: string | null;
-  /** Present while status === "cooldown". */
+  label: string;
+  state: AccountState;
+  /** Set unless state is "active". */
+  reason?: string;
+  /** ISO timestamp while state === "cooldown". */
   cooldownUntil: string | null;
+  email?: string;
+  plan?: string;
+  authFile: string;
+  requests24h: number;
+  tokensIn24h: number;
+  tokensOut24h: number;
+  lastRefreshAt: string | null;
 }
 
-/** Step 2 of the device-flow wizard: what to show the user. */
-export interface DeviceLogin {
-  deviceCode: string;
-  userCode: string;
-  verificationUrl: string;
-  expiresAt: string;
-  /** Seconds the client should wait between polls. */
-  intervalSec: number;
+/** GET /api/admin/auth/status — drives the panel boot flow. */
+export interface AuthStatus {
+  /** False on first run: the login screen becomes "set your password". */
+  passwordSet: boolean;
+  authed: boolean;
+  version: string;
 }
 
-export type LoginPoll =
-  | { status: "pending"; message?: string }
-  | { status: "complete"; account: Account }
-  | { status: "expired" };
-
+/** GET /api/admin/summary — dashboard + topbar pulse. */
 export interface Summary {
-  requestsPerMinute: number;
-  requestsToday: number;
-  /** Percent of requests that returned >= 400 in the last hour. */
-  errorRatePct: number;
-  uptimeSeconds: number;
-  accounts: {
-    up: number;
-    paused: number;
-    cooldown: number;
-    error: number;
-    total: number;
+  pool: {
+    strategy: string;
+    totalAccounts: number;
+    activeAccounts: number;
+    pausedAccounts: number;
+    cooldownAccounts: number;
+    errorAccounts: number;
+    activeAffinities: number;
   };
-  tokensToday: { in: number; out: number };
+  keys: { total: number; enabled: number };
+  requestsPerMinute: number;
+  window5m: { requests: number; errors: number; errorRate: number } | null;
+  /** Zero-filled, one point per minute. */
+  rpmSeries: Array<{ t: string; requests: number; errors: number }>;
+  today?: {
+    requests: number;
+    errors: number;
+    tokensIn: number;
+    tokensOut: number;
+    cached: number;
+  };
+  uptimeSeconds: number;
+  /** Live session affinities (pinned conversations). */
   activeSessions: number;
-  /** Last 60 minutes, one point per minute. */
-  rpmSeries: Array<{ t: string; rpm: number; errors: number }>;
 }
 
 export type UsageRange = "24h" | "7d" | "30d";
@@ -78,14 +70,13 @@ export interface UsageTotals {
   tokensIn: number;
   tokensOut: number;
   errors: number;
-  avgLatencyMs: number;
 }
 
 export interface UsageBucket {
   t: string;
   requests: number;
-  tokens: number;
   errors: number;
+  tokens: number;
 }
 
 export interface ModelUsage {
@@ -93,8 +84,7 @@ export interface ModelUsage {
   requests: number;
   tokensIn: number;
   tokensOut: number;
-  avgLatencyMs: number;
-  errorPct: number;
+  errors: number;
 }
 
 export interface AccountUsage {
@@ -105,79 +95,90 @@ export interface AccountUsage {
   tokens: number;
 }
 
+/** Assembled client-side from the sqlite aggregates (see client.ts). */
 export interface Usage {
   range: UsageRange;
   totals: UsageTotals;
   series: UsageBucket[];
   byModel: ModelUsage[];
   byAccount: AccountUsage[];
-  windows: Array<{
-    accountId: string;
-    label: string;
-    provider: Provider;
-    fiveHour: QuotaWindow;
-    weekly: QuotaWindow;
-  }>;
 }
 
+/** One served request, from the live stream / recent backlog. */
 export interface RequestEvent {
   id: string;
   ts: string;
   accountId: string;
-  accountLabel: string;
   provider: Provider;
   model: string;
+  /** API face that served it, e.g. "chat/completions". */
   endpoint: string;
+  keyName: string | null;
   tokensIn: number;
   tokensOut: number;
   latencyMs: number;
-  /** HTTP status: 200, 429, 500... */
   status: number;
   stream: boolean;
-  keyPrefix: string;
+  errorKind?: string;
 }
 
-export type RoutingStrategy = "fill-first" | "round-robin" | "weighted";
+export type RoutingStrategy = "fill-first" | "round-robin";
 
+/** GET/PUT /api/admin/routing — exactly config.yaml's routing block. */
 export interface Routing {
   strategy: RoutingStrategy;
-  /** accountId -> weight 0-100. */
-  weights: Record<string, number>;
+  sessionAffinity: boolean;
+  /** Whole minutes; serialized as a Go duration on save. */
+  affinityTtlMin: number;
   failover: {
-    /** Status codes (as strings) plus "empty-stream" that trigger failover. */
-    retryOn: string[];
-    maxRetries: number;
-    cooldownMinutes: number;
-    /** On quota errors: rebind to another account instead of failing. */
-    rebindOnQuota: boolean;
-  };
-  affinity: {
-    enabled: boolean;
-    ttlMinutes: number;
-    key: "auto" | "session-header" | "prompt-cache-key";
+    /** Total attempts per request, >= 1. */
+    maxAttempts: number;
+    /** Cooldown after quota/auth errors, in whole minutes. */
+    cooldownMin: number;
+    /** Upstream statuses that fail over per request without cooldown. */
+    transientStatuses: number[];
   };
 }
 
+/** GET /api/admin/keys — consumer keys (hash only; the raw exists once). */
 export interface ApiKey {
-  id: string;
   name: string;
-  /** Shown prefix, e.g. "hk_c7a2" — the secret exists only at creation. */
-  prefix: string;
-  createdAt: string;
+  /** sha256 hex of the raw key — safe to display truncated. */
+  keyHash: string;
+  disabled: boolean;
+  /** 0 = unlimited. */
+  rpm: number;
+  accounts: string[];
   lastUsedAt: string | null;
-  limits: {
-    rpm: number | null;
-    requestsPerDay: number | null;
-  };
-  status: "active" | "revoked";
-}
-
-/** Returned exactly once at creation. */
-export interface CreatedKey extends ApiKey {
-  secret: string;
+  createdAt: string | null;
 }
 
 export interface Settings {
   bind: { host: string; port: number };
   configYaml: string;
+  /** config.yaml does not exist on disk yet (true first run). */
+  firstRun: boolean;
 }
+
+/** POST /api/admin/accounts/login/start. */
+export interface DeviceLogin {
+  deviceCode: string;
+  userCode: string;
+  verificationUrl: string;
+  expiresAt: string;
+  intervalSec: number;
+}
+
+export type LoginPoll =
+  | { status: "pending"; message?: string }
+  | {
+      status: "complete";
+      account: {
+        id: string;
+        provider: Provider;
+        label: string;
+        email?: string;
+        plan?: string;
+      };
+    }
+  | { status: "expired"; error?: string };

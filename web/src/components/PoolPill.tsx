@@ -20,17 +20,18 @@ export function PoolPill() {
   }, 12_000);
 
   if (!s) return null;
-  const tone = s.accounts.error > 0 ? "bg-err" : s.accounts.cooldown > 0 ? "bg-warn" : "bg-ok";
+  const p = s.pool;
+  const tone = p.errorAccounts > 0 ? "bg-err" : p.cooldownAccounts > 0 ? "bg-warn" : "bg-ok";
   const exceptions: string[] = [];
-  if (s.accounts.cooldown) exceptions.push(`${s.accounts.cooldown} cooldown`);
-  if (s.accounts.paused) exceptions.push(`${s.accounts.paused} paused`);
-  if (s.accounts.error) exceptions.push(`${s.accounts.error} error`);
+  if (p.cooldownAccounts) exceptions.push(`${p.cooldownAccounts} cooldown`);
+  if (p.pausedAccounts) exceptions.push(`${p.pausedAccounts} paused`);
+  if (p.errorAccounts) exceptions.push(`${p.errorAccounts} error`);
 
   return (
     <div className="flex items-center gap-4">
       <div className="flex h-7 items-center gap-2 rounded-full border border-line bg-bg1 px-3">
         <span className={`size-1.5 rounded-full ${tone}`} />
-        <span className="tnum text-[12px] text-hi">{s.accounts.up} up</span>
+        <span className="tnum text-[12px] text-hi">{p.activeAccounts} up</span>
         {exceptions.length > 0 && (
           <span className="text-[12px] text-low">{exceptions.join(" · ")}</span>
         )}

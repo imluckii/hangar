@@ -25,11 +25,13 @@ function statusTone(status: number): string {
 }
 
 export default function LiveFeedPage() {
-  const [events, setEvents] = useState<RequestEvent[]>(() => api.events.recent(60));
+  const [events, setEvents] = useState<RequestEvent[]>([]);
   const [paused, setPaused] = useState(false);
   const [pending, setPending] = useState<RequestEvent[]>([]);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>("all");
+  const [connected, setConnected] = useState(false);
+  const [labels, setLabels] = useState<Record<string, string>>({});
 
   const pausedRef = useRef(paused);
   useEffect(() => {
@@ -38,15 +40,42 @@ export default function LiveFeedPage() {
   const listRef = useRef<HTMLDivElement | null>(null);
   const prevLen = useRef(events.length);
 
-  // websocket stand-in
+  // Backlog for instant history + account labels.
   useEffect(() => {
-    return api.events.stream((e) => {
-      if (pausedRef.current) {
-        setPending((p) => [e, ...p].slice(0, MAX_ROWS));
-      } else {
-        setEvents((list) => [e, ...list].slice(0, MAX_ROWS));
-      }
-    });
+    let alive = true;
+    api.events
+      .recent(60)
+      .then((evts) => alive && setEvents((list) => [...evts.slice(-60), ...list].slice(0, MAX_ROWS)))
+      .catch(() => {});
+    api.accounts
+      .list()
+      .then((accs) => {
+        if (!alive) return;
+        const map: Record<string, string> = {};
+        for (const a of accs) map[a.id] = a.label;
+        setLabels(map);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Live stream (SSE; EventSource reconnects on its own).
+  useEffect(() => {
+    return api.events.stream(
+      (e) => {
+        if (pausedRef.current) {
+          setPending((p) => [e, ...p].slice(0, MAX_ROWS));
+        } else {
+          setEvents((list) => [e, ...list].slice(0, MAX_ROWS));
+        }
+      },
+      {
+        onOpen: () => setConnected(true),
+        onError: () => setConnected(false),
+      },
+    );
   }, []);
 
   // keep reading position stable while new rows land on top
@@ -125,11 +154,11 @@ export default function LiveFeedPage() {
         <div className="flex h-11 items-center justify-between border-b border-line px-5">
           <span className="flex items-center gap-2 text-[12px] text-mid">
             <motion.span
-              className="size-1.5 rounded-full bg-ok"
+              className={cn("size-1.5 rounded-full", connected ? "bg-ok" : "bg-warn")}
               animate={{ scale: [1, 1.5, 1], opacity: [1, 0.55, 1] }}
               transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
             />
-            {paused ? "Paused" : "Connected"}
+            {paused ? "Paused" : connected ? "Connected" : "Reconnecting"}
             <span className="hidden font-mono text-[11px] text-low md:inline">
               /api/admin/events/stream
             </span>
@@ -147,8 +176,12 @@ export default function LiveFeedPage() {
           {shown.length === 0 ? (
             <div className="p-8">
               <EmptyState
-                title="No events match this filter"
-                body="Loosen the status or provider filter, or wait — the pool is always moving."
+                title={events.length === 0 ? "Waiting for the first request" : "No events match this filter"}
+                body={
+                  events.length === 0
+                    ? "Point a client at /v1/chat/completions or /v1/messages — every served request lands here in real time."
+                    : "Loosen the status or provider filter, or wait for the next request."
+                }
               />
             </div>
           ) : (
@@ -165,13 +198,21 @@ export default function LiveFeedPage() {
                 <span className={cn("tnum w-8 shrink-0 font-medium", statusTone(e.status))}>
                   {e.status}
                 </span>
-                <span className="flex w-[100px] shrink-0 items-center gap-1.5 text-mid">
+                <span className="flex w-[130px] shrink-0 items-center gap-1.5 text-mid">
                   <ProviderDot provider={e.provider} />
-                  <span className="truncate">{e.accountLabel}</span>
+                  <span className="truncate" title={e.accountId}>
+                    {labels[e.accountId] ?? e.accountId}
+                  </span>
                 </span>
-                <span className="min-w-0 flex-1 truncate text-hi">{e.model}</span>
-                <span className="hidden w-[172px] shrink-0 truncate text-low 2xl:block">
+                <span className="min-w-0 flex-1 truncate text-hi" title={e.errorKind ?? undefined}>
+                  {e.model}
+                </span>
+                <span
+                  className="hidden w-[150px] shrink-0 truncate text-low lg:block"
+                  title={e.keyName ? `key: ${e.keyName}` : undefined}
+                >
                   {e.endpoint}
+                  {e.keyName ? ` · ${e.keyName}` : ""}
                 </span>
                 <span className="tnum hidden w-[112px] shrink-0 text-right text-mid sm:block">
                   {e.status < 400 ? `${fmtTok(e.tokensIn)} / ${fmtTok(e.tokensOut)}` : "—"}

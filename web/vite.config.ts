@@ -4,4 +4,12 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  server: {
+    proxy: {
+      // Dev only: the SPA runs on :5173 and talks to a local engine.
+      "/api": "http://127.0.0.1:8080",
+      "/v1": "http://127.0.0.1:8080",
+      "/health": "http://127.0.0.1:8080",
+    },
+  },
 });

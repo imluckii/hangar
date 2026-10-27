@@ -5,7 +5,6 @@ import type { Account } from "../api/types";
 import { Button } from "./Button";
 import { DangerConfirm } from "./DangerConfirm";
 import { ProviderTag, StatusPill } from "./Status";
-import { WindowCell } from "./charts/WindowBar";
 import { fmtInt, fmtTok, relTime } from "../lib/format";
 
 export function AccountCard({
@@ -43,41 +42,61 @@ export function AccountCard({
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <h3 className="text-[14.5px] font-medium text-hi">{a.label}</h3>
             <ProviderTag provider={a.provider} />
-            <span className="rounded border border-line px-1.5 py-px text-[11px] text-mid">
-              {a.plan}
-            </span>
+            {a.plan && (
+              <span className="rounded border border-line px-1.5 py-px text-[11px] text-mid">
+                {a.plan}
+              </span>
+            )}
           </div>
-          <p className="mt-1 truncate font-mono text-[11.5px] text-low">{a.email}</p>
+          <p
+            className="mt-1 truncate font-mono text-[11.5px] text-low"
+            title={a.email ? `${a.email} · ${a.authFile}` : a.authFile}
+          >
+            {a.email || a.id}
+          </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {busy && <RefreshCw size={13} className="animate-spin text-low" />}
-          <StatusPill status={a.status} />
+          <StatusPill status={a.state} />
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
-        <WindowCell name="5h" window={a.fiveHour} />
-        <WindowCell name="weekly" window={a.weekly} />
-      </div>
+      {(a.state === "cooldown" || a.state === "error") && (
+        <p
+          className={
+            "rounded-md border px-3 py-2 text-[12.5px] " +
+            (a.state === "cooldown"
+              ? "border-warn/30 bg-warn/5 text-warn"
+              : "border-err/30 bg-err/5 text-err")
+          }
+        >
+          {a.state === "cooldown" && a.cooldownUntil
+            ? `Cooling down — back ${relTime(a.cooldownUntil)}`
+            : "Needs attention"}
+          {a.reason ? ` · ${a.reason}` : ""}
+        </p>
+      )}
 
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 border-t border-line pt-4 sm:grid-cols-4">
-        <div>
-          <dt className="text-[11px] text-low">Tokens today</dt>
-          <dd className="tnum mt-0.5 font-mono text-[12px] text-mid">
-            {fmtTok(a.tokensToday.in)} in / {fmtTok(a.tokensToday.out)} out
-          </dd>
-        </div>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-line pt-4 sm:grid-cols-4">
         <div>
           <dt className="text-[11px] text-low">Requests 24h</dt>
           <dd className="tnum mt-0.5 font-mono text-[12px] text-mid">{fmtInt(a.requests24h)}</dd>
         </div>
         <div>
-          <dt className="text-[11px] text-low">Token refresh</dt>
-          <dd className="mt-0.5 text-[12px] text-mid">{relTime(a.lastRefreshAt)}</dd>
+          <dt className="text-[11px] text-low">Tokens 24h</dt>
+          <dd className="tnum mt-0.5 font-mono text-[12px] text-mid">
+            {fmtTok(a.tokensIn24h)} in / {fmtTok(a.tokensOut24h)} out
+          </dd>
         </div>
         <div>
-          <dt className="text-[11px] text-low">Last used</dt>
-          <dd className="mt-0.5 text-[12px] text-mid">{relTime(a.lastUsedAt)}</dd>
+          <dt className="text-[11px] text-low">Token refresh</dt>
+          <dd className="mt-0.5 text-[12px] text-mid">
+            {a.lastRefreshAt ? relTime(a.lastRefreshAt) : "—"}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-[11px] text-low">Enabled</dt>
+          <dd className="mt-0.5 text-[12px] text-mid">{a.state === "paused" ? "No" : "Yes"}</dd>
         </div>
       </dl>
 
@@ -88,8 +107,8 @@ export function AccountCard({
           disabled={busy}
           onClick={() => run(async () => onPauseToggle(a))}
         >
-          {a.status === "paused" ? <Play size={13} /> : <Pause size={13} />}
-          {a.status === "paused" ? "Enable" : "Pause"}
+          {a.state === "paused" ? <Play size={13} /> : <Pause size={13} />}
+          {a.state === "paused" ? "Enable" : "Pause"}
         </Button>
         <DangerConfirm
           label="Remove"

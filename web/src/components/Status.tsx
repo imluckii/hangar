@@ -1,15 +1,15 @@
 import { cn } from "../lib/cn";
-import type { AccountStatus, Provider } from "../api/types";
+import type { AccountState, Provider } from "../api/types";
 
-export const STATUS_COLOR: Record<AccountStatus, string> = {
-  up: "bg-ok",
+const STATE_COLOR: Record<AccountState, string> = {
+  active: "bg-ok",
   paused: "bg-low",
   cooldown: "bg-warn",
   error: "bg-err",
 };
 
-export const STATUS_LABEL: Record<AccountStatus, string> = {
-  up: "Up",
+export const STATE_LABEL: Record<AccountState, string> = {
+  active: "Up",
   paused: "Paused",
   cooldown: "Cooldown",
   error: "Error",
@@ -19,30 +19,29 @@ export function StatusDot({
   status,
   className,
 }: {
-  status: AccountStatus;
+  status: AccountState;
   className?: string;
 }) {
   return (
     <span
-      className={cn("inline-block size-1.5 shrink-0 rounded-full", STATUS_COLOR[status], className)}
-      title={STATUS_LABEL[status]}
+      className={cn("inline-block size-1.5 shrink-0 rounded-full", STATE_COLOR[status], className)}
+      title={STATE_LABEL[status]}
     />
   );
 }
 
-export function StatusPill({ status }: { status: AccountStatus }) {
+export function StatusPill({ status }: { status: AccountState }) {
   return (
     <span className="inline-flex items-center gap-1.5 text-[12px] text-mid">
       <StatusDot status={status} />
-      {STATUS_LABEL[status]}
+      {STATE_LABEL[status]}
     </span>
   );
 }
 
-export const PROVIDER_COLOR: Record<Provider, string> = {
+const PROVIDER_COLOR: Record<Provider, string> = {
   codex: "bg-codex",
   claude: "bg-claude",
-  gemini: "bg-gemini",
 };
 
 export function ProviderDot({ provider }: { provider: Provider }) {
@@ -58,7 +57,7 @@ export function ProviderTag({ provider }: { provider: Provider }) {
   return (
     <span className="inline-flex items-center gap-1.5 text-[12px] text-mid">
       <span className={cn("inline-block size-1.5 rounded-full", PROVIDER_COLOR[provider])} />
-      {provider === "codex" ? "Codex" : provider === "claude" ? "Claude" : "Gemini"}
+      {provider === "codex" ? "Codex" : "Claude"}
     </span>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
- AnimatePresence,
+  AnimatePresence,
   MotionConfig,
 } from "framer-motion";
 import {
@@ -10,7 +10,7 @@ import {
   Routes,
   useLocation,
 } from "react-router-dom";
-import { api } from "./api/client";
+import { api, onUnauthed } from "./api/client";
 import { ToastProvider } from "./components/Toast";
 import { Shell } from "./components/Shell";
 import LoginPage from "./pages/Login";
@@ -21,6 +21,7 @@ import LiveFeedPage from "./pages/LiveFeed";
 import RoutingPage from "./pages/Routing";
 import KeysPage from "./pages/Keys";
 import SettingsPage from "./pages/Settings";
+import { Mark } from "./components/Mark";
 
 function ScrollReset() {
   const { pathname } = useLocation();
@@ -30,9 +31,47 @@ function ScrollReset() {
   return null;
 }
 
+type Boot = "loading" | "ready";
+
 function AnimatedRoutes() {
   const location = useLocation();
-  const [authed, setAuthed] = useState(() => api.auth.isAuthed());
+  const [boot, setBoot] = useState<Boot>("loading");
+  const [authed, setAuthed] = useState(false);
+  const [passwordSet, setPasswordSet] = useState(true);
+  const [version, setVersion] = useState("");
+
+  // The panel's first call: are we set up, and do we already hold a session?
+  useEffect(() => {
+    let alive = true;
+    api
+      .auth.status()
+      .then((s) => {
+        if (!alive) return;
+        setAuthed(s.authed);
+        setPasswordSet(s.passwordSet);
+        setVersion(s.version);
+        setBoot("ready");
+      })
+      .catch(() => {
+        // Engine unreachable: land on login so the state is visible, not a
+        // blank screen.
+        if (alive) setBoot("ready");
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Any later 401 (session expiry) drops back to the login screen.
+  useEffect(() => onUnauthed(() => setAuthed(false)), []);
+
+  if (boot === "loading") {
+    return (
+      <div className="flex min-h-screen items-center justify-center">
+        <Mark size={34} />
+      </div>
+    );
+  }
 
   return (
     <>
@@ -45,14 +84,17 @@ function AnimatedRoutes() {
               authed ? (
                 <Navigate to="/" replace />
               ) : (
-                <LoginPage onLogin={() => setAuthed(true)} />
+                <LoginPage
+                  bootstrap={!passwordSet}
+                  onLogin={() => setAuthed(true)}
+                />
               )
             }
           />
           <Route
             element={
               authed ? (
-                <Shell />
+                <Shell version={version} onSignOut={() => setAuthed(false)} />
               ) : (
                 <Navigate to="/login" replace state={{ from: location.pathname }} />
               )

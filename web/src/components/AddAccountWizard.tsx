@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ExternalLink, Loader2 } from "lucide-react";
-import type { Account, DeviceLogin, Provider } from "../api/types";
+import type { DeviceLogin, LoginPoll, Provider } from "../api/types";
 import { api } from "../api/client";
 import { Button } from "./Button";
 import { CopyButton } from "./CopyButton";
@@ -9,6 +9,8 @@ import { ProviderTag } from "./Status";
 import { cn } from "../lib/cn";
 
 type Step = "pick" | "authorize" | "done";
+
+type ParkedAccount = Extract<LoginPoll, { status: "complete" }>["account"];
 
 const PROVIDERS: Array<{
   id: Provider;
@@ -31,18 +33,11 @@ const PROVIDERS: Array<{
     note: "Claude Pro and Max accounts. Opens claude.ai, you approve, Hangar finishes the rest.",
     enabled: true,
   },
-  {
-    id: "gemini",
-    name: "Gemini",
-    flow: "Planned",
-    note: "API key and OAuth doors are being mapped.",
-    enabled: false,
-  },
 ];
 
 /**
  * Add-account wizard: provider pick -> device code / OAuth URL -> polling -> parked.
- * A shell over POST /accounts/login/start + /accounts/login/poll.
+ * Talks to POST /api/admin/accounts/login/{start,poll,cancel}.
  */
 export function AddAccountWizard({
   open,
@@ -51,14 +46,13 @@ export function AddAccountWizard({
 }: {
   open: boolean;
   onClose: () => void;
-  onAdded: (a: Account) => void;
+  onAdded: (label: string) => void;
 }) {
   const [step, setStep] = useState<Step>("pick");
-  const [provider, setProvider] = useState<Provider>("codex");
   const [device, setDevice] = useState<DeviceLogin | null>(null);
   const [pollMsg, setPollMsg] = useState("Waiting for authorization");
   const [elapsed, setElapsed] = useState(0);
-  const [account, setAccount] = useState<Account | null>(null);
+  const [done, setDone] = useState<ParkedAccount | null>(null);
   const [error, setError] = useState<string | null>(null);
   const cancelled = useRef(false);
 
@@ -67,15 +61,16 @@ export function AddAccountWizard({
     setDevice(null);
     setPollMsg("Waiting for authorization");
     setElapsed(0);
-    setAccount(null);
+    setDone(null);
     setError(null);
   }, []);
 
   const close = useCallback(() => {
     cancelled.current = true;
+    if (device) void api.accounts.loginCancel(device.deviceCode).catch(() => {});
     reset();
     onClose();
-  }, [onClose, reset]);
+  }, [device, onClose, reset]);
 
   const start = async (p: Provider) => {
     cancelled.current = false;
@@ -85,8 +80,8 @@ export function AddAccountWizard({
       setDevice(d);
       setElapsed(0);
       setStep("authorize");
-    } catch {
-      setError("Could not start the login flow. Try again.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not start the login flow. Try again.");
     }
   };
 
@@ -95,21 +90,27 @@ export function AddAccountWizard({
     if (step !== "authorize" || !device) return;
     const tick = async () => {
       if (cancelled.current) return;
-      const res = await api.accounts.loginPoll(device.deviceCode);
-      if (cancelled.current) return;
-      if (res.status === "complete") {
-        setAccount(res.account);
-        setStep("done");
-        onAdded(res.account);
-        return;
-      }
-      if (res.status === "expired") {
-        setError("The code expired. Start again.");
+      try {
+        const res = await api.accounts.loginPoll(device.deviceCode);
+        if (cancelled.current) return;
+        if (res.status === "complete") {
+          setDone(res.account);
+          setStep("done");
+          onAdded(res.account.label);
+          return;
+        }
+        if (res.status === "expired") {
+          setError(res.error ?? "The code expired. Start again.");
+          setStep("pick");
+          return;
+        }
+        setPollMsg(res.message ?? "Waiting for authorization");
+        timer = setTimeout(tick, device.intervalSec * 1000);
+      } catch (e) {
+        if (cancelled.current) return;
+        setError(e instanceof Error ? e.message : "Login polling failed.");
         setStep("pick");
-        return;
       }
-      setPollMsg(res.message ?? "Waiting for authorization");
-      timer = setTimeout(tick, device.intervalSec * 1000);
     };
     let timer = setTimeout(tick, device.intervalSec * 1000);
     const clock = setInterval(() => setElapsed((e) => e + 1), 1000);
@@ -118,8 +119,6 @@ export function AddAccountWizard({
       clearInterval(clock);
     };
   }, [step, device, onAdded]);
-
-  const prov = PROVIDERS.find((p) => p.id === provider);
 
   return (
     <Modal
@@ -134,7 +133,6 @@ export function AddAccountWizard({
               key={p.id}
               disabled={!p.enabled}
               onClick={() => {
-                setProvider(p.id);
                 void start(p.id);
               }}
               className={cn(
@@ -163,7 +161,7 @@ export function AddAccountWizard({
 
       {step === "authorize" && device && (
         <div className="flex flex-col items-center py-2 text-center">
-          {prov?.id === "codex" ? (
+          {device.userCode ? (
             <>
               <p className="text-[13px] text-mid">Enter this code at</p>
               <a
@@ -191,6 +189,10 @@ export function AddAccountWizard({
                 </span>
                 <CopyButton text={device.verificationUrl} label="Copy link" />
               </div>
+              <p className="mt-3 max-w-[380px] text-[12px] text-low">
+                The browser must land on the local callback — forward the port first when working
+                over SSH (ssh -L 54545:localhost:54545 this-host).
+              </p>
             </>
           )}
 
@@ -203,14 +205,15 @@ export function AddAccountWizard({
         </div>
       )}
 
-      {step === "done" && account && (
+      {step === "done" && done && (
         <div className="flex flex-col items-center py-2 text-center">
           <span className="flex size-10 items-center justify-center rounded-full border border-ok/30 bg-ok/10">
             <Check size={18} className="text-ok" />
           </span>
-          <p className="mt-4 text-[15px] font-medium text-hi">{account.label} parked</p>
+          <p className="mt-4 text-[15px] font-medium text-hi">{done.label} parked</p>
           <p className="mt-1 text-[13px] text-mid">
-            {account.provider === "codex" ? "Codex" : "Claude"} · {account.plan} · routing enabled
+            {done.provider === "codex" ? "Codex" : "Claude"}
+            {done.plan ? ` · ${done.plan}` : ""} · routing enabled
           </p>
           <Button variant="primary" className="mt-6 w-full" onClick={close}>
             Done

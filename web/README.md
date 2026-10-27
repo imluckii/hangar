@@ -1,74 +1,62 @@
 # Hangar panel
 
 The admin panel for Hangar — a React + Vite SPA, dark instrument-panel look,
-built as polished shells over a typed mock API. Every page works today against
-fixtures; swapping in the Go backend is a one-file change.
+served by the engine itself. `make` at the repo root builds it and embeds it
+into the single hangar binary; there is no separate deploy.
 
 ## Dev
 
 ```sh
-npm install
-npm run dev      # http://localhost:5173
+npm ci
+npm run dev      # http://localhost:5173, proxies /api + /v1 to :8080
 npm run build    # type-checks (tsc -b) then bundles to dist/
+npm run lint     # oxlint
 ```
 
-Any password signs in — the mock accepts anything non-empty.
+Run `go run ./cmd/hangar serve` (or a locally built binary) next to it; the
+dev server proxies engine paths so the session cookie just works.
 
-## Embedding (M4)
+First run: the engine has no admin password. The panel boots into
+**set-the-password** mode (loopback only until that's done), then the normal
+login. See `internal/server/bootstrap.go` and `internal/server/admin.go`.
 
-`npm run build` outputs static assets to `web/dist`. The Go engine embeds that
-directory (`go:embed`) and serves it in `internal/server`. Two server
-requirements:
+## How the panel talks to the engine
 
-1. **SPA history fallback** — the app uses `BrowserRouter`. Serve `dist/index.html`
-   for any path that is not under `/api/`, `/v1/`, or a real static asset.
-2. Assets are hashed under `dist/assets` — serve them with long cache headers.
+All data flows through `src/api/client.ts` — real `fetch` calls against
+`/api/admin/*` (same origin, session cookie) plus an `EventSource` for the
+live feed. Shapes live in `src/api/types.ts` and mirror the Go handlers
+field-for-field:
 
-## Swapping the mock for the real backend
+| Panel call | Engine endpoint |
+|---|---|
+| `auth.status` | `GET /api/admin/auth/status` |
+| `auth.login` / `logout` | `POST /api/admin/login` / `logout` |
+| `auth.setPassword` (first run) / `changePassword` | `POST /api/admin/password` |
+| `summary` | `GET /api/admin/summary` |
+| `accounts.*` (list/pause/resume/remove) | `GET/POST/DELETE /api/admin/accounts…` |
+| `accounts.loginStart` / `loginPoll` / `loginCancel` | `POST /api/admin/accounts/login/{start,poll,cancel}` |
+| `usage(range)` | `GET /api/admin/usage?window=&bucket=&group_by=` (joined client-side) |
+| `events.recent` / `events.stream` | `GET /api/admin/events/recent` · SSE `/api/admin/events/stream` |
+| `routing.get` / `save` | `GET` / `PUT /api/admin/routing` |
+| `keys.*` | `GET`/`POST`/`PATCH`/`DELETE /api/admin/keys…` |
+| `settings.get` / `save` | `GET` / `PUT /api/admin/settings` |
 
-All panel data flows through `src/api/client.ts`. Method bodies currently
-delegate to `src/api/mock.ts`; replace each with a `fetch` (or WebSocket) call
-to the path in its doc comment, keeping the signatures and the shapes in
-`src/api/types.ts`. No page code changes.
+Errors come back as `{"error":{"message":…}}` and surface as toasts; any 401
+routes the app back to the login screen.
 
-## Admin API contract (what the panel expects)
+## Embedding
 
-Auth: password login sets a session cookie; all calls are same-origin with
-`credentials: "include"`.
+`npm run build` outputs static assets to `dist`. `web/embed.go` embeds that
+directory (`go:embed`) and `internal/server/static.go` serves it:
 
-| Method & path | Purpose | Response shape (see `src/api/types.ts`) |
-|---|---|---|
-| `POST /api/admin/auth/login` | body `{password}`, sets session cookie | `204` |
-| `POST /api/admin/auth/logout` | clear session | `204` |
-| `POST /api/admin/auth/password` | body `{current, next}` | `204` / `4xx` with message |
-| `GET /api/admin/summary` | dashboard + topbar | `Summary` |
-| `GET /api/admin/accounts` | fleet list | `Account[]` |
-| `POST /api/admin/accounts/login/start` | body `{provider}` → device-flow/OAuth start | `DeviceLogin` |
-| `POST /api/admin/accounts/login/poll` | body `{deviceCode}`, poll until complete | `LoginPoll` |
-| `POST /api/admin/accounts/{id}/pause` | | `204` |
-| `POST /api/admin/accounts/{id}/resume` | | `204` |
-| `DELETE /api/admin/accounts/{id}` | | `204` |
-| `GET /api/admin/usage?range=24h\|7d\|30d` | charts + tables | `Usage` |
-| `WS /api/admin/events/stream` | one JSON `RequestEvent` per proxied request | `RequestEvent` |
-| `GET /api/admin/routing` | strategy, weights, failover, affinity | `Routing` |
-| `PUT /api/admin/routing` | full `Routing` object | `Routing` |
-| `GET /api/admin/keys` | consumer keys | `ApiKey[]` |
-| `POST /api/admin/keys` | body `{name, rpm, requestsPerDay}`; returns secret once | `CreatedKey` |
-| `DELETE /api/admin/keys/{id}` | revoke | `204` |
-| `GET /api/admin/settings` | bind + raw config | `Settings` |
-| `PUT /api/admin/settings` | full `Settings` (panel writes config.yaml, hot reload) | `Settings` |
-
-Notes for the backend:
-
-- Errors as JSON `{"error": "message"}` with a 4xx/5xx status; the panel toasts
-  the message when it has one.
-- Timestamps are ISO 8601 strings; the panel renders relative times client-side.
-- `Account.fiveHour` / `weekly` are `{usedPct, resetsAt}` — the panel colors
-  bars by threshold (<70 ok, <90 warn, else red).
-- `weights` is keyed by account id; accounts missing from the map read as 0.
-- The events stream is a plain WebSocket pushing one `RequestEvent` JSON per
-  message. The mock also exposes `GET /api/admin/events/recent?n=` for backlog
-  seeding — worth implementing, the feed page uses it for instant history.
+1. **SPA history fallback** — the app uses `BrowserRouter`. `index.html` is
+   served for any path that is not under `/api/`, `/v1/`, `/health` or an
+   asset-looking file.
+2. Assets are hashed under `dist/assets` — served with
+   `Cache-Control: immutable`; `index.html` itself is `no-cache`.
+3. A committed `dist/.placeholder` keeps `go:embed` satisfiable on a fresh
+   checkout before the first `make build-web` (such a binary answers the
+   panel path with an honest "panel not built" 404).
 
 ## Stack
 

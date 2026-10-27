@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AnimatePresence } from "framer-motion";
 import { Plus } from "lucide-react";
 import { api } from "../api/client";
@@ -16,32 +16,43 @@ export default function AccountsPage() {
   const [wizardOpen, setWizardOpen] = useState(false);
   const toast = useToast();
 
-  const load = () => api.accounts.list().then(setAccounts);
+  const load = useCallback(
+    () =>
+      api.accounts
+        .list()
+        .then(setAccounts)
+        .catch((e) => toast(e instanceof Error ? e.message : "Could not load accounts", "err")),
+    [toast],
+  );
 
   useEffect(() => {
-    let alive = true;
-    api.accounts.list().then((a) => alive && setAccounts(a));
-    return () => {
-      alive = false;
-    };
-  }, []);
+    void load();
+  }, [load]);
 
   if (!accounts) return <PageLoading rows={3} />;
 
   const pauseToggle = async (a: Account) => {
-    if (a.status === "paused") {
-      await api.accounts.resume(a.id);
-      toast(`${a.label} enabled`);
-    } else {
-      await api.accounts.pause(a.id);
-      toast(`${a.label} paused`);
+    try {
+      if (a.state === "paused") {
+        await api.accounts.resume(a.id);
+        toast(`${a.label} enabled`);
+      } else {
+        await api.accounts.pause(a.id);
+        toast(`${a.label} paused`);
+      }
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Action failed", "err");
     }
     void load();
   };
 
   const remove = async (a: Account) => {
-    await api.accounts.remove(a.id);
-    toast(`${a.label} removed from the pool`);
+    try {
+      await api.accounts.remove(a.id);
+      toast(`${a.label} removed — its credentials stay on disk`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Remove failed", "err");
+    }
     void load();
   };
 
@@ -49,7 +60,7 @@ export default function AccountsPage() {
     <Page>
       <PageHeader
         title="Accounts"
-        description="Every subscription parked in the hangar, with its burn and health."
+        description="Every subscription parked in the hangar, with its live state and 24h burn."
         actions={
           <Button variant="primary" onClick={() => setWizardOpen(true)}>
             <Plus size={14} /> Add account
@@ -80,8 +91,8 @@ export default function AccountsPage() {
       <AddAccountWizard
         open={wizardOpen}
         onClose={() => setWizardOpen(false)}
-        onAdded={(a) => {
-          toast(`${a.label} parked`);
+        onAdded={(label) => {
+          toast(`${label} parked`);
           void load();
         }}
       />

@@ -50,7 +50,13 @@ const NAV: Array<{ group: string; items: NavItem[] }> = [
   },
 ];
 
-export function Shell() {
+export function Shell({
+  version,
+  onSignOut,
+}: {
+  version: string;
+  onSignOut: () => void;
+}) {
   const navigate = useNavigate();
 
   return (
@@ -98,7 +104,9 @@ export function Shell() {
         </nav>
 
         <div className="border-t border-line px-5 py-3.5">
-          <p className="font-mono text-[10.5px] text-low">v0.1.0 · mock data</p>
+          <p className="font-mono text-[10.5px] text-low">
+            {version ? `v${version} · live` : "engine"}
+          </p>
         </div>
       </aside>
 
@@ -110,8 +118,12 @@ export function Shell() {
             <IconButton
               label="Sign out"
               onClick={async () => {
-                await api.auth.logout();
-                navigate("/login");
+                try {
+                  await api.auth.logout();
+                } finally {
+                  onSignOut();
+                  navigate("/login");
+                }
               }}
             >
               <LogOut size={15} />

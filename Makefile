@@ -15,6 +15,7 @@ build: build-web
 
 build-web:
 	cd web && npm ci && npm run build
+	touch web/dist/.placeholder
 
 test:
 	$(GO) test ./...

@@ -20,28 +20,46 @@ export default function SettingsPage() {
 
   useEffect(() => {
     let alive = true;
-    api.settings.get().then((s) => {
-      if (!alive) return;
-      setSettings(s);
-      setYaml(s.configYaml);
-      setBind(s.bind);
-    });
+    api.settings
+      .get()
+      .then((s) => {
+        if (!alive) return;
+        setSettings(s);
+        setYaml(s.configYaml);
+        setBind(s.bind);
+      })
+      .catch((e) => toast(e instanceof Error ? e.message : "Could not load settings", "err"));
     return () => {
       alive = false;
     };
-  }, []);
+  }, [toast]);
 
   if (!settings) return <PageLoading rows={3} />;
 
   const yamlDirty = yaml !== settings.configYaml;
   const bindDirty = bind.host !== settings.bind.host || bind.port !== settings.bind.port;
 
-  const saveAll = async (next: Settings, msg: string) => {
-    setBusy("settings");
+  const saveBind = async () => {
+    setBusy("bind");
     try {
-      const saved = await api.settings.save(next);
-      setSettings(saved);
-      toast(msg);
+      const saved = await api.settings.save({ bind });
+      setSettings((s) => (s ? { ...s, bind: saved.bind } : s));
+      toast("Bind address saved — restart hangar to apply");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Save failed", "err");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveYaml = async () => {
+    setBusy("yaml");
+    try {
+      const saved = await api.settings.save({ configYaml: yaml });
+      setSettings((s) => (s ? { ...s, configYaml: saved.configYaml, firstRun: saved.firstRun } : s));
+      toast("config.yaml written — hot reload queued");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Write failed", "err");
     } finally {
       setBusy(null);
     }
@@ -57,7 +75,7 @@ export default function SettingsPage() {
       await api.auth.changePassword(pw.current, pw.next);
       setPw({ current: "", next: "", confirm: "" });
       setPwError(null);
-      toast("Admin password updated");
+      toast("Admin password updated — other sessions were signed out");
     } catch (e) {
       setPwError(e instanceof Error ? e.message : "Could not change the password.");
     } finally {
@@ -75,6 +93,21 @@ export default function SettingsPage() {
     toast(`${name} exported`);
   };
 
+  const exportUsageCsv = async () => {
+    try {
+      const events = await api.events.recent(1000);
+      const rows = ["ts,account,provider,model,key,face,status, latency_ms,tokens_in,tokens_out"];
+      for (const e of events) {
+        rows.push(
+          [e.ts, e.accountId, e.provider, e.model, e.keyName ?? "", e.endpoint.replace("/v1/", ""), e.status, e.latencyMs, e.tokensIn, e.tokensOut].join(","),
+        );
+      }
+      download("hangar-usage.csv", rows.join("\n") + "\n", "text/csv");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Export failed");
+    }
+  };
+
   const yamlLines = yaml.split("\n").length;
 
   return (
@@ -87,11 +120,11 @@ export default function SettingsPage() {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Panel title="Server">
           <div className="grid grid-cols-[1fr_120px] gap-4">
-            <Field label="Bind host">
+            <Field label="Bind host" hint="Empty = every interface (deliberate)">
               <Input
                 value={bind.host}
                 onChange={(e) => setBind((b) => ({ ...b, host: e.target.value }))}
-                placeholder="0.0.0.0"
+                placeholder="127.0.0.1"
               />
             </Field>
             <Field label="Port">
@@ -105,14 +138,13 @@ export default function SettingsPage() {
             </Field>
           </div>
           <p className="mt-2 text-[12px] text-low">
-            Binding changes rewrite config.yaml and need one restart to take effect.
+            Until an admin password is set, hangar forces 127.0.0.1 regardless. An empty host
+            (":8080") exposes the panel and API to the network on purpose. Changes rewrite
+            config.yaml and need one restart.
           </p>
           <div className="mt-4">
-            <Button
-              disabled={!bindDirty || busy === "settings"}
-              onClick={() => saveAll({ ...settings, bind }, "Bind address saved — restart to apply")}
-            >
-              {busy === "settings" ? "Saving" : "Save bind address"}
+            <Button disabled={!bindDirty || busy === "bind" || !bind.port} onClick={saveBind}>
+              {busy === "bind" ? "Saving" : "Save bind address"}
             </Button>
           </div>
         </Panel>
@@ -128,7 +160,7 @@ export default function SettingsPage() {
               />
             </Field>
             <div className="grid grid-cols-2 gap-4">
-              <Field label="New password">
+              <Field label="New password" hint="At least 8 characters">
                 <Input
                   type="password"
                   value={pw.next}
@@ -164,10 +196,17 @@ export default function SettingsPage() {
         right={
           <span className="flex items-center gap-2 font-mono text-[11px] text-low">
             {yamlDirty && <span className="size-1.5 rounded-full bg-warn" />}
-            {yamlLines} lines {yamlDirty ? "· edited" : ""}
+            {settings.firstRun ? "not on disk yet" : `${yamlLines} lines`}
+            {yamlDirty ? " · edited" : ""}
           </span>
         }
       >
+        {settings.firstRun && (
+          <p className="mb-3 rounded-md border border-line bg-bg2/40 px-3 py-2 text-[12.5px] text-mid">
+            config.yaml does not exist yet — the engine is running on defaults. The editor below
+            starts empty; paste or write a config and save to create it.
+          </p>
+        )}
         <textarea
           value={yaml}
           onChange={(e) => setYaml(e.target.value)}
@@ -178,10 +217,10 @@ export default function SettingsPage() {
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <Button
             variant="primary"
-            disabled={!yamlDirty || busy === "settings"}
-            onClick={() => saveAll({ ...settings, configYaml: yaml }, "config.yaml written — hot reload queued")}
+            disabled={!yamlDirty || busy === "yaml" || !yaml.trim()}
+            onClick={saveYaml}
           >
-            {busy === "settings" ? "Writing" : "Save config"}
+            {busy === "yaml" ? "Writing" : "Save config"}
           </Button>
           <Button variant="ghost" disabled={!yamlDirty} onClick={() => setYaml(settings.configYaml)}>
             <RotateCcw size={13} /> Revert
@@ -193,18 +232,11 @@ export default function SettingsPage() {
         <div className="flex flex-wrap gap-2">
           <Button
             onClick={() => download("hangar-config.yaml", settings.configYaml, "text/yaml")}
+            disabled={settings.firstRun}
           >
             <Download size={13} /> Export config
           </Button>
-          <Button
-            onClick={() =>
-              download(
-                "hangar-usage.csv",
-                "ts,account,provider,model,tokens_in,tokens_out,latency_ms,status\n",
-                "text/csv",
-              )
-            }
-          >
+          <Button onClick={() => void exportUsageCsv()}>
             <Download size={13} /> Export usage (CSV)
           </Button>
           <Button onClick={() => fileRef.current?.click()}>
@@ -225,8 +257,9 @@ export default function SettingsPage() {
           />
         </div>
         <p className="mt-3 text-[12px] text-low">
-          Exports are plain files on your machine. Importing only fills the editor — nothing is
-          written until you save.
+          Config exports are the file on disk. The usage export contains the most recent 1000
+          requests from the event log. Importing only fills the editor — nothing is written until
+          you save.
         </p>
       </Panel>
     </Page>
