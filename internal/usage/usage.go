@@ -1,6 +1,6 @@
-// Package usage records per-request usage events. M0 ships the event shape
-// and an in-memory sink so the engine can emit events from day one; M3
-// persists them into SQLite and streams them to the panel's live feed.
+// Package usage records per-request usage events: one row per served
+// request in SQLite (WAL) plus an in-memory sink for tests and early live
+// feeds. Aggregation queries feed the admin usage endpoint and dashboards.
 package usage
 
 import (
@@ -19,10 +19,12 @@ type Event struct {
 	Stream    bool      `json:"stream"`
 	Status    int       `json:"status"`
 	LatencyMS int64     `json:"latency_ms"`
+	TTFTMS    int64     `json:"ttft_ms"` // time to first byte streamed to the client
 	InputTok  int64     `json:"input_tokens"`
 	OutputTok int64     `json:"output_tokens"`
 	TotalTok  int64     `json:"total_tokens"`
 	CachedTok int64     `json:"cached_tokens"`
+	ErrorKind string    `json:"error_kind,omitempty"` // transient|quota|auth|client|unknown
 	Error     string    `json:"error,omitempty"`
 }
 
