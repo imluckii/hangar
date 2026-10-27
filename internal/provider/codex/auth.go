@@ -18,17 +18,18 @@ import (
 // Wire endpoints and identity for the codex CLI. Values are defaults; every
 // one is overridable via config (tests point them at fakes).
 const (
-	defaultAuthBaseURL     = "https://auth.openai.com"
-	defaultClientID        = "app_EMoamEEZ73f0CkXaXp7hrann"
-	deviceUserCodePath     = "/api/accounts/deviceauth/usercode"
-	deviceTokenPath        = "/api/accounts/deviceauth/token"
-	deviceVerificationURL  = "https://auth.openai.com/codex/device"
-	deviceExchangeRedirect = "https://auth.openai.com/deviceauth/callback"
-	tokenPath              = "/oauth/token"
-	devicePollDefault      = 5 * time.Second
-	deviceOverallTimeout   = 15 * time.Minute
-	refreshTimeout         = 30 * time.Second
-	accessLeeway           = 60 * time.Second // refresh this long before expiry
+	defaultAuthBaseURL      = "https://auth.openai.com"
+	defaultClientID         = "app_EMoamEEZ73f0CkXaXp7hrann"
+	deviceUserCodePath      = "/api/accounts/deviceauth/usercode"
+	deviceTokenPath         = "/api/accounts/deviceauth/token"
+	deviceVerificationURL   = "https://auth.openai.com/codex/device"
+	deviceExchangeRedirect  = "https://auth.openai.com/deviceauth/callback"
+	tokenPath               = "/oauth/token"
+	devicePollDefault       = 5 * time.Second
+	deviceOverallTimeout    = 15 * time.Minute
+	refreshTimeout          = 30 * time.Second
+	accessLeeway            = 60 * time.Second // refresh this long before expiry
+	backgroundRefreshMargin = 5 * time.Minute  // background refresher margin
 )
 
 // deviceUserCodeResponse is the first device-flow reply.

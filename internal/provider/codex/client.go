@@ -99,6 +99,12 @@ func (c *Client) sess(authFile string) *session {
 // auth file and refreshing (and persisting) when near expiry. Concurrent
 // callers for the same account share one refresh.
 func (c *Client) accessToken(ctx context.Context, authFile string) (token, accountID string, err error) {
+	return c.accessTokenMargin(ctx, authFile, accessLeeway)
+}
+
+// accessTokenMargin is accessToken with a caller-chosen refresh margin; the
+// background refresher refreshes earlier than the request path.
+func (c *Client) accessTokenMargin(ctx context.Context, authFile string, leeway time.Duration) (token, accountID string, err error) {
 	s := c.sess(authFile)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,7 +116,7 @@ func (c *Client) accessToken(ctx context.Context, authFile string) (token, accou
 		}
 		s.token = tok
 	}
-	if s.token.Expired(accessLeeway) {
+	if s.token.Expired(leeway) {
 		tok, err := c.refreshTokens(ctx, s.token.RefreshToken)
 		if err != nil {
 			return "", "", fmt.Errorf("codex: refresh: %w", err)
@@ -224,9 +230,10 @@ func sanitizeSlug(s string) string {
 	return out
 }
 
-// Refresh implements provider.Provider.
+// Refresh implements provider.Provider. The background refresher calls this
+// periodically; it acts well before expiry (5 minute margin).
 func (c *Client) Refresh(ctx context.Context, acct provider.Account) error {
-	_, _, err := c.accessToken(ctx, acct.AuthFile)
+	_, _, err := c.accessTokenMargin(ctx, acct.AuthFile, backgroundRefreshMargin)
 	return err
 }
 
