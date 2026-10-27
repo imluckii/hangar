@@ -121,6 +121,18 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("upstream status %d: %s", e.Code, summary)
 }
 
+// ErrEmptyStream marks a 200 reply whose body carried zero bytes/events:
+// upstream accepted the request but delivered nothing. Treated as transient
+// (fail over per request; the serving account keeps its session binding).
+var ErrEmptyStream = errors.New("upstream returned an empty stream")
+
+// TransientError wraps a non-HTTP failure (e.g. connection reset before the
+// first byte) so the pool fails over per request instead of 502-ing.
+type TransientError struct{ Err error }
+
+func (e *TransientError) Error() string { return e.Err.Error() }
+func (e *TransientError) Unwrap() error { return e.Err }
+
 // ErrorClass guides pool failover decisions.
 type ErrorClass int
 
@@ -140,8 +152,20 @@ const (
 
 // Classify inspects an error and returns its failover class.
 func Classify(err error) ErrorClass {
+	if errors.Is(err, ErrEmptyStream) {
+		return ClassTransient
+	}
+	var te *TransientError
+	if errors.As(err, &te) {
+		return ClassTransient
+	}
 	var se *StatusError
 	if !errors.As(err, &se) {
+		// OAuth failures from refresh paths arrive as plain errors; the
+		// spec puts invalid_grant in the auth class (bench + rebind).
+		if AuthFailure(err) {
+			return ClassAuth
+		}
 		return ClassUnknown
 	}
 	// OAuth invalid_grant arrives as 400 with a JSON error body; it means the

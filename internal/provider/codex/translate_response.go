@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/imluckii/hangar/internal/provider"
 )
 
 // ---- SSE scanning ----
@@ -393,7 +395,9 @@ func streamChat(src io.Reader, dst io.Writer, model string) error {
 		return fmt.Errorf("codex: read upstream stream: %w", err)
 	}
 	if c.terminalType == "" {
-		return fmt.Errorf("codex: upstream stream ended without a terminal event")
+		// Empty/truncated upstream stream: the pool treats this as
+		// transient and fails the request over to another account.
+		return fmt.Errorf("codex: upstream stream ended without a terminal event: %w", provider.ErrEmptyStream)
 	}
 	return nil
 }
@@ -415,7 +419,7 @@ func aggregateChat(src io.Reader, model string) (*chatAggregate, error) {
 	if err := sc.err; err != nil {
 		return nil, fmt.Errorf("codex: read upstream stream: %w", err)
 	}
-	return nil, fmt.Errorf("codex: upstream stream ended without a terminal event")
+	return nil, fmt.Errorf("codex: upstream stream ended without a terminal event: %w", provider.ErrEmptyStream)
 }
 
 // streamResponses passes codex SSE events through to a responses-face
@@ -447,5 +451,5 @@ func streamResponses(src io.Reader, dst io.Writer, model string) error {
 	if err := sc.err; err != nil {
 		return fmt.Errorf("codex: read upstream stream: %w", err)
 	}
-	return fmt.Errorf("codex: upstream stream ended without a terminal event")
+	return fmt.Errorf("codex: upstream stream ended without a terminal event: %w", provider.ErrEmptyStream)
 }

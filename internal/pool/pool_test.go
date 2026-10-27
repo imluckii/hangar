@@ -2,9 +2,14 @@ package pool
 
 import (
 	"context"
+	"errors"
+	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,8 +17,27 @@ import (
 	"github.com/imluckii/hangar/internal/provider"
 )
 
-// fakeProvider counts executions per account.
-type fakeProvider struct{ name string }
+// fakeProvider scripts Execute outcomes per account. It records every call
+// so tests can assert which accounts were attempted, in order.
+type fakeProvider struct {
+	name string
+
+	mu    sync.Mutex
+	calls []string         // account IDs executed, in order
+	errs  map[string]error // account ID -> next error (one-shot per call)
+}
+
+func (f *fakeProvider) setErr(id string, err error) {
+	f.mu.Lock()
+	f.errs[id] = err
+	f.mu.Unlock()
+}
+
+func (f *fakeProvider) callLog() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...)
+}
 
 func (f *fakeProvider) Name() string { return f.name }
 func (f *fakeProvider) Login(ctx context.Context, ui provider.LoginUI, opts provider.LoginOptions) (*provider.LoginResult, error) {
@@ -24,123 +48,209 @@ func (f *fakeProvider) Models(ctx context.Context, acct provider.Account) ([]pro
 	return nil, nil
 }
 func (f *fakeProvider) Execute(ctx context.Context, acct provider.Account, req *provider.Request) (*provider.Response, error) {
-	return nil, nil
+	f.mu.Lock()
+	f.calls = append(f.calls, acct.ID)
+	err := f.errs[acct.ID]
+	delete(f.errs, acct.ID)
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return &provider.Response{
+		StatusCode:  http.StatusOK,
+		ContentType: "application/json",
+		Body:        io.NopCloser(strings.NewReader(`{"ok":true}`)),
+	}, nil
 }
 
-func newTestPool(t *testing.T, cfg *config.Config, names ...string) *Pool {
+// fixture assembles a pool over real files in a temp data dir.
+type fixture struct {
+	pool *Pool
+	mgr  *config.Manager
+	fake *fakeProvider
+	dir  string
+}
+
+func newFixture(t *testing.T, mutate func(*config.Config, string)) *fixture {
 	t.Helper()
-	path := configFile(t, cfg)
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataDir = filepath.Join(dir, "data")
+	cfg.Accounts = nil
+	for _, id := range []string{"a", "b", "c"} {
+		cfg.Accounts = append(cfg.Accounts, config.Account{
+			ID:       id,
+			Provider: "codex",
+			AuthFile: filepath.Join(cfg.DataDir, id+".json"),
+		})
+	}
+	cfg.Routing.Strategy = config.StrategyFillFirst
+	cfg.Routing.SessionAffinity = true
+	cfg.Routing.AffinityTTL = config.Duration(time.Hour)
+	cfg.Routing.Failover.MaxAttempts = 3
+	cfg.Routing.Failover.Cooldown = config.Duration(time.Hour)
+	if mutate != nil {
+		mutate(cfg, dir)
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range cfg.Accounts {
+		// Convention: the fixture materializes every configured auth file
+		// unless its path mentions "missing" — the escape hatch for tests
+		// that need an account without credentials.
+		if strings.Contains(a.AuthFile, "missing") {
+			continue
+		}
+		path := a.AuthFile
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(cfg.DataDir, path)
+		}
+		if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "config.yaml")
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
 	mgr, err := config.NewManager(path, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	provs := map[string]provider.Provider{}
-	for _, n := range names {
-		provs[n] = &fakeProvider{name: n}
+	fake := &fakeProvider{name: "codex", errs: map[string]error{}}
+	return &fixture{
+		pool: New(mgr, map[string]provider.Provider{"codex": fake}, nil),
+		mgr:  mgr,
+		fake: fake,
+		dir:  dir,
 	}
-	return New(mgr, provs, nil)
 }
 
-func configFile(t *testing.T, cfg *config.Config) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := config.Save(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func accountCfg(ids ...string) *config.Config {
-	cfg := config.Default()
-	cfg.Accounts = nil
-	for _, id := range ids {
-		cfg.Accounts = append(cfg.Accounts, config.Account{
-			ID:       id,
-			Provider: "codex",
-			AuthFile: "data/" + id + ".json",
-		})
-	}
-	return cfg
-}
-
-func TestPickSingleAccount(t *testing.T) {
-	p := newTestPool(t, accountCfg("main"), "codex")
-	pick, err := p.Pick("gpt-5.5", "", nil)
+// exec is the Do closure used by every routing test: it routes through the
+// fake provider so scripted per-account errors participate in failover.
+func exec(ctx context.Context, prov provider.Provider, acct provider.Account) (string, error) {
+	resp, err := prov.Execute(ctx, acct, &provider.Request{Model: "m"})
 	if err != nil {
-		t.Fatalf("Pick: %v", err)
+		return "", err
 	}
-	if pick.Account.ID != "main" || pick.Provider.Name() != "codex" {
-		t.Errorf("pick = %+v", pick)
-	}
+	_ = resp.Body.Close()
+	return acct.ID, nil
 }
 
-func TestPickNoAccounts(t *testing.T) {
-	p := newTestPool(t, accountCfg(), "codex")
-	if _, err := p.Pick("gpt-5.5", "", nil); err != ErrNoAccounts {
-		t.Fatalf("err = %v, want ErrNoAccounts", err)
-	}
+func statusErr(code int) error {
+	return &provider.StatusError{Code: code, Body: "test failure"}
 }
 
-func TestPickDisabledAccountSkipped(t *testing.T) {
-	f := false
-	cfg := accountCfg("on", "off")
-	cfg.Accounts[1].Enabled = &f
-	p := newTestPool(t, cfg, "codex")
-	pick, err := p.Pick("gpt-5.5", "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pick.Account.ID != "on" {
-		t.Errorf("picked %q, want on", pick.Account.ID)
-	}
-}
-
-func TestPickUnknownProviderSkipped(t *testing.T) {
-	cfg := accountCfg("ghost", "real")
-	cfg.Accounts[0].Provider = "claude" // not registered yet
-	p := newTestPool(t, cfg, "codex")
-	pick, err := p.Pick("gpt-5.5", "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pick.Account.ID != "real" {
-		t.Errorf("picked %q, want real", pick.Account.ID)
-	}
-}
-
-func TestPickFillFirstVsRoundRobin(t *testing.T) {
-	cfg := accountCfg("a", "b")
-	cfg.Routing.Strategy = config.StrategyFillFirst
-	p := newTestPool(t, cfg, "codex")
-	for i := 0; i < 5; i++ {
-		pick, _ := p.Pick("m", "", nil)
-		if pick.Account.ID != "a" {
-			t.Fatalf("fill-first picked %q, want a", pick.Account.ID)
+func TestPickFillFirstOrder(t *testing.T) {
+	// Registry order is label/filename order, not config order.
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Accounts = []config.Account{
+			{ID: "z", Provider: "codex", AuthFile: filepath.Join(cfg.DataDir, "z.json")},
+			{ID: "m", Provider: "codex", AuthFile: filepath.Join(cfg.DataDir, "m.json"), Label: "Zulu"},
+			{ID: "a", Provider: "codex", AuthFile: filepath.Join(cfg.DataDir, "a.json")},
+		}
+	})
+	for i, want := range []string{"a", "a", "a"} {
+		pick, err := f.pool.Pick("m", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pick.Account.ID != want {
+			t.Fatalf("pick %d = %q, want %q (filename order)", i, pick.Account.ID, want)
 		}
 	}
 
-	cfg2 := accountCfg("a", "b")
-	cfg2.Routing.Strategy = config.StrategyRoundRobin
-	p2 := newTestPool(t, cfg2, "codex")
+	// Labels beat filenames.
+	f2 := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Accounts = []config.Account{
+			{ID: "bee", Provider: "codex", AuthFile: filepath.Join(cfg.DataDir, "zzz.json"), Label: "primary"},
+			{ID: "ay", Provider: "codex", AuthFile: filepath.Join(cfg.DataDir, "aaa.json"), Label: "zebra"},
+		}
+	})
+	pick, _ := f2.pool.Pick("m", "", nil)
+	if pick.Account.ID != "bee" {
+		t.Fatalf("label order: pick = %q, want bee", pick.Account.ID)
+	}
+}
+
+func TestPickRoundRobin(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Strategy = config.StrategyRoundRobin
+		cfg.Accounts = cfg.Accounts[:2]
+	})
 	seen := map[string]int{}
-	for i := 0; i < 10; i++ {
-		pick, _ := p2.Pick("m", "", nil)
+	for i := 0; i < 6; i++ {
+		pick, err := f.pool.Pick("m", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		seen[pick.Account.ID]++
 	}
-	if seen["a"] != 5 || seen["b"] != 5 {
+	if seen["a"] != 3 || seen["b"] != 3 {
 		t.Errorf("round-robin distribution = %v", seen)
 	}
 }
 
-func TestSessionAffinityPins(t *testing.T) {
-	cfg := accountCfg("a", "b")
-	cfg.Routing.Strategy = config.StrategyRoundRobin
-	cfg.Routing.SessionAffinity = true
-	p := newTestPool(t, cfg, "codex")
+func TestPickSkips(t *testing.T) {
+	off := false
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Accounts = []config.Account{
+			{ID: "off", Provider: "codex", AuthFile: filepath.Join(cfg.DataDir, "off.json"), Enabled: &off},
+			{ID: "ghost", Provider: "claude", AuthFile: filepath.Join(cfg.DataDir, "ghost.json")},
+			{ID: "lost", Provider: "codex", AuthFile: filepath.Join(cfg.DataDir, "lost.json")},
+			{ID: "real", Provider: "codex", AuthFile: filepath.Join(cfg.DataDir, "real.json")},
+		}
+		// "lost"'s auth file is never created.
+		cfg.Accounts[2].AuthFile = filepath.Join(cfg.DataDir, "missing.json")
+	})
+	pick, err := f.pool.Pick("m", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pick.Account.ID != "real" {
+		t.Fatalf("pick = %q, want real", pick.Account.ID)
+	}
 
-	first, _ := p.Pick("m", "thread-1", nil)
+	st := map[string]AccountStatus{}
+	for _, s := range f.pool.Statuses() {
+		st[s.ID] = s
+	}
+	if st["off"].State != StatePaused {
+		t.Errorf("off state = %s, want paused", st["off"].State)
+	}
+	if st["ghost"].State != StateError || !strings.Contains(st["ghost"].Reason, "not registered") {
+		t.Errorf("ghost state = %+v", st["ghost"])
+	}
+	if st["lost"].State != StateError || !strings.Contains(st["lost"].Reason, "auth file missing") {
+		t.Errorf("lost state = %+v", st["lost"])
+	}
+	if st["real"].State != StateActive {
+		t.Errorf("real state = %s", st["real"].State)
+	}
+	h := f.pool.Health()
+	if h.TotalAccounts != 4 || h.ActiveAccounts != 1 || h.PausedAccounts != 1 || h.ErrorAccounts != 2 {
+		t.Errorf("health = %+v", h)
+	}
+}
+
+func TestPickNoAccounts(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) { cfg.Accounts = nil })
+	if _, err := f.pool.Pick("m", "", nil); !errors.Is(err, ErrNoAccounts) {
+		t.Fatalf("err = %v, want ErrNoAccounts", err)
+	}
+}
+
+func TestSessionAffinityPins(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Strategy = config.StrategyRoundRobin
+	})
+	first, err := f.pool.Pick("m", "thread-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 6; i++ {
-		next, err := p.Pick("m", "thread-1", nil)
+		next, err := f.pool.Pick("m", "thread-1", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,57 +258,329 @@ func TestSessionAffinityPins(t *testing.T) {
 			t.Fatalf("affinity broken: %s then %s", first.Account.ID, next.Account.ID)
 		}
 	}
-	// Other sessions are free to land elsewhere (round-robin keeps moving).
-	other, _ := p.Pick("m", "thread-2", nil)
-	_ = other
+	if f.pool.Health().ActiveAffinities != 1 {
+		t.Errorf("active affinities = %d, want 1", f.pool.Health().ActiveAffinities)
+	}
 }
 
-func TestCooldownSkipsAccount(t *testing.T) {
-	cfg := accountCfg("a", "b")
-	p := newTestPool(t, cfg, "codex")
-
-	pick, _ := p.Pick("m", "", nil)
-	if pick.Account.ID != "a" {
-		t.Fatalf("expected a first, got %q", pick.Account.ID)
-	}
-	p.Report("a", &provider.StatusError{Code: 429, Body: "rate limited"})
-
-	pick2, err := p.Pick("m", "", nil)
+func TestSessionAffinityTTLExpiry(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Strategy = config.StrategyRoundRobin
+		cfg.Routing.AffinityTTL = config.Duration(40 * time.Millisecond)
+	})
+	first, _ := f.pool.Pick("m", "s", nil)
+	time.Sleep(60 * time.Millisecond)
+	next, err := f.pool.Pick("m", "s", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pick2.Account.ID != "b" {
-		t.Errorf("cooling account a still picked: %q", pick2.Account.ID)
+	if next.Account.ID == first.Account.ID {
+		t.Error("binding outlived its TTL")
 	}
 }
 
-func TestCooldownExpiryRecovers(t *testing.T) {
-	cfg := accountCfg("a")
-	cfg.Routing.Failover.Cooldown = config.Duration(50 * time.Millisecond)
-	p := newTestPool(t, cfg, "codex")
+func TestSessionAffinityDisabled(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Strategy = config.StrategyRoundRobin
+		cfg.Routing.SessionAffinity = false
+	})
+	first, _ := f.pool.Pick("m", "s", nil)
+	second, _ := f.pool.Pick("m", "s", nil)
+	if first.Account.ID == second.Account.ID {
+		t.Error("pinned despite session_affinity=false")
+	}
+}
 
-	p.Report("a", &provider.StatusError{Code: 401, Body: "unauthorized"})
-	if _, err := p.Pick("m", "", nil); err != nil {
-		t.Fatalf("single cooling account must still serve: %v", err)
+func TestCooldownSkipsAndRecovers(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Failover.Cooldown = config.Duration(40 * time.Millisecond)
+	})
+	if pick, _ := f.pool.Pick("m", "", nil); pick.Account.ID != "a" {
+		t.Fatalf("first pick = %q", pick.Account.ID)
+	}
+	f.pool.Report("a", statusErr(429))
+
+	if pick, _ := f.pool.Pick("m", "", nil); pick.Account.ID != "b" {
+		t.Fatalf("cooling account picked: %q", pick.Account.ID)
+	}
+	st := f.pool.Statuses()
+	if st[0].State != StateCooldown || !strings.Contains(st[0].Reason, "429") {
+		t.Errorf("cooldown status = %+v", st[0])
 	}
 	time.Sleep(60 * time.Millisecond)
-	pick, err := p.Pick("m", "", nil)
-	if err != nil {
-		t.Fatal(err)
+	if pick, _ := f.pool.Pick("m", "", nil); pick.Account.ID != "a" {
+		t.Fatalf("cooldown did not expire: %q", pick.Account.ID)
 	}
-	if pick.Account.ID != "a" {
-		t.Errorf("pick = %q", pick.Account.ID)
+}
+
+func TestAllCoolingServesSoonest(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Accounts = cfg.Accounts[:1]
+	})
+	f.pool.Report("a", statusErr(429))
+	if _, err := f.pool.Pick("m", "", nil); err != nil {
+		t.Fatalf("single cooling account must still serve: %v", err)
 	}
 }
 
 func TestAPIKeyScopeRestricts(t *testing.T) {
-	cfg := accountCfg("a", "b")
-	p := newTestPool(t, cfg, "codex")
-	pick, err := p.Pick("m", "", []string{"b"})
+	f := newFixture(t, nil)
+	pick, err := f.pool.Pick("m", "", []string{"c"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pick.Account.ID != "b" {
-		t.Errorf("scoped pick = %q, want b", pick.Account.ID)
+	if pick.Account.ID != "c" {
+		t.Errorf("scoped pick = %q, want c", pick.Account.ID)
+	}
+	if _, err := f.pool.Pick("m", "", []string{"nope"}); !errors.Is(err, ErrNoAccounts) {
+		t.Errorf("unknown scope err = %v", err)
+	}
+}
+
+func TestResolveAuthFile(t *testing.T) {
+	dir := t.TempDir()
+	data := filepath.Join(dir, "data")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "codex-x.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	abs := filepath.Join(data, "codex-x.json")
+	for _, tc := range []struct {
+		name     string
+		authFile string
+		dataDir  string
+		want     string
+	}{
+		{"absolute passthrough", abs, "/elsewhere", abs},
+		{"data dir join", "codex-x.json", data, abs},
+		{"basename under data dir", "credentials/codex-x.json", data, abs},
+		{"missing stays as written", "gone.json", data, "gone.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveAuthFile(tc.dataDir, tc.authFile); got != tc.want {
+				t.Errorf("resolveAuthFile(%q, %q) = %q, want %q", tc.dataDir, tc.authFile, got, tc.want)
+			}
+		})
+	}
+}
+
+// ---- Do: the failover engine ----
+
+func TestDoSuccessBindsNewSession(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Strategy = config.StrategyRoundRobin
+	})
+	res, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Value != "a" || res.Account.ID != "a" {
+		t.Fatalf("res = %+v", res)
+	}
+	// New sessions pin to the account that served.
+	res2, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Account.ID != "a" {
+		t.Fatalf("binding not created: served by %q", res2.Account.ID)
+	}
+}
+
+func TestDoTransientFailoverKeepsBinding(t *testing.T) {
+	f := newFixture(t, nil) // fill-first, a first
+
+	// 1. Healthy start: s1 binds to a.
+	if _, err := Do(f.pool, context.Background(), "m", "s1", nil, exec); err != nil {
+		t.Fatal(err)
+	}
+	// 2. a goes transiently bad (500): request must still succeed via b,
+	//    but the binding survives.
+	f.fake.setErr("a", statusErr(500))
+	res, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Account.ID != "b" {
+		t.Fatalf("failover served by %q, want b", res.Account.ID)
+	}
+	if len(res.Attempts) != 1 || res.Attempts[0].Class != "transient" {
+		t.Fatalf("attempts = %+v", res.Attempts)
+	}
+	// 3. a recovers: the session must land back on a (binding survived).
+	res2, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Account.ID != "a" {
+		t.Fatalf("binding did not survive transient failover: served by %q", res2.Account.ID)
+	}
+	// No cooldown was applied for a transient error.
+	for _, st := range f.pool.Statuses() {
+		if st.ID == "a" && st.State == StateCooldown {
+			t.Fatal("transient error put a in cooldown")
+		}
+	}
+}
+
+func TestDoEmptyStreamIsTransient(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fake.setErr("a", provider.ErrEmptyStream)
+	res, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Account.ID != "b" || len(res.Attempts) != 1 || res.Attempts[0].Class != "transient" {
+		t.Fatalf("res = %+v attempts = %+v", res, res.Attempts)
+	}
+}
+
+func TestDoQuotaRebindsAndCools(t *testing.T) {
+	f := newFixture(t, nil)
+
+	// Bind s1 to a.
+	if _, err := Do(f.pool, context.Background(), "m", "s1", nil, exec); err != nil {
+		t.Fatal(err)
+	}
+	// a hits its quota: 429 -> cooldown + rebind; the request still
+	// succeeds via b.
+	f.fake.setErr("a", statusErr(429))
+	res, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Account.ID != "b" {
+		t.Fatalf("served by %q, want b", res.Account.ID)
+	}
+	if len(res.Attempts) != 1 || res.Attempts[0].Class != "quota" {
+		t.Fatalf("attempts = %+v", res.Attempts)
+	}
+	st := map[string]AccountStatus{}
+	for _, s := range f.pool.Statuses() {
+		st[s.ID] = s
+	}
+	if st["a"].State != StateCooldown || !strings.Contains(st["a"].Reason, "429") {
+		t.Fatalf("a not cooling after 429: %+v", st["a"])
+	}
+	// Next request for s1 goes straight to b: a is cooling AND the binding
+	// moved.
+	callsBefore := len(f.fake.callLog())
+	res2, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Account.ID != "b" {
+		t.Fatalf("session not rebound: served by %q", res2.Account.ID)
+	}
+	if got := len(f.fake.callLog()) - callsBefore; got != 1 {
+		t.Fatalf("retried cooling account %d times", got)
+	}
+}
+
+func TestDoAuthErrorCools(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fake.setErr("a", statusErr(401))
+	f.fake.setErr("b", errors.New(`oauth refresh: invalid_grant (400)`))
+	res, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Account.ID != "c" {
+		t.Fatalf("served by %q, want c", res.Account.ID)
+	}
+	if len(res.Attempts) != 2 {
+		t.Fatalf("attempts = %+v", res.Attempts)
+	}
+	st := map[string]AccountStatus{}
+	for _, s := range f.pool.Statuses() {
+		st[s.ID] = s
+	}
+	if st["a"].State != StateCooldown || st["b"].State != StateCooldown {
+		t.Fatalf("auth errors did not cool accounts: %+v %+v", st["a"], st["b"])
+	}
+}
+
+func TestDoClientErrorFailsFast(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fake.setErr("a", statusErr(400))
+	res, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+	if err == nil {
+		t.Fatal("client error swallowed")
+	}
+	var se *provider.StatusError
+	if !errors.As(err, &se) || se.Code != 400 {
+		t.Fatalf("err = %v, want 400 StatusError", err)
+	}
+	if len(res.Attempts) != 1 {
+		t.Fatalf("client error must not fail over, attempts = %+v", res.Attempts)
+	}
+	if calls := f.fake.callLog(); len(calls) != 1 {
+		t.Fatalf("calls = %v, want single attempt", calls)
+	}
+}
+
+func TestDoRespectsMaxAttempts(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Failover.MaxAttempts = 2
+	})
+	f.fake.setErr("a", statusErr(500))
+	f.fake.setErr("b", statusErr(503))
+	_, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+	var se *provider.StatusError
+	if !errors.As(err, &se) || se.Code != 503 {
+		t.Fatalf("err = %v, want last upstream error", err)
+	}
+	if calls := f.fake.callLog(); len(calls) != 2 {
+		t.Fatalf("calls = %v, want exactly 2 attempts", calls)
+	}
+
+	// One attempt configured: the transient error reaches the client.
+	f2 := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Failover.MaxAttempts = 1
+	})
+	f2.fake.setErr("a", statusErr(503))
+	_, err = Do(f2.pool, context.Background(), "m", "", nil, exec)
+	if !errors.As(err, &se) || se.Code != 503 {
+		t.Fatalf("single-attempt err = %v", err)
+	}
+	if calls := f2.fake.callLog(); len(calls) != 1 {
+		t.Fatalf("calls = %v", calls)
+	}
+}
+
+func TestDoScopeRestrictsCandidates(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fake.setErr("a", statusErr(500))
+	res, err := Do(f.pool, context.Background(), "m", "", []string{"a", "b"}, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Account.ID != "b" {
+		t.Fatalf("scoped failover landed on %q", res.Account.ID)
+	}
+	if calls := f.fake.callLog(); len(calls) != 2 || calls[0] != "a" || calls[1] != "b" {
+		t.Fatalf("calls = %v", calls)
+	}
+}
+
+func TestDoNoAccounts(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) { cfg.Accounts = nil })
+	if _, err := Do(f.pool, context.Background(), "m", "", nil, exec); !errors.Is(err, ErrNoAccounts) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDoCancelledContext(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := Do(f.pool, ctx, "m", "", nil, exec)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if calls := f.fake.callLog(); len(calls) != 0 {
+		t.Fatalf("executed with cancelled context: %v", calls)
 	}
 }

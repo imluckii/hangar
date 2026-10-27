@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -24,22 +25,38 @@ import (
 
 const sseFixture = "testdata/sse_text.txt"
 
+// behavior scripts how the fake upstream treats one account's token.
+type behavior int
+
+const (
+	behaveOK    behavior = iota // serve the SSE fixture
+	behave500                   // transient upstream failure
+	behave429                   // quota upstream failure
+	behaveEmpty                 // 200 with an empty stream body
+)
+
 type fakeUpstream struct {
-	srv    *httptest.Server
-	mu     sync.Mutex
-	seen   map[string]any
-	authed string
-	accID  string
+	srv  *httptest.Server
+	mu   sync.Mutex
+	seen map[string]any
+	// per-token counters and scripted behaviors (token without "Bearer ")
+	attempts map[string]int
+	behavior map[string]behavior
+	accID    string // chatgpt-account-id of the last /responses call
 }
 
 func newFakeUpstream(t *testing.T) *fakeUpstream {
 	t.Helper()
-	f := &fakeUpstream{seen: map[string]any{}}
+	f := &fakeUpstream{
+		seen:     map[string]any{},
+		attempts: map[string]int{},
+		behavior: map[string]behavior{},
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /models", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		f.authed = r.Header.Get("Authorization")
+		f.seen = map[string]any{}
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{
@@ -48,12 +65,30 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 	})
 
 	mux.HandleFunc("POST /responses", func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		f.mu.Lock()
-		f.authed = r.Header.Get("Authorization")
+		f.attempts[token]++
 		f.accID = r.Header.Get("chatgpt-account-id")
 		f.seen = map[string]any{}
 		_ = json.NewDecoder(r.Body).Decode(&f.seen)
+		b := f.behavior[token]
 		f.mu.Unlock()
+
+		switch b {
+		case behave500:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"upstream exploded"}`))
+			return
+		case behave429:
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"rate limited"}`))
+			return
+		case behaveEmpty:
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			return // zero bytes: an empty stream
+		}
+
 		w.Header().Set("Content-Type", "text/event-stream")
 		data, err := os.ReadFile(sseFixture)
 		if err != nil {
@@ -69,16 +104,41 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 	return f
 }
 
+// setBehavior scripts the upstream reply for one account token.
+func (f *fakeUpstream) setBehavior(token string, b behavior) {
+	f.mu.Lock()
+	f.behavior[token] = b
+	f.mu.Unlock()
+}
+
+// attemptsFor counts upstream requests served to one token.
+func (f *fakeUpstream) attemptsFor(token string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.attempts[token]
+}
+
 // fixture builds the stack: config file + token + pool + server.
 type harness struct {
 	srv    *httptest.Server
 	cfgDir string
 	cfgMgr *config.Manager
+	pool   *pool.Pool
 	fake   *fakeUpstream
 	sink   *usage.MemorySink
+	store  *usage.Store // non-nil when the sqlite store backs the server
 }
 
+// newHarness builds the default single-account ("main") stack.
 func newHarness(t *testing.T, mutate func(*config.Config)) *harness {
+	t.Helper()
+	return newHarnessN(t, []string{"main"}, mutate, false)
+}
+
+// newHarnessN builds a multi-account stack; account ids get token "tok-<id>"
+// so the fake upstream can script behavior per account. useDB wires the
+// sqlite usage store in as the event sink.
+func newHarnessN(t *testing.T, ids []string, mutate func(*config.Config), useDB bool) *harness {
 	t.Helper()
 	upstream := newFakeUpstream(t)
 	dir := t.TempDir()
@@ -86,11 +146,15 @@ func newHarness(t *testing.T, mutate func(*config.Config)) *harness {
 	cfg := config.Default()
 	cfg.Server.Bind = "127.0.0.1:0"
 	cfg.DataDir = filepath.Join(dir, "data")
-	cfg.Accounts = []config.Account{{
-		ID:       "main",
-		Provider: "codex",
-		AuthFile: filepath.Join(dir, "data", "codex-main.json"),
-	}}
+	cfg.Accounts = nil
+	for _, id := range ids {
+		cfg.Accounts = append(cfg.Accounts, config.Account{
+			ID:       id,
+			Provider: "codex",
+			Label:    "acct-" + id,
+			AuthFile: filepath.Join(dir, "data", "codex-"+id+".json"),
+		})
+	}
 	cfg.Providers.Codex.BaseURL = upstream.srv.URL
 	cfg.Providers.Codex.AuthBaseURL = upstream.srv.URL
 	if mutate != nil {
@@ -99,12 +163,19 @@ func newHarness(t *testing.T, mutate func(*config.Config)) *harness {
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Accounts) > 0 && cfg.Accounts[0].Provider == "codex" {
-		if err := codex.SaveToken(cfg.Accounts[0].AuthFile, &codex.Token{
-			AccessToken:  "tok-live",
-			RefreshToken: "tok-refresh",
-			AccountID:    "acct_test",
-			Email:        "pilot@hangar.dev",
+	for _, acct := range cfg.Accounts {
+		if acct.Provider != "codex" {
+			continue
+		}
+		claim := "acct_" + acct.ID
+		if acct.ID == "main" {
+			claim = "acct_test" // legacy assertion in stream test
+		}
+		if err := codex.SaveToken(acct.AuthFile, &codex.Token{
+			AccessToken:  "tok-" + acct.ID,
+			RefreshToken: "refresh-" + acct.ID,
+			AccountID:    claim,
+			Email:        acct.ID + "@hangar.dev",
 			ExpiresAt:    time.Now().Add(time.Hour),
 		}); err != nil {
 			t.Fatal(err)
@@ -122,17 +193,53 @@ func newHarness(t *testing.T, mutate func(*config.Config)) *harness {
 	}
 	codexClient := codex.New(cfg.Providers.Codex, cfg.DataDir)
 	p := pool.New(mgr, map[string]provider.Provider{"codex": codexClient}, logger)
+
 	sink := usage.NewMemorySink(100)
+	var store *usage.Store
+	recorder := usage.Sink(sink)
+	if useDB {
+		store, err = usage.Open(filepath.Join(dir, "data", "usage.db"), usage.Options{Logger: logger})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		recorder = store
+	}
 	s := server.New(server.Options{
-		Config:  mgr,
-		Pool:    p,
-		Version: "test-1",
-		Logger:  logger,
-		Usage:   sink,
+		Config:     mgr,
+		Pool:       p,
+		Version:    "test-1",
+		Logger:     logger,
+		Usage:      recorder,
+		UsageQuery: store,
 	})
 	hs := httptest.NewServer(s)
 	t.Cleanup(hs.Close)
-	return &harness{srv: hs, cfgDir: dir, cfgMgr: mgr, fake: upstream, sink: sink}
+	return &harness{srv: hs, cfgDir: dir, cfgMgr: mgr, pool: p, fake: upstream, sink: sink, store: store}
+}
+
+// postChat fires one chat/completions request with optional session header
+// and api key, returning status + body.
+func (h *harness) postChat(t *testing.T, apiKey, sessionHeader, body string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest("POST", h.srv.URL+"/v1/chat/completions", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	if sessionHeader != "" {
+		req.Header.Set("X-Session-Id", sessionHeader)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	buf, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(buf)
 }
 
 func TestHealth(t *testing.T) {
