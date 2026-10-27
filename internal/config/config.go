@@ -89,7 +89,8 @@ type APIKey struct {
 
 // Providers groups per-provider settings.
 type Providers struct {
-	Codex CodexSettings `yaml:"codex"`
+	Codex  CodexSettings  `yaml:"codex"`
+	Claude ClaudeSettings `yaml:"claude"`
 }
 
 // CodexSettings tunes the ChatGPT-plan codex backend integration.
@@ -103,6 +104,23 @@ type CodexSettings struct {
 	ClientID string `yaml:"client_id"`
 	// ClientVersion is sent as ?client_version= when listing models.
 	ClientVersion string `yaml:"client_version"`
+}
+
+// ClaudeSettings tunes the Claude Pro/Max (claude.ai OAuth) integration.
+type ClaudeSettings struct {
+	// BaseURL overrides the Anthropic API base (default https://api.anthropic.com).
+	BaseURL string `yaml:"base_url"`
+	// AuthorizeURL overrides the OAuth authorize page (default
+	// https://claude.ai/oauth/authorize).
+	AuthorizeURL string `yaml:"authorize_url"`
+	// TokenURL overrides the OAuth token endpoint (default
+	// https://platform.claude.com/v1/oauth/token).
+	TokenURL string `yaml:"token_url"`
+	// ClientID overrides the OAuth client id (default: claude CLI's public id).
+	ClientID string `yaml:"client_id"`
+	// RedirectURI is the OAuth redirect target; the login flow serves the
+	// callback locally on its port (default http://localhost:54545/callback).
+	RedirectURI string `yaml:"redirect_uri"`
 }
 
 // Duration is a time.Duration that marshals to/from YAML as "30m", "1h30m", ...
@@ -158,6 +176,13 @@ func Default() *Config {
 				AuthBaseURL:   "https://auth.openai.com",
 				ClientID:      "app_EMoamEEZ73f0CkXaXp7hrann",
 				ClientVersion: "0.159.0",
+			},
+			Claude: ClaudeSettings{
+				BaseURL:      "https://api.anthropic.com",
+				AuthorizeURL: "https://claude.ai/oauth/authorize",
+				TokenURL:     "https://platform.claude.com/v1/oauth/token",
+				ClientID:     "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+				RedirectURI:  "http://localhost:54545/callback",
 			},
 		},
 	}
@@ -313,6 +338,21 @@ func (c *Config) ApplyDefaults() *Config {
 	}
 	if c.Providers.Codex.ClientVersion == "" {
 		c.Providers.Codex.ClientVersion = def.Providers.Codex.ClientVersion
+	}
+	if c.Providers.Claude.BaseURL == "" {
+		c.Providers.Claude.BaseURL = def.Providers.Claude.BaseURL
+	}
+	if c.Providers.Claude.AuthorizeURL == "" {
+		c.Providers.Claude.AuthorizeURL = def.Providers.Claude.AuthorizeURL
+	}
+	if c.Providers.Claude.TokenURL == "" {
+		c.Providers.Claude.TokenURL = def.Providers.Claude.TokenURL
+	}
+	if c.Providers.Claude.ClientID == "" {
+		c.Providers.Claude.ClientID = def.Providers.Claude.ClientID
+	}
+	if c.Providers.Claude.RedirectURI == "" {
+		c.Providers.Claude.RedirectURI = def.Providers.Claude.RedirectURI
 	}
 	return c
 }

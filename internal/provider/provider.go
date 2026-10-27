@@ -22,6 +22,8 @@ const (
 	FaceChatCompletions Face = "chat/completions"
 	// FaceResponses is the OpenAI /v1/responses dialect (used by codex CLI).
 	FaceResponses Face = "responses"
+	// FaceMessages is the Anthropic /v1/messages dialect.
+	FaceMessages Face = "messages"
 )
 
 // Account is the pool-facing identity of one logged-in subscription account.
