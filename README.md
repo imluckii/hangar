@@ -3,7 +3,8 @@
 One endpoint for every AI subscription account. A flock of accounts parked in
 one hangar, served through one API.
 
-Status: **M0 + M1** — engine scaffold + codex (ChatGPT plan) provider.
+Status: **M0–M3 in progress** — engine scaffold, codex (ChatGPT plan) and
+claude providers, real account pool, consumer keys, usage store, admin API.
 Private until polished, then MIT.
 
 ## Run
@@ -21,6 +22,24 @@ POST /v1/responses               # codex CLI / opencode codex-driver dialect
 GET  /v1/models
 GET  /health
 ```
+
+`/v1/*` requires a consumer API key (`Authorization: Bearer sk-hangar-…`)
+once keys exist; with none configured the proxy stays open (lab mode).
+The pool routes across every logged-in account: fill-first (label/filename
+order) or round-robin, session affinity (explicit session headers, then
+`prompt_cache_key`/`session_id`, then a derived conversation identity;
+TTL defaults to 24h), transient failover per request (408/5xx/empty
+stream) with the binding intact, and 429/401 → cooldown + rebind.
+
+The admin API (session-cookie gated, `POST /api/admin/login` with the
+admin password) drives the panel: `GET /api/admin/summary`, accounts with
+`pause`/`resume`, `GET|PUT /api/admin/routing`, consumer key CRUD at
+`/api/admin/keys`, usage aggregation at `/api/admin/usage` and the live
+request feed at `/api/admin/events/recent` (+ SSE `/stream`).
+
+Every served request lands in `data/usage.db` (SQLite, WAL): account,
+model, key, tokens in/out/cache, latency, TTFT, status, error kind.
+Retention defaults to 30 days (`usage.retention`).
 
 ## Config
 

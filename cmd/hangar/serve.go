@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/imluckii/hangar/internal/auth"
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/pool"
 	"github.com/imluckii/hangar/internal/provider"
@@ -71,16 +73,41 @@ func cmdServe(args []string) error {
 	p := pool.New(cfgMgr, providers, logger)
 	go refreshLoop(ctx, cfgMgr, providers, logger)
 
+	// Usage events: sqlite (WAL) under the data dir, retention per config.
+	dbPath := filepath.Join(current.DataDir, "usage.db")
+	store, err := usage.Open(dbPath, usage.Options{
+		Retention: current.Usage.Retention.D(),
+		Logger:    logger,
+	})
+	if err != nil {
+		return fmt.Errorf("open usage store: %w", err)
+	}
+	defer func() {
+		if cerr := store.Close(); cerr != nil {
+			logger.Warn("usage store close", "error", cerr)
+		}
+	}()
+
+	// Consumer keys: rate limits + last_used bookkeeping with debounced
+	// write-back to config.yaml.
+	keys := auth.NewKeyStore(cfgMgr, logger)
+	go keys.Run(ctx, 30*time.Second)
+
 	srv := server.New(server.Options{
-		Config:  cfgMgr,
-		Pool:    p,
-		Version: version,
-		Logger:  logger,
-		Usage:   usage.NoopSink{}, // sqlite store lands in M3
+		Config:     cfgMgr,
+		Pool:       p,
+		Keys:       keys,
+		Version:    version,
+		Logger:     logger,
+		Usage:      store,
+		UsageQuery: store,
 	})
 
 	if len(cfgMgr.Current().EnabledAccounts()) == 0 {
 		logger.Warn("no accounts configured; run `hangar login codex` or `hangar login claude` to add one — /v1 faces will answer 503 until then")
+	}
+	if len(cfgMgr.Current().APIKeys) == 0 {
+		logger.Warn("no consumer API keys configured — /v1 faces are open; create keys via POST /api/admin/keys")
 	}
 
 	return srv.Run(ctx)
