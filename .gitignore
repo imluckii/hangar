@@ -24,3 +24,4 @@ web/node_modules/
 *.test
 coverage.out
 .briefs/
+bin/
