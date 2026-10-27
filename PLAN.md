@@ -80,7 +80,7 @@ curl -fsSL https://gethangar.dev/install.sh | sh
 
 ## Phase 2 backlog
 
-zai (coding plan), opencode-go (reverse opencode's backend auth), gemini (key + oauth doors), antigravity (only if a real account exists), multi-node/cluster mode, Discord OAuth gate as built-in panel auth option
+zai (coding plan), opencode-go (reverse opencode's backend auth), gemini (key + oauth doors), antigravity (only if a real account exists), multi-node/cluster mode, Discord OAuth gate as built-in panel auth option, claude API-key account mode (console keys via /v1/messages - for users without subscriptions; live claude testing skipped per Lucky 2026-10-27 until a subscription exists)
 
 ## Open items
 
