@@ -3,9 +3,9 @@ config.yaml
 data/
 *.local.yaml
 
-# build output
-hangar
-hangar-*
+# build output (anchored to repo root so cmd/hangar/ stays tracked)
+/hangar
+/hangar-*
 dist/
 
 # web worker's turf (kept listed here so a stray local build never lands in git)
