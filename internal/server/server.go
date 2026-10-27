@@ -90,6 +90,10 @@ func New(opts Options) *Server {
 	mux.Handle("POST /v1/chat/completions", proxy)
 	mux.Handle("POST /v1/responses", proxy)
 
+	// Provider-native faces (anthropic /v1/messages) own their dialect:
+	// anthropic auth spelling, routing preference and error shape.
+	s.registerFaces(mux)
+
 	// Admin API group: password-session gated.
 	admin := auth.AdminAuth(opts.Config, s.sessions)(http.HandlerFunc(s.handleAdmin))
 	mux.Handle("/api/admin/", admin)
@@ -189,19 +193,18 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 
 // handleModels serves the model list in the dialect the client expects:
 // codex CLI (client_version query or codex originator) gets the codex
-// {models:[...]} shape, everyone else gets the OpenAI list shape.
+// {models:[...]} shape, everyone else gets the OpenAI list shape. Model
+// listing routes through the pool's failover rules like any request.
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
-	pick, err := s.pool.Pick("", "", auth.KeyScope(r))
+	res, err := pool.Do(s.pool, r.Context(), "", "", auth.KeyScope(r),
+		func(ctx context.Context, prov provider.Provider, acct provider.Account) ([]provider.Model, error) {
+			return prov.Models(ctx, acct)
+		})
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "no accounts configured; run `hangar login codex` first", "server_error")
-		return
-	}
-	models, err := pick.Provider.Models(r.Context(), pick.Account)
-	if err != nil {
-		s.pool.Report(pick.Account.ID, err)
 		s.writeUpstreamError(w, err)
 		return
 	}
+	models := res.Value
 
 	if r.URL.Query().Get("client_version") != "" || strings.Contains(strings.ToLower(r.Header.Get("Originator")), "codex") {
 		list := make([]json.RawMessage, 0, len(models))
@@ -217,13 +220,15 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		data = append(data, map[string]any{
 			"id":       m.ID,
 			"object":   "model",
-			"owned_by": "hangar/" + pick.Provider.Name(),
+			"owned_by": "hangar/" + res.ProviderName,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
-// handleCompletion serves POST /v1/chat/completions and POST /v1/responses.
+// handleCompletion serves POST /v1/chat/completions and POST /v1/responses:
+// route through the pool (session affinity, failover, cooldown), stream the
+// provider reply back, and record one usage event per request.
 func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face provider.Face) {
 	started := time.Now()
 
@@ -247,65 +252,172 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	}
 
 	sessionKey := sessionKeyFor(r, body)
-	pick, err := s.pool.Pick(model, sessionKey, auth.KeyScope(r))
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "no accounts configured; run `hangar login codex` first", "server_error")
-		return
-	}
+	res, err := pool.Do(s.pool, r.Context(), model, sessionKey, auth.KeyScope(r),
+		func(ctx context.Context, prov provider.Provider, acct provider.Account) (*provider.Response, error) {
+			resp, err := prov.Execute(ctx, acct, req)
+			if err != nil {
+				return nil, err
+			}
+			return ensureNonEmpty(resp)
+		})
 
-	resp, err := pick.Provider.Execute(r.Context(), pick.Account, req)
 	ev := usage.Event{
 		Time:      started,
-		AccountID: pick.Account.ID,
-		Provider:  pick.Provider.Name(),
+		AccountID: res.Account.ID,
+		Provider:  res.ProviderName,
 		Model:     model,
+		KeyName:   auth.KeyName(r),
 		Face:      string(face),
 		Stream:    stream,
 		Status:    http.StatusOK,
-		LatencyMS: time.Since(started).Milliseconds(),
 	}
 	if err != nil {
-		s.pool.Report(pick.Account.ID, err)
 		ev.Status = errorStatus(err)
+		ev.ErrorKind = provider.Classify(err).String()
 		ev.Error = err.Error()
+		ev.LatencyMS = time.Since(started).Milliseconds()
 		s.usage.Record(ev)
 		s.writeUpstreamError(w, err)
 		return
 	}
-	defer resp.Body.Close()
 
-	s.copyResponse(w, r, resp)
+	stats := s.copyResponse(w, r, res.Value)
+	ev.Status = stats.status
+	ev.LatencyMS = time.Since(started).Milliseconds()
+	ev.TTFTMS = stats.ttftMS
+	ev.InputTok = stats.tokens.Input
+	ev.OutputTok = stats.tokens.Output
+	ev.CachedTok = stats.tokens.Cached
 	s.usage.Record(ev)
 }
 
+// ensureNonEmpty rejects 200 replies whose body carries zero bytes (an
+// upstream failure mode) so the pool can fail over per request. The peeked
+// body stays intact for the caller.
+func ensureNonEmpty(resp *provider.Response) (*provider.Response, error) {
+	br := bufio.NewReaderSize(resp.Body, 8<<10)
+	if _, err := br.Peek(1); err != nil {
+		resp.Body.Close()
+		if errors.Is(err, io.EOF) {
+			return nil, provider.ErrEmptyStream
+		}
+		return nil, &provider.TransientError{Err: fmt.Errorf("await first stream byte: %w", err)}
+	}
+	return &provider.Response{
+		StatusCode:  resp.StatusCode,
+		ContentType: resp.ContentType,
+		Body:        struct {
+			io.Reader
+			io.Closer
+		}{br, resp.Body},
+	}, nil
+}
+
+// copyStats captures what the usage event needs from the streamed reply.
+type copyStats struct {
+	status  int
+	ttftMS  int64
+	tokens  usage.Tokens
+}
+
 // copyResponse streams provider bytes to the client, flushing SSE chunks as
-// they arrive.
-func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *provider.Response) {
+// they arrive, and sniffs token usage out of the passing payload.
+func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *provider.Response) copyStats {
+	stats := copyStats{status: resp.StatusCode}
 	header := w.Header()
 	header.Set("Content-Type", resp.ContentType)
-	header.Set("X-Hangar-Upstream", "codex")
+	header.Set("X-Hangar-Upstream", resp.Provider)
 	w.WriteHeader(resp.StatusCode)
 
+	if !strings.Contains(resp.ContentType, "text/event-stream") {
+		// Complete JSON document: read once, sniff usage, write once.
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		resp.Body.Close()
+		if err == nil {
+			if tokens, ok := usage.ParseUsage(body); ok {
+				stats.tokens = tokens
+			}
+			if len(body) > 0 {
+				_, _ = w.Write(body)
+				stats.ttftMS = time.Since(r.Context().Value(ctxKeyStarted).(time.Time)).Milliseconds()
+			}
+		}
+		return stats
+	}
+
+	sniffer := &sseSniffer{inner: resp.Body}
+	defer resp.Body.Close()
 	flusher, _ := w.(http.Flusher)
+	started := time.Now()
 	buf := make([]byte, 32<<10)
 	for {
-		n, err := resp.Body.Read(buf)
+		n, err := sniffer.Read(buf)
 		if n > 0 {
+			if stats.ttftMS == 0 {
+				stats.ttftMS = time.Since(started).Milliseconds()
+			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
-				return
+				return stats // client gone; usage so far still counts
 			}
 			if flusher != nil {
 				flusher.Flush()
 			}
 		}
 		if err != nil {
-			return
+			break
+		}
+	}
+	stats.tokens = sniffer.tokens
+	return stats
+}
+
+// sseSniffer is an io.Reader that watches SSE data lines pass through and
+// keeps the last usage object seen (the terminal event carries totals).
+type sseSniffer struct {
+	inner  io.Reader
+	line   []byte
+	tokens usage.Tokens
+}
+
+func (s *sseSniffer) Read(p []byte) (int, error) {
+	n, err := s.inner.Read(p)
+	if n > 0 {
+		s.consume(p[:n])
+	}
+	return n, err
+}
+
+// maxSniffLine bounds the per-line accumulator; legitimate SSE data lines
+// are far smaller.
+const maxSniffLine = 64 << 10
+
+func (s *sseSniffer) consume(chunk []byte) {
+	for _, b := range chunk {
+		if b == '\n' {
+			s.process(s.line)
+			s.line = s.line[:0]
+			continue
+		}
+		if len(s.line) < maxSniffLine {
+			s.line = append(s.line, b)
 		}
 	}
 }
 
+func (s *sseSniffer) process(line []byte) {
+	line = bytes.TrimSuffix(line, []byte("\r"))
+	if !bytes.HasPrefix(line, []byte("data:")) {
+		return
+	}
+	if tokens, ok := usage.ParseUsage(bytes.TrimSpace(line[5:])); ok {
+		s.tokens = tokens
+	}
+}
+
 // sessionKeyFor extracts the affinity key: explicit session headers first,
-// then prompt_cache_key from the body.
+// then body fields (prompt_cache_key, session_id, metadata.user_id), then a
+// derived identity (model + first user message) so cacheless clients still
+// pin to one account for one conversation.
 func sessionKeyFor(r *http.Request, body []byte) string {
 	for _, h := range []string{"X-Session-Id", "Session-Id", "X-Hangar-Session", "Conversation-Id"} {
 		if v := r.Header.Get(h); v != "" {
@@ -314,9 +426,80 @@ func sessionKeyFor(r *http.Request, body []byte) string {
 	}
 	var probe struct {
 		PromptCacheKey string `json:"prompt_cache_key"`
+		SessionID      string `json:"session_id"`
+		Metadata       *struct {
+			UserID string `json:"user_id"`
+		} `json:"metadata"`
 	}
-	if err := json.Unmarshal(body, &probe); err == nil && probe.PromptCacheKey != "" {
-		return probe.PromptCacheKey
+	if err := json.Unmarshal(body, &probe); err == nil {
+		if probe.PromptCacheKey != "" {
+			return probe.PromptCacheKey
+		}
+		if probe.SessionID != "" {
+			return probe.SessionID
+		}
+		if probe.Metadata != nil && probe.Metadata.UserID != "" {
+			return probe.Metadata.UserID
+		}
+	}
+	if key := derivedSessionKey(body); key != "" {
+		return key
+	}
+	return ""
+}
+
+// derivedSessionKey hashes the first user message of a chat-shaped body:
+// a stable conversation anchor for clients that send neither session
+// headers nor prompt_cache_key.
+func derivedSessionKey(body []byte) string {
+	var probe struct {
+		Model    string `json:"model"`
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+		Input json.RawMessage `json:"input"`
+	}
+	if err := json.Unmarshal(body, &probe); err != nil {
+		return ""
+	}
+	text := ""
+	for _, m := range probe.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		text = firstText(m.Content)
+		break
+	}
+	if text == "" && len(probe.Input) > 0 {
+		text = firstText(probe.Input)
+	}
+	if text == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(probe.Model + "\x00" + text))
+	return "derived:" + hex.EncodeToString(sum[:8])
+}
+
+// firstText pulls readable text out of a content field that may be a plain
+// string or an array of typed parts.
+func firstText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	var parts []struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &parts); err == nil {
+		for _, p := range parts {
+			if p.Text != "" {
+				return p.Text
+			}
+		}
 	}
 	return ""
 }
