@@ -99,9 +99,8 @@ func New(opts Options) *Server {
 	// anthropic auth spelling, routing preference and error shape.
 	s.registerFaces(mux)
 
-	// Admin API group: password-session gated.
-	admin := auth.AdminAuth(opts.Config, s.sessions)(http.HandlerFunc(s.handleAdmin))
-	mux.Handle("/api/admin/", admin)
+	// Admin API group: session gated (see admin.go for the routes).
+	s.registerAdminRoutes(mux)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found", "invalid_request_error")
@@ -166,20 +165,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status":  "ok",
 		"version": s.version,
 	})
-}
-
-// handleAdmin is the reserved /api/admin/* group. Only the version endpoint
-// exists in M0; M4 fills in the panel API.
-func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Path {
-	case "/api/admin/version":
-		writeJSON(w, http.StatusOK, map[string]any{
-			"version":  s.version,
-			"accounts": len(s.cfg.Current().Accounts),
-		})
-	default:
-		writeError(w, http.StatusNotFound, "admin endpoint not implemented yet", "invalid_request_error")
-	}
 }
 
 // handleProxy routes the /v1 faces through the pool to a provider.

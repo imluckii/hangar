@@ -197,6 +197,13 @@ func newHarnessN(t *testing.T, ids []string, mutate func(*config.Config), useDB 
 	sink := usage.NewMemorySink(100)
 	var store *usage.Store
 	recorder := usage.Sink(sink)
+	opts := server.Options{
+		Config:  mgr,
+		Pool:    p,
+		Version: "test-1",
+		Logger:  logger,
+		Usage:   recorder,
+	}
 	if useDB {
 		store, err = usage.Open(filepath.Join(dir, "data", "usage.db"), usage.Options{Logger: logger})
 		if err != nil {
@@ -204,15 +211,10 @@ func newHarnessN(t *testing.T, ids []string, mutate func(*config.Config), useDB 
 		}
 		t.Cleanup(func() { _ = store.Close() })
 		recorder = store
+		opts.Usage = store
+		opts.UsageQuery = store
 	}
-	s := server.New(server.Options{
-		Config:     mgr,
-		Pool:       p,
-		Version:    "test-1",
-		Logger:     logger,
-		Usage:      recorder,
-		UsageQuery: store,
-	})
+	s := server.New(opts)
 	hs := httptest.NewServer(s)
 	t.Cleanup(hs.Close)
 	return &harness{srv: hs, cfgDir: dir, cfgMgr: mgr, pool: p, fake: upstream, sink: sink, store: store}

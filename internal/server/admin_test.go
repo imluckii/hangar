@@ -1,0 +1,429 @@
+package server_test
+
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/imluckii/hangar/internal/auth"
+	"github.com/imluckii/hangar/internal/config"
+)
+
+// doJSON issues a request and decodes the JSON reply into out.
+func doJSON(t *testing.T, client *http.Client, method, url, body string, out any) (int, string) {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req, err := http.NewRequest(method, url, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if out != nil {
+		_ = json.Unmarshal(raw, out)
+	}
+	return resp.StatusCode, string(raw)
+}
+
+// adminSession logs in and returns a cookie-carrying client.
+func adminSession(t *testing.T, base, password string) *http.Client {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar}
+	code, _ := doJSON(t, client, "POST", base+"/api/admin/login",
+		`{"password":"`+password+`"}`, nil)
+	if code != http.StatusOK {
+		t.Fatalf("login code = %d", code)
+	}
+	return client
+}
+
+func TestAdminLoginFlow(t *testing.T) {
+	h := newHarnessN(t, []string{"main"}, func(c *config.Config) {
+		hash, err := auth.HashPassword("correct-horse")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Admin.PasswordHash = hash
+	}, false)
+	base := h.srv.URL
+
+	// Locked without a session.
+	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/summary", "", nil); code != 401 {
+		t.Fatalf("summary without session: %d, want 401", code)
+	}
+	// Wrong password refused.
+	if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/login", `{"password":"wrong"}`, nil); code != 401 {
+		t.Fatalf("wrong password: %d, want 401", code)
+	}
+	// Right password mints a session usable on the group.
+	client := adminSession(t, base, "correct-horse")
+	if code, _ := doJSON(t, client, "GET", base+"/api/admin/summary", "", nil); code != 200 {
+		t.Fatalf("summary with session: %d", code)
+	}
+	// Logout revokes it.
+	if code, _ := doJSON(t, client, "POST", base+"/api/admin/logout", "", nil); code != 200 {
+		t.Fatal("logout failed")
+	}
+	if code, _ := doJSON(t, client, "GET", base+"/api/admin/summary", "", nil); code != 401 {
+		t.Fatalf("summary after logout: %d, want 401", code)
+	}
+}
+
+func TestAdminSummaryShape(t *testing.T) {
+	h := newHarnessN(t, []string{"a", "b"}, func(c *config.Config) {
+		c.APIKeys = []config.APIKey{{Name: "k", KeyHash: auth.HashKey("raw-k")}}
+	}, true)
+	if code, body := h.postChat(t, "raw-k", "", chatBody); code != 200 {
+		t.Fatal("request failed", body)
+	}
+	h.store.FlushNow()
+
+	var out struct {
+		Pool struct {
+			Strategy         string `json:"strategy"`
+			TotalAccounts    int    `json:"total_accounts"`
+			ActiveAccounts   int    `json:"active_accounts"`
+			ActiveAffinities int    `json:"active_affinities"`
+		} `json:"pool"`
+		RequestsPerMinute int64 `json:"requests_per_minute"`
+		Keys              struct {
+			Total   int `json:"total"`
+			Enabled int `json:"enabled"`
+		} `json:"keys"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/summary", "", &out); code != 200 {
+		t.Fatal("summary request failed")
+	}
+	if out.Pool.Strategy != "fill-first" || out.Pool.TotalAccounts != 2 || out.Pool.ActiveAccounts != 2 {
+		t.Errorf("pool summary = %+v", out.Pool)
+	}
+	if out.RequestsPerMinute != 1 {
+		t.Errorf("requests_per_minute = %d, want 1", out.RequestsPerMinute)
+	}
+	if out.Keys.Total != 1 || out.Keys.Enabled != 1 {
+		t.Errorf("keys summary = %+v", out.Keys)
+	}
+}
+
+func TestAdminAccountsPauseResume(t *testing.T) {
+	h := twoAccounts(t, nil)
+	base := h.srv.URL
+
+	// Warm up: binds the (derived) session to the primary.
+	if code, _ := h.postChat(t, "", "", chatBody); code != 200 {
+		t.Fatal("warm-up failed")
+	}
+
+	// Pause the primary: the backup takes over and the config file reflects it.
+	var paused struct {
+		ID    string `json:"id"`
+		State string `json:"state"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/accounts/a/pause", "", &paused); code != 200 {
+		t.Fatalf("pause code = %d", code)
+	}
+	if paused.State != "paused" {
+		t.Errorf("paused state = %q", paused.State)
+	}
+	if code, _ := h.postChat(t, "", "", chatBody); code != 200 {
+		t.Fatal("request after pause failed")
+	}
+	if h.fake.attemptsFor("tok-a") != 1 || h.fake.attemptsFor("tok-b") != 1 {
+		t.Fatalf("paused account still served: a=%d b=%d", h.fake.attemptsFor("tok-a"), h.fake.attemptsFor("tok-b"))
+	}
+	disk, err := config.Load(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk.Accounts[0].IsEnabled() {
+		t.Error("pause did not persist to config.yaml")
+	}
+
+	// Resume: the surviving session binding brings traffic back to a.
+	if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/accounts/a/resume", "", &paused); code != 200 {
+		t.Fatalf("resume code = %d", code)
+	}
+	if paused.State != "active" {
+		t.Errorf("resumed state = %q", paused.State)
+	}
+	if code, _ := h.postChat(t, "", "", chatBody); code != 200 {
+		t.Fatal("request after resume failed")
+	}
+	if h.fake.attemptsFor("tok-a") != 2 {
+		t.Errorf("resumed primary did not serve: a=%d", h.fake.attemptsFor("tok-a"))
+	}
+
+	// Unknown account: 404.
+	if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/accounts/ghost/pause", "", nil); code != 404 {
+		t.Errorf("pause unknown: %d, want 404", code)
+	}
+}
+
+func TestAdminRoutingRoundTrip(t *testing.T) {
+	h := newHarness(t, nil)
+	base := h.srv.URL
+
+	var got struct {
+		Strategy    string `json:"strategy"`
+		AffinityTTL string `json:"affinity_ttl"`
+		Failover    struct {
+			Cooldown string `json:"cooldown"`
+		} `json:"failover"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/routing", "", &got); code != 200 {
+		t.Fatal("routing GET failed")
+	}
+	if got.Strategy != "fill-first" || got.AffinityTTL != "24h0m0s" || got.Failover.Cooldown != "5m0s" {
+		t.Errorf("default routing = %+v", got)
+	}
+
+	put := `{"strategy":"round-robin","session_affinity":true,"affinity_ttl":"2h0m0s","failover":{"max_attempts":4,"cooldown":"90s","transient_statuses":[408,503]}}`
+	var applied struct {
+		Strategy string `json:"strategy"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing", put, &applied); code != 200 {
+		t.Fatal("routing PUT failed")
+	}
+	if applied.Strategy != "round-robin" {
+		t.Errorf("applied = %+v", applied)
+	}
+	disk, err := config.Load(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk.Routing.Strategy != config.StrategyRoundRobin || disk.Routing.AffinityTTL.D() != 2*time.Hour {
+		t.Errorf("routing PUT did not persist: %+v", disk.Routing)
+	}
+	if disk.Routing.Failover.Cooldown.D() != 90*time.Second {
+		t.Errorf("cooldown not persisted: %v", disk.Routing.Failover.Cooldown.D())
+	}
+
+	// Invalid strategy rejected; config unchanged.
+	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing",
+		`{"strategy":"nonsense","session_affinity":true,"affinity_ttl":"1h0m0s","failover":{"cooldown":"1m0s"}}`, nil); code != 400 {
+		t.Errorf("invalid routing accepted: %d", code)
+	}
+	disk2, _ := config.Load(h.cfgMgr.Path())
+	if disk2.Routing.Strategy != config.StrategyRoundRobin {
+		t.Error("invalid PUT mutated config")
+	}
+}
+
+func TestAdminKeysLifecycle(t *testing.T) {
+	h := newHarness(t, nil)
+	base := h.srv.URL
+
+	// Create: raw key shown exactly once.
+	var created struct {
+		Key struct {
+			Name     string `json:"name"`
+			KeyHash  string `json:"key_hash"`
+			Disabled bool   `json:"disabled"`
+			Created  string `json:"created"`
+		} `json:"key"`
+		Raw string `json:"raw"`
+	}
+	code, body := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/keys", `{"name":"fleet","rpm":100}`, &created)
+	if code != 201 {
+		t.Fatalf("create code = %d body=%s", code, body)
+	}
+	if !strings.HasPrefix(created.Raw, "sk-hangar-") || len(created.Raw) != len("sk-hangar-")+48 {
+		t.Errorf("raw key = %q", created.Raw)
+	}
+	if created.Key.KeyHash != auth.HashKey(created.Raw) || created.Key.Created == "" {
+		t.Errorf("key dto = %+v", created.Key)
+	}
+
+	// The minted key authenticates on /v1.
+	if code, _ := h.postChat(t, created.Raw, "", chatBody); code != 200 {
+		t.Fatal("minted key rejected on /v1")
+	}
+
+	// List never exposes the plaintext.
+	var list struct {
+		Keys []struct {
+			Name    string `json:"name"`
+			KeyHash string `json:"key_hash"`
+		} `json:"keys"`
+	}
+	if code, raw := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/keys", "", &list); code != 200 || strings.Contains(raw, created.Raw) {
+		t.Fatalf("list leaked plaintext: %s", raw)
+	}
+	if len(list.Keys) != 1 || list.Keys[0].Name != "fleet" {
+		t.Fatalf("list = %+v", list.Keys)
+	}
+
+	// Duplicate name rejected.
+	if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/keys", `{"name":"fleet"}`, nil); code != 400 {
+		t.Errorf("duplicate key name accepted: %d", code)
+	}
+
+	// Disable: /v1 rejects the key.
+	if code, _ := doJSON(t, http.DefaultClient, "PATCH", base+"/api/admin/keys/fleet", `{"disabled":true}`, nil); code != 200 {
+		t.Fatal("patch failed")
+	}
+	if code, _ := h.postChat(t, created.Raw, "", chatBody); code != 401 {
+		t.Fatalf("disabled key accepted: %d", code)
+	}
+
+	// Re-enable (rpm stays 100): the key works again.
+	if code, _ := doJSON(t, http.DefaultClient, "PATCH", base+"/api/admin/keys/fleet", `{"disabled":false}`, nil); code != 200 {
+		t.Fatal("re-enable failed")
+	}
+	if code, _ := h.postChat(t, created.Raw, "", chatBody); code != 200 {
+		t.Fatal("re-enabled key refused")
+	}
+
+	// Tighten to rpm=1: the use above is still inside the minute window,
+	// so the very next request trips the limit.
+	if code, _ := doJSON(t, http.DefaultClient, "PATCH", base+"/api/admin/keys/fleet", `{"rpm":1}`, nil); code != 200 {
+		t.Fatal("rpm patch failed")
+	}
+	if code, _ := h.postChat(t, created.Raw, "", chatBody); code != 429 {
+		t.Fatalf("rpm=1 not enforced: %d", code)
+	}
+
+	// Delete.
+	if code, _ := doJSON(t, http.DefaultClient, "DELETE", base+"/api/admin/keys/fleet", "", nil); code != 200 {
+		t.Fatal("delete failed")
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "DELETE", base+"/api/admin/keys/fleet", "", nil); code != 404 {
+		t.Errorf("double delete: %d, want 404", code)
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/keys", "", &list); code != 200 || len(list.Keys) != 0 {
+		t.Errorf("keys after delete = %+v", list.Keys)
+	}
+}
+
+func TestAdminUsageEndpoint(t *testing.T) {
+	h := newHarnessN(t, []string{"a", "b"}, nil, true)
+	if code, _ := h.postChat(t, "", "s1", chatBody); code != 200 {
+		t.Fatal("request 1 failed")
+	}
+	if code, _ := h.postChat(t, "", "s2", chatBody); code != 200 {
+		t.Fatal("request 2 failed")
+	}
+	h.store.FlushNow()
+
+	var out struct {
+		Window string `json:"window"`
+		Bucket string `json:"bucket"`
+		Rows   []struct {
+			Group    string `json:"group"`
+			Requests int64  `json:"requests"`
+		} `json:"rows"`
+	}
+	url := h.srv.URL + "/api/admin/usage?window=1h&group_by=account&bucket=minute"
+	if code, body := doJSON(t, http.DefaultClient, "GET", url, "", &out); code != 200 {
+		t.Fatalf("usage: %d %s", code, body)
+	}
+	if out.Window != "1h0m0s" || out.Bucket != "minute" || len(out.Rows) != 1 || out.Rows[0].Group != "a" || out.Rows[0].Requests != 2 {
+		t.Errorf("usage rows = %+v", out)
+	}
+
+	// Auto bucket for a small window is minute; bad group_by is a 400.
+	if code, _ := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/usage?window=30m", "", &out); code != 200 || out.Bucket != "minute" {
+		t.Errorf("auto bucket: %d %s", code, out.Bucket)
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/usage?group_by=ip", "", nil); code != 400 {
+		t.Errorf("bad group_by: %d", code)
+	}
+}
+
+func TestAdminEventsRecent(t *testing.T) {
+	h := newHarnessN(t, []string{"a", "b"}, nil, true)
+	if code, _ := h.postChat(t, "", "", chatBody); code != 200 {
+		t.Fatal("request failed")
+	}
+	h.store.FlushNow()
+
+	var out struct {
+		Events []struct {
+			AccountID string `json:"account_id"`
+			Model     string `json:"model"`
+			Status    int    `json:"status"`
+		} `json:"events"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/events/recent?limit=10", "", &out); code != 200 {
+		t.Fatal("events request failed")
+	}
+	if len(out.Events) != 1 || out.Events[0].AccountID != "a" || out.Events[0].Model != "gpt-5.5" || out.Events[0].Status != 200 {
+		t.Errorf("events = %+v", out.Events)
+	}
+}
+
+func TestAdminEventsStream(t *testing.T) {
+	h := newHarnessN(t, []string{"a", "b"}, nil, true)
+
+	// Open the live feed, then fire one request through the proxy.
+	resp, err := http.Get(h.srv.URL + "/api/admin/events/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("content type = %q", ct)
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	hello, err := reader.ReadString('\n')
+	if err != nil || !strings.HasPrefix(hello, ":") {
+		t.Fatalf("stream preamble = %q err=%v", hello, err)
+	}
+	if _, err := reader.ReadString('\n'); err != nil { // blank line after preamble
+		t.Fatal(err)
+	}
+
+	done := make(chan string, 1)
+	go func() {
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				done <- ""
+				return
+			}
+			if strings.HasPrefix(line, "data: ") {
+				done <- strings.TrimSpace(strings.TrimPrefix(line, "data: "))
+				return
+			}
+		}
+	}()
+
+	if code, _ := h.postChat(t, "", "", chatBody); code != 200 {
+		t.Fatal("request failed")
+	}
+	select {
+	case payload := <-done:
+		var ev struct {
+			AccountID string `json:"account_id"`
+			Model     string `json:"model"`
+		}
+		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			t.Fatalf("payload not JSON: %q", payload)
+		}
+		if ev.AccountID != "a" || ev.Model != "gpt-5.5" {
+			t.Errorf("stream event = %+v", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("live feed never delivered the event")
+	}
+}
