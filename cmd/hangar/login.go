@@ -11,6 +11,7 @@ import (
 
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/provider"
+	"github.com/imluckii/hangar/internal/provider/claude"
 	"github.com/imluckii/hangar/internal/provider/codex"
 )
 
@@ -22,11 +23,11 @@ func cmdLogin(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: hangar login <provider>  (providers: codex)")
+		return fmt.Errorf("usage: hangar login <provider>  (providers: codex, claude)")
 	}
 	provName := strings.ToLower(fs.Arg(0))
-	if provName != "codex" {
-		return fmt.Errorf("unknown provider %q (available: codex; claude lands in M3)", provName)
+	if provName != "codex" && provName != "claude" {
+		return fmt.Errorf("unknown provider %q (available: codex, claude)", provName)
 	}
 
 	cfgMgr, err := config.NewManager(*configPath, nil)
@@ -35,17 +36,28 @@ func cmdLogin(args []string) error {
 	}
 	current := cfgMgr.Current()
 
-	fmt.Println("hangar login (codex) — device-code flow")
-	fmt.Println()
-
-	client := codex.New(current.Providers.Codex, current.DataDir)
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	ui := &termLoginUI{}
-	res, err := client.Login(ctx, ui, provider.LoginOptions{Label: *label})
+	var res *provider.LoginResult
+	switch provName {
+	case "codex":
+		fmt.Println("hangar login (codex) — device-code flow")
+		fmt.Println()
+		client := codex.New(current.Providers.Codex, current.DataDir)
+		res, err = client.Login(ctx, &termLoginUI{}, provider.LoginOptions{Label: *label})
+	case "claude":
+		fmt.Println("hangar login (claude) — browser OAuth flow")
+		fmt.Println()
+		client := claude.New(current.Providers.Claude, current.DataDir)
+		res, err = client.Login(ctx, &termLoginUI{}, provider.LoginOptions{Label: *label})
+	}
 	if err != nil {
+		if ctx.Err() != nil {
+			fmt.Println()
+			fmt.Println("login cancelled — no credentials were saved.")
+			return nil
+		}
 		return err
 	}
 
@@ -66,7 +78,11 @@ func cmdLogin(args []string) error {
 	}
 
 	fmt.Println()
-	fmt.Printf("account registered: %s (plan: %s)\n", res.ID, res.PlanType)
+	plan := res.PlanType
+	if plan == "" {
+		plan = "unknown"
+	}
+	fmt.Printf("account registered: %s (plan: %s)\n", res.ID, plan)
 	if res.Email != "" {
 		fmt.Printf("  email:     %s\n", res.Email)
 	}
@@ -77,8 +93,10 @@ func cmdLogin(args []string) error {
 	return nil
 }
 
-// termLoginUI prints device-flow steps for a human in a terminal (or over
-// SSH). The human approves in their browser; hangar only polls.
+// termLoginUI prints login steps for a human in a terminal (or over SSH).
+// The human approves in their browser; hangar only waits. Device flows show
+// a code; OAuth flows (claude) show only the authorize URL, so an empty
+// user code skips the code step.
 type termLoginUI struct{}
 
 func (termLoginUI) DeviceCode(verificationURL, userCode string) error {
@@ -86,11 +104,21 @@ func (termLoginUI) DeviceCode(verificationURL, userCode string) error {
 	fmt.Println()
 	fmt.Printf("     %s\n", verificationURL)
 	fmt.Println()
-	fmt.Println("  2. Enter this code:")
+	if strings.TrimSpace(userCode) != "" {
+		fmt.Println("  2. Enter this code:")
+		fmt.Println()
+		fmt.Printf("     %s\n", userCode)
+		fmt.Println()
+		fmt.Println("  3. Approve. Hangar is waiting (Ctrl-C to cancel)...")
+		return nil
+	}
+	fmt.Println("  2. Authorize the account there; the browser lands on a local")
+	fmt.Println("     callback and hangar picks up the token. On a headless box,")
+	fmt.Println("     forward the callback port first, e.g.:")
 	fmt.Println()
-	fmt.Printf("     %s\n", userCode)
+	fmt.Println("       ssh -L 54545:localhost:54545 <this-host>")
 	fmt.Println()
-	fmt.Println("  3. Approve. Hangar is waiting (Ctrl-C to cancel)...")
+	fmt.Println("  3. Hangar is waiting (Ctrl-C to cancel)...")
 	return nil
 }
 

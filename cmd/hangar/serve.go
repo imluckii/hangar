@@ -13,6 +13,7 @@ import (
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/pool"
 	"github.com/imluckii/hangar/internal/provider"
+	"github.com/imluckii/hangar/internal/provider/claude"
 	"github.com/imluckii/hangar/internal/provider/codex"
 	"github.com/imluckii/hangar/internal/server"
 	"github.com/imluckii/hangar/internal/usage"
@@ -61,8 +62,10 @@ func cmdServe(args []string) error {
 
 	current := cfgMgr.Current()
 	codexProvider := codex.New(current.Providers.Codex, current.DataDir)
+	claudeProvider := claude.New(current.Providers.Claude, current.DataDir)
 	providers := map[string]provider.Provider{
-		codexProvider.Name(): codexProvider,
+		codexProvider.Name():  codexProvider,
+		claudeProvider.Name(): claudeProvider,
 	}
 
 	p := pool.New(cfgMgr, providers, logger)
@@ -77,7 +80,7 @@ func cmdServe(args []string) error {
 	})
 
 	if len(cfgMgr.Current().EnabledAccounts()) == 0 {
-		logger.Warn("no accounts configured; run `hangar login codex` to add one — /v1 faces will answer 503 until then")
+		logger.Warn("no accounts configured; run `hangar login codex` or `hangar login claude` to add one — /v1 faces will answer 503 until then")
 	}
 
 	return srv.Run(ctx)
