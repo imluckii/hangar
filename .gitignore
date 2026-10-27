@@ -1,0 +1,22 @@
+# runtime state - config.yaml is the truth but holds secrets, never commit it
+config.yaml
+data/
+*.local.yaml
+
+# build output
+hangar
+hangar-*
+dist/
+
+# web worker's turf (kept listed here so a stray local build never lands in git)
+web/node_modules/
+web/dist/
+
+# editors / os
+.idea/
+.vscode/
+.DS_Store
+
+# test artifacts
+*.test
+coverage.out

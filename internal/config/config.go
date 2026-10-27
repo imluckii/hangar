@@ -1,0 +1,318 @@
+// Package config loads, validates, hot-reloads and writes back Hangar's
+// YAML configuration. The config file is the single source of truth: the
+// admin panel edits the file through the write-back helper, and a watcher
+// picks up every change without a restart.
+package config
+
+import (
+	"fmt"
+	"net"
+	"strings"
+	"time"
+)
+
+// Strategy names for routing between accounts.
+const (
+	StrategyFillFirst  = "fill-first"  // primary/backup: use first healthy account
+	StrategyRoundRobin = "round-robin" // spread load across accounts
+)
+
+// Config is the root of config.yaml.
+type Config struct {
+	Server   Server `yaml:"server"`
+	Admin    Admin  `yaml:"admin"`
+	DataDir  string `yaml:"data_dir"`
+	LogLevel string `yaml:"log_level"`
+
+	Accounts []Account `yaml:"accounts"`
+	Routing  Routing   `yaml:"routing"`
+	APIKeys  []APIKey  `yaml:"api_keys"`
+
+	Providers Providers `yaml:"providers"`
+}
+
+// Server holds HTTP listen settings.
+type Server struct {
+	// Bind is the host:port to listen on, e.g. ":8080" or "127.0.0.1:8080".
+	Bind string `yaml:"bind"`
+	// BaseURL is the public URL the panel is reached at (optional; used for
+	// display and future links).
+	BaseURL string `yaml:"base_url"`
+}
+
+// Admin holds the single-admin credentials.
+type Admin struct {
+	// PasswordHash is a bcrypt hash of the admin password. Empty until the
+	// first-run wizard sets it; the admin API refuses to authenticate then.
+	PasswordHash string `yaml:"password_hash"`
+}
+
+// Account references one logged-in provider account. Credentials live in
+// AuthFile (inside DataDir), never in config.yaml.
+type Account struct {
+	ID       string `yaml:"id"`
+	Provider string `yaml:"provider"` // "codex" (later: "claude", ...)
+	Label    string `yaml:"label"`
+	AuthFile string `yaml:"auth_file"`
+	Enabled  *bool  `yaml:"enabled"` // defaults to true when nil
+}
+
+// IsEnabled reports whether the account participates in routing.
+func (a Account) IsEnabled() bool { return a.Enabled == nil || *a.Enabled }
+
+// Routing controls how the pool picks an account per request.
+type Routing struct {
+	Strategy        string   `yaml:"strategy"` // fill-first | round-robin
+	SessionAffinity bool     `yaml:"session_affinity"`
+	AffinityTTL     Duration `yaml:"affinity_ttl"`
+	Failover        Failover `yaml:"failover"`
+}
+
+// Failover controls retry and cooldown behaviour on upstream errors.
+type Failover struct {
+	// MaxAttempts is the total attempts per client request (>=1).
+	MaxAttempts int `yaml:"max_attempts"`
+	// Cooldown is how long an account sits out after a quota/auth error.
+	Cooldown Duration `yaml:"cooldown"`
+	// TransientStatuses are upstream HTTP statuses that fail over per
+	// request without a cooldown.
+	TransientStatuses []int `yaml:"transient_statuses"`
+}
+
+// APIKey is a consumer key for the /v1/* proxy faces.
+type APIKey struct {
+	Name     string   `yaml:"name"`
+	Key      string   `yaml:"key"`
+	Accounts []string `yaml:"accounts"` // account IDs this key may use; empty = all
+	Disabled bool     `yaml:"disabled"`
+}
+
+// Providers groups per-provider settings.
+type Providers struct {
+	Codex CodexSettings `yaml:"codex"`
+}
+
+// CodexSettings tunes the ChatGPT-plan codex backend integration.
+type CodexSettings struct {
+	// BaseURL overrides the codex backend base
+	// (default https://chatgpt.com/backend-api/codex).
+	BaseURL string `yaml:"base_url"`
+	// AuthBaseURL overrides the OAuth base (default https://auth.openai.com).
+	AuthBaseURL string `yaml:"auth_base_url"`
+	// ClientID overrides the OAuth client id (default: codex CLI's public id).
+	ClientID string `yaml:"client_id"`
+	// ClientVersion is sent as ?client_version= when listing models.
+	ClientVersion string `yaml:"client_version"`
+}
+
+// Duration is a time.Duration that marshals to/from YAML as "30m", "1h30m", ...
+type Duration time.Duration
+
+// MarshalYAML implements yaml.Marshaler.
+func (d Duration) MarshalYAML() (any, error) {
+	return time.Duration(d).String(), nil
+}
+
+// UnmarshalYAML implements yaml.Unmarshaler; accepts both "30m" strings and
+// bare second counts.
+func (d *Duration) UnmarshalYAML(value *yamlNode) error {
+	var s string
+	if err := value.Decode(&s); err == nil {
+		parsed, perr := time.ParseDuration(strings.TrimSpace(s))
+		if perr != nil {
+			return fmt.Errorf("invalid duration %q: %w", s, perr)
+		}
+		*d = Duration(parsed)
+		return nil
+	}
+	var secs int64
+	if err := value.Decode(&secs); err != nil {
+		return fmt.Errorf("duration must be a string like \"30m\" or a number of seconds")
+	}
+	*d = Duration(time.Duration(secs) * time.Second)
+	return nil
+}
+
+// D converts to time.Duration.
+func (d Duration) D() time.Duration { return time.Duration(d) }
+
+// Default returns a Config with every default filled in.
+func Default() *Config {
+	return &Config{
+		Server:   Server{Bind: ":8080"},
+		DataDir:  "data",
+		LogLevel: "info",
+		Routing: Routing{
+			Strategy:        StrategyFillFirst,
+			SessionAffinity: true,
+			AffinityTTL:     Duration(30 * time.Minute),
+			Failover: Failover{
+				MaxAttempts:       2,
+				Cooldown:          Duration(5 * time.Minute),
+				TransientStatuses: []int{408, 500, 502, 503, 504},
+			},
+		},
+		Providers: Providers{
+			Codex: CodexSettings{
+				BaseURL:       "https://chatgpt.com/backend-api/codex",
+				AuthBaseURL:   "https://auth.openai.com",
+				ClientID:      "app_EMoamEEZ73f0CkXaXp7hrann",
+				ClientVersion: "0.159.0",
+			},
+		},
+	}
+}
+
+// Validate checks semantic constraints and returns a useful error naming the
+// offending field. ApplyDefaults must have run first (Load does it).
+func (c *Config) Validate() error {
+	if c.Server.Bind == "" {
+		return fmt.Errorf("server.bind: must not be empty")
+	}
+	if _, err := net.ResolveTCPAddr("tcp", c.Server.Bind); err != nil {
+		return fmt.Errorf("server.bind: invalid listen address %q: %w", c.Server.Bind, err)
+	}
+
+	switch c.Routing.Strategy {
+	case StrategyFillFirst, StrategyRoundRobin:
+	default:
+		return fmt.Errorf("routing.strategy: unknown strategy %q (want %q or %q)",
+			c.Routing.Strategy, StrategyFillFirst, StrategyRoundRobin)
+	}
+	if c.Routing.AffinityTTL.D() < 0 {
+		return fmt.Errorf("routing.affinity_ttl: must not be negative")
+	}
+	if c.Routing.Failover.MaxAttempts < 0 {
+		return fmt.Errorf("routing.failover.max_attempts: must not be negative, got %d", c.Routing.Failover.MaxAttempts)
+	}
+	if c.Routing.Failover.Cooldown.D() < 0 {
+		return fmt.Errorf("routing.failover.cooldown: must not be negative")
+	}
+
+	seenAccount := map[string]string{}
+	for i := range c.Accounts {
+		a := &c.Accounts[i]
+		path := fmt.Sprintf("accounts[%d]", i)
+		if a.ID == "" {
+			return fmt.Errorf("%s.id: must not be empty", path)
+		}
+		if a.Provider == "" {
+			return fmt.Errorf("%s.provider: must not be empty", path)
+		}
+		if a.AuthFile == "" {
+			return fmt.Errorf("%s.auth_file: must not be empty (credentials never live in config.yaml)", path)
+		}
+		if prev, dup := seenAccount[a.ID]; dup {
+			return fmt.Errorf("%s.id: duplicate account id %q (also used by %s)", path, a.ID, prev)
+		}
+		seenAccount[a.ID] = path
+	}
+
+	seenKey := map[string]bool{}
+	for i := range c.APIKeys {
+		k := &c.APIKeys[i]
+		path := fmt.Sprintf("api_keys[%d]", i)
+		if k.Name == "" {
+			return fmt.Errorf("%s.name: must not be empty", path)
+		}
+		if k.Key == "" {
+			return fmt.Errorf("%s.key: must not be empty", path)
+		}
+		if seenKey[k.Key] {
+			return fmt.Errorf("%s.key: duplicate key value (also used by another api key entry)", path)
+		}
+		seenKey[k.Key] = true
+		for j, id := range k.Accounts {
+			if _, ok := seenAccount[id]; !ok {
+				return fmt.Errorf("%s.accounts[%d]: unknown account id %q", path, j, id)
+			}
+		}
+	}
+
+	if c.DataDir == "" {
+		return fmt.Errorf("data_dir: must not be empty")
+	}
+	return nil
+}
+
+// AccountByID returns the account with the given id.
+func (c *Config) AccountByID(id string) (Account, bool) {
+	for _, a := range c.Accounts {
+		if a.ID == id {
+			return a, true
+		}
+	}
+	return Account{}, false
+}
+
+// Clone returns a deep copy of c (via a YAML round trip). Callers mutating a
+// snapshot before Save must clone first: Current() hands out the shared
+// snapshot.
+func (c *Config) Clone() *Config {
+	raw, err := yamlMarshal(c)
+	if err != nil {
+		// Round-trip of a validated config cannot fail; fall back to shallow.
+		out := *c
+		return &out
+	}
+	out, err := Parse(raw)
+	if err != nil {
+		out := *c
+		return &out
+	}
+	return out
+}
+
+// EnabledAccounts returns accounts that participate in routing, in config order.
+func (c *Config) EnabledAccounts() []Account {
+	out := make([]Account, 0, len(c.Accounts))
+	for _, a := range c.Accounts {
+		if a.IsEnabled() {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// ApplyDefaults fills every empty field with its default and returns the
+// config for chaining.
+func (c *Config) ApplyDefaults() *Config {
+	def := Default()
+	if c.Server.Bind == "" {
+		c.Server.Bind = def.Server.Bind
+	}
+	if c.DataDir == "" {
+		c.DataDir = def.DataDir
+	}
+	if c.LogLevel == "" {
+		c.LogLevel = def.LogLevel
+	}
+	if c.Routing.Strategy == "" {
+		c.Routing.Strategy = def.Routing.Strategy
+	}
+	if c.Routing.AffinityTTL == 0 {
+		c.Routing.AffinityTTL = def.Routing.AffinityTTL
+	}
+	if c.Routing.Failover.MaxAttempts == 0 {
+		c.Routing.Failover.MaxAttempts = def.Routing.Failover.MaxAttempts
+	}
+	if c.Routing.Failover.Cooldown == 0 {
+		c.Routing.Failover.Cooldown = def.Routing.Failover.Cooldown
+	}
+	if len(c.Routing.Failover.TransientStatuses) == 0 {
+		c.Routing.Failover.TransientStatuses = def.Routing.Failover.TransientStatuses
+	}
+	if c.Providers.Codex.BaseURL == "" {
+		c.Providers.Codex.BaseURL = def.Providers.Codex.BaseURL
+	}
+	if c.Providers.Codex.AuthBaseURL == "" {
+		c.Providers.Codex.AuthBaseURL = def.Providers.Codex.AuthBaseURL
+	}
+	if c.Providers.Codex.ClientID == "" {
+		c.Providers.Codex.ClientID = def.Providers.Codex.ClientID
+	}
+	if c.Providers.Codex.ClientVersion == "" {
+		c.Providers.Codex.ClientVersion = def.Providers.Codex.ClientVersion
+	}
+	return c
+}

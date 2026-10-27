@@ -1,0 +1,212 @@
+package config
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+)
+
+// debounce is how long the watcher waits after the last filesystem event
+// before reloading; editors and atomic renames burst several events.
+const debounce = 150 * time.Millisecond
+
+// Manager holds the live config snapshot and keeps it fresh by watching the
+// file. It is safe for concurrent use.
+type Manager struct {
+	path string
+
+	mu      sync.RWMutex
+	current *Config
+	subs    map[int]func(*Config)
+	nextSub int
+	logger  *slog.Logger
+}
+
+// NewManager loads path (falling back to defaults when missing) and returns a
+// Manager ready to serve snapshots. Call Watch in a goroutine to enable hot
+// reload.
+func NewManager(path string, logger *slog.Logger) (*Manager, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	cfg, err := LoadOrDefault(path)
+	if err != nil {
+		return nil, err
+	}
+	return &Manager{
+		path:    path,
+		current: cfg,
+		subs:    make(map[int]func(*Config)),
+		logger:  logger.With("config", path),
+	}, nil
+}
+
+// Path returns the watched file path.
+func (m *Manager) Path() string { return m.path }
+
+// Current returns the latest valid snapshot. The returned config must be
+// treated as read-only.
+func (m *Manager) Current() *Config {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.current
+}
+
+// Subscribe registers fn to be called with every successful reload. The
+// returned func unsubscribes. Fn runs on the reload goroutine: keep it fast.
+func (m *Manager) Subscribe(fn func(*Config)) (cancel func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := m.nextSub
+	m.nextSub++
+	m.subs[id] = fn
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		delete(m.subs, id)
+	}
+}
+
+// Update swaps in a new snapshot in memory (used after Save by the same
+// process, and by tests). Subscribers are notified.
+func (m *Manager) Update(cfg *Config) {
+	m.mu.Lock()
+	m.current = cfg
+	subs := make([]func(*Config), 0, len(m.subs))
+	for _, fn := range m.subs {
+		subs = append(subs, fn)
+	}
+	m.mu.Unlock()
+	for _, fn := range subs {
+		fn(cfg)
+	}
+}
+
+// Watch runs the fsnotify loop until ctx is done and reloads the config after
+// changes settle. The parent directory is watched (not just the file) so
+// atomic renames from Save and editors that replace the file are seen. An
+// invalid edit keeps the last good snapshot and logs an error.
+func (m *Manager) Watch(ctx context.Context) error {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return fmt.Errorf("config: create watcher: %w", err)
+	}
+	defer watcher.Close()
+
+	dir := filepath.Dir(m.path)
+	base := filepath.Base(m.path)
+	// Ensure the directory exists so a config created after startup is seen.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("config: watch dir: %w", err)
+	}
+	if err := watcher.Add(dir); err != nil {
+		return fmt.Errorf("config: watch %s: %w", dir, err)
+	}
+
+	reloadCh := make(chan struct{}, 1)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-reloadCh:
+				m.reload()
+			}
+		}
+	}()
+
+	var timer *time.Timer
+	arm := func() {
+		if timer == nil {
+			timer = time.AfterFunc(debounce, func() {
+				select {
+				case reloadCh <- struct{}{}:
+				default:
+				}
+			})
+			return
+		}
+		timer.Reset(debounce)
+	}
+
+	m.logger.Info("watching config file for changes")
+
+	for {
+		select {
+		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return nil
+		case event, ok := <-watcher.Events:
+			if !ok {
+				return fmt.Errorf("config: watcher closed")
+			}
+			if filepath.Base(event.Name) != base {
+				continue
+			}
+			if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
+				continue
+			}
+			arm()
+		case err, ok := <-watcher.Errors:
+			if !ok {
+				return fmt.Errorf("config: watcher closed")
+			}
+			m.logger.Error("config watcher error", "error", err)
+		}
+	}
+}
+
+// Edit is the write-back path the admin panel uses: it clones the current
+// snapshot, lets fn mutate the copy, validates it, atomically saves it and
+// swaps the live snapshot (subscribers are notified; the file watcher then
+// sees a no-op reload). Returns the new live snapshot.
+func (m *Manager) Edit(fn func(*Config)) (*Config, error) {
+	draft := m.Current().Clone()
+	fn(draft)
+	draft.ApplyDefaults()
+	if err := draft.Validate(); err != nil {
+		return nil, fmt.Errorf("config: refusing to save invalid config: %w", err)
+	}
+	if err := Save(m.path, draft); err != nil {
+		return nil, err
+	}
+	m.Update(draft)
+	return draft, nil
+}
+
+// reload reads the file and swaps the snapshot when valid.
+func (m *Manager) reload() {
+	cfg, err := LoadOrDefault(m.path)
+	if err != nil {
+		m.logger.Error("config reload failed; keeping previous config", "error", err)
+		return
+	}
+	old := m.Current()
+	if cfgEquals(old, cfg) {
+		m.logger.Debug("config reloaded; no changes")
+		return
+	}
+	m.Update(cfg)
+	m.logger.Info("config reloaded",
+		"accounts", len(cfg.Accounts),
+		"api_keys", len(cfg.APIKeys),
+		"strategy", cfg.Routing.Strategy,
+	)
+}
+
+func cfgEquals(a, b *Config) bool {
+	ab, err1 := yamlMarshal(a)
+	bb, err2 := yamlMarshal(b)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return string(ab) == string(bb)
+}
