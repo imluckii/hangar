@@ -1,61 +1,109 @@
 # Hangar
 
-One endpoint for every AI subscription account. A flock of accounts parked in
-one hangar, served through one API.
-
-Status: **M0–M3 in progress** — engine scaffold, codex (ChatGPT plan) and
-claude providers, real account pool, consumer keys, usage store, admin API.
-Private until polished, then MIT.
-
-## Run
+One endpoint for every AI subscription account. Park a flock of
+subscription accounts (ChatGPT plan, Claude Pro/Max, …) in one hangar and
+serve them all through a single API — with a built-in admin panel, an
+account pool that fails over per request, and usage telemetry for every
+served call.
 
 ```
-hangar serve                     # binds :8080 (config.yaml), hot-reloads it
-hangar login codex               # device-code flow; you approve in browser
+clients ──▶ hangar :8080 ──▶ account #1 (codex, ChatGPT plan)
+                    └────▶ account #2 (codex)   ── failover / round-robin
+                    └────▶ account #3 (claude)  ── native /v1/messages
 ```
 
-Then point OpenAI-compatible clients at it:
+Status: **M5** — engine, panel, install story and release packaging done.
+Private until polished, then MIT (see [PLAN.md](PLAN.md)).
 
-```
-POST /v1/chat/completions
-POST /v1/responses               # codex CLI / opencode codex-driver dialect
-GET  /v1/models
-GET  /health
-```
+## Provider status
 
-`/v1/*` requires a consumer API key (`Authorization: Bearer sk-hangar-…`)
-once keys exist; with none configured the proxy stays open (lab mode).
-The pool routes across every logged-in account: fill-first (label/filename
-order) or round-robin, session affinity (explicit session headers, then
-`prompt_cache_key`/`session_id`, then a derived conversation identity;
-TTL defaults to 24h), transient failover per request (408/5xx/empty
-stream) with the binding intact, and 429/401 → cooldown + rebind.
+| Provider | Login | Serving | Notes |
+|---|---|---|---|
+| **Codex** (ChatGPT plan) | ✅ device-code flow (CLI + panel) | ✅ live — `/v1/chat/completions`, `/v1/responses`, `/v1/models` | dogfooded on the fleet |
+| **Claude** (Pro/Max) | ✅ OAuth (CLI + panel) | ⚠️ implemented (`/v1/messages` native face + openai-face translation), live testing pending a subscription | see [docs/providers.md](docs/providers.md) |
+| Gemini, zai, opencode-go | — | — | phase 2 (see PLAN.md backlog) |
 
-The admin API (session-cookie gated, `POST /api/admin/login` with the
-admin password) drives the panel: `GET /api/admin/summary`, accounts with
-`pause`/`resume`, `GET|PUT /api/admin/routing`, consumer key CRUD at
-`/api/admin/keys`, usage aggregation at `/api/admin/usage` and the live
-request feed at `/api/admin/events/recent` (+ SSE `/stream`).
+## Quickstart
 
-Every served request lands in `data/usage.db` (SQLite, WAL): account,
-model, key, tokens in/out/cache, latency, TTFT, status, error kind.
-Retention defaults to 30 days (`usage.retention`).
+**Install** (release binary, panel embedded — private-repo note: releases
+arrive at M6; today build from source):
 
-## Config
-
-`config.yaml` is the truth: accounts (referencing credential files under
-`data/`), routing (fill-first / round-robin, session affinity, failover +
-cooldown), consumer API keys, provider settings. Edits hot-reload; invalid
-edits keep the last good snapshot.
-
-## Build
-
-```
-make build test vet fmt
+```sh
+curl -fsSL <raw-url>/install.sh | sh      # or: make build
+hangar version
 ```
 
-Layout: `cmd/hangar` (CLI), `internal/config`, `internal/server`,
-`internal/pool`, `internal/provider` (+ `provider/codex`), `internal/usage`,
-`internal/auth`, `web/` (panel SPA, separate track).
+**Serve** — first run on a terminal walks you through setting the admin
+password, then binds as configured:
 
-See [PLAN.md](PLAN.md) for the full architecture and milestones.
+```sh
+hangar serve                              # http://localhost:8080
+```
+
+Headless (ssh, systemd): the instance stays loopback-only and journals a
+one-line bootstrap curl for the password — see
+[docs/security.md](docs/security.md). Want it managed?
+
+```sh
+hangar service install                    # systemd unit, enable --now
+```
+
+**Add an account** (codex device flow — approve in any browser):
+
+```sh
+hangar login codex
+# or from the panel: Accounts → Add account
+```
+
+**Point a client** at it (OpenAI-compatible):
+
+```sh
+curl http://localhost:8080/v1/chat/completions \
+  -H 'Authorization: Bearer sk-hangar-…' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"gpt-5.2","messages":[{"role":"user","content":"ping"}]}'
+```
+
+Faces: `/v1/chat/completions`, `/v1/responses` (codex CLI dialect),
+`/v1/models`, `/health`, and native Anthropic `/v1/messages`. Consumer
+keys are minted in the panel (API keys page); with none configured the
+`/v1` faces stay open (lab mode).
+
+**Panel**: everything above is also drivable from the browser — dashboard,
+accounts (in-panel logins), usage charts, live request feed, routing
+editor, API keys, settings with a raw YAML view.
+
+## Security model (summary)
+
+- Fresh instance ⇒ **loopback-only bind** until an admin password exists —
+  no flag can widen it. One password (bcrypt) unlocks the panel and the
+  configured bind.
+- Consumer API keys are stored hashed (SHA-256), carry optional RPM limits
+  and per-key account scoping.
+- Credentials never live in config.yaml; provider tokens sit in files under
+  `data/`, config.yaml is written `0600`.
+
+Details: [docs/security.md](docs/security.md).
+
+## Configuration
+
+`config.yaml` is the truth: accounts, routing, consumer keys, provider
+endpoints. The panel edits the same file; every change hot-reloads
+(invalid edits keep the last good snapshot). Full key reference with
+defaults: [docs/configuration.md](docs/configuration.md).
+
+## Build & release
+
+```sh
+make build          # panel (npm) + binary with it embedded
+make test vet fmt
+make release        # linux amd64 + arm64 static binaries -> dist/release/
+```
+
+Layout: `cmd/hangar` (CLI: serve, login, service), `internal/config`,
+`internal/server` (API faces + admin API + embedded SPA), `internal/pool`,
+`internal/provider/{codex,claude}`, `internal/usage` (sqlite),
+`internal/auth`, `web/` (React+Vite panel).
+
+Docs: [configuration](docs/configuration.md) · [security](docs/security.md)
+· [providers](docs/providers.md) · [PLAN.md](PLAN.md)

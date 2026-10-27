@@ -1,0 +1,155 @@
+# Configuration reference
+
+`config.yaml` is the single source of truth. The engine loads it on boot,
+watches the file and hot-reloads every change (≈150 ms debounce); the admin
+panel edits the exact same file through the same writer. An invalid edit is
+rejected and the last good snapshot keeps serving — the panel surfaces the
+error instead of writing.
+
+Facts that apply to every key below:
+
+- **Strict parsing**: unknown keys fail validation (typo protection — the
+  file is the truth, so it must be exact).
+- **Defaults** are applied to every empty field; a minimal config can be
+  just `server.bind`.
+- **Writes are atomic** (temp file + rename, mode `0600`), so the watcher
+  never sees a half-written file.
+- **Secrets**: provider tokens live in auth files under `data_dir`, never
+  in config.yaml. Consumer keys are stored as SHA-256 hashes; the raw key
+  is shown exactly once when minted.
+
+## Top level
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `server` | object | — | HTTP listener settings |
+| `admin` | object | — | single-admin credentials |
+| `data_dir` | string | `data` | directory for auth files, usage db (`usage.db`) |
+| `log_level` | string | `info` | `debug` \| `info` \| `warn` \| `error` (stderr, slog text) |
+| `accounts` | list | `[]` | logged-in provider accounts (managed by `hangar login` / panel) |
+| `routing` | object | — | how the pool picks an account per request |
+| `api_keys` | list | `[]` | consumer keys for the `/v1` faces (empty = open, lab mode) |
+| `usage` | object | — | usage event store settings |
+| `providers` | object | — | per-provider endpoint overrides |
+
+## `server`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `server.bind` | string | `127.0.0.1:8080` | listen address. `127.0.0.1:8080` = loopback only; `:8080` = every interface (**deliberate** opt-in to LAN exposure — ignored while no admin password exists, see [security](security.md)); `10.0.0.4:8080` = one interface |
+| `server.base_url` | string | *(empty)* | public URL the panel is reached at (display/links only) |
+
+`--bind` on `hangar serve` overrides `server.bind` for that single run and
+is never written back to the file.
+
+## `admin`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `admin.password_hash` | string | *(empty)* | bcrypt hash of the admin password. Empty ⇒ first-run state: loopback-locked, panel open to localhost for bootstrap. Set via the serve wizard, the panel, or `POST /api/admin/password` |
+
+## `accounts[]`
+
+One entry per logged-in account. You normally never hand-write these —
+`hangar login <provider>` or the panel's login wizard appends them.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `id` | string | — | unique account id (stable; used by affinity, keys, usage rows) |
+| `provider` | string | — | `codex` \| `claude` |
+| `label` | string | account email | human label shown in panel/logs |
+| `auth_file` | string | — | token file under `data_dir` (never in config.yaml) |
+| `enabled` | bool | `true` | `false` pauses the account (panel pause/resume flips this) |
+
+## `routing`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `routing.strategy` | string | `fill-first` | `fill-first` = primary/backup in config order; `round-robin` = spread load |
+| `routing.session_affinity` | bool | `true` | pin a conversation to one account (survives failover rebinding) |
+| `routing.affinity_ttl` | duration | `24h` | how long an affinity anchor is remembered (`30m`, `1h30m`, …) |
+| `routing.failover.max_attempts` | int | `2` | total attempts per client request (≥1) |
+| `routing.failover.cooldown` | duration | `5m` | how long an account sits out after a quota/auth error (429/401) |
+| `routing.failover.transient_statuses` | list | `[408, 500, 502, 503, 504]` | upstream statuses that fail over per request without cooldown (plus empty 200 streams) |
+
+Affinity keys, in priority order: explicit `X-Session-Id` / `Session-Id` /
+`X-Hangar-Session` / `Conversation-Id` headers → body `prompt_cache_key` /
+`session_id` / `metadata.user_id` → derived identity (model + first user
+message hash) so cache-less clients still stick to one account per
+conversation.
+
+## `api_keys[]`
+
+Consumer keys for the `/v1` faces, minted via the panel or
+`POST /api/admin/keys` (raw key returned once).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | — | unique label (usage attribution) |
+| `key_hash` | string | — | SHA-256 hex of the raw key (validated: 64 lowercase hex, unique) |
+| `accounts` | list | `[]` | account ids the key may use; empty = all |
+| `disabled` | bool | `false` | off-switch without deleting |
+| `rpm` | int | `0` | max requests/minute; `0` = unlimited |
+| `last_used` | time | *(unset)* | maintained by the engine (debounced write-back) |
+| `created` | time | *(unset)* | set at mint time |
+
+With **zero** keys configured the `/v1` faces accept every request —
+single-user/lab mode. The boot log warns when that combination meets a
+non-loopback bind.
+
+## `usage`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `usage.retention` | duration | `720h` (30d) | usage rows older than this are dropped on boot and daily; `0` keeps everything |
+
+## `providers`
+
+Endpoint overrides for wire compatibility and testing; defaults point at
+the real services. All keys optional.
+
+### `providers.codex`
+
+| Key | Default |
+|---|---|
+| `base_url` | `https://chatgpt.com/backend-api/codex` |
+| `auth_base_url` | `https://auth.openai.com` |
+| `client_id` | `app_EMoamEEZ73f0CkXaXp7hrann` (codex CLI public id) |
+| `client_version` | `0.159.0` (sent as `?client_version=` on model lists) |
+
+### `providers.claude`
+
+| Key | Default |
+|---|---|
+| `base_url` | `https://api.anthropic.com` |
+| `authorize_url` | `https://claude.ai/oauth/authorize` |
+| `token_url` | `https://platform.claude.com/v1/oauth/token` |
+| `client_id` | `9d1c250a-e61b-44d9-88ed-5944d1962f5e` (claude CLI public id) |
+| `redirect_uri` | `http://localhost:54545/callback` (local callback served during login) |
+
+## Example
+
+```yaml
+server:
+  bind: 127.0.0.1:8080     # ':8080' once you want LAN clients
+data_dir: data
+log_level: info
+
+accounts:
+  - id: codex-abc123
+    provider: codex
+    label: work-chatgpt
+    auth_file: codex-abc123.json
+
+routing:
+  strategy: fill-first
+  session_affinity: true
+  affinity_ttl: 24h
+  failover:
+    max_attempts: 2
+    cooldown: 5m
+    transient_statuses: [408, 500, 502, 503, 504]
+
+usage:
+  retention: 720h
+```
