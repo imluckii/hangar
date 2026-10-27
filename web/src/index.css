@@ -93,7 +93,11 @@
 }
 
 @layer components {
-  /* page body clears the fixed bottom tab bar (mobile only) */
+  /*
+    Page body clears the fixed bottom tab bar (mobile only). This class owns
+    padding-bottom at every breakpoint so Tailwind py utilities can't
+    override it (utilities layer beats components).
+  */
   .nav-clearance {
     padding-bottom: calc(env(safe-area-inset-bottom) + 88px);
   }

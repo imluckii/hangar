@@ -147,7 +147,8 @@ export default function RoutingPage() {
                     })
                   }
                   className={cn(
-                    "cursor-pointer rounded-full border px-2.5 py-1 font-mono text-[11.5px] transition-colors duration-150",
+                    "inline-flex cursor-pointer items-center justify-center rounded-full border font-mono text-[11.5px] transition-colors duration-150 active:scale-[0.96]",
+                    "min-h-11 px-3.5 sm:min-h-0 sm:px-2.5 sm:py-1",
                     on
                       ? "border-accent/50 bg-accent/10 text-accent"
                       : "border-line2 text-mid hover:border-low hover:text-hi",

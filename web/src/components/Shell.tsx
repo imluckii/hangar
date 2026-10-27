@@ -312,7 +312,7 @@ export function Shell({
           </div>
         </header>
 
-        <main className="nav-clearance mx-auto w-full max-w-[1180px] px-4 py-5 sm:px-6 sm:py-8 lg:px-10 lg:py-10">
+        <main className="nav-clearance mx-auto w-full max-w-[1180px] px-4 pt-5 sm:px-6 sm:pt-8 lg:px-10 lg:pt-10">
           <Outlet />
         </main>
       </div>

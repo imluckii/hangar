@@ -186,7 +186,7 @@ export default function DashboardPage() {
           right={
             <Link
               to="/feed"
-              className="inline-flex items-center gap-1 text-[12px] text-mid transition-colors hover:text-accent"
+              className="hit inline-flex h-11 items-center gap-1 text-[12px] text-mid transition-colors hover:text-accent"
             >
               Live feed <ArrowUpRight size={12} />
             </Link>

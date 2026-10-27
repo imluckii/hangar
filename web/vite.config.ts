@@ -12,4 +12,13 @@ export default defineConfig({
       "/health": "http://127.0.0.1:8080",
     },
   },
+  preview: {
+    // Pre-deploy verification: `npm run preview` serves the built SPA and
+    // forwards API traffic to the engine, cookies included.
+    proxy: {
+      "/api": "http://127.0.0.1:8080",
+      "/v1": "http://127.0.0.1:8080",
+      "/health": "http://127.0.0.1:8080",
+    },
+  },
 });
