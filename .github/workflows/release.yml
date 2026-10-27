@@ -1,0 +1,56 @@
+# Release builder: on a pushed v* tag, build both Linux architectures with
+# the panel embedded and attach them to the GitHub release.
+#
+# NOTE(M5): this workflow is committed but deliberately unexercised — the
+# repo is private and Actions is not enabled. Enabling Actions (or flipping
+# the repo public) is a publish-time step (M6); until then this file is
+# validated for syntax only. No tag pushes until then.
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write # required to create the release and upload assets
+
+jobs:
+  binaries:
+    name: build and attach release binaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node (panel build for the embed)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build release binaries (panel embedded, version from the tag)
+        run: make release
+
+      - name: Sanity-check the built binaries
+        run: |
+          set -eu
+          for f in dist/release/hangar_*_linux_amd64 dist/release/hangar_*_linux_arm64; do
+            test -s "$f"
+            file "$f" | grep -q ELF
+          done
+          ./dist/release/hangar_"${GITHUB_REF_NAME}"_linux_amd64 version
+
+      - name: Attach binaries to the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/release/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true

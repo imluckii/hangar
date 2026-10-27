@@ -4,7 +4,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
 GO ?= go
 
-.PHONY: all build build-web test vet fmt clean run tidy
+.PHONY: all build build-web release test vet fmt clean run tidy
 
 all: build
 
@@ -16,6 +16,25 @@ build: build-web
 build-web:
 	cd web && npm ci && npm run build
 	touch web/dist/.placeholder
+
+RELEASE_DIR := dist/release
+# -s -w strip symbol tables (version stays, via main.version); CGO_ENABLED=0
+# makes the binary fully static (pure-Go sqlite) so it runs on any Linux of
+# the right arch.
+RELEASE_LDFLAGS := -s -w -X main.version=$(VERSION)
+
+# release cross-compiles the two shipped architectures with the panel
+# embedded and the git-describe version baked in:
+#   dist/release/hangar_<version>_linux_amd64
+#   dist/release/hangar_<version>_linux_arm64
+# VERSION comes from `git describe --tags --always --dirty`; a clean tag
+# checkout yields exactly "vX.Y.Z", a dirty tree honestly says so.
+release: build-web
+	@mkdir -p $(RELEASE_DIR)
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(RELEASE_LDFLAGS)" -o $(RELEASE_DIR)/hangar_$(VERSION)_linux_amd64 ./cmd/hangar
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(RELEASE_LDFLAGS)" -o $(RELEASE_DIR)/hangar_$(VERSION)_linux_arm64 ./cmd/hangar
+	@echo "release $(VERSION) in $(RELEASE_DIR)/:"
+	@ls -la $(RELEASE_DIR)
 
 test:
 	$(GO) test ./...
