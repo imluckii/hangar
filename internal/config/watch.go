@@ -88,9 +88,9 @@ func (m *Manager) Update(cfg *Config) {
 	}
 }
 
-// Watch runs the fsnotify loop until ctx is done and reloads the config after
-// changes settle. The parent directory is watched (not just the file) so
-// atomic renames from Save and editors that replace the file are seen. An
+// Watch runs the fsnotify loop until ctx is done and reloads the config
+// after changes settle. The parent directory is watched (not just the file)
+// so atomic renames from Save and editors that replace the file are seen. An
 // invalid edit keeps the last good snapshot and logs an error.
 func (m *Manager) Watch(ctx context.Context) error {
 	watcher, err := fsnotify.NewWatcher()
@@ -109,27 +109,13 @@ func (m *Manager) Watch(ctx context.Context) error {
 		return fmt.Errorf("config: watch %s: %w", dir, err)
 	}
 
-	reloadCh := make(chan struct{}, 1)
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-reloadCh:
-				m.reload()
-			}
-		}
-	}()
-
+	// The debounce timer runs reload directly: an AfterFunc Reset racing a
+	// fire can only make a reload happen sooner, never lose one, and reload
+	// reads the file (the truth) so a no-op reload is harmless.
 	var timer *time.Timer
 	arm := func() {
 		if timer == nil {
-			timer = time.AfterFunc(debounce, func() {
-				select {
-				case reloadCh <- struct{}{}:
-				default:
-				}
-			})
+			timer = time.AfterFunc(debounce, m.reload)
 			return
 		}
 		timer.Reset(debounce)
