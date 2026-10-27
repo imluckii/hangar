@@ -3,7 +3,7 @@ import { AnimatePresence } from "framer-motion";
 import { Plus } from "lucide-react";
 import { api } from "../api/client";
 import type { Account } from "../api/types";
-import { Page, PageLoading } from "../components/Page";
+import { Page, CardSkeleton } from "../components/Page";
 import { PageHeader } from "../components/Panel";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
@@ -29,7 +29,13 @@ export default function AccountsPage() {
     void load();
   }, [load]);
 
-  if (!accounts) return <PageLoading rows={3} />;
+  if (!accounts)
+    return (
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" aria-busy="true" aria-label="Loading">
+        <CardSkeleton />
+        <CardSkeleton />
+      </div>
+    );
 
   const pauseToggle = async (a: Account) => {
     try {
@@ -81,8 +87,14 @@ export default function AccountsPage() {
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <AnimatePresence initial={false}>
-            {accounts.map((a) => (
-              <AccountCard key={a.id} account={a} onPauseToggle={pauseToggle} onRemove={remove} />
+            {accounts.map((a, i) => (
+              <AccountCard
+                key={a.id}
+                account={a}
+                index={i}
+                onPauseToggle={pauseToggle}
+                onRemove={remove}
+              />
             ))}
           </AnimatePresence>
         </div>

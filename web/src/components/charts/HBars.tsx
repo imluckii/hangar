@@ -4,11 +4,9 @@ import { cn } from "../../lib/cn";
 
 export function HBars({
   rows,
-  labelWidth = "150px",
   formatValue,
 }: {
   rows: Array<{ label: ReactNode; value: number; color?: string }>;
-  labelWidth?: string;
   formatValue: (n: number) => string;
 }) {
   const reduced = useReducedMotion();
@@ -18,11 +16,13 @@ export function HBars({
       {rows.map((row, i) => (
         <div
           key={i}
-          className="grid items-center gap-3"
-          style={{ gridTemplateColumns: `${labelWidth} 1fr 64px` }}
+          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 sm:grid-cols-[150px_1fr_64px] sm:gap-y-0"
         >
-          <div className="truncate text-[12.5px] text-mid">{row.label}</div>
-          <div className="h-2 overflow-hidden rounded-full bg-bg3">
+          <div className="min-w-0 truncate text-[12.5px] text-mid sm:order-1">{row.label}</div>
+          <div className="tnum text-[12.5px] text-hi sm:order-3 sm:text-right">
+            {formatValue(row.value)}
+          </div>
+          <div className="col-span-2 h-2 overflow-hidden rounded-full bg-bg3 sm:order-2 sm:col-span-1">
             <motion.div
               className={cn("h-full rounded-full", row.color ?? "bg-accent/80")}
               initial={{ width: 0 }}
@@ -34,7 +34,6 @@ export function HBars({
               }}
             />
           </div>
-          <div className="tnum text-right text-[12.5px] text-hi">{formatValue(row.value)}</div>
         </div>
       ))}
     </div>

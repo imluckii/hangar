@@ -67,7 +67,7 @@ function AnimatedRoutes() {
 
   if (boot === "loading") {
     return (
-      <div className="flex min-h-screen items-center justify-center">
+      <div className="flex min-h-dvh items-center justify-center">
         <Mark size={34} />
       </div>
     );

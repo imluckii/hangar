@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Usage, UsageRange } from "../api/types";
-import { Page, PageLoading } from "../components/Page";
+import { Page, PageLoading, StatsSkeleton, Skeleton } from "../components/Page";
 import { PageHeader, Panel } from "../components/Panel";
 import { Segmented } from "../components/Segmented";
 import { AreaChart } from "../components/charts/AreaChart";
@@ -39,7 +39,16 @@ export default function UsagePage() {
   }, [range]);
 
   const loading = data === null || data.range !== range;
-  if (data === null && loading) return <PageLoading rows={4} />;
+  if (data === null && loading)
+    return (
+      <div className="flex flex-col gap-4">
+        <div className="h-8 w-52 animate-pulse rounded-md bg-bg2/60" />
+        <StatsSkeleton />
+        <div className="rounded-lg border border-line bg-bg1 p-4 sm:p-5">
+          <Skeleton className="h-48 w-full" />
+        </div>
+      </div>
+    );
   if (data === null && failed) {
     return (
       <Page>
@@ -108,12 +117,39 @@ export default function UsagePage() {
 
           {data.byModel.length > 0 && (
             <Panel title="By model" className="mt-4" bodyClassName="p-0">
-              <div className="overflow-x-auto">
+              {/* phones: compact card per model */}
+              <ul className="divide-y divide-line sm:hidden">
+                {data.byModel.map((m) => (
+                  <li key={m.model} className="px-4 py-3.5">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="min-w-0 truncate font-mono text-[12.5px] text-hi">
+                        {m.model}
+                      </span>
+                      <span className="tnum shrink-0 font-mono text-[12.5px] text-mid">
+                        {fmtInt(m.requests)}
+                      </span>
+                    </div>
+                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-bg3">
+                      <div
+                        className="h-full rounded-full bg-accent/70"
+                        style={{ width: `${(m.requests / maxModelReq) * 100}%` }}
+                      />
+                    </div>
+                    <div className="tnum mt-1.5 flex justify-between font-mono text-[11px] text-low">
+                      <span>{fmtTok(m.tokensIn + m.tokensOut)} tokens</span>
+                      <span>{m.errors > 0 ? `${fmtInt(m.errors)} err` : "clean"}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+
+              {/* sm and up: the table */}
+              <div className="hidden overflow-x-auto sm:block">
                 <table className="w-full text-[13px]">
                   <thead>
                     <tr className="border-b border-line text-left text-[11px] text-low">
                       <th className="px-5 py-3 font-normal">Model</th>
-                      <th className="hidden px-5 py-3 font-normal sm:table-cell">Share</th>
+                      <th className="px-5 py-3 font-normal">Share</th>
                       <th className="px-5 py-3 text-right font-normal">Requests</th>
                       <th className="px-5 py-3 text-right font-normal">Tokens</th>
                       <th className="px-5 py-3 text-right font-normal">Errors</th>
@@ -123,7 +159,7 @@ export default function UsagePage() {
                     {data.byModel.map((m) => (
                       <tr key={m.model} className="transition-colors hover:bg-bg2/40">
                         <td className="px-5 py-3 font-mono text-[12.5px] text-hi">{m.model}</td>
-                        <td className="hidden w-40 px-5 py-3 sm:table-cell">
+                        <td className="w-40 px-5 py-3">
                           <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg3">
                             <div
                               className="h-full rounded-full bg-accent/70"

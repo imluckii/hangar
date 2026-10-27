@@ -171,13 +171,13 @@ export default function RoutingPage() {
             </span>
           </div>
 
-          <div className="mt-5 grid grid-cols-2 gap-4">
+          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <p className="mb-1.5 text-[12px] text-mid">Total attempts per request</p>
-              <div className="flex h-9 items-center rounded-md border border-line2 bg-bg0">
+              <div className="flex h-11 items-center justify-between rounded-md border border-line2 bg-bg0 sm:h-9">
                 <IconButton
                   label="Fewer attempts"
-                  className="size-8"
+                  className="hit size-11 sm:size-8"
                   disabled={draft.failover.maxAttempts <= 1}
                   onClick={() => patch((d) => void (d.failover.maxAttempts--))}
                 >
@@ -188,7 +188,7 @@ export default function RoutingPage() {
                 </span>
                 <IconButton
                   label="More attempts"
-                  className="size-8"
+                  className="hit size-11 sm:size-8"
                   disabled={draft.failover.maxAttempts >= 5}
                   onClick={() => patch((d) => void (d.failover.maxAttempts++))}
                 >
@@ -220,19 +220,20 @@ export default function RoutingPage() {
         initial={false}
         animate={{ opacity: dirty ? 1 : 0, y: dirty ? 0 : 12, pointerEvents: dirty ? "auto" : "none" }}
         transition={{ duration: 0.2, ease: "easeOut" }}
-        className="sticky bottom-6 z-20 mt-4 flex items-center justify-between rounded-lg border border-line2 bg-bg2 px-5 py-3.5 shadow-[0_12px_48px_rgba(0,0,0,0.5)]"
+        className="save-dock sticky z-20 mt-4 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3.5 shadow-[0_12px_48px_rgba(0,0,0,0.5)] sm:flex-row sm:items-center sm:justify-between sm:px-5"
       >
         <p className="text-[13px] text-mid">Unsaved routing changes</p>
         <div className="flex gap-2">
           <Button
             variant="ghost"
+            className="flex-1 sm:flex-none"
             onClick={() => {
               setDraft(structuredClone(loaded));
             }}
           >
             Discard
           </Button>
-          <Button variant="primary" onClick={save} disabled={saving}>
+          <Button variant="primary" className="flex-1 sm:flex-none" onClick={save} disabled={saving}>
             {saving ? "Saving" : "Save changes"}
           </Button>
         </div>

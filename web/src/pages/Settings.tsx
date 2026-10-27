@@ -119,7 +119,7 @@ export default function SettingsPage() {
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Panel title="Server">
-          <div className="grid grid-cols-[1fr_120px] gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_120px]">
             <Field label="Bind host" hint="Empty = every interface (deliberate)">
               <Input
                 value={bind.host}
@@ -159,7 +159,7 @@ export default function SettingsPage() {
                 onChange={(e) => setPw((p) => ({ ...p, current: e.target.value }))}
               />
             </Field>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label="New password" hint="At least 8 characters">
                 <Input
                   type="password"
@@ -211,7 +211,7 @@ export default function SettingsPage() {
           value={yaml}
           onChange={(e) => setYaml(e.target.value)}
           spellCheck={false}
-          className="h-80 w-full resize-y rounded-md border border-line2 bg-bg0 p-4 font-mono text-[12px] leading-5 text-hi focus:border-accent/70 focus:outline-none"
+          className="h-64 w-full resize-y rounded-md border border-line2 bg-bg0 p-3.5 font-mono text-[16px] leading-6 text-hi focus:border-accent/70 focus:outline-none sm:h-80 sm:p-4 lg:text-[12px] lg:leading-5"
           aria-label="config.yaml contents"
         />
         <div className="mt-4 flex flex-wrap items-center gap-2">

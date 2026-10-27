@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
+import { motion } from "framer-motion";
 import { Plus } from "lucide-react";
 import { api } from "../api/client";
 import type { ApiKey } from "../api/types";
-import { Page, PageLoading } from "../components/Page";
+import { Page, RowsSkeleton, staggerContainer, staggerItem } from "../components/Page";
 import { PageHeader, Panel } from "../components/Panel";
 import { Button } from "../components/Button";
 import { Modal } from "../components/Modal";
@@ -36,7 +37,7 @@ export default function KeysPage() {
     void load();
   }, [load]);
 
-  if (!keys) return <PageLoading rows={2} />;
+  if (!keys) return <RowsSkeleton rows={2} />;
 
   const create = async () => {
     setBusy(true);
@@ -107,65 +108,111 @@ export default function KeysPage() {
             />
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-[13px]">
-              <thead>
-                <tr className="border-b border-line text-left text-[11px] text-low">
-                  <th className="px-5 py-3 font-normal">Name</th>
-                  <th className="px-5 py-3 font-normal">Key</th>
-                  <th className="px-5 py-3 font-normal">Limits</th>
-                  <th className="px-5 py-3 font-normal">Last used</th>
-                  <th className="px-5 py-3 font-normal">Enabled</th>
-                  <th className="px-5 py-3" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {keys.map((k) => (
-                  <tr
-                    key={k.name}
-                    className={cn(
-                      "transition-colors hover:bg-bg2/40",
-                      k.disabled && "opacity-45 hover:opacity-45",
-                    )}
-                  >
-                    <td className="px-5 py-3.5 font-medium text-hi">{k.name}</td>
-                    <td className="px-5 py-3.5">
-                      <span
-                        className="font-mono text-[12px] text-low"
+          <>
+            {/* phones: one card per key */}
+            <motion.ul
+              variants={staggerContainer}
+              initial="hidden"
+              animate="show"
+              className="divide-y divide-line sm:hidden"
+            >
+              {keys.map((k) => (
+                <motion.li
+                  key={k.name}
+                  variants={staggerItem}
+                  className={cn("px-4 py-4", k.disabled && "opacity-45")}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-[14px] font-medium text-hi">{k.name}</p>
+                      <p
+                        className="mt-0.5 font-mono text-[11px] text-low"
                         title={`sha256 ${k.keyHash.slice(0, 16)}… — only the hash is stored`}
                       >
                         {k.keyHash.slice(0, 10)}…
-                      </span>
-                    </td>
-                    <td className="px-5 py-3.5">
-                      {k.rpm > 0 ? (
-                        <span className="rounded border border-line px-1.5 py-px font-mono text-[11px] text-mid">
-                          {k.rpm} rpm
-                        </span>
-                      ) : (
-                        <span className="text-[12.5px] text-low">No limits</span>
-                      )}
-                    </td>
-                    <td className="px-5 py-3.5 text-mid">{relTime(k.lastUsedAt)}</td>
-                    <td className="px-5 py-3.5">
-                      <Toggle
-                        label={`Enable ${k.name}`}
-                        checked={!k.disabled}
-                        onChange={(v) => void setDisabled(k, !v)}
-                      />
-                    </td>
-                    <td className="px-5 py-3.5 text-right">
-                      <DangerConfirm
-                        label="Delete"
-                        confirmLabel="Delete key?"
-                        onConfirm={() => remove(k)}
-                      />
-                    </td>
+                        {" · "}
+                        {k.rpm > 0 ? `${k.rpm} rpm` : "no limits"}
+                      </p>
+                    </div>
+                    <Toggle
+                      label={`Enable ${k.name}`}
+                      checked={!k.disabled}
+                      onChange={(v) => void setDisabled(k, !v)}
+                    />
+                  </div>
+                  <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
+                    <p className="text-[11.5px] text-low">last used {relTime(k.lastUsedAt)}</p>
+                    <DangerConfirm
+                      label="Delete"
+                      confirmLabel="Delete key?"
+                      onConfirm={() => remove(k)}
+                    />
+                  </div>
+                </motion.li>
+              ))}
+            </motion.ul>
+
+            {/* sm and up: the table */}
+            <div className="hidden overflow-x-auto sm:block">
+              <table className="w-full text-[13px]">
+                <thead>
+                  <tr className="border-b border-line text-left text-[11px] text-low">
+                    <th className="px-5 py-3 font-normal">Name</th>
+                    <th className="px-5 py-3 font-normal">Key</th>
+                    <th className="px-5 py-3 font-normal">Limits</th>
+                    <th className="px-5 py-3 font-normal">Last used</th>
+                    <th className="px-5 py-3 font-normal">Enabled</th>
+                    <th className="px-5 py-3" />
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {keys.map((k) => (
+                    <tr
+                      key={k.name}
+                      className={cn(
+                        "transition-colors hover:bg-bg2/40",
+                        k.disabled && "opacity-45 hover:opacity-45",
+                      )}
+                    >
+                      <td className="px-5 py-3.5 font-medium text-hi">{k.name}</td>
+                      <td className="px-5 py-3.5">
+                        <span
+                          className="font-mono text-[12px] text-low"
+                          title={`sha256 ${k.keyHash.slice(0, 16)}… — only the hash is stored`}
+                        >
+                          {k.keyHash.slice(0, 10)}…
+                        </span>
+                      </td>
+                      <td className="px-5 py-3.5">
+                        {k.rpm > 0 ? (
+                          <span className="rounded border border-line px-1.5 py-px font-mono text-[11px] text-mid">
+                            {k.rpm} rpm
+                          </span>
+                        ) : (
+                          <span className="text-[12.5px] text-low">No limits</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-mid">{relTime(k.lastUsedAt)}</td>
+                      <td className="px-5 py-3.5">
+                        <Toggle
+                          label={`Enable ${k.name}`}
+                          checked={!k.disabled}
+                          onChange={(v) => void setDisabled(k, !v)}
+                        />
+                      </td>
+                      <td className="px-5 py-3.5 text-right">
+                        <DangerConfirm
+                          label="Delete"
+                          confirmLabel="Delete key?"
+                          onConfirm={() => remove(k)}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </Panel>
 

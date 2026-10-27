@@ -51,7 +51,13 @@ export default function LoginPage({
   };
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center p-6">
+    <div
+      className="relative flex min-h-dvh items-center justify-center px-5 py-8 sm:p-6"
+      style={{
+        paddingTop: "max(2rem, env(safe-area-inset-top))",
+        paddingBottom: "max(2rem, env(safe-area-inset-bottom))",
+      }}
+    >
       <div
         className="pointer-events-none absolute inset-0"
         style={{
@@ -126,7 +132,7 @@ export default function LoginPage({
           <Button
             type="submit"
             variant="primary"
-            className="mt-4 h-10 w-full"
+            className="mt-4 h-12 w-full sm:h-10"
             disabled={!password || busy || mismatch}
           >
             {busy && <Loader2 size={14} className="animate-spin" />}

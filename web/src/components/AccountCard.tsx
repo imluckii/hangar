@@ -9,10 +9,13 @@ import { fmtInt, fmtTok, relTime } from "../lib/format";
 
 export function AccountCard({
   account,
+  index = 0,
   onPauseToggle,
   onRemove,
 }: {
   account: Account;
+  /** Position in the grid; drives the staggered entrance. */
+  index?: number;
   onPauseToggle: (a: Account) => void | Promise<void>;
   onRemove: (a: Account) => void | Promise<void>;
 }) {
@@ -34,8 +37,12 @@ export function AccountCard({
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.98 }}
-      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-      className="flex flex-col gap-4 rounded-lg border border-line bg-bg1 p-5"
+      transition={{
+        duration: 0.2,
+        delay: Math.min(index * 0.045, 0.24),
+        ease: [0.22, 1, 0.36, 1],
+      }}
+      className="flex flex-col gap-4 rounded-lg border border-line bg-bg1 p-4 sm:p-5"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
@@ -77,7 +84,7 @@ export function AccountCard({
         </p>
       )}
 
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-line pt-4 sm:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-line pt-4 sm:grid-cols-4 sm:gap-x-6">
         <div>
           <dt className="text-[11px] text-low">Requests 24h</dt>
           <dd className="tnum mt-0.5 font-mono text-[12px] text-mid">{fmtInt(a.requests24h)}</dd>
