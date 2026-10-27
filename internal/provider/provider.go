@@ -164,6 +164,22 @@ func Classify(err error) ErrorClass {
 	return ClassUnknown
 }
 
+// String renders the class for logs.
+func (c ErrorClass) String() string {
+	switch c {
+	case ClassTransient:
+		return "transient"
+	case ClassQuota:
+		return "quota"
+	case ClassAuth:
+		return "auth"
+	case ClassClient:
+		return "client"
+	default:
+		return "unknown"
+	}
+}
+
 // HasClass reports whether err (or its message) indicates a given class for
 // non-StatusError failures such as OAuth invalid_grant.
 func AuthFailure(err error) bool {
