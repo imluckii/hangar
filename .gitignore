@@ -6,11 +6,14 @@ data/
 # build output (anchored to repo root so cmd/hangar/ stays tracked)
 /hangar
 /hangar-*
-dist/
+/dist
+
+# web panel build output (embedded via web/embed.go; placeholder stays tracked)
+web/dist/*
+!web/dist/.placeholder
 
 # web worker's turf (kept listed here so a stray local build never lands in git)
 web/node_modules/
-web/dist/
 
 # editors / os
 .idea/

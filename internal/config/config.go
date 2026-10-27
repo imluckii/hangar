@@ -34,7 +34,9 @@ type Config struct {
 
 // Server holds HTTP listen settings.
 type Server struct {
-	// Bind is the host:port to listen on, e.g. ":8080" or "127.0.0.1:8080".
+	// Bind is the host:port to listen on, e.g. "127.0.0.1:8080" (default,
+	// loopback-only) or ":8080" (every interface — an explicit opt-in to
+	// LAN exposure).
 	Bind string `yaml:"bind"`
 	// BaseURL is the public URL the panel is reached at (optional; used for
 	// display and future links).
@@ -168,9 +170,14 @@ func (d *Duration) UnmarshalYAML(value *yamlNode) error {
 func (d Duration) D() time.Duration { return time.Duration(d) }
 
 // Default returns a Config with every default filled in.
+//
+// The default bind is loopback-only. While admin.password_hash is empty
+// (first run) the panel and API stay reachable only from the machine itself;
+// the boot log prints how to set the password. Deliberately binding on every
+// interface means writing ":8080" (or any non-loopback host) in config.yaml.
 func Default() *Config {
 	return &Config{
-		Server:   Server{Bind: ":8080"},
+		Server:   Server{Bind: "127.0.0.1:8080"},
 		DataDir:  "data",
 		LogLevel: "info",
 		Routing: Routing{

@@ -23,8 +23,8 @@ func mustParse(t *testing.T, yaml string) *Config {
 
 func TestParseDefaults(t *testing.T) {
 	cfg := mustParse(t, "{}")
-	if cfg.Server.Bind != ":8080" {
-		t.Errorf("server.bind default = %q, want :8080", cfg.Server.Bind)
+	if cfg.Server.Bind != "127.0.0.1:8080" {
+		t.Errorf("server.bind default = %q, want 127.0.0.1:8080", cfg.Server.Bind)
 	}
 	if cfg.DataDir != "data" {
 		t.Errorf("data_dir default = %q, want data", cfg.DataDir)
@@ -190,7 +190,7 @@ func TestLoadMissingFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadOrDefault(missing): %v", err)
 	}
-	if cfg.Server.Bind != ":8080" {
+	if cfg.Server.Bind != "127.0.0.1:8080" {
 		t.Fatalf("LoadOrDefault(missing) did not return defaults")
 	}
 }

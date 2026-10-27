@@ -24,11 +24,22 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	// Login mints the session; intentionally unguarded.
 	mux.Handle("POST /api/admin/login", http.HandlerFunc(s.handleAdminLogin))
 	mux.Handle("POST /api/admin/logout", wrap(s.handleAdminLogout))
+	// Panel bootstrap state (unguarded: it says whether a password is needed).
+	mux.Handle("GET /api/admin/auth/status", http.HandlerFunc(s.handleAdminAuthStatus))
+	// While no password exists the group is open (first-run setup wizard);
+	// once set, the guard requires a session and the handler checks `current`.
+	mux.Handle("POST /api/admin/password", wrap(s.handleAdminPassword))
 	mux.Handle("GET /api/admin/version", wrap(s.handleAdminVersion))
 	mux.Handle("GET /api/admin/summary", wrap(s.handleAdminSummary))
-	mux.Handle("GET /api/admin/accounts", wrap(s.handleAdminAccounts))
+	mux.Handle("GET /api/admin/accounts", wrap(s.handleAdminAccountsDetail))
 	mux.Handle("POST /api/admin/accounts/{id}/pause", wrap(s.handleAdminAccountPause))
 	mux.Handle("POST /api/admin/accounts/{id}/resume", wrap(s.handleAdminAccountResume))
+	mux.Handle("DELETE /api/admin/accounts/{id}", wrap(s.handleAdminAccountRemove))
+	mux.Handle("POST /api/admin/accounts/login/start", wrap(s.handleAdminLoginStart))
+	mux.Handle("POST /api/admin/accounts/login/poll", wrap(s.handleAdminLoginPoll))
+	mux.Handle("POST /api/admin/accounts/login/cancel", wrap(s.handleAdminLoginCancel))
+	mux.Handle("GET /api/admin/settings", wrap(s.handleAdminSettingsGet))
+	mux.Handle("PUT /api/admin/settings", wrap(s.handleAdminSettingsPut))
 	mux.Handle("GET /api/admin/routing", wrap(s.handleAdminRoutingGet))
 	mux.Handle("PUT /api/admin/routing", wrap(s.handleAdminRoutingPut))
 	mux.Handle("GET /api/admin/keys", wrap(s.handleAdminKeysList))
@@ -102,11 +113,114 @@ func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// handleAdminAuthStatus answers the panel's first question on load: is this
+// a first run (no password yet) and do we already hold a session? It is
+// intentionally unguarded — it leaks no secrets and the login screen needs it
+// before any session exists.
+func (s *Server) handleAdminAuthStatus(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfg.Current()
+	authed := false
+	if cookie, err := r.Cookie(auth.AdminSessionCookie); err == nil {
+		authed = s.sessions.Valid(cookie.Value)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"password_set": cfg.Admin.PasswordHash != "",
+		"authed":       authed,
+		"version":      s.version,
+	})
+}
+
+// minAdminPassword is the floor for bootstrap and rotated passwords.
+const minAdminPassword = 8
+
+// handleAdminPassword sets or rotates the admin password (bcrypt, exactly as
+// auth.HashPassword does).
+//
+// Bootstrap — no password configured yet: the body is {"password": "..."}.
+// The endpoint is reachable only from loopback in that state (serve forces
+// the loopback bind until a password exists).
+//
+// Rotation — a password exists: a valid admin session plus
+// {"current": "...", "next": "..."} is required. Other sessions are revoked.
+func (s *Server) handleAdminPassword(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Password string `json:"password"` // bootstrap: the new password
+		Current  string `json:"current"`  // rotation: the existing password
+		Next     string `json:"next"`     // rotation: the new password
+	}
+	if err := decodeJSON(w, r, io.LimitReader(r.Body, 16<<10), &body); err != nil {
+		return
+	}
+	cfg := s.cfg.Current()
+	bootstrap := cfg.Admin.PasswordHash == ""
+	next := body.Password
+	if !bootstrap {
+		next = body.Next
+		if !auth.VerifyAdminPassword(cfg, body.Current) {
+			time.Sleep(failedLoginDelay)
+			writeError(w, http.StatusUnauthorized, "current password is wrong", "authentication_error")
+			return
+		}
+	}
+	if len(next) < minAdminPassword {
+		writeError(w, http.StatusBadRequest,
+			fmt.Sprintf("password must be at least %d characters", minAdminPassword),
+			"invalid_request_error")
+		return
+	}
+	hash, err := auth.HashPassword(next)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not hash password", "server_error")
+		return
+	}
+	if _, err := s.cfg.Edit(func(c *config.Config) { c.Admin.PasswordHash = hash }); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
+		return
+	}
+	if bootstrap {
+		s.logger.Info("admin password set; panel and admin API now require it")
+		writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "bootstrap": true})
+		return
+	}
+	// Rotation: keep this browser signed in, drop every other session.
+	if cookie, err := r.Cookie(auth.AdminSessionCookie); err == nil {
+		s.sessions.RevokeAllExcept(cookie.Value)
+	} else {
+		s.sessions.RevokeAllExcept("")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // ---- dashboard summary ----
 
+// rpmSeries builds a stable 60-point per-minute series from minute buckets,
+// zero-filling gaps so the chart shows a true timeline.
+func rpmSeries(rows []usage.AggRow) []map[string]any {
+	byMinute := make(map[string]usage.AggRow, len(rows))
+	for _, r := range rows {
+		byMinute[r.Bucket.UTC().Format(time.RFC3339)] = r
+	}
+	out := make([]map[string]any, 0, 60)
+	now := time.Now().UTC().Truncate(time.Minute)
+	for i := 59; i >= 0; i-- {
+		t := now.Add(-time.Duration(i) * time.Minute)
+		key := t.Format(time.RFC3339)
+		r := byMinute[key]
+		out = append(out, map[string]any{
+			"t":        key,
+			"requests": r.Requests,
+			"errors":   r.Errors,
+		})
+	}
+	return out
+}
+
 func (s *Server) handleAdminSummary(w http.ResponseWriter, r *http.Request) {
+	health := s.pool.Health()
 	resp := map[string]any{
-		"pool": s.pool.Health(),
+		"pool":            health,
+		"uptime_seconds":  int64(time.Since(s.startedAt).Seconds()),
+		"active_sessions": health.ActiveAffinities,
 	}
 	keys := s.cfg.Current().APIKeys
 	enabled := 0
@@ -119,8 +233,9 @@ func (s *Server) handleAdminSummary(w http.ResponseWriter, r *http.Request) {
 
 	if s.usageQ != nil {
 		ctx := r.Context()
-		rpm, _ := s.usageQ.StatsSince(ctx, time.Now().Add(-time.Minute))
-		five, _ := s.usageQ.StatsSince(ctx, time.Now().Add(-5*time.Minute))
+		now := time.Now()
+		rpm, _ := s.usageQ.StatsSince(ctx, now.Add(-time.Minute))
+		five, _ := s.usageQ.StatsSince(ctx, now.Add(-5*time.Minute))
 		rate := 0.0
 		if five.Requests > 0 {
 			rate = float64(five.Errors) / float64(five.Requests)
@@ -131,6 +246,23 @@ func (s *Server) handleAdminSummary(w http.ResponseWriter, r *http.Request) {
 			"errors":     five.Errors,
 			"error_rate": rate,
 		}
+		// 60-minute chart series + today's totals (UTC day).
+		if rows, err := s.usageQ.Aggregate(ctx, usage.AggregateQuery{
+			Since: now.Add(-60 * time.Minute), Bucket: usage.BucketMinute, GroupBy: usage.GroupNone,
+		}); err == nil {
+			resp["rpm_series"] = rpmSeries(rows)
+		}
+		if rows, err := s.usageQ.Aggregate(ctx, usage.AggregateQuery{
+			Since: now.UTC().Truncate(24 * time.Hour), Bucket: usage.BucketDay, GroupBy: usage.GroupNone,
+		}); err == nil && len(rows) == 1 {
+			resp["today"] = map[string]any{
+				"requests":   rows[0].Requests,
+				"errors":     rows[0].Errors,
+				"tokens_in":  rows[0].InputTokens,
+				"tokens_out": rows[0].OutputTokens,
+				"cached":     rows[0].CachedTokens,
+			}
+		}
 	} else {
 		resp["requests_per_minute"] = 0
 		resp["window_5m"] = nil
@@ -139,10 +271,6 @@ func (s *Server) handleAdminSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---- accounts ----
-
-func (s *Server) handleAdminAccounts(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"accounts": s.pool.Statuses()})
-}
 
 // setAccountEnabled flips one account's enabled flag in config.yaml
 // (atomically) and reports whether the account existed.

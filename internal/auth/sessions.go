@@ -62,6 +62,19 @@ func (s *SessionStore) Revoke(token string) {
 	s.mu.Unlock()
 }
 
+// RevokeAllExcept drops every session but keep (password changes: existing
+// browsers stay signed in, everything else must log in again). An empty
+// keep drops all sessions.
+func (s *SessionStore) RevokeAllExcept(keep string) {
+	s.mu.Lock()
+	for token := range s.sessions {
+		if token != keep {
+			delete(s.sessions, token)
+		}
+	}
+	s.mu.Unlock()
+}
+
 // sweepLocked drops expired sessions; callers hold the lock.
 func (s *SessionStore) sweepLocked() {
 	now := s.now()

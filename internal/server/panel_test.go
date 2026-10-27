@@ -1,0 +1,456 @@
+package server_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/imluckii/hangar/internal/auth"
+	"github.com/imluckii/hangar/internal/config"
+	"github.com/imluckii/hangar/internal/pool"
+	"github.com/imluckii/hangar/internal/provider"
+	"github.com/imluckii/hangar/internal/server"
+)
+
+// ---- admin password bootstrap + rotation ----
+
+func TestAdminPasswordBootstrap(t *testing.T) {
+	h := newHarness(t, nil) // first run: no hash
+	base := h.srv.URL
+
+	// Status reports the bootstrap state.
+	var status struct {
+		PasswordSet bool   `json:"password_set"`
+		Authed      bool   `json:"authed"`
+		Version     string `json:"version"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/auth/status", "", &status); code != 200 {
+		t.Fatalf("status: %d", code)
+	}
+	if status.PasswordSet || status.Authed || status.Version != "test-1" {
+		t.Errorf("bootstrap status = %+v", status)
+	}
+
+	// Login is impossible before a password exists.
+	if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/login", `{"password":"whatever"}`, nil); code != 409 {
+		t.Fatalf("login before password: %d, want 409", code)
+	}
+
+	// Too-short password refused.
+	if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/password", `{"password":"short"}`, nil); code != 400 {
+		t.Fatalf("short password: %d, want 400", code)
+	}
+
+	// Bootstrap: {password} alone sets the hash (bcrypt on disk).
+	if code, body := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/password", `{"password":"correct-horse"}`, nil); code != 201 {
+		t.Fatalf("bootstrap: %d %s", code, body)
+	}
+	disk, err := config.Load(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(disk.Admin.PasswordHash, "$2") {
+		t.Errorf("stored hash = %q", disk.Admin.PasswordHash)
+	}
+
+	// Bootstrap is one-shot: {password} without a session no longer works.
+	if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/password", `{"password":"hijack-try1"}`, nil); code != 401 {
+		t.Fatalf("second bootstrap: %d, want 401", code)
+	}
+
+	// Login with the set password mints a session.
+	client := adminSession(t, base, "correct-horse")
+	var after struct {
+		Authed bool `json:"authed"`
+	}
+	if code, _ := doJSON(t, client, "GET", base+"/api/admin/auth/status", "", &after); code != 200 || !after.Authed {
+		t.Errorf("status after login = %+v", after)
+	}
+}
+
+func TestAdminPasswordRotation(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Admin.PasswordHash = mustHash(t, "correct-horse")
+	})
+	base := h.srv.URL
+
+	rotator := adminSession(t, base, "correct-horse")
+	other := adminSession(t, base, "correct-horse")
+
+	// Wrong current password: refused, config untouched.
+	if code, _ := doJSON(t, rotator, "POST", base+"/api/admin/password", `{"current":"wrong-horse","next":"new-password-1"}`, nil); code != 401 {
+		t.Fatalf("wrong current: %d", code)
+	}
+	// Too-short next: refused.
+	if code, _ := doJSON(t, rotator, "POST", base+"/api/admin/password", `{"current":"correct-horse","next":"short"}`, nil); code != 400 {
+		t.Fatalf("short next: %d", code)
+	}
+	// Rotation succeeds; the rotating session survives, others are dropped.
+	if code, _ := doJSON(t, rotator, "POST", base+"/api/admin/password", `{"current":"correct-horse","next":"new-password-1"}`, nil); code != 200 {
+		t.Fatal("rotation failed")
+	}
+	if code, _ := doJSON(t, rotator, "GET", base+"/api/admin/summary", "", nil); code != 200 {
+		t.Errorf("rotating session dropped: %d", code)
+	}
+	if code, _ := doJSON(t, other, "GET", base+"/api/admin/summary", "", nil); code != 401 {
+		t.Errorf("stale session survived rotation: %d", code)
+	}
+	// The new password is the one that logs in now.
+	fresh := adminSession(t, base, "new-password-1")
+	if code, _ := doJSON(t, fresh, "GET", base+"/api/admin/summary", "", nil); code != 200 {
+		t.Errorf("new password rejected: %d", code)
+	}
+}
+
+// ---- accounts: identity meta, usage burn, removal ----
+
+func TestAdminAccountsDetailAndRemove(t *testing.T) {
+	h := newHarnessN(t, []string{"a"}, nil, true)
+	if code, _ := h.postChat(t, "", "", chatBody); code != 200 {
+		t.Fatal("request failed")
+	}
+	h.store.FlushNow()
+
+	var out struct {
+		Accounts []struct {
+			ID          string  `json:"id"`
+			State       string  `json:"state"`
+			Email       string  `json:"email"`
+			Plan        string  `json:"plan"`
+			AuthFile    string  `json:"auth_file"`
+			Requests24h int64   `json:"requests_24h"`
+			TokensIn24h int64   `json:"tokens_in_24h"`
+			LastRefresh *string `json:"last_refresh"`
+		} `json:"accounts"`
+	}
+	if code, body := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/accounts", "", &out); code != 200 {
+		t.Fatalf("accounts: %d %s", code, body)
+	}
+	if len(out.Accounts) != 1 {
+		t.Fatalf("accounts = %+v", out.Accounts)
+	}
+	a := out.Accounts[0]
+	if a.ID != "a" || a.State != "active" || a.Email != "a@hangar.dev" || a.AuthFile == "" {
+		t.Errorf("account detail = %+v", a)
+	}
+	if a.Requests24h != 1 {
+		t.Errorf("requests_24h = %d, want 1 (joined from the usage store)", a.Requests24h)
+	}
+
+	// Remove: config loses the account; unknown id 404s.
+	if code, _ := doJSON(t, http.DefaultClient, "DELETE", h.srv.URL+"/api/admin/accounts/a", "", nil); code != 200 {
+		t.Fatal("remove failed")
+	}
+	disk, _ := config.Load(h.cfgMgr.Path())
+	if len(disk.Accounts) != 0 {
+		t.Errorf("account still on disk: %+v", disk.Accounts)
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "DELETE", h.srv.URL+"/api/admin/accounts/a", "", nil); code != 404 {
+		t.Errorf("double remove: %d", code)
+	}
+}
+
+// ---- settings ----
+
+func TestAdminSettingsRoundTrip(t *testing.T) {
+	h := newHarness(t, nil)
+	base := h.srv.URL
+
+	var got struct {
+		Bind struct {
+			Host string `json:"host"`
+			Port int    `json:"port"`
+		} `json:"bind"`
+		ConfigYaml string `json:"config_yaml"`
+		FirstRun   bool   `json:"first_run"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/settings", "", &got); code != 200 {
+		t.Fatal("settings GET failed")
+	}
+	if got.FirstRun || !strings.Contains(got.ConfigYaml, "server:") {
+		t.Errorf("settings = %+v", got)
+	}
+
+	// Bind write-back lands in config.yaml.
+	if code, body := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings",
+		`{"bind":{"host":"","port":18080}}`, nil); code != 200 {
+		t.Fatalf("bind PUT: %d %s", code, body)
+	}
+	disk, _ := config.Load(h.cfgMgr.Path())
+	if disk.Server.Bind != ":18080" {
+		t.Errorf("bind on disk = %q", disk.Server.Bind)
+	}
+
+	// Raw YAML write-back: valid doc persists + goes live, invalid rejected.
+	raw := strings.Replace(got.ConfigYaml, "fill-first", "round-robin", 1)
+	var put struct {
+		ConfigYaml string `json:"config_yaml"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings",
+		`{"config_yaml":`+mustJSON(t, raw)+`}`, &put); code != 200 {
+		t.Fatal("yaml PUT failed")
+	}
+	if h.cfgMgr.Current().Routing.Strategy != config.StrategyRoundRobin {
+		t.Errorf("live strategy = %q", h.cfgMgr.Current().Routing.Strategy)
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings",
+		`{"config_yaml":"routing:\n  strategy: nonsense\n"}`, nil); code != 400 {
+		t.Errorf("invalid yaml accepted: %d", code)
+	}
+}
+
+// ---- in-panel login wizard ----
+
+// fakeLoginProvider drives the wizard endpoints without touching a real
+// provider: Login shows its code immediately, then blocks until released.
+type fakeLoginProvider struct {
+	release chan struct{}
+	result  *provider.LoginResult
+}
+
+func (f *fakeLoginProvider) Name() string { return "fake" }
+
+func (f *fakeLoginProvider) Login(ctx context.Context, ui provider.LoginUI, opts provider.LoginOptions) (*provider.LoginResult, error) {
+	if err := ui.DeviceCode("https://verify.example/device", "ABCD-1234"); err != nil {
+		return nil, err
+	}
+	ui.Progress("waiting for approval")
+	select {
+	case <-f.release:
+		return f.result, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (f *fakeLoginProvider) Refresh(ctx context.Context, acct provider.Account) error { return nil }
+func (f *fakeLoginProvider) Models(ctx context.Context, acct provider.Account) ([]provider.Model, error) {
+	return nil, nil
+}
+func (f *fakeLoginProvider) Execute(ctx context.Context, acct provider.Account, req *provider.Request) (*provider.Response, error) {
+	return nil, nil
+}
+
+func TestAdminLoginWizard(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Server.Bind = "127.0.0.1:0"
+	cfg.DataDir = filepath.Join(dir, "data")
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := config.NewManager(cfgPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeLoginProvider{
+		release: make(chan struct{}),
+		result: &provider.LoginResult{
+			Provider: "fake",
+			ID:       "fake-1",
+			Label:    "wizard test",
+			AuthFile: filepath.Join(dir, "data", "fake-1.json"),
+			Email:    "ops@hangar.dev",
+			PlanType: "plus",
+		},
+	}
+	s := server.New(server.Options{
+		Config:    mgr,
+		Pool:      pool.New(mgr, map[string]provider.Provider{"fake": fake}, nil),
+		Providers: map[string]provider.Provider{"fake": fake},
+		Version:   "test-1",
+	})
+	hs := newHTTPServer(t, s)
+	base := hs.URL
+
+	var start struct {
+		DeviceCode      string `json:"device_code"`
+		UserCode        string `json:"user_code"`
+		VerificationURL string `json:"verification_url"`
+	}
+	if code, body := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/accounts/login/start",
+		`{"provider":"fake"}`, &start); code != 200 {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	if start.UserCode != "ABCD-1234" || start.VerificationURL == "" || start.DeviceCode == "" {
+		t.Errorf("start = %+v", start)
+	}
+
+	// Unknown provider: 400.
+	if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/accounts/login/start",
+		`{"provider":"nope"}`, nil); code != 400 {
+		t.Errorf("unknown provider: %d", code)
+	}
+
+	// Poll before release: pending with the provider's progress message.
+	var poll struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+		Error   string `json:"error"`
+		Account *struct {
+			ID       string `json:"id"`
+			Label    string `json:"label"`
+			Provider string `json:"provider"`
+		} `json:"account"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/accounts/login/poll",
+		`{"device_code":"`+start.DeviceCode+`"}`, &poll); code != 200 || poll.Status != "pending" {
+		t.Fatalf("poll pending: %+v", poll)
+	}
+
+	// Complete: the account is registered in config.yaml.
+	close(fake.release)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/accounts/login/poll",
+			`{"device_code":"`+start.DeviceCode+`"}`, &poll); code == 200 && poll.Status == "complete" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if poll.Status != "complete" || poll.Account == nil || poll.Account.ID != "fake-1" {
+		t.Fatalf("poll complete: %+v", poll)
+	}
+	disk, _ := config.Load(cfgPath)
+	if len(disk.Accounts) != 1 || disk.Accounts[0].ID != "fake-1" || disk.Accounts[0].AuthFile == "" {
+		t.Errorf("wizard did not register account: %+v", disk.Accounts)
+	}
+
+	// The completed session is gone: further polls report expired.
+	var again struct {
+		Status string `json:"status"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/admin/accounts/login/poll",
+		`{"device_code":"`+start.DeviceCode+`"}`, &again); code != 200 || again.Status != "expired" {
+		t.Errorf("poll after complete: %+v", again)
+	}
+}
+
+func TestAdminLoginWizardCancel(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Server.Bind = "127.0.0.1:0"
+	cfg.DataDir = filepath.Join(dir, "data")
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mgr, _ := config.NewManager(cfgPath, nil)
+	fake := &fakeLoginProvider{release: make(chan struct{})}
+	s := server.New(server.Options{
+		Config:    mgr,
+		Pool:      pool.New(mgr, map[string]provider.Provider{"fake": fake}, nil),
+		Providers: map[string]provider.Provider{"fake": fake},
+	})
+	hs := newHTTPServer(t, s)
+
+	var start struct {
+		DeviceCode string `json:"device_code"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/login/start",
+		`{"provider":"fake"}`, &start); code != 200 {
+		t.Fatal("start failed")
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/login/cancel",
+		`{"device_code":"`+start.DeviceCode+`"}`, nil); code != 200 {
+		t.Fatal("cancel failed")
+	}
+	var poll struct {
+		Status string `json:"status"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/login/poll",
+		`{"device_code":"`+start.DeviceCode+`"}`, &poll); code != 200 || poll.Status != "expired" {
+		t.Errorf("poll after cancel: %+v", poll)
+	}
+}
+
+// ---- SPA serving (reserved paths, honest fallback) ----
+
+func TestSPAServing(t *testing.T) {
+	h := newHarness(t, nil)
+
+	// Reserved groups stay JSON even at unknown paths.
+	resp, err := http.Get(h.srv.URL + "/api/nope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound || resp.Header.Get("Content-Type") != "application/json" {
+		t.Errorf("/api/nope: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+
+	// A built panel serves index.html at / and on client routes; an unbuilt
+	// one (fresh checkout, only the .placeholder) answers honestly.
+	panelBuilt := func() bool {
+		resp, err := http.Get(h.srv.URL + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
+				t.Errorf("/ content type = %q", ct)
+			}
+			return true
+		}
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("/ status = %d", resp.StatusCode)
+		}
+		return false
+	}
+	if !panelBuilt() {
+		t.Log("panel not built into test binary; SPA fallback skipped")
+	} else {
+		resp, err := http.Get(h.srv.URL + "/accounts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
+			t.Errorf("client route /accounts: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
+	}
+
+	// Asset-looking misses 404 instead of returning HTML.
+	resp2, err := http.Get(h.srv.URL + "/missing.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusNotFound {
+		t.Errorf("/missing.png: %d, want 404", resp2.StatusCode)
+	}
+}
+
+// ---- helpers ----
+
+func mustHash(t *testing.T, password string) string {
+	t.Helper()
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hash
+}
+
+func mustJSON(t *testing.T, v string) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func newHTTPServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	hs := httptest.NewServer(handler)
+	t.Cleanup(hs.Close)
+	return hs
+}

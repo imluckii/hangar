@@ -52,6 +52,11 @@ func cmdServe(args []string) error {
 		cfgMgr.Update(cfg)
 	}
 
+	// First-run security: while no admin password exists the panel and admin
+	// API are open by definition, so the listener stays on loopback — the
+	// configured bind applies after a password is set.
+	effectiveBind, forcedLoopback := server.EffectiveBind(cfgMgr.Current(), *bind)
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -96,6 +101,7 @@ func cmdServe(args []string) error {
 	srv := server.New(server.Options{
 		Config:     cfgMgr,
 		Pool:       p,
+		Providers:  providers,
 		Keys:       keys,
 		Version:    version,
 		Logger:     logger,
@@ -103,14 +109,37 @@ func cmdServe(args []string) error {
 		UsageQuery: store,
 	})
 
+	if forcedLoopback {
+		logger.Warn("first run: no admin password set — panel and API stay loopback-only",
+			"bind", effectiveBind, "configured_bind", cfgMgr.Current().Server.Bind)
+		logger.Info("set the admin password (>= 8 chars) to finish setup:")
+		logger.Info(fmt.Sprintf("  curl -X POST http://%s/api/admin/password -H 'Content-Type: application/json' -d '{\"password\":\"<choose-a-password>\"}'", effectiveBind))
+		logger.Info("after setting it, restart hangar to bind as configured (server.bind applies verbatim; ':8080' exposes the panel to the network on purpose)")
+	} else if !server.IsLoopbackBind(effectiveBind) {
+		logger.Warn("server.bind is not loopback — the panel and API are reachable from the network",
+			"bind", effectiveBind, "admin_password", boolStr(cfgMgr.Current().Admin.PasswordHash != ""))
+	}
+
 	if len(cfgMgr.Current().EnabledAccounts()) == 0 {
 		logger.Warn("no accounts configured; run `hangar login codex` or `hangar login claude` to add one — /v1 faces will answer 503 until then")
 	}
 	if len(cfgMgr.Current().APIKeys) == 0 {
-		logger.Warn("no consumer API keys configured — /v1 faces are open; create keys via POST /api/admin/keys")
+		if !server.IsLoopbackBind(effectiveBind) {
+			logger.Warn("no consumer API keys configured AND server.bind is non-loopback — /v1 faces are open to the network; create keys via the panel (API keys) or POST /api/admin/keys")
+		} else {
+			logger.Warn("no consumer API keys configured — /v1 faces are open; create keys via the panel (API keys) or POST /api/admin/keys")
+		}
 	}
 
-	return srv.Run(ctx)
+	return srv.Run(ctx, effectiveBind)
+}
+
+// boolStr renders a bool for log lines.
+func boolStr(b bool) string {
+	if b {
+		return "set"
+	}
+	return "not set"
 }
 
 // refreshLoop refreshes account tokens in the background so requests never

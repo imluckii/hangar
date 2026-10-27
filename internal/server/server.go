@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/imluckii/hangar/internal/auth"
@@ -31,6 +32,9 @@ import (
 type Options struct {
 	Config *config.Manager
 	Pool   *pool.Pool
+	// Providers backs the in-panel login wizard (provider login flows).
+	// Nil disables the wizard endpoints.
+	Providers map[string]provider.Provider
 	// Keys owns consumer-key state (rate limits, last_used). Nil builds a
 	// default store over Config.
 	Keys *auth.KeyStore
@@ -45,15 +49,20 @@ type Options struct {
 
 // Server is the Hangar HTTP handler plus lifecycle helpers.
 type Server struct {
-	cfg      *config.Manager
-	pool     *pool.Pool
-	keys     *auth.KeyStore
-	sessions *auth.SessionStore
-	usageQ   usage.Query
-	version  string
-	logger   *slog.Logger
-	usage    usage.Sink
-	handler  http.Handler
+	cfg       *config.Manager
+	pool      *pool.Pool
+	providers map[string]provider.Provider
+	keys      *auth.KeyStore
+	sessions  *auth.SessionStore
+	usageQ    usage.Query
+	version   string
+	logger    *slog.Logger
+	usage     usage.Sink
+	handler   http.Handler
+	startedAt time.Time
+
+	loginsMu sync.Mutex
+	logins   map[string]*loginSession // in-panel login wizard sessions
 }
 
 // New builds the server (an http.Handler).
@@ -74,14 +83,17 @@ func New(opts Options) *Server {
 		opts.AdminSessions = auth.NewSessionStore(24 * time.Hour)
 	}
 	s := &Server{
-		cfg:      opts.Config,
-		pool:     opts.Pool,
-		keys:     opts.Keys,
-		sessions: opts.AdminSessions,
-		usageQ:   opts.UsageQuery,
-		version:  opts.Version,
-		logger:   opts.Logger,
-		usage:    opts.Usage,
+		cfg:       opts.Config,
+		pool:      opts.Pool,
+		providers: opts.Providers,
+		keys:      opts.Keys,
+		sessions:  opts.AdminSessions,
+		usageQ:    opts.UsageQuery,
+		version:   opts.Version,
+		logger:    opts.Logger,
+		usage:     opts.Usage,
+		startedAt: time.Now(),
+		logins:    make(map[string]*loginSession),
 	}
 
 	mux := http.NewServeMux()
@@ -102,9 +114,8 @@ func New(opts Options) *Server {
 	// Admin API group: session gated (see admin.go for the routes).
 	s.registerAdminRoutes(mux)
 
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "not found", "invalid_request_error")
-	})
+	// Everything else: the embedded SPA (with /api + /v1 reserved).
+	mux.HandleFunc("/", s.handleSPA)
 
 	s.handler = s.withMiddleware(mux)
 	return s
@@ -115,12 +126,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
 }
 
-// Run serves on the configured bind address until ctx is done, then
-// gracefully drains in-flight requests (streams included).
-func (s *Server) Run(ctx context.Context) error {
-	cfg := s.cfg.Current()
-	bind := cfg.Server.Bind
-
+// Run serves on bind until ctx is done, then gracefully drains in-flight
+// requests (streams included). The caller decides the address (see
+// EffectiveBind for the first-run loopback rules).
+func (s *Server) Run(ctx context.Context, bind string) error {
 	httpServer := &http.Server{
 		Addr:              bind,
 		Handler:           s.handler,
