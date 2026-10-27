@@ -14,13 +14,21 @@ const usageText = `hangar - one endpoint for every AI subscription account
 
 Usage:
   hangar serve [--config config.yaml] [--bind :8080]   run the engine
-  hangar login codex [--config config.yaml] [--label N]
-        add a ChatGPT-plan account (device-code flow; you approve in browser)
-  hangar version                                        print the version
+        first run on a TTY: prompts to set the admin password, then binds
+        as configured; headless runs stay loopback-only and print a
+        bootstrap curl one-liner until a password exists.
+  hangar login codex|claude [--config config.yaml] [--label N]
+        add a subscription account (codex: device-code flow you approve
+        in a browser; claude: OAuth with a local callback)
+  hangar service install [--config config.yaml] [--force]
+        write /etc/systemd/system/hangar.service (WorkingDirectory on the
+        config dir, Restart=on-failure) and enable --now it
+  hangar service uninstall                                 reverse the above
+  hangar version                                           print the version
 
 The YAML config file is the truth: accounts, routing, api keys and provider
 settings live there, are hot-reloaded on change, and are edited by the admin
-panel (M4) through the same file.
+panel through the same file.
 `
 
 func main() {
@@ -34,6 +42,8 @@ func main() {
 		err = cmdServe(os.Args[2:])
 	case "login":
 		err = cmdLogin(os.Args[2:])
+	case "service":
+		err = cmdService(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Println("hangar " + version)
 	case "help", "-h", "--help":
