@@ -1,0 +1,14 @@
+data: {"type":"response.created","response":{"id":"resp_tool_1","created_at":1769472001,"model":"gpt-5.5","status":"in_progress","output":[]}}
+
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","status":"in_progress","call_id":"call_abc123","name":"get_weather","arguments":""}}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"{\"city\":"}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"\"Paris\"}"}
+
+data: {"type":"response.function_call_arguments.done","item_id":"fc_1","output_index":0,"arguments":"{\"city\":\"Paris\"}"}
+
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"fc_1","type":"function_call","status":"completed","call_id":"call_abc123","name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}
+
+data: {"type":"response.completed","response":{"id":"resp_tool_1","created_at":1769472001,"model":"gpt-5.5","status":"completed","output":[{"type":"function_call","status":"completed","call_id":"call_abc123","name":"get_weather","arguments":"{\"city\":\"Paris\"}"}],"usage":{"input_tokens":40,"input_tokens_details":{"cached_tokens":0},"output_tokens":10,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":50}}}
+

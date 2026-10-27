@@ -1,0 +1,178 @@
+// Package provider defines the contract every subscription protocol
+// implements for Hangar. Each provider owns its login flow, token refresh,
+// model list and wire translation to and from its native protocol; the pool
+// sees only accounts, picks one per request, and hands it to the provider.
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+)
+
+// Face identifies the client-facing API dialect of a request.
+type Face string
+
+const (
+	// FaceChatCompletions is the OpenAI /v1/chat/completions dialect.
+	FaceChatCompletions Face = "chat/completions"
+	// FaceResponses is the OpenAI /v1/responses dialect (used by codex CLI).
+	FaceResponses Face = "responses"
+)
+
+// Account is the pool-facing identity of one logged-in subscription account.
+type Account struct {
+	ID       string // unique id in config
+	Provider string // "codex", "claude", ...
+	Label    string
+	AuthFile string // credentials file inside DataDir
+}
+
+// Request is one client request in the client's own wire format. Providers
+// translate Body to their native protocol and translate the reply back to
+// the same face.
+type Request struct {
+	Face   Face
+	Model  string
+	Stream bool
+	Body   []byte
+	Header http.Header
+}
+
+// Response is a provider reply already translated back to the client's face.
+// Body is either a complete JSON document or an SSE stream, matching
+// ContentType. The caller must close Body.
+type Response struct {
+	StatusCode  int
+	ContentType string
+	Body        io.ReadCloser
+}
+
+// LoginUI surfaces human-in-the-loop login steps to whichever front-end
+// (terminal or panel) is driving the login.
+type LoginUI interface {
+	// DeviceCode shows a verification URL and the code the user must enter
+	// there. The user must approve; the provider only polls.
+	DeviceCode(verificationURL, userCode string) error
+	// Progress reports non-fatal progress such as "waiting for approval".
+	Progress(msg string)
+}
+
+// LoginOptions parameterize a login run.
+type LoginOptions struct {
+	Label string
+}
+
+// LoginResult describes a freshly logged-in account so the caller can
+// register it in config.yaml (the file is the truth).
+type LoginResult struct {
+	Provider string
+	ID       string // suggested unique account id
+	Label    string
+	AuthFile string // credentials file, already persisted by the provider
+	Email    string
+	PlanType string
+}
+
+// Model is one model served by a provider account.
+type Model struct {
+	ID  string
+	Raw json.RawMessage // provider-native model entry when available
+}
+
+// Provider is one subscription protocol (codex today, claude in M3).
+type Provider interface {
+	// Name returns the provider identifier used in config ("codex").
+	Name() string
+
+	// Login runs an interactive, human-approved login and persists the
+	// credentials under the caller's data directory.
+	Login(ctx context.Context, ui LoginUI, opts LoginOptions) (*LoginResult, error)
+
+	// Refresh makes sure the account's stored credentials are usable,
+	// refreshing tokens before they expire.
+	Refresh(ctx context.Context, acct Account) error
+
+	// Models lists the models available to the account.
+	Models(ctx context.Context, acct Account) ([]Model, error)
+
+	// Execute translates req to the native protocol, runs it on acct and
+	// returns the reply translated back to req.Face.
+	Execute(ctx context.Context, acct Account, req *Request) (*Response, error)
+}
+
+// StatusError is an upstream HTTP failure.
+type StatusError struct {
+	Code int
+	Body string
+}
+
+func (e *StatusError) Error() string {
+	summary := e.Body
+	if len(summary) > 300 {
+		summary = summary[:300] + "..."
+	}
+	return fmt.Sprintf("upstream status %d: %s", e.Code, summary)
+}
+
+// ErrorClass guides pool failover decisions.
+type ErrorClass int
+
+const (
+	// ClassUnknown errors get no special handling.
+	ClassUnknown ErrorClass = iota
+	// ClassTransient errors (408/5xx/empty stream) fail over per request.
+	ClassTransient
+	// ClassQuota errors (429) cool the account down and rebind.
+	ClassQuota
+	// ClassAuth errors (401/403/invalid_grant) cool the account down and
+	// require re-auth.
+	ClassAuth
+	// ClassClient errors (other 4xx) are the caller's fault; no failover.
+	ClassClient
+)
+
+// Classify inspects an error and returns its failover class.
+func Classify(err error) ErrorClass {
+	var se *StatusError
+	if !errors.As(err, &se) {
+		return ClassUnknown
+	}
+	// OAuth invalid_grant arrives as 400 with a JSON error body; it means the
+	// account must re-auth, not that the caller sent a bad request.
+	if se.Code == http.StatusBadRequest && strings.Contains(strings.ToLower(se.Body), "invalid_grant") {
+		return ClassAuth
+	}
+	switch se.Code {
+	case http.StatusTooManyRequests:
+		return ClassQuota
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return ClassAuth
+	case http.StatusRequestTimeout:
+		return ClassTransient
+	}
+	if se.Code >= 500 {
+		return ClassTransient
+	}
+	if se.Code >= 400 {
+		return ClassClient
+	}
+	return ClassUnknown
+}
+
+// HasClass reports whether err (or its message) indicates a given class for
+// non-StatusError failures such as OAuth invalid_grant.
+func AuthFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if se, ok := err.(*StatusError); ok {
+		return Classify(se) == ClassAuth
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "invalid_grant") || strings.Contains(msg, "unauthorized")
+}

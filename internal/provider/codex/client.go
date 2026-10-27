@@ -1,0 +1,421 @@
+package codex
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/imluckii/hangar/internal/config"
+	"github.com/imluckii/hangar/internal/provider"
+)
+
+const (
+	defaultBaseURL      = "https://chatgpt.com/backend-api/codex"
+	defaultClientVer    = "0.159.0"
+	defaultUserAgent    = "codex_cli_rs/0.159.0 (Mac OS 26.3.1; arm64) iTerm.app/3.6.9"
+	defaultOriginator   = "codex_cli_rs"
+	betaHeader          = "responses=experimental"
+	accountIDHeader     = "chatgpt-account-id"
+	responsesPath       = "/responses"
+	modelsPath          = "/models"
+	promptCacheHeader   = "prompt_cache_key"
+	sessionHeader       = "Session-Id"
+	modelsQueryParam    = "client_version"
+	refreshRetryTimeout = 10 * time.Minute // background refresh cadence floor
+)
+
+// Client talks to the codex backend for one Hangar install. It is safe for
+// concurrent use; token state per account is cached and refreshed under a
+// per-account lock.
+type Client struct {
+	baseURL       string
+	authBaseURL   string
+	clientID      string
+	clientVersion string
+	dataDir       string
+	httpClient    *http.Client
+
+	mu       sync.Mutex
+	sessions map[string]*session // keyed by absolute auth file path
+}
+
+type session struct {
+	mu    sync.Mutex
+	token *Token
+}
+
+// New builds a codex client from config settings.
+func New(settings config.CodexSettings, dataDir string) *Client {
+	if settings.BaseURL == "" {
+		settings.BaseURL = defaultBaseURL
+	}
+	if settings.AuthBaseURL == "" {
+		settings.AuthBaseURL = defaultAuthBaseURL
+	}
+	if settings.ClientID == "" {
+		settings.ClientID = defaultClientID
+	}
+	if settings.ClientVersion == "" {
+		settings.ClientVersion = defaultClientVer
+	}
+	return &Client{
+		baseURL:       strings.TrimSuffix(settings.BaseURL, "/"),
+		authBaseURL:   strings.TrimSuffix(settings.AuthBaseURL, "/"),
+		clientID:      settings.ClientID,
+		clientVersion: settings.ClientVersion,
+		dataDir:       dataDir,
+		httpClient:    &http.Client{Timeout: 0}, // streaming: no overall timeout
+		sessions:      make(map[string]*session),
+	}
+}
+
+// sess returns (creating if needed) the token session for an auth file.
+func (c *Client) sess(authFile string) *session {
+	key, err := filepath.Abs(authFile)
+	if err != nil {
+		key = authFile
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, ok := c.sessions[key]
+	if !ok {
+		s = &session{}
+		c.sessions[key] = s
+	}
+	return s
+}
+
+// accessToken returns a usable access token and account id, loading from the
+// auth file and refreshing (and persisting) when near expiry. Concurrent
+// callers for the same account share one refresh.
+func (c *Client) accessToken(ctx context.Context, authFile string) (token, accountID string, err error) {
+	s := c.sess(authFile)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.token == nil {
+		tok, err := LoadToken(authFile)
+		if err != nil {
+			return "", "", fmt.Errorf("codex: load credentials: %w", err)
+		}
+		s.token = tok
+	}
+	if s.token.Expired(accessLeeway) {
+		tok, err := c.refreshTokens(ctx, s.token.RefreshToken)
+		if err != nil {
+			return "", "", fmt.Errorf("codex: refresh: %w", err)
+		}
+		if tok.AccountID == "" {
+			tok.AccountID = s.token.AccountID
+		}
+		if tok.Email == "" {
+			tok.Email = s.token.Email
+		}
+		s.token = tok
+		// Persist failure is non-fatal: the refresh already succeeded and the
+		// in-memory token is good; the next refresh retries the write.
+		_ = SaveToken(authFile, tok)
+	}
+	return s.token.AccessToken, s.token.AccountID, nil
+}
+
+// Name implements provider.Provider.
+func (c *Client) Name() string { return "codex" }
+
+// Login runs the device-code flow: prints the verification URL + code via ui,
+// polls until the human approves, exchanges tokens and persists them under
+// dataDir. It never enters any code itself.
+func (c *Client) Login(ctx context.Context, ui provider.LoginUI, opts provider.LoginOptions) (*provider.LoginResult, error) {
+	userCode, err := c.deviceUserCode(ctx)
+	if err != nil {
+		return nil, err
+	}
+	code := strings.TrimSpace(userCode.UserCode)
+	if code == "" {
+		code = strings.TrimSpace(userCode.UserCodeAlt)
+	}
+	deviceAuthID := strings.TrimSpace(userCode.DeviceAuthID)
+	if code == "" || deviceAuthID == "" {
+		return nil, fmt.Errorf("codex: device flow response missing user_code/device_auth_id")
+	}
+
+	if err := ui.DeviceCode(deviceVerificationURL, code); err != nil {
+		return nil, err
+	}
+
+	approval, err := c.pollDeviceToken(ctx, deviceAuthID, code, parsePollInterval(userCode.Interval), ui)
+	if err != nil {
+		return nil, err
+	}
+	authCode := strings.TrimSpace(approval.AuthorizationCode)
+	verifier := strings.TrimSpace(approval.CodeVerifier)
+	if authCode == "" || verifier == "" {
+		return nil, fmt.Errorf("codex: device approval missing authorization_code/code_verifier")
+	}
+
+	tok, err := c.exchangeCode(ctx, authCode, verifier)
+	if err != nil {
+		return nil, err
+	}
+
+	id := accountSlug(tok.Email, tok.AccountID)
+	authFile := filepath.Join(c.dataDir, id+".json")
+	if err := SaveToken(authFile, tok); err != nil {
+		return nil, fmt.Errorf("codex: persist credentials: %w", err)
+	}
+
+	label := opts.Label
+	if label == "" {
+		label = tok.Email
+	}
+	if label == "" {
+		label = id
+	}
+	return &provider.LoginResult{
+		Provider: "codex",
+		ID:       id,
+		Label:    label,
+		AuthFile: authFile,
+		Email:    tok.Email,
+		PlanType: tok.PlanType,
+	}, nil
+}
+
+// accountSlug builds a stable filesystem-safe account id.
+func accountSlug(email, accountID string) string {
+	if email != "" {
+		local := email
+		if i := strings.Index(local, "@"); i > 0 {
+			local = local[:i]
+		}
+		return "codex-" + sanitizeSlug(local)
+	}
+	if accountID != "" {
+		sum := sha256.Sum256([]byte(accountID))
+		return "codex-" + hex.EncodeToString(sum[:])[:8]
+	}
+	return "codex-" + fmt.Sprintf("%d", time.Now().UnixNano())
+}
+
+func sanitizeSlug(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		out = "account"
+	}
+	return out
+}
+
+// Refresh implements provider.Provider.
+func (c *Client) Refresh(ctx context.Context, acct provider.Account) error {
+	_, _, err := c.accessToken(ctx, acct.AuthFile)
+	return err
+}
+
+// Model is one catalog entry from the codex backend.
+type Model struct {
+	Slug       string `json:"slug"`
+	Visibility string `json:"visibility"`
+	Raw        []byte `json:"-"`
+}
+
+// Models implements provider.Provider: GET /models?client_version=...
+func (c *Client) Models(ctx context.Context, acct provider.Account) ([]provider.Model, error) {
+	access, accountID, err := c.accessToken(ctx, acct.AuthFile)
+	if err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf("%s%s?%s=%s", c.baseURL, modelsPath, modelsQueryParam, url.QueryEscape(c.clientVersion))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	c.applyUpstreamHeaders(req, access, accountID, false, http.Header{})
+
+	body, status, err := c.doRaw(req)
+	if err != nil {
+		return nil, fmt.Errorf("codex: models: %w", err)
+	}
+	if status != http.StatusOK {
+		return nil, &provider.StatusError{Code: status, Body: string(body)}
+	}
+	var payload struct {
+		Models []json.RawMessage `json:"models"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("codex: models response: %w", err)
+	}
+	out := make([]provider.Model, 0, len(payload.Models))
+	for _, raw := range payload.Models {
+		var m Model
+		if err := json.Unmarshal(raw, &m); err != nil || m.Slug == "" {
+			continue
+		}
+		m.Raw = raw
+		out = append(out, provider.Model{ID: m.Slug, Raw: raw})
+	}
+	return out, nil
+}
+
+// Execute implements provider.Provider: translate the client request to the
+// codex responses wire, POST it, and translate the SSE reply back to the
+// client's face. Streaming clients get a transformed SSE stream; non-streaming
+// clients get an aggregated JSON document (the backend always streams).
+func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provider.Request) (*provider.Response, error) {
+	access, accountID, err := c.accessToken(ctx, acct.AuthFile)
+	if err != nil {
+		return nil, err
+	}
+
+	var upstreamBody []byte
+	switch req.Face {
+	case provider.FaceChatCompletions:
+		upstreamBody, err = translateChatRequest(req.Model, req.Body)
+	case provider.FaceResponses:
+		upstreamBody, err = translateResponsesRequest(req.Model, req.Body)
+	default:
+		return nil, fmt.Errorf("codex: unsupported face %q", req.Face)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	url := c.baseURL + responsesPath
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(upstreamBody))
+	if err != nil {
+		return nil, err
+	}
+	clientHeader := http.Header{}
+	for _, h := range []string{"Session-Id", "X-Session-Id", "Conversation-Id", "X-Codex-Routing-Hint"} {
+		if v := req.Header.Get(h); v != "" {
+			clientHeader.Set(h, v)
+		}
+	}
+	c.applyUpstreamHeaders(httpReq, access, accountID, true, clientHeader)
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("codex: upstream: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body)}
+	}
+
+	if req.Stream {
+		// Incremental pass-through / per-event translation to the client.
+		pr, pw := io.Pipe()
+		go func() {
+			var err error
+			switch req.Face {
+			case provider.FaceResponses:
+				err = streamResponses(resp.Body, pw, req.Model)
+			default:
+				err = streamChat(resp.Body, pw, req.Model)
+			}
+			resp.Body.Close()
+			pw.CloseWithError(err)
+		}()
+		return &provider.Response{
+			StatusCode:  http.StatusOK,
+			ContentType: "text/event-stream",
+			Body:        pr,
+		}, nil
+	}
+
+	// Non-stream client: the backend streamed regardless; fold to one doc.
+	agg, err := aggregateChat(resp.Body, req.Model)
+	resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+
+	if req.Face == provider.FaceResponses {
+		// The terminal event's response object *is* the Responses reply.
+		return responsesJSON(agg, req.Model)
+	}
+
+	out := map[string]any{
+		"id":      agg.id,
+		"object":  "chat.completion",
+		"created": agg.created,
+		"model":   agg.model,
+		"choices": []any{map[string]any{
+			"index":         0,
+			"message":       agg.aggregatedMessage(),
+			"finish_reason": agg.finishReason(),
+		}},
+	}
+	if agg.usage != nil {
+		out["usage"] = agg.usage
+	}
+	body, err := json.Marshal(out)
+	if err != nil {
+		return nil, err
+	}
+	return &provider.Response{
+		StatusCode:  http.StatusOK,
+		ContentType: "application/json",
+		Body:        io.NopCloser(bytes.NewReader(body)),
+	}, nil
+}
+
+// responsesJSON extracts the response object of the terminal event and
+// returns it as the non-stream /v1/responses reply body.
+func responsesJSON(agg *chatAggregate, model string) (*provider.Response, error) {
+	// aggregateChat folded the terminal response into usage/finish state but
+	// the full object must be captured separately: re-scan is avoided by
+	// storing the terminal event's response at observe time.
+	if agg.terminalResp == nil {
+		return nil, fmt.Errorf("codex: terminal event carried no response object")
+	}
+	resp := agg.terminalResp
+	if m, _ := resp["model"].(string); m == "" && model != "" {
+		resp["model"] = model
+	}
+	body, err := json.Marshal(resp)
+	if err != nil {
+		return nil, err
+	}
+	return &provider.Response{
+		StatusCode:  http.StatusOK,
+		ContentType: "application/json",
+		Body:        io.NopCloser(bytes.NewReader(body)),
+	}, nil
+}
+
+// applyUpstreamHeaders sets the codex wire headers on req.
+func (c *Client) applyUpstreamHeaders(req *http.Request, access, accountID string, stream bool, clientHeader http.Header) {
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+access)
+	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("Originator", defaultOriginator)
+	req.Header.Set("OpenAI-Beta", betaHeader)
+	if accountID != "" {
+		req.Header.Set(accountIDHeader, accountID)
+	}
+	if v := clientHeader.Get("Session-Id"); v != "" {
+		req.Header.Set(sessionHeader, v)
+	}
+	req.Header.Set("Connection", "Keep-Alive")
+}
