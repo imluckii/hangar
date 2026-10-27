@@ -15,6 +15,10 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// MinAdminPassword is the floor for bootstrap and rotated passwords
+// (enforced by the first-run wizard and POST /api/admin/password alike).
+const MinAdminPassword = 8
+
 // VerifyAdminPassword checks a candidate password against the configured
 // bcrypt hash. With no hash configured (first run) only the empty password
 // is refused.

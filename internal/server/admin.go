@@ -131,7 +131,7 @@ func (s *Server) handleAdminAuthStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // minAdminPassword is the floor for bootstrap and rotated passwords.
-const minAdminPassword = 8
+const minAdminPassword = auth.MinAdminPassword
 
 // handleAdminPassword sets or rotates the admin password (bcrypt, exactly as
 // auth.HashPassword does).

@@ -55,6 +55,12 @@ func cmdServe(args []string) error {
 		}
 	}
 
+	// First run on a TTY: offer the admin password wizard before anything
+	// binds. Headless starts skip it and keep the loopback bootstrap path.
+	if err := runFirstRunWizard(cfgMgr, os.Stdin, os.Stdout); err != nil {
+		return err
+	}
+
 	// First-run security: while no admin password exists the panel and admin
 	// API are open by definition, so the listener stays on loopback — no
 	// flag can widen it; the configured bind applies after a password is
