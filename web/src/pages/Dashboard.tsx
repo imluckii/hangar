@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, Pause, Play } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import type { Account, RequestEvent, Summary } from "../api/types";
@@ -17,8 +17,9 @@ import { Ticker } from "../components/Ticker";
 import { Sparkline } from "../components/charts/Sparkline";
 import { AreaChart } from "../components/charts/AreaChart";
 import { StatusDot, ProviderDot } from "../components/Status";
+import { IconButton } from "../components/Button";
 import { fmtInt, fmtTok, relTime } from "../lib/format";
-import { useInterval } from "../lib/hooks";
+import { useInterval, useNow } from "../lib/hooks";
 import { cn } from "../lib/cn";
 
 function statusColor(status: number): string {
@@ -34,19 +35,19 @@ export default function DashboardPage() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [recent, setRecent] = useState<RequestEvent[] | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const now = useNow(15_000);
+
+  const refresh = () => {
+    api.summary().then(setSummary).catch(() => {});
+    api.accounts.list().then(setAccounts).catch(() => {});
+    api.events.recent(7).then(setRecent).catch(() => {});
+  };
 
   useEffect(() => {
-    let alive = true;
-    api.summary().then((s) => alive && setSummary(s));
-    api.accounts.list().then((a) => alive && setAccounts(a));
-    api.events.recent(7).then((e) => alive && setRecent(e));
-    return () => {
-      alive = false;
-    };
+    refresh();
   }, []);
-  useInterval(() => {
-    api.summary().then(setSummary).catch(() => {});
-  }, 10_000);
+  useInterval(refresh, 10_000);
 
   if (!summary) {
     return (
@@ -62,13 +63,66 @@ export default function DashboardPage() {
 
   const p = summary.pool;
   const today = summary.today;
+  const labels = new Map((accounts ?? []).map((a) => [a.id, a.label]));
+
+  // Attention strips, only when something actually needs eyes.
+  const cooling = (accounts ?? []).filter((a) => a.state === "cooldown");
+  const errored = (accounts ?? []).filter((a) => a.state === "error");
+  const allCooling =
+    p.totalAccounts > 0 &&
+    p.activeAccounts === 0 &&
+    cooling.length === p.totalAccounts;
+
+  const togglePause = async (a: Account) => {
+    setBusyId(a.id);
+    try {
+      if (a.state === "paused") {
+        await api.accounts.resume(a.id);
+      } else {
+        await api.accounts.pause(a.id);
+      }
+      api.accounts.list().then(setAccounts).catch(() => {});
+    } catch {
+      /* the fleet row reflects the failed state on next poll */
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   return (
     <Page>
       <PageHeader
         title="Dashboard"
-        description="Pool health at a glance — traffic, errors and the fleet."
+        description="Live traffic, error rate and fleet state. Refreshes every 10 s."
       />
+
+      {/* Attention strips, only when something actually needs eyes. */}
+      {allCooling && (
+        <div className="mb-4 rounded-lg border border-warn/30 bg-warn/5 px-4 py-2.5 text-[13px] text-warn">
+          All accounts are cooling. Next window opens{" "}
+          {relTime(
+            cooling
+              .map((a) => a.cooldownUntil)
+              .filter((t): t is string => !!t)
+              .sort()[0],
+            now,
+          )}
+          .
+        </div>
+      )}
+      {!allCooling && cooling.length > 0 && (
+        <div className="mb-4 rounded-lg border border-warn/30 bg-warn/5 px-4 py-2.5 text-[13px] text-warn">
+          Cooling:{" "}
+          {cooling
+            .map((a) => `${a.label} back ${relTime(a.cooldownUntil, now)}`)
+            .join(", ")}
+        </div>
+      )}
+      {errored.length > 0 && (
+        <div className="mb-4 rounded-lg border border-err/30 bg-err/5 px-4 py-2.5 text-[13px] text-err">
+          {errored.map((a) => `${a.label} — ${a.reason || "needs attention"}`).join(", ")}
+        </div>
+      )}
 
       <motion.div
         variants={staggerContainer}
@@ -135,9 +189,9 @@ export default function DashboardPage() {
             />
           </p>
           <p className="mt-2 line-clamp-2 text-[11px] text-low sm:text-[11.5px]">
-            {summary.window5m
+            {summary.window5m && summary.window5m.requests > 0
               ? `${fmtInt(summary.window5m.errors)} of ${fmtInt(summary.window5m.requests)}, last 5 minutes`
-              : "no traffic yet"}
+              : "no traffic in the last 5 minutes"}
           </p>
         </motion.div>
 
@@ -146,7 +200,7 @@ export default function DashboardPage() {
           <p className="mt-2 text-[22px] leading-7 font-semibold tracking-tight text-hi sm:text-[26px] sm:leading-8">
             <Ticker value={(today?.tokensIn ?? 0) + (today?.tokensOut ?? 0)} format={fmtTok} />
           </p>
-          <p className="tnum mt-2 truncate font-mono text-[11px] text-low sm:text-[11.5px]">
+          <p className="tnum mt-2 font-mono text-[11px] leading-4 text-low sm:text-[11.5px]">
             {fmtTok(today?.tokensIn ?? 0)} in / {fmtTok(today?.tokensOut ?? 0)} out
             {today && today.cached > 0 ? ` · ${fmtTok(today.cached)} cached` : ""}
           </p>
@@ -210,15 +264,23 @@ export default function DashboardPage() {
                     <span className={cn("tnum w-7 shrink-0", statusColor(e.status))}>
                       {e.status}
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-mid">{e.model}</span>
+                    <span className="min-w-0 flex-1 truncate text-mid" title={e.model}>
+                      {e.model}
+                    </span>
                     <span
                       className="hidden w-20 shrink-0 truncate text-low sm:inline-block"
                       title={e.accountId}
                     >
-                      {e.accountId}
+                      {labels.get(e.accountId) ?? e.accountId}
                     </span>
                     <span className="tnum w-12 shrink-0 text-right text-low">
                       {e.status < 400 ? fmtTok(e.tokensOut) : "—"}
+                    </span>
+                    <span
+                      className="tnum w-14 shrink-0 whitespace-nowrap text-right text-low"
+                      title={new Date(e.ts).toLocaleString()}
+                    >
+                      {relTime(e.ts, now).replace(/ ago$/, "")}
                     </span>
                   </li>
                 ))}
@@ -227,7 +289,19 @@ export default function DashboardPage() {
         </Panel>
       </div>
 
-      <Panel title="Fleet detail" className="mt-4" bodyClassName="p-0">
+      <Panel
+        title="Fleet"
+        className="mt-4"
+        bodyClassName="p-0"
+        right={
+          <Link
+            to="/accounts"
+            className="hit inline-flex h-11 items-center gap-1 text-[12px] text-mid transition-colors hover:text-accent"
+          >
+            Manage <ArrowUpRight size={12} />
+          </Link>
+        }
+      >
         {accounts === null ? (
           <div className="p-4 sm:p-5">
             <Skeleton className="h-24 w-full" />
@@ -238,20 +312,33 @@ export default function DashboardPage() {
           </p>
         ) : (
           <>
-            {/* phones: one card per account */}
+            {/* phones: one row per account */}
             <ul className="divide-y divide-line sm:hidden">
               {accounts.map((a) => (
                 <li key={a.id} className="px-4 py-3.5">
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="flex min-w-0 items-center gap-2">
                       <ProviderDot provider={a.provider} />
                       <span className="truncate text-[13.5px] text-hi">{a.label}</span>
+                      {a.plan && (
+                        <span className="shrink-0 rounded border border-line px-1 py-px text-[10px] text-mid">
+                          {a.plan}
+                        </span>
+                      )}
                     </span>
                     <span className="flex shrink-0 items-center gap-2 text-[12px] text-mid">
                       <StatusDot status={a.state} />
                       {a.state === "cooldown" && a.cooldownUntil
-                        ? `cd ${relTime(a.cooldownUntil)}`
+                        ? `back ${relTime(a.cooldownUntil, now)}`
                         : a.state}
+                      <IconButton
+                        label={a.state === "paused" ? `Enable ${a.label}` : `Pause ${a.label}`}
+                        className="hit size-8"
+                        disabled={busyId === a.id}
+                        onClick={() => void togglePause(a)}
+                      >
+                        {a.state === "paused" ? <Play size={13} /> : <Pause size={13} />}
+                      </IconButton>
                     </span>
                   </div>
                   <div className="mt-2.5 grid grid-cols-3 gap-2 border-t border-line pt-2.5 font-mono text-[11.5px]">
@@ -265,7 +352,7 @@ export default function DashboardPage() {
                     </span>
                     <span className="tnum text-right text-mid">
                       <span className="block text-[10px] text-low">refresh</span>
-                      {a.lastRefreshAt ? relTime(a.lastRefreshAt) : "—"}
+                      {a.lastRefreshAt ? relTime(a.lastRefreshAt, now) : "—"}
                     </span>
                   </div>
                 </li>
@@ -282,6 +369,7 @@ export default function DashboardPage() {
                     <th className="px-5 py-3 text-right font-normal">Requests 24h</th>
                     <th className="px-5 py-3 text-right font-normal">Tokens 24h</th>
                     <th className="px-5 py-3 text-right font-normal">Token refresh</th>
+                    <th className="px-5 py-3" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
@@ -291,6 +379,11 @@ export default function DashboardPage() {
                         <span className="flex items-center gap-2">
                           <ProviderDot provider={a.provider} />
                           <span className="text-hi">{a.label}</span>
+                          {a.plan && (
+                            <span className="rounded border border-line px-1 py-px text-[10.5px] text-mid">
+                              {a.plan}
+                            </span>
+                          )}
                           <span className="truncate font-mono text-[11px] text-low">{a.id}</span>
                         </span>
                       </td>
@@ -298,7 +391,7 @@ export default function DashboardPage() {
                         <span className="flex items-center gap-2 text-[12.5px] text-mid">
                           <StatusDot status={a.state} />
                           {a.state === "cooldown" && a.cooldownUntil
-                            ? `cooldown · ${relTime(a.cooldownUntil)}`
+                            ? `back ${relTime(a.cooldownUntil, now)}`
                             : a.state}
                           {a.reason && (
                             <span className="truncate text-[11.5px] text-low" title={a.reason}>
@@ -314,7 +407,17 @@ export default function DashboardPage() {
                         {fmtTok(a.tokensIn24h + a.tokensOut24h)}
                       </td>
                       <td className="tnum px-5 py-3 text-right text-[12.5px] text-mid">
-                        {a.lastRefreshAt ? relTime(a.lastRefreshAt) : "—"}
+                        {a.lastRefreshAt ? relTime(a.lastRefreshAt, now) : "—"}
+                      </td>
+                      <td className="px-5 py-3 text-right">
+                        <IconButton
+                          label={a.state === "paused" ? `Enable ${a.label}` : `Pause ${a.label}`}
+                          className="hit"
+                          disabled={busyId === a.id}
+                          onClick={() => void togglePause(a)}
+                        >
+                          {a.state === "paused" ? <Play size={13} /> : <Pause size={13} />}
+                        </IconButton>
                       </td>
                     </tr>
                   ))}

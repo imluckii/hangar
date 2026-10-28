@@ -97,7 +97,7 @@ export function AreaChart({
                   fill="var(--color-low)"
                   className="tnum font-mono"
                 >
-                  {f === 0 ? "0" : compact(maxV * f)}
+                  {f === 0 ? "0" : axisLabel(maxV * f)}
                 </text>
               </g>
             );
@@ -204,5 +204,12 @@ export function AreaChart({
 function compact(n: number): string {
   if (n >= 1_000_000) return `${Math.round(n / 100_000) / 10}M`;
   if (n >= 1_000) return `${Math.round(n / 100) / 10}k`;
+  return String(Math.round(n));
+}
+
+/** Axis ticks stay distinct on quiet charts: 0 / 0.6 / 1.2, not 0 / 1 / 1. */
+function axisLabel(n: number): string {
+  if (n >= 1000) return compact(n);
+  if (n < 10) return n.toFixed(1);
   return String(Math.round(n));
 }
