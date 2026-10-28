@@ -15,14 +15,28 @@ import { cn } from "../lib/cn";
 const ROW_H = 36;
 const ROW_H_MOBILE = 52;
 const MAX_ROWS = 200;
+/** LLM streams legitimately run for seconds; only flag real outliers. */
+const SLOW_MS = 10_000;
 
 type StatusFilter = "all" | "ok" | "err";
 type ProviderFilter = "all" | Provider;
 
-function statusTone(status: number): string {
-  if (status < 300) return "text-ok";
-  if (status === 429) return "text-warn";
-  return "text-err";
+/** Color-coded status chip: tinted background, readable at a glance. */
+function StatusChip({ status }: { status: number }) {
+  return (
+    <span
+      className={cn(
+        "tnum inline-flex h-[18px] w-9 shrink-0 items-center justify-center rounded text-[10.5px] font-medium",
+        status < 300
+          ? "bg-ok/10 text-ok"
+          : status === 429
+            ? "bg-warn/10 text-warn"
+            : "bg-err/10 text-err",
+      )}
+    >
+      {status}
+    </span>
+  );
 }
 
 /** One feed row. Phones get a compact two-line layout, sm+ the full grid. */
@@ -37,18 +51,11 @@ function FeedRow({ e, label }: { e: RequestEvent; label: string | undefined }) {
       {/* phone: two compact lines */}
       <div className="flex min-h-[44px] flex-col justify-center gap-0.5 px-4 py-1.5 sm:hidden">
         <div className="flex items-center gap-2">
-          <span className={cn("tnum w-7 shrink-0 font-medium", statusTone(e.status))}>
-            {e.status}
-          </span>
+          <StatusChip status={e.status} />
           <span className="min-w-0 flex-1 truncate text-hi" title={e.errorKind ?? e.model}>
             {e.model}
           </span>
-          <span
-            className={cn(
-              "tnum shrink-0",
-              e.latencyMs > 2500 ? "text-warn" : "text-mid",
-            )}
-          >
+          <span className={cn("tnum shrink-0", e.latencyMs > SLOW_MS ? "text-warn" : "text-mid")}>
             {fmtLatency(e.latencyMs)}
           </span>
         </div>
@@ -67,14 +74,9 @@ function FeedRow({ e, label }: { e: RequestEvent; label: string | undefined }) {
       </div>
 
       {/* sm and up: single line */}
-      <div
-        className="hidden items-center gap-3 px-5 sm:flex"
-        style={{ height: ROW_H }}
-      >
+      <div className="hidden items-center gap-3 px-5 sm:flex" style={{ height: ROW_H }}>
         <span className="tnum w-[58px] shrink-0 text-low">{fmtClock(e.ts)}</span>
-        <span className={cn("tnum w-8 shrink-0 font-medium", statusTone(e.status))}>
-          {e.status}
-        </span>
+        <StatusChip status={e.status} />
         <span className="flex w-[130px] shrink-0 items-center gap-1.5 text-mid">
           <ProviderDot provider={e.provider} />
           <span className="truncate" title={e.accountId}>
@@ -97,7 +99,7 @@ function FeedRow({ e, label }: { e: RequestEvent; label: string | undefined }) {
         <span
           className={cn(
             "tnum w-[60px] shrink-0 text-right",
-            e.latencyMs > 2500 ? "text-warn" : "text-mid",
+            e.latencyMs > SLOW_MS ? "text-warn" : "text-mid",
           )}
         >
           {fmtLatency(e.latencyMs)}
@@ -107,12 +109,41 @@ function FeedRow({ e, label }: { e: RequestEvent; label: string | undefined }) {
   );
 }
 
+function FilterSelect({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  options: Array<{ value: string; label: string }>;
+}) {
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className="hit h-11 cursor-pointer rounded-md border border-line bg-bg0 px-2.5 text-[13px] text-mid sm:h-8 sm:text-[12px]"
+    >
+      {options.map((o) => (
+        <option key={o.value} value={o.value}>
+          {o.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 export default function LiveFeedPage() {
   const [events, setEvents] = useState<RequestEvent[]>([]);
   const [paused, setPaused] = useState(false);
   const [pending, setPending] = useState<RequestEvent[]>([]);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>("all");
+  const [accountFilter, setAccountFilter] = useState("all");
+  const [modelFilter, setModelFilter] = useState("all");
   const [connected, setConnected] = useState(false);
   const [labels, setLabels] = useState<Record<string, string>>({});
 
@@ -123,12 +154,19 @@ export default function LiveFeedPage() {
   const listRef = useRef<HTMLDivElement | null>(null);
   const prevLen = useRef(events.length);
 
-  // Backlog for instant history + account labels.
+  // Backlog for instant history + account labels. The backlog order is not
+  // guaranteed; sort so the newest request is always the first row.
   useEffect(() => {
     let alive = true;
     api.events
       .recent(60)
-      .then((evts) => alive && setEvents((list) => [...evts.slice(-60), ...list].slice(0, MAX_ROWS)))
+      .then((evts) =>
+        alive &&
+        setEvents((list) => {
+          const asc = [...evts].sort((a, b) => +new Date(a.ts) - +new Date(b.ts));
+          return [...asc.reverse().slice(0, 60), ...list].slice(0, MAX_ROWS);
+        }),
+      )
       .catch(() => {});
     api.accounts
       .list()
@@ -180,10 +218,22 @@ export default function LiveFeedPage() {
     requestAnimationFrame(() => listRef.current?.scrollTo({ top: 0, behavior: "smooth" }));
   };
 
+  const models = [...new Set(events.map((e) => e.model))].sort();
+  const accountOptions = [
+    { value: "all", label: "Account: all" },
+    ...Object.entries(labels).map(([id, name]) => ({ value: id, label: `Account: ${name}` })),
+  ];
+  const modelOptions = [
+    { value: "all", label: "Model: all" },
+    ...models.map((m) => ({ value: m, label: `Model: ${m}` })),
+  ];
+
   const shown = events.filter((e) => {
     if (statusFilter === "ok" && e.status >= 400) return false;
     if (statusFilter === "err" && e.status < 400) return false;
     if (providerFilter !== "all" && e.provider !== providerFilter) return false;
+    if (accountFilter !== "all" && e.accountId !== accountFilter) return false;
+    if (modelFilter !== "all" && e.model !== modelFilter) return false;
     return true;
   });
 
@@ -191,7 +241,7 @@ export default function LiveFeedPage() {
     <Page>
       <PageHeader
         title="Live feed"
-        description="Every request as it lands — which account served it, what it cost."
+        description="Every request as it lands, newest first. Filter by status, provider, account or model."
         actions={
           <div className="flex w-full flex-wrap items-center gap-2">
             <Segmented
@@ -214,30 +264,24 @@ export default function LiveFeedPage() {
               value={providerFilter}
               onChange={setProviderFilter}
             />
-            <div className="ml-auto sm:ml-0">
-              {paused ? (
-                <Button variant="default" size="sm" onClick={resume}>
-                  <Play size={12} />
-                  Resume
-                  {pending.length > 0 && (
-                    <span className="tnum ml-1 rounded-full bg-accent/15 px-1.5 py-px font-mono text-[11px] text-accent">
-                      {pending.length} new
-                    </span>
-                  )}
-                </Button>
-              ) : (
-                <Button variant="ghost" size="sm" onClick={() => setPaused(true)}>
-                  <Pause size={12} />
-                  Pause
-                </Button>
-              )}
-            </div>
+            <FilterSelect
+              label="Filter by account"
+              value={accountFilter}
+              onChange={setAccountFilter}
+              options={accountOptions}
+            />
+            <FilterSelect
+              label="Filter by model"
+              value={modelFilter}
+              onChange={setModelFilter}
+              options={modelOptions}
+            />
           </div>
         }
       />
 
       <div className="overflow-hidden rounded-lg border border-line bg-bg1">
-        <div className="flex h-11 items-center justify-between border-b border-line px-4 sm:px-5">
+        <div className="flex h-11 items-center justify-between gap-3 border-b border-line px-4 sm:px-5">
           <span className="flex items-center gap-2 text-[12px] text-mid">
             <motion.span
               className={cn("size-1.5 rounded-full", connected ? "bg-ok" : "bg-warn")}
@@ -245,11 +289,26 @@ export default function LiveFeedPage() {
               transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
             />
             {paused ? "Paused" : connected ? "Connected" : "Reconnecting"}
-            <span className="hidden font-mono text-[11px] text-low md:inline">
-              /api/admin/events/stream
-            </span>
           </span>
-          <span className="tnum font-mono text-[11px] text-low">{shown.length} events</span>
+          <span className="flex items-center gap-3">
+            <span className="tnum font-mono text-[11px] text-low">{shown.length} events</span>
+            {paused ? (
+              <Button variant="default" size="sm" onClick={resume}>
+                <Play size={12} />
+                Resume
+                {pending.length > 0 && (
+                  <span className="tnum ml-1 rounded-full bg-accent/15 px-1.5 py-px font-mono text-[11px] text-accent">
+                    {pending.length} new
+                  </span>
+                )}
+              </Button>
+            ) : (
+              <Button variant="ghost" size="sm" onClick={() => setPaused(true)}>
+                <Pause size={12} />
+                Pause
+              </Button>
+            )}
+          </span>
         </div>
 
         <div
@@ -262,11 +321,15 @@ export default function LiveFeedPage() {
           {shown.length === 0 ? (
             <div className="p-6 sm:p-8">
               <EmptyState
-                title={events.length === 0 ? "Waiting for the first request" : "No events match this filter"}
+                title={
+                  events.length === 0
+                    ? "Waiting for the first request"
+                    : "No events match this filter"
+                }
                 body={
                   events.length === 0
                     ? "Point a client at /v1/chat/completions or /v1/messages — every served request lands here in real time."
-                    : "Loosen the status or provider filter, or wait for the next request."
+                    : "Loosen the filters above, or wait for the next request."
                 }
               />
             </div>
