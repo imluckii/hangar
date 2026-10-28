@@ -355,6 +355,7 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 			ContentType: "text/event-stream",
 			Body:        pr,
 			RateLimits:  limits,
+			Header:      resp.Header,
 		}, nil
 	}
 
@@ -372,6 +373,7 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 			return nil, err
 		}
 		out.RateLimits = limits
+		out.Header = resp.Header
 		return out, nil
 	}
 	if req.Face == provider.FaceMessages {
@@ -381,6 +383,7 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 			return nil, err
 		}
 		out.RateLimits = limits
+		out.Header = resp.Header
 		return out, nil
 	}
 
@@ -397,6 +400,7 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 		ContentType: "application/json",
 		Body:        io.NopCloser(bytes.NewReader(body)),
 		RateLimits:  limits,
+		Header:      resp.Header,
 	}, nil
 }
 

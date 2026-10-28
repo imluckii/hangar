@@ -67,12 +67,17 @@ type RateLimitSnapshot struct {
 // Response is a provider reply already translated back to the client's face.
 // Body is either a complete JSON document or an SSE stream, matching
 // ContentType. The caller must close Body. RateLimits carries the upstream
-// usage-window headers when the provider captured them.
+// usage-window headers when the provider captured them. Header carries the
+// upstream response head (200 replies included) so the server can relay the
+// usage-window header set to clients: drivers like the codex CLI track their
+// rate-limit windows — and the reset time they resume after — from these
+// headers on every reply, not only errors.
 type Response struct {
 	StatusCode  int
 	ContentType string
 	Body        io.ReadCloser
 	RateLimits  *RateLimitSnapshot
+	Header      http.Header
 }
 
 // LoginUI surfaces human-in-the-loop login steps to whichever front-end
