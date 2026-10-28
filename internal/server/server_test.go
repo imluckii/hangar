@@ -93,13 +93,14 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 		}
 
 		w.Header().Set("Content-Type", "text/event-stream")
-		// The real backend ships usage-window headers on every 200.
-		w.Header().Set("X-Codex-Primary-Window-Percent-Used", "31.5")
-		w.Header().Set("X-Codex-Primary-Window-Limit-Window-Seconds", "18000")
-		w.Header().Set("X-Codex-Primary-Window-Resets-In-Seconds", "5400")
-		w.Header().Set("X-Codex-Secondary-Window-Percent-Used", "4.2")
-		w.Header().Set("X-Codex-Secondary-Window-Limit-Window-Seconds", "604800")
-		w.Header().Set("X-Codex-Secondary-Window-Resets-In-Seconds", "200000")
+		// The real backend ships usage-window headers on every 200 (these
+		// are the names production actually sends).
+		w.Header().Set("X-Codex-Primary-Used-Percent", "31.5")
+		w.Header().Set("X-Codex-Primary-Window-Minutes", "300")
+		w.Header().Set("X-Codex-Primary-Reset-After-Seconds", "5400")
+		w.Header().Set("X-Codex-Secondary-Used-Percent", "4.2")
+		w.Header().Set("X-Codex-Secondary-Window-Minutes", "10080")
+		w.Header().Set("X-Codex-Secondary-Reset-After-Seconds", "200000")
 		data, err := os.ReadFile(sseFixture)
 		if err != nil {
 			t.Errorf("fixture: %v", err)

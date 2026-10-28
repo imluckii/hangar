@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -60,14 +61,17 @@ func executeOnce(t *testing.T, srv *httptest.Server, stream bool) *provider.Resp
 	return resp
 }
 
+// TestExecuteCapturesRateLimitsOn200 uses the header names current
+// production actually sends (used-percent / window-minutes / reset-at).
 func TestExecuteCapturesRateLimitsOn200(t *testing.T) {
+	future := time.Now().Add(90 * time.Minute).Unix()
 	srv := ratelimitUpstream(t, map[string]string{
-		"X-Codex-Primary-Window-Percent-Used":           "42.5",
-		"X-Codex-Primary-Window-Limit-Window-Seconds":   "18000",
-		"X-Codex-Primary-Window-Resets-In-Seconds":      "9000",
-		"X-Codex-Secondary-Window-Percent-Used":         "7.25",
-		"X-Codex-Secondary-Window-Limit-Window-Seconds": "604800",
-		"X-Codex-Secondary-Window-Resets-In-Seconds":    "345600",
+		"X-Codex-Primary-Used-Percent":          "61",
+		"X-Codex-Primary-Window-Minutes":        "300",
+		"X-Codex-Primary-Reset-At":              strconv.FormatInt(future, 10),
+		"X-Codex-Secondary-Used-Percent":        "10",
+		"X-Codex-Secondary-Window-Minutes":      "10080",
+		"X-Codex-Secondary-Reset-After-Seconds": "590188",
 	})
 
 	for _, stream := range []bool{true, false} {
@@ -79,10 +83,14 @@ func TestExecuteCapturesRateLimitsOn200(t *testing.T) {
 		if rl.Primary == nil || rl.Secondary == nil {
 			t.Fatalf("stream=%v: windows = %+v", stream, rl)
 		}
-		if rl.Primary.PercentUsed != 42.5 || rl.Primary.WindowSeconds != 18000 || rl.Primary.ResetsInSeconds != 9000 {
+		if rl.Primary.PercentUsed != 61 || rl.Primary.WindowSeconds != 18000 {
 			t.Errorf("stream=%v: primary = %+v", stream, rl.Primary)
 		}
-		if rl.Secondary.PercentUsed != 7.25 || rl.Secondary.WindowSeconds != 604800 || rl.Secondary.ResetsInSeconds != 345600 {
+		// Derived from the absolute reset epoch: ~90 minutes out.
+		if rl.Primary.ResetsInSeconds < 5395 || rl.Primary.ResetsInSeconds > 5400 {
+			t.Errorf("stream=%v: primary resets_in = %d, want ~5400", stream, rl.Primary.ResetsInSeconds)
+		}
+		if rl.Secondary.PercentUsed != 10 || rl.Secondary.WindowSeconds != 604800 || rl.Secondary.ResetsInSeconds != 590188 {
 			t.Errorf("stream=%v: secondary = %+v", stream, rl.Secondary)
 		}
 		if rl.CapturedAt.IsZero() || time.Since(rl.CapturedAt) > time.Minute {
@@ -91,10 +99,34 @@ func TestExecuteCapturesRateLimitsOn200(t *testing.T) {
 	}
 }
 
+// TestExecuteRateLimitsSecondsDialect covers the alternate header spelling
+// (window-limit-window-seconds / resets-in-seconds).
+func TestExecuteRateLimitsSecondsDialect(t *testing.T) {
+	srv := ratelimitUpstream(t, map[string]string{
+		"X-Codex-Primary-Window-Percent-Used":           "42.5",
+		"X-Codex-Primary-Window-Limit-Window-Seconds":   "18000",
+		"X-Codex-Primary-Window-Resets-In-Seconds":      "9000",
+		"X-Codex-Secondary-Window-Percent-Used":         "7.25",
+		"X-Codex-Secondary-Window-Limit-Window-Seconds": "604800",
+		"X-Codex-Secondary-Window-Resets-In-Seconds":    "345600",
+	})
+	resp := executeOnce(t, srv, true)
+	rl := resp.RateLimits
+	if rl == nil || rl.Primary == nil || rl.Secondary == nil {
+		t.Fatalf("snapshot = %+v", rl)
+	}
+	if rl.Primary.PercentUsed != 42.5 || rl.Primary.WindowSeconds != 18000 || rl.Primary.ResetsInSeconds != 9000 {
+		t.Errorf("primary = %+v", rl.Primary)
+	}
+	if rl.Secondary.PercentUsed != 7.25 || rl.Secondary.WindowSeconds != 604800 || rl.Secondary.ResetsInSeconds != 345600 {
+		t.Errorf("secondary = %+v", rl.Secondary)
+	}
+}
+
 func TestExecuteRateLimitsToleratePartialHeaders(t *testing.T) {
 	// Only the 5h percent is reported; the rest of the headers are absent.
 	srv := ratelimitUpstream(t, map[string]string{
-		"X-Codex-Primary-Window-Percent-Used": "88",
+		"X-Codex-Primary-Used-Percent": "88",
 	})
 	resp := executeOnce(t, srv, true)
 	rl := resp.RateLimits
