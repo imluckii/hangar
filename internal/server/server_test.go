@@ -80,8 +80,11 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 			_, _ = w.Write([]byte(`{"error":"upstream exploded"}`))
 			return
 		case behave429:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "4210")
+			w.Header().Set("X-Codex-Primary-Window-Resets-In-Seconds", "4210")
 			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write([]byte(`{"error":"rate limited"}`))
+			_, _ = w.Write([]byte(`{"error":{"type":"usage_limit_reached","message":"You've hit your usage limit","rate_limits":{"primary_window":{"limit_used_percent":100,"window_minutes":300,"reset_after_seconds":4210}}}}`))
 			return
 		case behaveEmpty:
 			w.Header().Set("Content-Type", "text/event-stream")

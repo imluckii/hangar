@@ -109,8 +109,9 @@ type Provider interface {
 
 // StatusError is an upstream HTTP failure.
 type StatusError struct {
-	Code int
-	Body string
+	Code    int
+	Body    string
+	Headers http.Header
 }
 
 func (e *StatusError) Error() string {

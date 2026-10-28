@@ -327,7 +327,7 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
-		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body)}
+		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body), Headers: resp.Header}
 	}
 
 	if req.Stream {

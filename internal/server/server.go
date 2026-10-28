@@ -524,6 +524,9 @@ func errorStatus(err error) int {
 }
 
 // writeUpstreamError shapes provider failures as OpenAI-style errors.
+// Rate-limit failures (429 etc.) are relayed verbatim: clients like the codex
+// driver parse the upstream body and headers for the usage-window reset time,
+// which powers their auto-resume-after-reset behaviour.
 func (s *Server) writeUpstreamError(w http.ResponseWriter, err error) {
 	if errors.Is(err, pool.ErrNoAccounts) {
 		writeError(w, http.StatusServiceUnavailable, "no accounts configured; run `hangar login codex` first", "server_error")
@@ -531,6 +534,26 @@ func (s *Server) writeUpstreamError(w http.ResponseWriter, err error) {
 	}
 	var se *provider.StatusError
 	if errors.As(err, &se) {
+		if strings.TrimSpace(se.Body) != "" {
+			for name, vals := range se.Headers {
+				ln := strings.ToLower(name)
+				if ln == "retry-after" || strings.HasPrefix(ln, "x-codex-") || strings.HasPrefix(ln, "x-ratelimit-") {
+					for _, v := range vals {
+						w.Header().Add(name, v)
+					}
+				}
+			}
+			ctype := "application/json"
+			if se.Headers != nil {
+				if ct := se.Headers.Get("Content-Type"); ct != "" {
+					ctype = ct
+				}
+			}
+			w.Header().Set("Content-Type", ctype)
+			w.WriteHeader(se.Code)
+			_, _ = io.WriteString(w, se.Body)
+			return
+		}
 		writeError(w, se.Code, se.Error(), "upstream_error")
 		return
 	}
