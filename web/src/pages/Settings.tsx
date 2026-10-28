@@ -96,7 +96,7 @@ export default function SettingsPage() {
   const exportUsageCsv = async () => {
     try {
       const events = await api.events.recent(1000);
-      const rows = ["ts,account,provider,model,key,face,status, latency_ms,tokens_in,tokens_out"];
+      const rows = ["ts,account,provider,model,key,face,status,latency_ms,tokens_in,tokens_out"];
       for (const e of events) {
         rows.push(
           [e.ts, e.accountId, e.provider, e.model, e.keyName ?? "", e.endpoint.replace("/v1/", ""), e.status, e.latencyMs, e.tokensIn, e.tokensOut].join(","),

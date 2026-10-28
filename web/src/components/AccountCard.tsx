@@ -6,6 +6,7 @@ import { Button } from "./Button";
 import { DangerConfirm } from "./DangerConfirm";
 import { ProviderTag, StatusPill } from "./Status";
 import { fmtInt, fmtTok, relTime } from "../lib/format";
+import { useNow } from "../lib/hooks";
 
 export function AccountCard({
   account,
@@ -20,6 +21,7 @@ export function AccountCard({
   onRemove: (a: Account) => void | Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
+  const now = useNow(15_000);
   const a = account;
 
   const run = async (fn: () => Promise<unknown>) => {
@@ -78,32 +80,30 @@ export function AccountCard({
           }
         >
           {a.state === "cooldown" && a.cooldownUntil
-            ? `Cooling down — back ${relTime(a.cooldownUntil)}`
+            ? `Cooling down — back ${relTime(a.cooldownUntil, now)}`
             : "Needs attention"}
           {a.reason ? ` · ${a.reason}` : ""}
         </p>
       )}
 
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-line pt-4 sm:grid-cols-4 sm:gap-x-6">
+      <dl className="grid grid-cols-3 gap-x-4 gap-y-3 border-t border-line pt-4 sm:grid-cols-4">
         <div>
           <dt className="text-[11px] text-low">Requests 24h</dt>
           <dd className="tnum mt-0.5 font-mono text-[12px] text-mid">{fmtInt(a.requests24h)}</dd>
         </div>
         <div>
-          <dt className="text-[11px] text-low">Tokens 24h</dt>
-          <dd className="tnum mt-0.5 font-mono text-[12px] text-mid">
-            {fmtTok(a.tokensIn24h)} in / {fmtTok(a.tokensOut24h)} out
-          </dd>
+          <dt className="text-[11px] text-low">Tokens in 24h</dt>
+          <dd className="tnum mt-0.5 font-mono text-[12px] text-mid">{fmtTok(a.tokensIn24h)}</dd>
         </div>
         <div>
+          <dt className="text-[11px] text-low">Tokens out 24h</dt>
+          <dd className="tnum mt-0.5 font-mono text-[12px] text-mid">{fmtTok(a.tokensOut24h)}</dd>
+        </div>
+        <div className="col-span-3 sm:col-span-1">
           <dt className="text-[11px] text-low">Token refresh</dt>
           <dd className="mt-0.5 text-[12px] text-mid">
-            {a.lastRefreshAt ? relTime(a.lastRefreshAt) : "—"}
+            {a.lastRefreshAt ? relTime(a.lastRefreshAt, now) : "—"}
           </dd>
-        </div>
-        <div>
-          <dt className="text-[11px] text-low">Enabled</dt>
-          <dd className="mt-0.5 text-[12px] text-mid">{a.state === "paused" ? "No" : "Yes"}</dd>
         </div>
       </dl>
 

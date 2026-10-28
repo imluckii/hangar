@@ -159,13 +159,13 @@ export default function RoutingPage() {
               );
             })}
             <span
-              className="cursor-default rounded-full border border-ok/40 bg-ok/5 px-2.5 py-1 text-[11.5px] text-ok"
+              className="cursor-default rounded-full border border-line2 bg-bg2/60 px-2.5 py-1 text-[11.5px] text-mid"
               title="Quota errors always cool the account down and rebind the session"
             >
               429 → cooldown
             </span>
             <span
-              className="cursor-default rounded-full border border-ok/40 bg-ok/5 px-2.5 py-1 text-[11.5px] text-ok"
+              className="cursor-default rounded-full border border-line2 bg-bg2/60 px-2.5 py-1 text-[11.5px] text-mid"
               title="A 200 with zero bytes always fails over per request"
             >
               empty stream → failover

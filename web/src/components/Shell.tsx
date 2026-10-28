@@ -31,7 +31,7 @@ interface NavItem {
 
 const NAV: Array<{ group: string; items: NavItem[] }> = [
   {
-    group: "Overview",
+    group: "Monitor",
     items: [
       { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
       { to: "/feed", label: "Live feed", icon: Activity },
@@ -208,12 +208,6 @@ function MoreSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
                 </motion.div>
               ))}
             </div>
-            <p
-              className="px-5 pb-3 text-[11px] text-low"
-              style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 12px)" }}
-            >
-              Hangar · control pages
-            </p>
           </motion.div>
         </div>
       )}
@@ -289,7 +283,7 @@ export function Shell({
 
         <div className="border-t border-line px-5 py-3.5">
           <p className="font-mono text-[10.5px] text-low">
-            {version ? `v${version} · live` : "engine"}
+            {version ? (version === "dev" ? "dev build" : `v${version}`) : "engine"}
           </p>
         </div>
       </aside>
