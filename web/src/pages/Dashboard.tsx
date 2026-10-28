@@ -17,6 +17,7 @@ import { Ticker } from "../components/Ticker";
 import { Sparkline } from "../components/charts/Sparkline";
 import { AreaChart } from "../components/charts/AreaChart";
 import { StatusDot, ProviderDot } from "../components/Status";
+import { CompactLimitBars } from "../components/LimitBars";
 import { IconButton } from "../components/Button";
 import { fmtInt, fmtTok, relTime } from "../lib/format";
 import { useInterval, useNow } from "../lib/hooks";
@@ -93,7 +94,7 @@ export default function DashboardPage() {
     <Page>
       <PageHeader
         title="Dashboard"
-        description="Live traffic, error rate and fleet state. Refreshes every 10 s."
+        description="Live traffic, error rate and fleet state. Refreshes every 10s."
       />
 
       {/* Attention strips, only when something actually needs eyes. */}
@@ -355,6 +356,11 @@ export default function DashboardPage() {
                       {a.lastRefreshAt ? relTime(a.lastRefreshAt, now) : "—"}
                     </span>
                   </div>
+                  {a.limits && (
+                    <div className="mt-2.5 border-t border-line pt-2.5">
+                      <CompactLimitBars limits={a.limits} now={now} />
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
@@ -366,6 +372,7 @@ export default function DashboardPage() {
                   <tr className="border-b border-line text-left text-[11px] text-low">
                     <th className="px-5 py-3 font-normal">Account</th>
                     <th className="px-5 py-3 font-normal">State</th>
+                    <th className="px-5 py-3 font-normal">Usage windows</th>
                     <th className="px-5 py-3 text-right font-normal">Requests 24h</th>
                     <th className="px-5 py-3 text-right font-normal">Tokens 24h</th>
                     <th className="px-5 py-3 text-right font-normal">Token refresh</th>
@@ -399,6 +406,13 @@ export default function DashboardPage() {
                             </span>
                           )}
                         </span>
+                      </td>
+                      <td className="w-44 px-5 py-3">
+                        {a.limits ? (
+                          <CompactLimitBars limits={a.limits} now={now} />
+                        ) : (
+                          <span className="text-[12px] text-low">—</span>
+                        )}
                       </td>
                       <td className="tnum px-5 py-3 text-right font-mono text-[12.5px] text-mid">
                         {fmtInt(a.requests24h)}

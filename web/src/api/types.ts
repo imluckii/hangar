@@ -8,6 +8,28 @@ export type Provider = "codex" | "claude";
 
 export type AccountState = "active" | "paused" | "cooldown" | "error";
 
+/** One upstream usage-limit window (e.g. the 5h rolling window). */
+export interface LimitWindow {
+  percentUsed: number;
+  /** Window length in seconds; 0 when the header was absent. */
+  windowSeconds: number;
+  resetsInSeconds: number;
+}
+
+/**
+ * Latest usage windows for an account, captured in-memory on the engine
+ * from upstream response headers. Refreshes on the account's next request;
+ * starts clean on restart.
+ */
+export interface RateLimits {
+  /** The ~5h rolling window. */
+  primary: LimitWindow | null;
+  /** The weekly window. */
+  secondary: LimitWindow | null;
+  /** When the engine read these headers (ISO). */
+  capturedAt: string;
+}
+
 /** One fleet card: pool state + auth-file identity + 24h burn. */
 export interface Account {
   id: string;
@@ -25,6 +47,7 @@ export interface Account {
   tokensIn24h: number;
   tokensOut24h: number;
   lastRefreshAt: string | null;
+  limits: RateLimits | null;
 }
 
 /** GET /api/admin/auth/status — drives the panel boot flow. */

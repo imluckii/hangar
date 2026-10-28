@@ -4,6 +4,7 @@ import { Pause, Play, RefreshCw } from "lucide-react";
 import type { Account } from "../api/types";
 import { Button } from "./Button";
 import { DangerConfirm } from "./DangerConfirm";
+import { LimitBars } from "./LimitBars";
 import { ProviderTag, StatusPill } from "./Status";
 import { fmtInt, fmtTok, relTime } from "../lib/format";
 import { useNow } from "../lib/hooks";
@@ -106,6 +107,11 @@ export function AccountCard({
           </dd>
         </div>
       </dl>
+
+      {/* Live usage windows, straight from the upstream's response headers. */}
+      <div className="border-t border-line pt-4">
+        <LimitBars limits={a.limits} now={now} />
+      </div>
 
       <footer className="flex items-center justify-between border-t border-line pt-3">
         <Button

@@ -13,8 +13,10 @@ import type {
   ApiKey,
   AuthStatus,
   DeviceLogin,
+  LimitWindow,
   LoginPoll,
   Provider,
+  RateLimits,
   RequestEvent,
   Routing,
   Settings,
@@ -77,6 +79,34 @@ const isZeroTs = (ts: string | undefined | null): boolean => !ts || ts.startsWit
 // raw backend shapes (snake_case) + mappers to ./types.ts
 // ---------------------------------------------------------------------------
 
+interface RawLimitWindow {
+  percent_used: number;
+  window_seconds: number;
+  resets_in_seconds: number;
+}
+
+interface RawRateLimits {
+  primary?: RawLimitWindow;
+  secondary?: RawLimitWindow;
+  captured_at: string;
+}
+
+function mapLimits(raw: RawRateLimits | undefined): RateLimits | null {
+  if (!raw) return null;
+  const win = (w?: RawLimitWindow): LimitWindow | null =>
+    w
+      ? {
+          percentUsed: w.percent_used,
+          windowSeconds: w.window_seconds,
+          resetsInSeconds: w.resets_in_seconds,
+        }
+      : null;
+  const primary = win(raw.primary);
+  const secondary = win(raw.secondary);
+  if (!primary && !secondary) return null;
+  return { primary, secondary, capturedAt: raw.captured_at };
+}
+
 interface RawAccount {
   id: string;
   provider: Provider;
@@ -91,6 +121,7 @@ interface RawAccount {
   tokens_in_24h: number;
   tokens_out_24h: number;
   last_refresh?: string;
+  limits?: RawRateLimits;
 }
 
 function mapAccount(a: RawAccount): Account {
@@ -108,6 +139,7 @@ function mapAccount(a: RawAccount): Account {
     tokensIn24h: a.tokens_in_24h,
     tokensOut24h: a.tokens_out_24h,
     lastRefreshAt: isZeroTs(a.last_refresh) ? null : a.last_refresh!,
+    limits: mapLimits(a.limits),
   };
 }
 

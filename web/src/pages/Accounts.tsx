@@ -10,6 +10,7 @@ import { EmptyState } from "../components/EmptyState";
 import { AccountCard } from "../components/AccountCard";
 import { AddAccountWizard } from "../components/AddAccountWizard";
 import { useToast } from "../components/Toast";
+import { useInterval } from "../lib/hooks";
 
 export default function AccountsPage() {
   const [accounts, setAccounts] = useState<Account[] | null>(null);
@@ -28,6 +29,12 @@ export default function AccountsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Quiet refresh so newly captured usage windows and limit bars show up
+  // without a manual reload; background failures stay silent.
+  useInterval(() => {
+    api.accounts.list().then(setAccounts).catch(() => {});
+  }, 15_000);
 
   if (!accounts)
     return (
