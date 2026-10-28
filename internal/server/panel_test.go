@@ -155,6 +155,53 @@ func TestAdminAccountsDetailAndRemove(t *testing.T) {
 	}
 }
 
+// TestAdminAccountsExposeLimits proves the chain end to end: the fake
+// upstream ships usage-window headers on a 200, the server captures the
+// snapshot for the serving account and GET /api/admin/accounts exposes it.
+func TestAdminAccountsExposeLimits(t *testing.T) {
+	h := newHarness(t, nil)
+	if code, _ := h.postChat(t, "", "", chatBody); code != 200 {
+		t.Fatalf("request failed: %d", code)
+	}
+
+	var out struct {
+		Accounts []struct {
+			ID     string `json:"id"`
+			Limits *struct {
+				Primary *struct {
+					PercentUsed     float64 `json:"percent_used"`
+					WindowSeconds   int     `json:"window_seconds"`
+					ResetsInSeconds int     `json:"resets_in_seconds"`
+				} `json:"primary"`
+				Secondary *struct {
+					PercentUsed float64 `json:"percent_used"`
+				} `json:"secondary"`
+				CapturedAt string `json:"captured_at"`
+			} `json:"limits"`
+		} `json:"accounts"`
+	}
+	if code, body := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/accounts", "", &out); code != 200 {
+		t.Fatalf("accounts: %d %s", code, body)
+	}
+	if len(out.Accounts) != 1 {
+		t.Fatalf("accounts = %+v", out.Accounts)
+	}
+	a := out.Accounts[0]
+	if a.ID != "main" || a.Limits == nil {
+		t.Fatalf("account = id %q limits %+v, want captured limits", a.ID, a.Limits)
+	}
+	if a.Limits.Primary == nil || a.Limits.Primary.PercentUsed != 31.5 ||
+		a.Limits.Primary.WindowSeconds != 18000 || a.Limits.Primary.ResetsInSeconds != 5400 {
+		t.Errorf("primary window = %+v", a.Limits.Primary)
+	}
+	if a.Limits.Secondary == nil || a.Limits.Secondary.PercentUsed != 4.2 {
+		t.Errorf("secondary window = %+v", a.Limits.Secondary)
+	}
+	if _, err := time.Parse(time.RFC3339, a.Limits.CapturedAt); err != nil {
+		t.Errorf("captured_at = %q: %v", a.Limits.CapturedAt, err)
+	}
+}
+
 // ---- settings ----
 
 func TestAdminSettingsRoundTrip(t *testing.T) {

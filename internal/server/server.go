@@ -61,6 +61,12 @@ type Server struct {
 	handler   http.Handler
 	startedAt time.Time
 
+	// Latest usage-window snapshot per account id, captured from upstream
+	// response headers on each served request. Deliberately in-memory: the
+	// next request refreshes it and a restart starts clean.
+	limMu  sync.Mutex
+	limits map[string]*provider.RateLimitSnapshot
+
 	loginsMu sync.Mutex
 	logins   map[string]*loginSession // in-panel login wizard sessions
 }
@@ -93,6 +99,7 @@ func New(opts Options) *Server {
 		logger:    opts.Logger,
 		usage:     opts.Usage,
 		startedAt: time.Now(),
+		limits:    make(map[string]*provider.RateLimitSnapshot),
 		logins:    make(map[string]*loginSession),
 	}
 
@@ -280,6 +287,12 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		return
 	}
 
+	// A served request refreshes the account's usage-window snapshot (the
+	// upstream ships fresh limit headers on every 200).
+	if res.Value.RateLimits != nil {
+		s.recordLimits(res.Account.ID, res.Value.RateLimits)
+	}
+
 	w.Header().Set("X-Hangar-Upstream", res.ProviderName)
 	stats := s.copyResponse(w, r, res.Value)
 	ev.Status = stats.status
@@ -310,6 +323,7 @@ func ensureNonEmpty(resp *provider.Response) (*provider.Response, error) {
 			io.Reader
 			io.Closer
 		}{br, resp.Body},
+		RateLimits: resp.RateLimits,
 	}, nil
 }
 

@@ -30,16 +30,17 @@ import (
 // ---- accounts ----
 
 // accountDTO is one fleet card: the pool's live state plus the identity
-// fields parked in the account's auth file and its 24h burn from the usage
-// store.
+// fields parked in the account's auth file, its 24h burn from the usage
+// store, and the latest upstream usage-window snapshot.
 type accountDTO struct {
 	pool.AccountStatus
-	Email        string  `json:"email,omitempty"`
-	Plan         string  `json:"plan,omitempty"`
-	LastRefresh  *string `json:"last_refresh,omitempty"`
-	Requests24h  int64   `json:"requests_24h"`
-	TokensIn24h  int64   `json:"tokens_in_24h"`
-	TokensOut24h int64   `json:"tokens_out_24h"`
+	Email        string                      `json:"email,omitempty"`
+	Plan         string                      `json:"plan,omitempty"`
+	LastRefresh  *string                     `json:"last_refresh,omitempty"`
+	Requests24h  int64                       `json:"requests_24h"`
+	TokensIn24h  int64                       `json:"tokens_in_24h"`
+	TokensOut24h int64                       `json:"tokens_out_24h"`
+	Limits       *provider.RateLimitSnapshot `json:"limits,omitempty"`
 }
 
 // accountMeta reads identity fields the provider keeps in the auth file.
@@ -98,9 +99,31 @@ func (s *Server) accountsWithUsage(ctx context.Context) []accountDTO {
 			Requests24h:   b.req,
 			TokensIn24h:   b.in,
 			TokensOut24h:  b.out,
+			Limits:        s.limitsFor(st.ID),
 		})
 	}
 	return out
+}
+
+// recordLimits keeps the freshest usage-window snapshot per account. It
+// lives only in memory: the account's next request refreshes it and a
+// restart starts clean (the panel renders the honest empty state until
+// traffic fills it back in).
+func (s *Server) recordLimits(accountID string, snap *provider.RateLimitSnapshot) {
+	if accountID == "" || snap == nil {
+		return
+	}
+	s.limMu.Lock()
+	s.limits[accountID] = snap
+	s.limMu.Unlock()
+}
+
+// limitsFor returns the latest captured snapshot for an account, or nil
+// before the first capture.
+func (s *Server) limitsFor(accountID string) *provider.RateLimitSnapshot {
+	s.limMu.Lock()
+	defer s.limMu.Unlock()
+	return s.limits[accountID]
 }
 
 // handleAdminAccountsDetail serves the fleet list (accounts page, dashboard).
