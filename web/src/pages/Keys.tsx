@@ -131,7 +131,7 @@ export default function KeysPage() {
                       >
                         {k.keyHash.slice(0, 10)}…
                         {" · "}
-                        {k.rpm > 0 ? `${k.rpm} rpm` : "no limits"}
+                        {k.rpm > 0 ? `${k.rpm} rpm` : "No limits"}
                       </p>
                     </div>
                     <Toggle

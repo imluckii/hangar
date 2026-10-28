@@ -120,7 +120,7 @@ export default function SettingsPage() {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Panel title="Server">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_120px]">
-            <Field label="Bind host" hint="Empty = every interface (deliberate)">
+            <Field label="Bind host" hint="Empty binds every network interface">
               <Input
                 value={bind.host}
                 onChange={(e) => setBind((b) => ({ ...b, host: e.target.value }))}
