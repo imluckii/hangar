@@ -238,9 +238,13 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face provider.Face) {
 	started := time.Now()
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxProxyBody+1))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "failed to read request body", "invalid_request_error")
+		return
+	}
+	if len(body) > maxProxyBody {
+		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds %d MB limit", maxProxyBody>>20), "invalid_request_error")
 		return
 	}
 	if len(body) == 0 {
@@ -410,6 +414,12 @@ func (s *sseSniffer) Read(p []byte) (int, error) {
 // maxSniffLine bounds the per-line accumulator; legitimate SSE data lines
 // are far smaller.
 const maxSniffLine = 64 << 10
+
+// maxProxyBody caps how large an inbound completion request may be. Large
+// attachments (base64 images/archives inside JSON) are normal traffic here,
+// so the ceiling is generous; going over returns a clear 413 instead of a
+// truncated-JSON parse error.
+const maxProxyBody = 128 << 20
 
 func (s *sseSniffer) consume(chunk []byte) {
 	for _, b := range chunk {

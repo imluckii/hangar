@@ -9,6 +9,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -50,9 +51,13 @@ func xAPIKeyAuth(next http.Handler) http.Handler {
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxProxyBody+1))
 	if err != nil {
 		writeMessagesError(w, http.StatusBadRequest, "invalid_request_error", "failed to read request body")
+		return
+	}
+	if len(body) > maxProxyBody {
+		writeMessagesError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", fmt.Sprintf("request body exceeds %d MB limit", maxProxyBody>>20))
 		return
 	}
 	if len(body) == 0 {
