@@ -13,6 +13,19 @@ export function useInterval(cb: () => void, delay: number | null) {
   }, [delay]);
 }
 
+/**
+ * A shared ticking clock, for UI that shows relative times ("back in 12m").
+ * Re-renders the caller on a fixed cadence without refetching anything.
+ */
+export function useNow(intervalMs = 30_000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
+
 /** Tracks an element's content-box width with ResizeObserver. */
 export function useMeasure<T extends HTMLElement>() {
   const ref = useRef<T | null>(null);

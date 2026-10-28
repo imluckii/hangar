@@ -35,10 +35,11 @@ function parts(deltaSec: number): Array<[number, string]> {
   return out.filter(([v]) => v > 0);
 }
 
-/** Relative time, past or future: "just now", "4m ago", "in 2h 14m". */
-export function relTime(iso: string | null | undefined): string {
+/** Relative time, past or future: "just now", "4m ago", "in 2h 14m".
+ *  Pass `now` (ms) to pin the clock so callers can tick it. */
+export function relTime(iso: string | null | undefined, now?: number): string {
   if (!iso) return "never";
-  const deltaSec = (new Date(iso).getTime() - Date.now()) / 1000;
+  const deltaSec = (new Date(iso).getTime() - (now ?? Date.now())) / 1000;
   const p = parts(deltaSec);
   if (p.length === 0) return "just now";
   const top = p.map(([v, u]) => `${v}${u}`).slice(0, 2).join(" ");
