@@ -366,9 +366,10 @@ export const api = {
           acc.errors += r.errors;
           acc.tokensIn += r.input_tokens;
           acc.tokensOut += r.output_tokens;
+          acc.cached += r.cached_tokens;
           return acc;
         },
-        { requests: 0, tokensIn: 0, tokensOut: 0, errors: 0 },
+        { requests: 0, tokensIn: 0, tokensOut: 0, errors: 0, cached: 0 },
       );
       const series = seriesRows
         .filter((r) => new Date(r.bucket).getTime() >= since - 60_000)

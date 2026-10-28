@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Usage, UsageRange } from "../api/types";
 import { Page, PageLoading, StatsSkeleton, Skeleton } from "../components/Page";
@@ -8,7 +8,8 @@ import { AreaChart } from "../components/charts/AreaChart";
 import { HBars } from "../components/charts/HBars";
 import { ProviderDot } from "../components/Status";
 import { EmptyState } from "../components/EmptyState";
-import { fmtInt, fmtTok } from "../lib/format";
+import { fmtInt, fmtPct, fmtTok } from "../lib/format";
+import { useInterval } from "../lib/hooks";
 
 const RANGES: Array<{ value: UsageRange; label: string }> = [
   { value: "24h", label: "24 hours" },
@@ -16,30 +17,39 @@ const RANGES: Array<{ value: UsageRange; label: string }> = [
   { value: "30d", label: "30 days" },
 ];
 
+const RANGE_HOURS: Record<UsageRange, number> = { "24h": 24, "7d": 168, "30d": 720 };
+
 export default function UsagePage() {
   const [range, setRange] = useState<UsageRange>("24h");
   const [data, setData] = useState<Usage | null>(null);
   const [failed, setFailed] = useState(false);
+  const rangeRef = useRef(range);
+  rangeRef.current = range;
 
-  useEffect(() => {
-    let alive = true;
-    api
-      .usage(range)
-      .then((u) => {
-        if (!alive) return;
+  const load = (r: UsageRange) =>
+    api.usage(r).then(
+      (u) => {
+        // Ignore late replies for a window the user already left.
+        if (rangeRef.current !== r) return;
         setData(u);
         setFailed(false);
-      })
-      .catch(() => {
-        if (alive) setFailed(true);
-      });
-    return () => {
-      alive = false;
-    };
+      },
+      () => {
+        if (rangeRef.current === r) setFailed(true);
+      },
+    );
+
+  useEffect(() => {
+    void load(range);
   }, [range]);
 
+  // Quiet 60s refresh — numbers drift up without any flicker.
+  useInterval(() => {
+    void load(range);
+  }, 60_000);
+
   const loading = data === null || data.range !== range;
-  if (data === null && loading)
+  if (data === null && loading && !failed)
     return (
       <div className="flex flex-col gap-4">
         <div className="h-8 w-52 animate-pulse rounded-md bg-bg2/60" />
@@ -54,7 +64,7 @@ export default function UsagePage() {
       <Page>
         <PageHeader
           title="Usage"
-          description="Burn rates by account and model, straight from the request log."
+          description="Per model and account for the chosen window."
           actions={<Segmented options={RANGES} value={range} onChange={setRange} />}
         />
         <Panel bodyClassName="p-2">
@@ -71,12 +81,30 @@ export default function UsagePage() {
   const t = data.totals;
   const maxModelReq = Math.max(...data.byModel.map((m) => m.requests), 1);
   const empty = t.requests === 0;
+  const errRate = t.requests > 0 ? (t.errors / t.requests) * 100 : 0;
+  const cachedShare = t.tokensIn > 0 ? (t.cached / t.tokensIn) * 100 : 0;
+  const perHour = t.requests / RANGE_HOURS[range];
+
+  const stats: Array<{ label: string; value: string; sub?: string }> = [
+    { label: "Requests", value: fmtInt(t.requests), sub: `≈ ${fmtTok(perHour)}/h` },
+    {
+      label: "Tokens in",
+      value: fmtTok(t.tokensIn),
+      sub: cachedShare >= 1 ? `${fmtPct(cachedShare, 0)} cached` : undefined,
+    },
+    { label: "Tokens out", value: fmtTok(t.tokensOut) },
+    {
+      label: "Errors",
+      value: fmtInt(t.errors),
+      sub: t.requests > 0 ? `${fmtPct(errRate)} of requests` : undefined,
+    },
+  ];
 
   return (
     <Page>
       <PageHeader
         title="Usage"
-        description="Burn rates by account and model, straight from the request log."
+        description={`Per model and account over the last ${RANGES.find((r) => r.value === range)?.label.toLowerCase()}.`}
         actions={<Segmented options={RANGES} value={range} onChange={setRange} />}
       />
 
@@ -92,15 +120,11 @@ export default function UsagePage() {
           <div
             className={`grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-4 transition-opacity duration-200 ${loading ? "opacity-60" : ""}`}
           >
-            {[
-              { label: "Requests", value: fmtInt(t.requests) },
-              { label: "Tokens in", value: fmtTok(t.tokensIn) },
-              { label: "Tokens out", value: fmtTok(t.tokensOut) },
-              { label: "Errors", value: fmtInt(t.errors) },
-            ].map((s) => (
+            {stats.map((s) => (
               <div key={s.label} className="bg-bg1 px-5 py-4">
                 <p className="text-[12px] text-mid">{s.label}</p>
                 <p className="tnum mt-1 font-mono text-[19px] font-medium text-hi">{s.value}</p>
+                {s.sub && <p className="tnum mt-0.5 text-[11px] text-low">{s.sub}</p>}
               </div>
             ))}
           </div>
@@ -136,7 +160,9 @@ export default function UsagePage() {
                       />
                     </div>
                     <div className="tnum mt-1.5 flex justify-between font-mono text-[11px] text-low">
-                      <span>{fmtTok(m.tokensIn + m.tokensOut)} tokens</span>
+                      <span>
+                        {fmtTok(m.tokensIn)} in / {fmtTok(m.tokensOut)} out
+                      </span>
                       <span>{m.errors > 0 ? `${fmtInt(m.errors)} err` : "clean"}</span>
                     </div>
                   </li>
@@ -151,7 +177,8 @@ export default function UsagePage() {
                       <th className="px-5 py-3 font-normal">Model</th>
                       <th className="px-5 py-3 font-normal">Share</th>
                       <th className="px-5 py-3 text-right font-normal">Requests</th>
-                      <th className="px-5 py-3 text-right font-normal">Tokens</th>
+                      <th className="px-5 py-3 text-right font-normal">Tokens in</th>
+                      <th className="px-5 py-3 text-right font-normal">Tokens out</th>
                       <th className="px-5 py-3 text-right font-normal">Errors</th>
                     </tr>
                   </thead>
@@ -171,9 +198,14 @@ export default function UsagePage() {
                           {fmtInt(m.requests)}
                         </td>
                         <td className="tnum px-5 py-3 text-right font-mono text-[12.5px] text-mid">
-                          {fmtTok(m.tokensIn + m.tokensOut)}
+                          {fmtTok(m.tokensIn)}
                         </td>
                         <td className="tnum px-5 py-3 text-right font-mono text-[12.5px] text-mid">
+                          {fmtTok(m.tokensOut)}
+                        </td>
+                        <td
+                          className={`tnum px-5 py-3 text-right font-mono text-[12.5px] ${m.errors > 0 ? "text-err" : "text-mid"}`}
+                        >
                           {fmtInt(m.errors)}
                         </td>
                       </tr>

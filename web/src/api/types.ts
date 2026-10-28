@@ -70,6 +70,8 @@ export interface UsageTotals {
   tokensIn: number;
   tokensOut: number;
   errors: number;
+  /** Prompt-cache hits inside tokensIn. */
+  cached: number;
 }
 
 export interface UsageBucket {
