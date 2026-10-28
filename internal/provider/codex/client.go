@@ -330,6 +330,10 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body), Headers: resp.Header}
 	}
 
+	// The usage-window headers ride the 200 response head, before any body
+	// byte streams; capture them now for the panel's per-account limit bars.
+	limits := rateLimitsFromHeaders(resp.Header)
+
 	if req.Stream {
 		// Incremental pass-through / per-event translation to the client.
 		pr, pw := io.Pipe()
@@ -350,6 +354,7 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 			StatusCode:  http.StatusOK,
 			ContentType: "text/event-stream",
 			Body:        pr,
+			RateLimits:  limits,
 		}, nil
 	}
 
@@ -362,11 +367,21 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 
 	if req.Face == provider.FaceResponses {
 		// The terminal event's response object *is* the Responses reply.
-		return responsesJSON(agg, req.Model)
+		out, err := responsesJSON(agg, req.Model)
+		if err != nil {
+			return nil, err
+		}
+		out.RateLimits = limits
+		return out, nil
 	}
 	if req.Face == provider.FaceMessages {
 		// Anthropic reply built from the folded chat completion.
-		return messagesJSON(agg, req.Model)
+		out, err := messagesJSON(agg, req.Model)
+		if err != nil {
+			return nil, err
+		}
+		out.RateLimits = limits
+		return out, nil
 	}
 
 	out, err := chatCompletionDoc(agg)
@@ -381,6 +396,7 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 		StatusCode:  http.StatusOK,
 		ContentType: "application/json",
 		Body:        io.NopCloser(bytes.NewReader(body)),
+		RateLimits:  limits,
 	}, nil
 }
 

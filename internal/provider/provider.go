@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Face identifies the client-facing API dialect of a request.
@@ -45,13 +46,33 @@ type Request struct {
 	Header http.Header
 }
 
+// WindowLimit is one upstream usage-limit window (e.g. the 5h rolling
+// window or the weekly cap) as reported in response headers.
+type WindowLimit struct {
+	PercentUsed     float64 `json:"percent_used"`
+	WindowSeconds   int     `json:"window_seconds"`
+	ResetsInSeconds int     `json:"resets_in_seconds"`
+}
+
+// RateLimitSnapshot captures the usage-limit windows an upstream reported
+// on one response head. Upstreams send these headers on every 200 (not
+// just 429s), so a fresh snapshot rides each request; nil until the first
+// capture.
+type RateLimitSnapshot struct {
+	Primary    *WindowLimit `json:"primary,omitempty"`   // e.g. the 5h window
+	Secondary  *WindowLimit `json:"secondary,omitempty"` // e.g. the weekly window
+	CapturedAt time.Time    `json:"captured_at"`
+}
+
 // Response is a provider reply already translated back to the client's face.
 // Body is either a complete JSON document or an SSE stream, matching
-// ContentType. The caller must close Body.
+// ContentType. The caller must close Body. RateLimits carries the upstream
+// usage-window headers when the provider captured them.
 type Response struct {
 	StatusCode  int
 	ContentType string
 	Body        io.ReadCloser
+	RateLimits  *RateLimitSnapshot
 }
 
 // LoginUI surfaces human-in-the-loop login steps to whichever front-end
