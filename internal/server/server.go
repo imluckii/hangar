@@ -569,6 +569,35 @@ func forwardRateLimitHeaders(dst, src http.Header) {
 	}
 }
 
+// stripEmptyActiveLimitHint drops the x-codex-active-limit hint when the
+// named family carries no window headers of its own while the default codex
+// family does. On a usage-limit 429 the codex CLI parses rate-limit windows
+// from the active-limit family ONLY (openai/codex api_bridge), so an
+// upgrade-gated hint like "premium" - which never ships x-premium-* window
+// headers - makes it discard the real window data sitting in the x-codex-*
+// family and emit an empty snapshot. That kills clients' reset-time display
+// and auto-resume (t3 usage cards show no reset date). Deleting the hint in
+// exactly that case steers the parser to the populated family; responses
+// where the active family has real windows are untouched. Remove when
+// upstream fixes the parser (openai/codex#58413).
+func stripEmptyActiveLimitHint(h http.Header) {
+	if h == nil {
+		return
+	}
+	active := strings.ToLower(strings.TrimSpace(h.Get("X-Codex-Active-Limit")))
+	if active == "" || active == "codex" {
+		return
+	}
+	id := strings.ReplaceAll(active, "_", "-")
+	if h.Get("X-"+id+"-Primary-Used-Percent") != "" || h.Get("X-"+id+"-Secondary-Used-Percent") != "" {
+		return // active family has real windows: leave it alone
+	}
+	if h.Get("X-Codex-Primary-Used-Percent") == "" && h.Get("X-Codex-Secondary-Used-Percent") == "" {
+		return // nothing better to fall back to: keep upstream bytes verbatim
+	}
+	h.Del("X-Codex-Active-Limit")
+}
+
 // writeUpstreamError shapes provider failures as OpenAI-style errors.
 // Rate-limit failures (429 etc.) are relayed verbatim: clients like the codex
 // driver parse the upstream body and headers for the usage-window reset time,
@@ -581,6 +610,7 @@ func (s *Server) writeUpstreamError(w http.ResponseWriter, err error) {
 	var se *provider.StatusError
 	if errors.As(err, &se) {
 		if strings.TrimSpace(se.Body) != "" {
+			stripEmptyActiveLimitHint(se.Headers)
 			forwardRateLimitHeaders(w.Header(), se.Headers)
 			ctype := "application/json"
 			if se.Headers != nil {
