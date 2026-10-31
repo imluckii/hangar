@@ -3,13 +3,18 @@ export function Mark({ size = 24, className }: { size?: number; className?: stri
     <svg
       width={size}
       height={size}
-      viewBox="0 0 32 32"
+      viewBox="0 0 512 512"
       className={className}
       aria-label="Hangar"
       role="img"
     >
-      <rect width="32" height="32" rx="7" fill="#10141b" stroke="#2a3444" />
-      <path d="M9 22.5V13.6L16 9l7 4.6v8.9h-4.7v-5.4h-4.6v5.4Z" fill="var(--color-accent)" />
+      <rect width="512" height="512" rx="112" fill="#10141b" stroke="#2a3444" strokeWidth="8" />
+      <g transform="translate(56.3 56.3) scale(0.78)">
+        <path d="M56 200 256 64 456 200V448H392V224H120V448H56Z" fill="#dbe2ec" />
+        <path d="M136 240H376V288H136Z" fill="#8b96a5" />
+        <path d="M136 304H376V352H136Z" fill="#8b96a5" />
+        <path d="M136 368H376V432H136Z" fill="var(--color-accent)" />
+      </g>
     </svg>
   );
 }
