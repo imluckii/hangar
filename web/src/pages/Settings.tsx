@@ -6,6 +6,10 @@ import { Page, PageLoading } from "../components/Page";
 import { PageHeader, Panel } from "../components/Panel";
 import { Button } from "../components/Button";
 import { Field, Input } from "../components/Field";
+import { CopyButton } from "../components/CopyButton";
+import { DangerConfirm } from "../components/DangerConfirm";
+import { Modal } from "../components/Modal";
+import { Toggle } from "../components/Toggle";
 import { useToast } from "../components/Toast";
 import { plural } from "../lib/format";
 
@@ -15,6 +19,7 @@ export default function SettingsPage() {
   const [bind, setBind] = useState({ host: "", port: 8080 });
   const [pw, setPw] = useState({ current: "", next: "", confirm: "" });
   const [pwError, setPwError] = useState<string | null>(null);
+  const [confirmGateway, setConfirmGateway] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const toast = useToast();
@@ -79,6 +84,58 @@ export default function SettingsPage() {
       toast("Admin password updated — other sessions were signed out");
     } catch (e) {
       setPwError(e instanceof Error ? e.message : "Could not change the password.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // ---- gateway auth mode ----
+
+  const gatewayOn = settings.auth.authMode === "gateway";
+
+  // The engine rewrote config.yaml (mode + secret); mirror both the settings
+  // state and the raw editor. Safe against clobbering edits because flips
+  // are disabled while the editor is dirty.
+  const applyAuthSave = (saved: Settings) => {
+    setSettings((s) => (s ? { ...s, auth: saved.auth, configYaml: saved.configYaml } : s));
+    setYaml(saved.configYaml);
+  };
+
+  const enableGateway = async () => {
+    setBusy("auth");
+    try {
+      const saved = await api.settings.setAuthMode("gateway");
+      applyAuthSave(saved);
+      setConfirmGateway(false);
+      toast("Gateway mode on — login disabled. Copy the trust secret into the auth-gateway.");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not enable gateway mode", "err");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const disableGateway = async () => {
+    setBusy("auth");
+    try {
+      const saved = await api.settings.setAuthMode("password");
+      applyAuthSave(saved);
+      toast("Password login restored — gateway secret cleared");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not restore password login", "err");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const regenerateSecret = async () => {
+    setBusy("regen");
+    try {
+      const saved = await api.settings.setAuthMode("gateway", true);
+      applyAuthSave(saved);
+      toast("New trust secret generated — update the auth-gateway config");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not regenerate the secret", "err");
     } finally {
       setBusy(null);
     }
@@ -189,7 +246,95 @@ export default function SettingsPage() {
             </div>
           </div>
         </Panel>
+
+        <Panel title="Gateway auth" className="xl:col-span-2 xl:mt-0">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-small text-hi">Gateway-fronted auth (disable login)</p>
+              <p className="mt-1 max-w-xl text-caption leading-5 text-low">
+                The fleet's auth-gateway signs humans in and proxies to hangar with an{" "}
+                <code className="font-mono text-mid">X-Hangar-Trust</code> header. While
+                this is on, hangar's own password login is disabled.
+              </p>
+            </div>
+            <Toggle
+              checked={gatewayOn}
+              disabled={busy === "auth" || yamlDirty}
+              onChange={(next) => (next ? setConfirmGateway(true) : void disableGateway())}
+              label="Gateway-fronted auth (disable admin login)"
+            />
+          </div>
+          {yamlDirty && (
+            <p className="mt-2 text-caption text-warn">
+              Save or revert the config editor below before changing the auth mode — the
+              engine rewrites config.yaml on the flip.
+            </p>
+          )}
+          {gatewayOn && settings.auth.gatewaySecret && (
+            <div className="mt-4 flex flex-col gap-3">
+              <div>
+                <p className="mb-1.5 text-caption text-mid">
+                  Trust secret{" "}
+                  <span className="text-low">— the auth-gateway injects this as X-Hangar-Trust</span>
+                </p>
+                <div className="flex items-center gap-1.5 rounded-md border border-line2 bg-bg0 px-3 py-2.5">
+                  <code className="min-w-0 flex-1 break-all font-mono text-caption leading-5 text-hi">
+                    {settings.auth.gatewaySecret}
+                  </code>
+                  <CopyButton text={settings.auth.gatewaySecret} label="Copy trust secret" />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="max-w-md text-caption text-low">
+                  Regenerating immediately invalidates the secret the gateway currently
+                  injects — do it only with the gateway config at hand.
+                </p>
+                <DangerConfirm
+                  label="Regenerate secret"
+                  confirmLabel="Regenerate?"
+                  onConfirm={() => void regenerateSecret()}
+                />
+              </div>
+            </div>
+          )}
+        </Panel>
       </div>
+
+      <Modal
+        open={confirmGateway}
+        onClose={() => setConfirmGateway(false)}
+        title="Disable admin login?"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmGateway(false)}>
+              Cancel
+            </Button>
+            <Button variant="danger" disabled={busy === "auth"} onClick={() => void enableGateway()}>
+              {busy === "auth" ? "Enabling" : "Enable gateway mode"}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3 text-small leading-6 text-mid">
+          <p>
+            Hangar will stop accepting password logins. The public URL only keeps working
+            when the auth-gateway injects{" "}
+            <code className="rounded bg-bg2 px-1 py-0.5 font-mono text-caption text-hi">
+              X-Hangar-Trust
+            </code>{" "}
+            with the shared secret on every proxied request.
+          </p>
+          <p className="rounded-md border border-err/25 bg-err/10 px-3 py-2 text-caption text-err">
+            Requires the auth-gateway to inject X-Hangar-Trust — or you lock yourself out
+            of the public URL. Loopback access keeps working with the secret.
+          </p>
+          <p>
+            A fresh 64-character secret is generated now; copy it into the gateway config.
+            Your current session stays valid, and flipping back to password login is one
+            toggle away.
+          </p>
+        </div>
+      </Modal>
 
       <Panel
         title="Configuration"

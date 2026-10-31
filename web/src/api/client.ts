@@ -267,13 +267,36 @@ const RANGE_MS: Record<UsageRange, number> = {
 // the client
 // ---------------------------------------------------------------------------
 
+/** Raw backend shape of the admin-auth settings section. */
+interface RawAuthSettings {
+  auth_mode: "password" | "gateway";
+  gateway_secret?: string;
+  has_secret?: boolean;
+}
+
+function mapAuthSettings(a: RawAuthSettings): Settings["auth"] {
+  return {
+    authMode: a.auth_mode === "gateway" ? "gateway" : "password",
+    gatewaySecret: a.gateway_secret ?? "",
+    hasSecret: a.has_secret ?? false,
+  };
+}
+
 export const api = {
   auth: {
     /** GET /api/admin/auth/status — the panel's very first call. */
     status: (): Promise<AuthStatus> =>
-      get<{ password_set: boolean; authed: boolean; version: string }>("/api/admin/auth/status").then(
-        (s) => ({ passwordSet: s.password_set, authed: s.authed, version: s.version }),
-      ),
+      get<{
+        password_set: boolean;
+        auth_mode?: "password" | "gateway";
+        authed: boolean;
+        version: string;
+      }>("/api/admin/auth/status").then((s) => ({
+        passwordSet: s.password_set,
+        authMode: s.auth_mode === "gateway" ? "gateway" : "password",
+        authed: s.authed,
+        version: s.version,
+      })),
     /** POST /api/admin/login {password} — sets the session cookie. */
     login: (password: string): Promise<void> => post("/api/admin/login", { password }),
     /** POST /api/admin/logout. */
@@ -574,10 +597,12 @@ export const api = {
     get: (): Promise<Settings> =>
       get<{
         bind: { host: string; port: number };
+        auth?: RawAuthSettings;
         config_yaml: string;
         first_run: boolean;
       }>("/api/admin/settings").then((s) => ({
         bind: s.bind,
+        auth: mapAuthSettings(s.auth ?? { auth_mode: "password" }),
         configYaml: s.config_yaml,
         firstRun: s.first_run,
       })),
@@ -585,6 +610,7 @@ export const api = {
     save: (next: { bind?: Settings["bind"]; configYaml?: string }): Promise<Settings> =>
       put<{
         bind: { host: string; port: number };
+        auth?: RawAuthSettings;
         config_yaml: string;
         first_run: boolean;
       }>("/api/admin/settings", {
@@ -592,6 +618,28 @@ export const api = {
         config_yaml: next.configYaml,
       }).then((s) => ({
         bind: s.bind,
+        auth: mapAuthSettings(s.auth ?? { auth_mode: "password" }),
+        configYaml: s.config_yaml,
+        firstRun: s.first_run,
+      })),
+    /**
+     * POST /api/admin/settings/auth — flip auth_mode. Flipping to gateway
+     * mints a fresh secret; `regenerate` rotates it in place; flipping back
+     * to password clears it. The reply carries the settings snapshot with
+     * the new secret in auth.gatewaySecret.
+     */
+    setAuthMode: (mode: "password" | "gateway", regenerate = false): Promise<Settings> =>
+      post<{
+        bind: { host: string; port: number };
+        auth?: RawAuthSettings;
+        config_yaml: string;
+        first_run: boolean;
+      }>("/api/admin/settings/auth", {
+        auth_mode: mode,
+        regenerate_secret: regenerate,
+      }).then((s) => ({
+        bind: s.bind,
+        auth: mapAuthSettings(s.auth ?? { auth_mode: mode }),
         configYaml: s.config_yaml,
         firstRun: s.first_run,
       })),

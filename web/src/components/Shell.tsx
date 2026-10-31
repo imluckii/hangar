@@ -11,6 +11,7 @@ import {
   Plane,
   Route,
   Settings2,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
@@ -220,9 +221,12 @@ function MoreSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 
 export function Shell({
   version,
+  gatewayMode,
   onSignOut,
 }: {
   version: string;
+  /** Gateway-fronted mode: login is disabled, so no logout button exists. */
+  gatewayMode: boolean;
   onSignOut: () => void;
 }) {
   const navigate = useNavigate();
@@ -302,10 +306,21 @@ export function Shell({
             <PoolPill className="min-w-0" />
           </div>
           <div className="flex shrink-0 items-center gap-3 sm:gap-4">
+            {gatewayMode && (
+              <span
+                title="Admin login is disabled — the auth-gateway fronts this panel (no logout button)"
+                className="hidden items-center gap-1.5 rounded-full border border-accent/25 bg-accent/10 px-2.5 py-1 text-fine text-accent sm:inline-flex"
+              >
+                <ShieldCheck size={12} />
+                login disabled — gateway-fronted
+              </span>
+            )}
             <Clock className="hidden sm:inline" />
-            <IconButton label="Sign out" className="hit" onClick={() => void signOut()}>
-              <LogOut size={15} />
-            </IconButton>
+            {!gatewayMode && (
+              <IconButton label="Sign out" className="hit" onClick={() => void signOut()}>
+                <LogOut size={15} />
+              </IconButton>
+            )}
           </div>
         </header>
 

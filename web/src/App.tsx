@@ -38,6 +38,7 @@ function AnimatedRoutes() {
   const [boot, setBoot] = useState<Boot>("loading");
   const [authed, setAuthed] = useState(false);
   const [passwordSet, setPasswordSet] = useState(true);
+  const [authMode, setAuthMode] = useState<"password" | "gateway">("password");
   const [version, setVersion] = useState("");
 
   // The panel's first call: are we set up, and do we already hold a session?
@@ -49,6 +50,7 @@ function AnimatedRoutes() {
         if (!alive) return;
         setAuthed(s.authed);
         setPasswordSet(s.passwordSet);
+        setAuthMode(s.authMode);
         setVersion(s.version);
         setBoot("ready");
       })
@@ -62,7 +64,9 @@ function AnimatedRoutes() {
     };
   }, []);
 
-  // Any later 401 (session expiry) drops back to the login screen.
+  // Any later 401 (session expiry) drops back to the login screen. In
+  // gateway mode that screen shows the "handled by the gateway" notice —
+  // the public URL fronts the auth-gateway, which intercepts before us.
   useEffect(() => onUnauthed(() => setAuthed(false)), []);
 
   if (boot === "loading") {
@@ -86,6 +90,7 @@ function AnimatedRoutes() {
               ) : (
                 <LoginPage
                   bootstrap={!passwordSet}
+                  gateway={authMode === "gateway"}
                   onLogin={() => setAuthed(true)}
                 />
               )
@@ -94,7 +99,7 @@ function AnimatedRoutes() {
           <Route
             element={
               authed ? (
-                <Shell version={version} onSignOut={() => setAuthed(false)} />
+                <Shell version={version} gatewayMode={authMode === "gateway"} onSignOut={() => setAuthed(false)} />
               ) : (
                 <Navigate to="/login" replace state={{ from: location.pathname }} />
               )

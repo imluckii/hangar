@@ -56,6 +56,8 @@ export interface Account {
 export interface AuthStatus {
   /** False on first run: the login screen becomes "set your password". */
   passwordSet: boolean;
+  /** "gateway" = login disabled, the auth-gateway fronts the panel. */
+  authMode: "password" | "gateway";
   authed: boolean;
   version: string;
 }
@@ -222,6 +224,8 @@ export interface ApiKey {
 
 export interface Settings {
   bind: { host: string; port: number };
+  /** Admin auth: gateway mode disables login (X-Hangar-Trust instead). */
+  auth: { authMode: "password" | "gateway"; gatewaySecret: string; hasSecret: boolean };
   configYaml: string;
   /** config.yaml does not exist on disk yet (true first run). */
   firstRun: boolean;
