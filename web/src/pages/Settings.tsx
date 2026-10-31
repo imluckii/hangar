@@ -7,6 +7,7 @@ import { PageHeader, Panel } from "../components/Panel";
 import { Button } from "../components/Button";
 import { Field, Input } from "../components/Field";
 import { useToast } from "../components/Toast";
+import { plural } from "../lib/format";
 
 export default function SettingsPage() {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -137,7 +138,7 @@ export default function SettingsPage() {
               />
             </Field>
           </div>
-          <p className="mt-2 text-[12px] text-low">
+          <p className="mt-2 text-caption text-low">
             Until an admin password is set, hangar forces 127.0.0.1 regardless. An empty host
             (":8080") exposes the panel and API to the network on purpose. Changes rewrite
             config.yaml and need one restart.
@@ -177,7 +178,7 @@ export default function SettingsPage() {
                 />
               </Field>
             </div>
-            {pwError && <p className="text-[12.5px] text-err">{pwError}</p>}
+            {pwError && <p className="text-small text-err">{pwError}</p>}
             <div>
               <Button
                 disabled={!pw.current || !pw.next || !pw.confirm || busy === "pw"}
@@ -194,15 +195,15 @@ export default function SettingsPage() {
         title="Configuration"
         className="mt-4"
         right={
-          <span className="flex items-center gap-2 font-mono text-[11px] text-low">
+          <span className="tnum flex items-center gap-2 font-mono text-fine text-low">
             {yamlDirty && <span className="size-1.5 rounded-full bg-warn" />}
-            {settings.firstRun ? "not on disk yet" : `${yamlLines} lines`}
+            {settings.firstRun ? "not on disk yet" : plural(yamlLines, "line")}
             {yamlDirty ? " · edited" : ""}
           </span>
         }
       >
         {settings.firstRun && (
-          <p className="mb-3 rounded-md border border-line bg-bg2/40 px-3 py-2 text-[12.5px] text-mid">
+          <p className="mb-3 rounded-md border border-line bg-bg2/40 px-3 py-2 text-small text-mid">
             config.yaml does not exist yet — the engine is running on defaults. The editor below
             starts empty; paste or write a config and save to create it.
           </p>
@@ -211,7 +212,7 @@ export default function SettingsPage() {
           value={yaml}
           onChange={(e) => setYaml(e.target.value)}
           spellCheck={false}
-          className="h-64 w-full resize-y rounded-md border border-line2 bg-bg0 p-3.5 font-mono text-[16px] leading-6 text-hi focus:border-accent/70 focus:outline-none sm:h-80 sm:p-4 lg:text-[12px] lg:leading-5"
+          className="h-64 w-full resize-y rounded-md border border-line2 bg-bg0 p-3.5 font-mono text-base leading-6 text-hi focus:border-accent/70 focus:outline-none sm:h-80 sm:p-4 sm:text-caption sm:leading-5"
           aria-label="config.yaml contents"
         />
         <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -256,7 +257,7 @@ export default function SettingsPage() {
             }}
           />
         </div>
-        <p className="mt-3 text-[12px] text-low">
+        <p className="mt-3 text-caption text-low">
           Config exports are the file on disk. The usage export contains the most recent 1000
           requests from the event log. Importing only fills the editor — nothing is written until
           you save.

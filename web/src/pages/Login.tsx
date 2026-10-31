@@ -58,14 +58,6 @@ export default function LoginPage({
         paddingBottom: "max(2rem, env(safe-area-inset-bottom))",
       }}
     >
-      <div
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            "radial-gradient(560px 320px at 50% 38%, rgba(232,163,61,0.055), transparent 70%)",
-        }}
-        aria-hidden
-      />
       <motion.div
         initial={{ opacity: 0, y: 14 }}
         animate={{ opacity: 1, y: 0 }}
@@ -74,8 +66,8 @@ export default function LoginPage({
       >
         <div className="mb-8 flex flex-col items-center">
           <Mark size={38} />
-          <h1 className="mt-4 text-[19px] font-semibold tracking-tight text-hi">Hangar</h1>
-          <p className="mt-1 text-[13px] text-mid">
+          <h1 className="mt-4 text-stat font-semibold tracking-tight text-hi">Hangar</h1>
+          <p className="mt-1 text-small text-mid">
             {bootstrap ? "Set the admin password" : "Sign in to the admin panel"}
           </p>
         </div>
@@ -85,7 +77,7 @@ export default function LoginPage({
           className="rounded-xl border border-line bg-bg1 p-5 shadow-[0_16px_64px_-24px_rgba(0,0,0,0.7)]"
         >
           <label className="block">
-            <span className="mb-1.5 block text-[12px] text-mid">
+            <span className="mb-1.5 block text-caption text-mid">
               {bootstrap ? "New admin password" : "Admin password"}
             </span>
             <Input
@@ -103,7 +95,7 @@ export default function LoginPage({
 
           {bootstrap && (
             <label className="mt-3 block">
-              <span className="mb-1.5 block text-[12px] text-mid">Confirm password</span>
+              <span className="mb-1.5 block text-caption text-mid">Confirm password</span>
               <Input
                 type="password"
                 value={confirm}
@@ -122,7 +114,7 @@ export default function LoginPage({
               initial={{ x: -4 }}
               animate={{ x: [0, -5, 5, -3, 3, 0] }}
               transition={{ duration: 0.3 }}
-              className="mt-2.5 text-[12.5px] text-err"
+              className="mt-2.5 text-small text-err"
               role="alert"
             >
               {mismatch ? "The passwords don't match." : error}
@@ -140,7 +132,7 @@ export default function LoginPage({
           </Button>
         </form>
 
-        <p className="mt-4 text-center text-[11.5px] text-low">
+        <p className="mt-4 text-center text-fine text-low">
           {bootstrap
             ? "First run — the panel is loopback-only until this password is set."
             : "Single admin account. Sessions last 24 hours."}

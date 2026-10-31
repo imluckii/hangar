@@ -87,19 +87,19 @@ export default function RoutingPage() {
             value={draft.strategy}
             onChange={(v) => patch((d) => void (d.strategy = v))}
           />
-          <p className="mt-3 min-h-10 text-[13px] leading-5 text-mid">
+          <p className="mt-3 min-h-10 text-small leading-5 text-mid">
             {STRATEGY_COPY[draft.strategy]}
           </p>
         </Panel>
 
         <Panel title="Session affinity">
-          <p className="text-[12px] text-low">
+          <p className="text-caption text-low">
             Pin a conversation to one account so its prompt cache stays warm, even across failover.
             Keys are derived per conversation — session headers, prompt_cache_key, or the first
             message.
           </p>
           <div className="mt-4 flex items-center justify-between">
-            <p className="text-[13px] text-hi">Enable affinity</p>
+            <p className="text-small text-hi">Enable affinity</p>
             <Toggle
               label="Enable affinity"
               checked={draft.sessionAffinity}
@@ -112,7 +112,7 @@ export default function RoutingPage() {
               !draft.sessionAffinity && "pointer-events-none opacity-40",
             )}
           >
-            <p className="mb-1.5 text-[12px] text-mid">Affinity TTL</p>
+            <p className="mb-1.5 text-caption text-mid">Affinity TTL</p>
             <div className="flex items-center gap-2">
               <Input
                 type="number"
@@ -124,13 +124,13 @@ export default function RoutingPage() {
                 }
                 className="w-24"
               />
-              <span className="text-[12.5px] text-low">minutes</span>
+              <span className="text-caption text-low">minutes</span>
             </div>
           </div>
         </Panel>
 
         <Panel title="Failover" className="xl:col-span-2">
-          <p className="text-[12px] text-mid">
+          <p className="text-caption text-mid">
             Retry a request on another account when the upstream returns
           </p>
           <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -147,8 +147,7 @@ export default function RoutingPage() {
                     })
                   }
                   className={cn(
-                    "inline-flex cursor-pointer items-center justify-center rounded-full border font-mono text-[11.5px] transition-colors duration-150 active:scale-[0.96]",
-                    "min-h-11 px-3.5 sm:min-h-0 sm:px-2.5 sm:py-1",
+                    "tnum inline-flex min-h-11 cursor-pointer items-center justify-center rounded-full border px-3.5 font-mono text-small transition-colors duration-150 active:scale-[0.96] sm:min-h-0 sm:px-2.5 sm:py-1 sm:text-fine",
                     on
                       ? "border-accent/50 bg-accent/10 text-accent"
                       : "border-line2 text-mid hover:border-low hover:text-hi",
@@ -159,13 +158,13 @@ export default function RoutingPage() {
               );
             })}
             <span
-              className="cursor-default rounded-full border border-line2 bg-bg2/60 px-2.5 py-1 text-[11.5px] text-mid"
+              className="cursor-default rounded-full border border-line2 bg-bg2/60 px-2.5 py-1 text-small text-mid sm:text-fine"
               title="Quota errors always cool the account down and rebind the session"
             >
               429 → cooldown
             </span>
             <span
-              className="cursor-default rounded-full border border-line2 bg-bg2/60 px-2.5 py-1 text-[11.5px] text-mid"
+              className="cursor-default rounded-full border border-line2 bg-bg2/60 px-2.5 py-1 text-small text-mid sm:text-fine"
               title="A 200 with zero bytes always fails over per request"
             >
               empty stream → failover
@@ -174,7 +173,7 @@ export default function RoutingPage() {
 
           <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <p className="mb-1.5 text-[12px] text-mid">Total attempts per request</p>
+              <p className="mb-1.5 text-caption text-mid">Total attempts per request</p>
               <div className="flex h-11 items-center justify-between rounded-md border border-line2 bg-bg0 sm:h-9">
                 <IconButton
                   label="Fewer attempts"
@@ -184,7 +183,7 @@ export default function RoutingPage() {
                 >
                   <Minus size={13} />
                 </IconButton>
-                <span className="tnum w-8 text-center font-mono text-[13px] text-hi">
+                <span className="tnum w-8 text-center font-mono text-small text-hi">
                   {draft.failover.maxAttempts}
                 </span>
                 <IconButton
@@ -198,7 +197,7 @@ export default function RoutingPage() {
               </div>
             </div>
             <div>
-              <p className="mb-1.5 text-[12px] text-mid">Cooldown after quota / auth errors</p>
+              <p className="mb-1.5 text-caption text-mid">Cooldown after quota / auth errors</p>
               <div className="flex items-center gap-2">
                 <Input
                   type="number"
@@ -210,7 +209,7 @@ export default function RoutingPage() {
                   }
                   className="w-24"
                 />
-                <span className="text-[12.5px] text-low">minutes</span>
+                <span className="text-caption text-low">minutes</span>
               </div>
             </div>
           </div>
@@ -223,7 +222,7 @@ export default function RoutingPage() {
         transition={{ duration: 0.2, ease: "easeOut" }}
         className="save-dock sticky z-20 mt-4 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3.5 shadow-[0_12px_48px_rgba(0,0,0,0.5)] sm:flex-row sm:items-center sm:justify-between sm:px-5"
       >
-        <p className="text-[13px] text-mid">Unsaved routing changes</p>
+        <p className="text-small text-mid">Unsaved routing changes</p>
         <div className="flex gap-2">
           <Button
             variant="ghost"

@@ -124,9 +124,9 @@ export default function KeysPage() {
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="truncate text-[14px] font-medium text-hi">{k.name}</p>
+                      <p className="truncate text-body font-medium text-hi">{k.name}</p>
                       <p
-                        className="mt-0.5 font-mono text-[11px] text-low"
+                        className="tnum mt-0.5 truncate font-mono text-fine text-low"
                         title={`sha256 ${k.keyHash.slice(0, 16)}… — only the hash is stored`}
                       >
                         {k.keyHash.slice(0, 10)}…
@@ -141,7 +141,7 @@ export default function KeysPage() {
                     />
                   </div>
                   <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
-                    <p className="text-[11.5px] text-low">last used {relTime(k.lastUsedAt)}</p>
+                    <p className="text-caption text-low">last used {relTime(k.lastUsedAt)}</p>
                     <DangerConfirm
                       label="Delete"
                       confirmLabel="Delete key?"
@@ -154,9 +154,9 @@ export default function KeysPage() {
 
             {/* sm and up: the table */}
             <div className="hidden overflow-x-auto sm:block">
-              <table className="w-full text-[13px]">
+              <table className="w-full text-small">
                 <thead>
-                  <tr className="border-b border-line text-left text-[11px] text-low">
+                  <tr className="border-b border-line text-left text-fine text-low">
                     <th className="px-5 py-3 font-normal">Name</th>
                     <th className="px-5 py-3 font-normal">Key</th>
                     <th className="px-5 py-3 font-normal">Limits</th>
@@ -174,10 +174,12 @@ export default function KeysPage() {
                         k.disabled && "opacity-45 hover:opacity-45",
                       )}
                     >
-                      <td className="px-5 py-3.5 font-medium text-hi">{k.name}</td>
+                      <td className="max-w-52 truncate px-5 py-3.5 font-medium text-hi" title={k.name}>
+                        {k.name}
+                      </td>
                       <td className="px-5 py-3.5">
                         <span
-                          className="font-mono text-[12px] text-low"
+                          className="font-mono text-caption text-low"
                           title={`sha256 ${k.keyHash.slice(0, 16)}… — only the hash is stored`}
                         >
                           {k.keyHash.slice(0, 10)}…
@@ -185,14 +187,14 @@ export default function KeysPage() {
                       </td>
                       <td className="px-5 py-3.5">
                         {k.rpm > 0 ? (
-                          <span className="rounded border border-line px-1.5 py-px font-mono text-[11px] text-mid">
+                          <span className="tnum rounded-md border border-line px-1.5 py-px font-mono text-fine text-mid">
                             {k.rpm} rpm
                           </span>
                         ) : (
-                          <span className="text-[12.5px] text-low">No limits</span>
+                          <span className="text-caption text-low">No limits</span>
                         )}
                       </td>
-                      <td className="px-5 py-3.5 text-mid">{relTime(k.lastUsedAt)}</td>
+                      <td className="px-5 py-3.5 text-caption text-mid">{relTime(k.lastUsedAt)}</td>
                       <td className="px-5 py-3.5">
                         <Toggle
                           label={`Enable ${k.name}`}
@@ -223,16 +225,16 @@ export default function KeysPage() {
       >
         {created ? (
           <div>
-            <p className="text-[13px] text-mid">
+            <p className="text-small text-mid">
               This is the only time the full key is shown. Copy it into your client now.
             </p>
             <div className="mt-4 flex items-start gap-1.5 rounded-lg border border-line2 bg-bg0 p-3.5">
-              <code className="min-w-0 flex-1 break-all font-mono text-[12.5px] leading-5 text-hi">
+              <code className="min-w-0 flex-1 break-all font-mono text-caption leading-5 text-hi">
                 {created.raw}
               </code>
               <CopyButton text={created.raw} label="Copy key" />
             </div>
-            <p className="mt-3 text-[12px] text-low">
+            <p className="mt-3 text-caption text-low">
               Client usage: set <span className="font-mono text-mid">Authorization: Bearer</span> to
               this value, point the base URL at the proxy.
             </p>

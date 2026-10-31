@@ -9,7 +9,7 @@ import { Button } from "../components/Button";
 import { Segmented } from "../components/Segmented";
 import { EmptyState } from "../components/EmptyState";
 import { ProviderDot } from "../components/Status";
-import { fmtClock, fmtLatency, fmtTok } from "../lib/format";
+import { fmtClock, fmtLatency, fmtTok, plural } from "../lib/format";
 import { cn } from "../lib/cn";
 
 const ROW_H = 36;
@@ -26,7 +26,7 @@ function StatusChip({ status }: { status: number }) {
   return (
     <span
       className={cn(
-        "tnum inline-flex h-[18px] w-9 shrink-0 items-center justify-center rounded text-[10.5px] font-medium",
+        "tnum inline-flex h-[18px] w-9 shrink-0 items-center justify-center rounded-sm text-micro font-medium",
         status < 300
           ? "bg-ok/10 text-ok"
           : status === 429
@@ -46,7 +46,7 @@ function FeedRow({ e, label }: { e: RequestEvent; label: string | undefined }) {
       initial={{ opacity: 0, y: -12 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.2, ease: "easeOut" }}
-      className="border-b border-line/60 font-mono text-[11.5px] hover:bg-bg2/40"
+      className="border-b border-line/60 font-mono text-fine hover:bg-bg2/40"
     >
       {/* phone: two compact lines */}
       <div className="flex min-h-[44px] flex-col justify-center gap-0.5 px-4 py-1.5 sm:hidden">
@@ -59,7 +59,7 @@ function FeedRow({ e, label }: { e: RequestEvent; label: string | undefined }) {
             {fmtLatency(e.latencyMs)}
           </span>
         </div>
-        <div className="flex min-w-0 items-center gap-2 text-[10.5px] text-low">
+        <div className="flex min-w-0 items-center gap-2 text-micro text-low">
           <span className="tnum shrink-0">{fmtClock(e.ts)}</span>
           <span className="flex min-w-0 shrink items-center gap-1.5">
             <ProviderDot provider={e.provider} />
@@ -125,7 +125,8 @@ function FilterSelect({
       aria-label={label}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className="hit h-11 cursor-pointer rounded-md border border-line bg-bg0 px-2.5 text-[13px] text-mid sm:h-8 sm:text-[12px]"
+      // 16px on phones: iOS zooms any smaller focused form control
+      className="hit h-11 max-w-56 cursor-pointer rounded-md border border-line bg-bg0 px-2.5 text-base text-mid sm:h-8 sm:max-w-none sm:text-caption"
     >
       {options.map((o) => (
         <option key={o.value} value={o.value}>
@@ -282,7 +283,7 @@ export default function LiveFeedPage() {
 
       <div className="overflow-hidden rounded-lg border border-line bg-bg1">
         <div className="flex h-11 items-center justify-between gap-3 border-b border-line px-4 sm:px-5">
-          <span className="flex items-center gap-2 text-[12px] text-mid">
+          <span className="flex items-center gap-2 text-caption text-mid">
             <motion.span
               className={cn("size-1.5 rounded-full", connected ? "bg-ok" : "bg-warn")}
               animate={{ scale: [1, 1.5, 1], opacity: [1, 0.55, 1] }}
@@ -291,13 +292,13 @@ export default function LiveFeedPage() {
             {paused ? "Paused" : connected ? "Connected" : "Reconnecting"}
           </span>
           <span className="flex items-center gap-3">
-            <span className="tnum font-mono text-[11px] text-low">{shown.length} events</span>
+            <span className="tnum font-mono text-fine text-low">{plural(shown.length, "event")}</span>
             {paused ? (
               <Button variant="default" size="sm" onClick={resume}>
                 <Play size={12} />
                 Resume
                 {pending.length > 0 && (
-                  <span className="tnum ml-1 rounded-full bg-accent/15 px-1.5 py-px font-mono text-[11px] text-accent">
+                  <span className="tnum ml-1 rounded-full bg-accent/15 px-1.5 py-px font-mono text-fine text-accent">
                     {pending.length} new
                   </span>
                 )}

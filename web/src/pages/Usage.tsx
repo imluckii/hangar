@@ -118,13 +118,13 @@ export default function UsagePage() {
       ) : (
         <>
           <div
-            className={`grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-4 transition-opacity duration-200 ${loading ? "opacity-60" : ""}`}
+            className={`grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line transition-opacity duration-200 sm:grid-cols-4 ${loading ? "opacity-60" : ""}`}
           >
             {stats.map((s) => (
-              <div key={s.label} className="bg-bg1 px-5 py-4">
-                <p className="text-[12px] text-mid">{s.label}</p>
-                <p className="tnum mt-1 font-mono text-[19px] font-medium text-hi">{s.value}</p>
-                {s.sub && <p className="tnum mt-0.5 text-[11px] text-low">{s.sub}</p>}
+              <div key={s.label} className="bg-bg1 px-4 py-4 sm:px-5">
+                <p className="text-caption text-mid">{s.label}</p>
+                <p className="tnum mt-1 font-mono text-stat font-medium text-hi">{s.value}</p>
+                {s.sub && <p className="tnum mt-0.5 text-fine text-low">{s.sub}</p>}
               </div>
             ))}
           </div>
@@ -146,10 +146,10 @@ export default function UsagePage() {
                 {data.byModel.map((m) => (
                   <li key={m.model} className="px-4 py-3.5">
                     <div className="flex items-baseline justify-between gap-3">
-                      <span className="min-w-0 truncate font-mono text-[12.5px] text-hi">
+                      <span className="min-w-0 truncate font-mono text-caption text-hi">
                         {m.model}
                       </span>
-                      <span className="tnum shrink-0 font-mono text-[12.5px] text-mid">
+                      <span className="tnum shrink-0 font-mono text-caption text-mid">
                         {fmtInt(m.requests)}
                       </span>
                     </div>
@@ -159,7 +159,7 @@ export default function UsagePage() {
                         style={{ width: `${(m.requests / maxModelReq) * 100}%` }}
                       />
                     </div>
-                    <div className="tnum mt-1.5 flex justify-between font-mono text-[11px] text-low">
+                    <div className="tnum mt-1.5 flex justify-between font-mono text-fine text-low">
                       <span>
                         {fmtTok(m.tokensIn)} in / {fmtTok(m.tokensOut)} out
                       </span>
@@ -171,9 +171,9 @@ export default function UsagePage() {
 
               {/* sm and up: the table */}
               <div className="hidden overflow-x-auto sm:block">
-                <table className="w-full text-[13px]">
+                <table className="w-full text-small">
                   <thead>
-                    <tr className="border-b border-line text-left text-[11px] text-low">
+                    <tr className="border-b border-line text-left text-fine text-low">
                       <th className="px-5 py-3 font-normal">Model</th>
                       <th className="px-5 py-3 font-normal">Share</th>
                       <th className="px-5 py-3 text-right font-normal">Requests</th>
@@ -185,7 +185,7 @@ export default function UsagePage() {
                   <tbody className="divide-y divide-line">
                     {data.byModel.map((m) => (
                       <tr key={m.model} className="transition-colors hover:bg-bg2/40">
-                        <td className="px-5 py-3 font-mono text-[12.5px] text-hi">{m.model}</td>
+                        <td className="px-5 py-3 font-mono text-caption text-hi">{m.model}</td>
                         <td className="w-40 px-5 py-3">
                           <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg3">
                             <div
@@ -194,17 +194,17 @@ export default function UsagePage() {
                             />
                           </div>
                         </td>
-                        <td className="tnum px-5 py-3 text-right font-mono text-[12.5px] text-mid">
+                        <td className="tnum px-5 py-3 text-right font-mono text-caption text-mid">
                           {fmtInt(m.requests)}
                         </td>
-                        <td className="tnum px-5 py-3 text-right font-mono text-[12.5px] text-mid">
+                        <td className="tnum px-5 py-3 text-right font-mono text-caption text-mid">
                           {fmtTok(m.tokensIn)}
                         </td>
-                        <td className="tnum px-5 py-3 text-right font-mono text-[12.5px] text-mid">
+                        <td className="tnum px-5 py-3 text-right font-mono text-caption text-mid">
                           {fmtTok(m.tokensOut)}
                         </td>
                         <td
-                          className={`tnum px-5 py-3 text-right font-mono text-[12.5px] ${m.errors > 0 ? "text-err" : "text-mid"}`}
+                          className={`tnum px-5 py-3 text-right font-mono text-caption ${m.errors > 0 ? "text-err" : "text-mid"}`}
                         >
                           {fmtInt(m.errors)}
                         </td>

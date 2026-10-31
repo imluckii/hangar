@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { ArrowUpRight, ChevronDown, LogOut, Pause, Play, Plus, RefreshCw } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Pause, Play, Plus, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
-import { api, forceUnauthed } from "../api/client";
+import { api } from "../api/client";
 import type {
   Account,
   AccountState,
@@ -21,7 +21,7 @@ import { SegmentedBar } from "../components/LimitBars";
 import { StatusPill, ProviderDot } from "../components/Status";
 import { IconButton } from "../components/Button";
 import { Segmented } from "../components/Segmented";
-import { fmtDayTime, fmtInt, fmtRate, fmtStamp, fmtTok, relTime } from "../lib/format";
+import { fmtDayTime, fmtInt, fmtRate, fmtStamp, fmtTok, plural, relTime } from "../lib/format";
 import { useInterval, useNow } from "../lib/hooks";
 import { cn } from "../lib/cn";
 
@@ -106,11 +106,11 @@ function QuotaAccountCard({
       <div className="flex items-start justify-between gap-2">
         <span className="flex min-w-0 items-center gap-2">
           <ProviderDot provider={a.provider} />
-          <span className="truncate text-[13.5px] text-hi" title={a.id}>
+          <span className="truncate text-small text-hi" title={a.id}>
             {a.label}
           </span>
           {a.plan && (
-            <span className="shrink-0 rounded border border-line px-1 py-px text-[10px] text-mid">
+            <span className="shrink-0 rounded-md border border-line px-1 py-px text-micro text-mid">
               {a.plan}
             </span>
           )}
@@ -118,7 +118,7 @@ function QuotaAccountCard({
         <span className="flex shrink-0 items-center gap-1.5">
           <StatusPill status={a.state} />
           {a.state === "cooldown" && a.cooldownUntil && (
-            <span className="tnum font-mono text-[10.5px] text-warn">
+            <span className="tnum font-mono text-fine text-warn">
               {relTime(a.cooldownUntil, now).replace(/^in /, "")}
             </span>
           )}
@@ -127,8 +127,8 @@ function QuotaAccountCard({
 
       {win === null || (win.primary === null && win.secondary === null) ? (
         <div className="mt-3 flex-1 rounded-md border border-line bg-bg0 px-3 py-3">
-          <p className="text-[12.5px] text-mid">Not loaded yet</p>
-          <p className="mt-1 text-[11.5px] leading-relaxed text-low">
+          <p className="text-caption text-mid">Not loaded yet</p>
+          <p className="mt-1 text-fine leading-relaxed text-low">
             The first request this account serves reports its windows — quota data updates on next
             request, never by probing.
           </p>
@@ -138,34 +138,34 @@ function QuotaAccountCard({
           {win.primary && remaining != null && (
             <div className="w-16 shrink-0 text-right">
               <p
-                className="tnum font-mono text-[30px] leading-8 font-semibold text-hi"
+                className="tnum font-mono text-display leading-8 font-semibold text-hi"
                 title={`${remaining.toFixed(1)}% of the 5h window left`}
               >
                 {Math.round(Math.max(remaining, 0))}
-                <span className="text-[15px] text-mid">%</span>
+                <span className="text-lead text-mid">%</span>
               </p>
-              <p className="mt-0.5 text-[10px] text-low">5h left</p>
+              <p className="mt-0.5 text-micro text-low">5h left</p>
             </div>
           )}
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline justify-between gap-3">
-              <span className="text-[11px] text-low">5h window</span>
-              <span className="tnum font-mono text-[10.5px] text-low">
+              <span className="text-fine text-low">5h window</span>
+              <span className="tnum font-mono text-fine text-low">
                 {win.primary ? `${Math.round(win.primary.percentUsed)}% used` : "not reported"}
               </span>
             </div>
             <div className="mt-1.5">
               <SegmentedBar used={win.primary?.percentUsed ?? 0} label="5h window fill" />
             </div>
-            <p className="tnum mt-1.5 font-mono text-[10.5px] text-low">
+            <p className="tnum mt-1.5 font-mono text-fine text-low">
               {resetLine(win.primary, win.capturedAt, now)}
             </p>
 
             {win.secondary && (
               <div className="mt-2.5">
                 <div className="flex items-baseline justify-between gap-3">
-                  <span className="text-[11px] text-low">Weekly</span>
-                  <span className="tnum font-mono text-[10.5px] text-low">
+                  <span className="text-fine text-low">Weekly</span>
+                  <span className="tnum font-mono text-fine text-low">
                     {weeklyRemaining != null ? `${Math.round(weeklyRemaining)}% left` : ""}
                   </span>
                 </div>
@@ -177,7 +177,7 @@ function QuotaAccountCard({
                     label="Weekly window fill"
                   />
                 </div>
-                <p className="tnum mt-1 font-mono text-[10.5px] text-low">
+                <p className="tnum mt-1 font-mono text-fine text-low">
                   {resetLine(win.secondary, win.capturedAt, now)}
                 </p>
               </div>
@@ -187,7 +187,7 @@ function QuotaAccountCard({
       )}
 
       <div className="mt-3 flex items-center justify-between gap-2 border-t border-line pt-2.5">
-        <p className="tnum truncate font-mono text-[10.5px] text-low">
+        <p className="tnum truncate font-mono text-fine text-low">
           {a.lastSeenAt ? `seen ${relTime(a.lastSeenAt, now).replace(/ ago$/, "")} ago` : "never seen"}
           {" · "}
           {fmtInt(a.requests24h)} req 24h
@@ -250,14 +250,6 @@ export default function DashboardPage() {
   useEffect(() => {
     loadQuota(range);
   }, [range]);
-
-  const signOut = async () => {
-    try {
-      await api.auth.logout();
-    } finally {
-      forceUnauthed();
-    }
-  };
 
   const counts = useMemo(() => {
     const c: Record<FleetTab, number> = { all: 0, active: 0, cooldown: 0, error: 0 };
@@ -338,33 +330,24 @@ export default function DashboardPage() {
       {/* Header row: heavy title, fleet status line, action cluster. */}
       <header className="mb-4 flex flex-wrap items-end justify-between gap-x-4 gap-y-3 sm:mb-5">
         <div className="min-w-0">
-          <h1 className="text-[24px] leading-8 font-semibold tracking-tight text-hi sm:text-[26px] sm:leading-9">
-            Dashboard
-          </h1>
-          <p className="mt-1 text-[13px] text-mid">
-            <span className="tnum font-mono">{counts.all}</span> accounts ·{" "}
-            <span className="tnum font-mono font-medium text-ok">{counts.active}</span> active
+          <h1 className="text-title leading-8 font-semibold tracking-tight text-hi">Dashboard</h1>
+          <p className="tnum mt-1 text-small text-mid">
+            {plural(counts.all, "account")} ·{" "}
+            <span className="font-medium text-ok">{counts.active}</span> active
             {counts.all > 0 && counts.active === 0 ? " — pool idle" : ""}
           </p>
         </div>
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-2">
           <IconButton
             label="Refresh panel data"
-            className="hit h-11 w-11 sm:h-9 sm:w-9"
+            className="hit size-11 sm:size-9"
             onClick={refreshNow}
           >
             <RefreshCw size={15} className={cn(spinning && "animate-spin")} />
           </IconButton>
-          <IconButton
-            label="Sign out"
-            className="hit h-11 w-11 sm:h-9 sm:w-9"
-            onClick={() => void signOut()}
-          >
-            <LogOut size={15} />
-          </IconButton>
           <Link
             to="/accounts"
-            className="hit inline-flex h-11 items-center gap-1.5 rounded-full border border-transparent bg-accent px-4 text-[13px] font-medium text-[#1d1503] transition-colors hover:bg-accent-hi sm:h-9"
+            className="hit inline-flex h-11 items-center gap-1.5 rounded-full border border-transparent bg-accent px-4 text-small font-medium text-[#1d1503] transition-colors hover:bg-accent-hi sm:h-9"
           >
             <Plus size={14} strokeWidth={2.25} />
             Add account
@@ -374,7 +357,7 @@ export default function DashboardPage() {
 
       {/* Attention strip, only when the whole pool is cooling. */}
       {allCooling && (
-        <div className="mb-4 rounded-lg border border-warn/30 bg-warn/5 px-4 py-2.5 text-[13px] text-warn">
+        <div className="mb-4 rounded-lg border border-warn/30 bg-warn/5 px-4 py-2.5 text-small text-warn">
           All accounts are cooling. Next window opens{" "}
           {relTime(
             cooling
@@ -396,12 +379,12 @@ export default function DashboardPage() {
             aria-selected={tab === t}
             onClick={() => setTab(t)}
             className={cn(
-              "hit relative min-h-11 shrink-0 cursor-pointer px-3 pb-2.5 pt-2 text-[13px] transition-colors",
+              "hit relative min-h-11 shrink-0 cursor-pointer px-3 pb-2.5 pt-2 text-small transition-colors",
               tab === t ? "text-hi" : "text-mid hover:text-hi",
             )}
           >
             {TAB_LABEL[t]}{" "}
-            <span className={cn("tnum font-mono text-[11.5px]", tab === t ? "text-mid" : "text-low")}>
+            <span className={cn("tnum font-mono text-fine", tab === t ? "text-mid" : "text-low")}>
               {counts[t]}
             </span>
             {tab === t && (
@@ -424,26 +407,24 @@ export default function DashboardPage() {
           className="hit flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3.5 text-left sm:px-5"
         >
           <span className="min-w-0">
-            <span className="block text-[11.5px] tracking-wide text-low uppercase">
-              Pooled remaining · 5h windows
-            </span>
+            <span className="block text-fine text-low">Pooled remaining · 5h windows</span>
             {heroOpen ? (
               hasPooled ? (
                 <span className="mt-1 flex items-baseline gap-2.5">
-                  <span className="tnum font-mono text-[44px] leading-[1.05] font-semibold tracking-tight text-hi sm:text-[48px]">
+                  <span className="tnum font-mono text-hero leading-[1.05] font-semibold tracking-tight text-hi">
                     {Math.round(pooled!.remainingPct)}%
                   </span>
-                  <span className="tnum font-mono text-[17px] text-low">
+                  <span className="tnum font-mono text-lead text-low">
                     / {Math.round(pooled!.totalPct)}%
                   </span>
                 </span>
               ) : (
-                <span className="mt-1 block text-[13px] text-low">
+                <span className="mt-1 block text-small text-low">
                   No window data yet — updates on the next proxied request.
                 </span>
               )
             ) : (
-              <span className="tnum mt-1 block font-mono text-[15px] text-mid">
+              <span className="tnum mt-1 block font-mono text-body text-mid">
                 {hasPooled
                   ? `${Math.round(pooled!.remainingPct)}% / ${Math.round(pooled!.totalPct)}%`
                   : "no data yet"}
@@ -461,7 +442,7 @@ export default function DashboardPage() {
 
         {heroOpen && (
           <div className="border-t border-line px-4 py-3 sm:px-5">
-            <p className="text-[13px] text-mid">
+            <p className="text-small text-mid">
               {hasPooled && drain > 0.05 && (
                 <>
                   ~<span className="tnum font-mono text-hi">{fmtRate(drain)}</span>% per hour
@@ -489,11 +470,11 @@ export default function DashboardPage() {
                 </>
               )}
             </p>
-            <p className="mt-1 text-[11.5px] text-low">
+            <p className="tnum mt-1 text-fine text-low">
               {hasPooled ? (
                 <>
-                  <span className="tnum">{pooled!.accounts}</span> of {counts.all} accounts
-                  reporting · quota windows update on next request
+                  {pooled!.accounts} of {plural(counts.all, "account")} reporting · quota windows
+                  update on next request
                 </>
               ) : (
                 <>windows come from real traffic headers — nothing probes upstream</>
@@ -536,13 +517,13 @@ export default function DashboardPage() {
                 height={216}
                 formatValue={(n) => `${Math.round(n)}%`}
                 renderTip={(p) => (
-                  <span className="tnum font-mono text-[11px] text-hi">
+                  <span className="tnum font-mono text-fine text-hi">
                     {fmtDayTime(p.t)} · {Math.round(p.v)}% remaining
                   </span>
                 )}
               />
             ) : (
-              <p className="flex h-52 items-center justify-center px-6 text-center text-[12.5px] text-low">
+              <p className="flex h-52 items-center justify-center px-6 text-center text-small text-low">
                 No history in this window yet — the first proxied request starts the line.
               </p>
             )
@@ -552,18 +533,18 @@ export default function DashboardPage() {
               height={216}
               formatValue={(n) => `${fmtRate(n)}%/h`}
               renderTip={(p) => (
-                <span className="tnum font-mono text-[11px] text-hi">
+                <span className="tnum font-mono text-fine text-hi">
                   {fmtDayTime(p.t)} · {fmtRate(p.v)}% per hour
                 </span>
               )}
             />
           ) : (
-            <p className="flex h-52 items-center justify-center px-6 text-center text-[12.5px] text-low">
+            <p className="flex h-52 items-center justify-center px-6 text-center text-small text-low">
               No drain recorded yet — it appears once quota moves between two points.
             </p>
           )}
         </div>
-        <p className="border-t border-line px-4 py-2.5 text-[11.5px] text-low sm:px-5">
+        <p className="border-t border-line px-4 py-2.5 text-fine text-low sm:px-5">
           {peakDrain != null && peakDrain > 0 ? (
             <>
               Peak drain <span className="tnum font-mono text-mid">{fmtRate(peakDrain)}% per hour</span>
@@ -576,11 +557,11 @@ export default function DashboardPage() {
 
       {/* Account cards. */}
       {accounts.length === 0 ? (
-        <p className="mt-4 rounded-lg border border-line bg-bg1 px-4 py-10 text-center text-[12.5px] text-low">
+        <p className="mt-4 rounded-lg border border-line bg-bg1 px-4 py-10 text-center text-small text-low">
           No accounts parked yet — add one from the Accounts page.
         </p>
       ) : visible.length === 0 ? (
-        <p className="mt-4 rounded-lg border border-line bg-bg1 px-4 py-10 text-center text-[12.5px] text-low">
+        <p className="mt-4 rounded-lg border border-line bg-bg1 px-4 py-10 text-center text-small text-low">
           No accounts in this state.
         </p>
       ) : (
@@ -610,7 +591,7 @@ export default function DashboardPage() {
           title="Requests, last hour"
           className="xl:col-span-3"
           right={
-            <div className="flex items-center gap-3 text-[11.5px] text-mid sm:gap-4">
+            <div className="flex items-center gap-3 text-fine text-mid sm:gap-4">
               <span className="flex items-center gap-1.5">
                 <span className="size-1.5 rounded-full bg-accent" />
                 per minute
@@ -629,14 +610,14 @@ export default function DashboardPage() {
             secondaryLabel="errors"
             formatValue={(n) => fmtInt(n)}
           />
-          <p className="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[11.5px] text-low">
-            <span className="tnum font-mono">
+          <p className="tnum mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 font-mono text-fine text-low">
+            <span>
               <span className="text-hi">{fmtInt(today?.requests ?? 0)}</span> today
             </span>
-            <span className="tnum font-mono">
+            <span>
               <span className="text-hi">{fmtTok((today?.tokensIn ?? 0) + (today?.tokensOut ?? 0))}</span> tokens
             </span>
-            <span className="tnum font-mono">
+            <span>
               <Ticker value={(summary.window5m?.errorRate ?? 0) * 100} format={(n) => `${n.toFixed(1)}%`} /> errors 5m
             </span>
           </p>
@@ -649,7 +630,7 @@ export default function DashboardPage() {
           right={
             <Link
               to="/feed"
-              className="hit inline-flex h-11 items-center gap-1 text-[12px] text-mid transition-colors hover:text-accent"
+              className="hit inline-flex h-11 items-center gap-1 text-caption text-mid transition-colors hover:text-accent"
             >
               Live feed <ArrowUpRight size={12} />
             </Link>
@@ -660,11 +641,11 @@ export default function DashboardPage() {
               <Skeleton className="h-32 w-full" />
             </div>
           ) : recent.length === 0 ? (
-            <p className="px-4 py-8 text-center text-[12.5px] text-low sm:px-5">
+            <p className="px-4 py-8 text-center text-small text-low sm:px-5">
               No requests yet — the feed lights up on the first proxied call.
             </p>
           ) : (
-            <ul className="divide-y divide-line font-mono text-[11.5px]">
+            <ul className="divide-y divide-line font-mono text-fine">
               {recent
                 .slice(-7)
                 .reverse()
