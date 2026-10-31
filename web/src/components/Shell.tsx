@@ -15,10 +15,9 @@ import {
   X,
 } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { AnimatePresence, motion } from "framer-motion";
 import type { LucideProps } from "lucide-react";
 import { Mark } from "./Mark";
-import { Clock, PoolPill } from "./PoolPill";
+import { PoolPill } from "./PoolPill";
 import { IconButton } from "./Button";
 import { api } from "../api/client";
 import { cn } from "../lib/cn";
@@ -66,8 +65,6 @@ const TABS: NavItem[] = [
 const MORE_ITEMS = NAV[2].items;
 const MORE_PATHS = MORE_ITEMS.map((i) => i.to);
 
-const tabPill = { type: "spring", stiffness: 520, damping: 42 } as const;
-
 function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: boolean }) {
   return (
     <nav
@@ -86,11 +83,7 @@ function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: bo
             {({ isActive }) => (
               <>
                 {isActive && (
-                  <motion.span
-                    layoutId="tab-pill"
-                    className="absolute inset-x-2 inset-y-1.5 rounded-lg bg-bg2"
-                    transition={tabPill}
-                  />
+                  <span className="absolute inset-x-2 inset-y-1.5 rounded-lg bg-bg2" />
                 )}
                 <item.icon
                   size={20}
@@ -120,11 +113,7 @@ function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: bo
           className="hit relative flex h-14 min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 active:opacity-70"
         >
           {moreActive && (
-            <motion.span
-              layoutId="tab-pill"
-              className="absolute inset-x-2 inset-y-1.5 rounded-lg bg-bg2"
-              transition={tabPill}
-            />
+            <span className="absolute inset-x-2 inset-y-1.5 rounded-lg bg-bg2" />
           )}
           {moreActive ? (
             <X size={20} strokeWidth={1.75} className="relative text-accent" />
@@ -146,76 +135,49 @@ function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: bo
 }
 
 function MoreSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  if (!open) return null;
   return (
-    <AnimatePresence>
-      {open && (
-        <div className="fixed inset-0 z-50 lg:hidden">
-          <motion.div
-            className="absolute inset-0 bg-black/55"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            onClick={onClose}
-            aria-hidden
-          />
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label="More pages"
-            className="absolute inset-x-0 bottom-0 rounded-t-2xl border-t border-line2 bg-bg1 shadow-[0_-16px_64px_rgba(0,0,0,0.6)]"
-            initial={{ y: "100%" }}
-            animate={{ y: 0 }}
-            exit={{ y: "100%" }}
-            transition={{ duration: 0.24, ease: [0.32, 0.72, 0, 1] }}
-            drag="y"
-            dragConstraints={{ top: 0, bottom: 0 }}
-            dragElastic={{ top: 0, bottom: 0.4 }}
-            onDragEnd={(_, info) => {
-              if (info.offset.y > 72 || info.velocity.y > 500) onClose();
-            }}
-          >
-            <div className="mx-auto mt-2.5 h-1 w-9 rounded-full bg-line2" aria-hidden />
-            <div
-              className="px-3 pt-3"
-              style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
+    <div className="fixed inset-0 z-50 lg:hidden">
+      <div className="absolute inset-0 bg-black/55" onClick={onClose} aria-hidden />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="More pages"
+        className="absolute inset-x-0 bottom-0 rounded-t-2xl border-t border-line2 bg-bg1 shadow-[0_-16px_64px_rgba(0,0,0,0.6)]"
+      >
+        <div className="mx-auto mt-2.5 h-1 w-9 rounded-full bg-line2" aria-hidden />
+        <div
+          className="px-3 pt-3"
+          style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
+        >
+          {MORE_ITEMS.map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              onClick={onClose}
+              className={({ isActive }) =>
+                cn(
+                  "flex h-12 items-center gap-3 rounded-lg px-3 text-body transition-colors duration-150 active:bg-bg3",
+                  isActive ? "bg-bg2 text-hi" : "text-mid",
+                )
+              }
             >
-              {MORE_ITEMS.map((item, i) => (
-                <motion.div
-                  key={item.to}
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.18, delay: 0.04 + i * 0.04 }}
-                >
-                  <NavLink
-                    to={item.to}
-                    onClick={onClose}
-                    className={({ isActive }) =>
-                      cn(
-                        "flex h-12 items-center gap-3 rounded-lg px-3 text-body transition-colors duration-150 active:bg-bg3",
-                        isActive ? "bg-bg2 text-hi" : "text-mid",
-                      )
-                    }
-                  >
-                    {({ isActive }) => (
-                      <>
-                        <item.icon
-                          size={17}
-                          strokeWidth={1.75}
-                          className={isActive ? "text-accent" : "text-mid"}
-                        />
-                        <span className="flex-1">{item.label}</span>
-                        <ChevronRight size={15} className="text-low" />
-                      </>
-                    )}
-                  </NavLink>
-                </motion.div>
-              ))}
-            </div>
-          </motion.div>
+              {({ isActive }) => (
+                <>
+                  <item.icon
+                    size={17}
+                    strokeWidth={1.75}
+                    className={isActive ? "text-accent" : "text-mid"}
+                  />
+                  <span className="flex-1">{item.label}</span>
+                  <ChevronRight size={15} className="text-low" />
+                </>
+              )}
+            </NavLink>
+          ))}
         </div>
-      )}
-    </AnimatePresence>
+      </div>
+    </div>
   );
 }
 
@@ -315,7 +277,6 @@ export function Shell({
                 login disabled — gateway-fronted
               </span>
             )}
-            <Clock className="hidden sm:inline" />
             {!gatewayMode && (
               <IconButton label="Sign out" className="hit" onClick={() => void signOut()}>
                 <LogOut size={15} />

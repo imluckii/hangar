@@ -1,9 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  AnimatePresence,
-  MotionConfig,
-} from "framer-motion";
-import {
   BrowserRouter,
   Navigate,
   Route,
@@ -80,54 +76,50 @@ function AnimatedRoutes() {
   return (
     <>
       <ScrollReset />
-      <AnimatePresence mode="wait" initial={false}>
-        <Routes location={location} key={location.pathname}>
-          <Route
-            path="/login"
-            element={
-              authed ? (
-                <Navigate to="/" replace />
-              ) : (
-                <LoginPage
-                  bootstrap={!passwordSet}
-                  gateway={authMode === "gateway"}
-                  onLogin={() => setAuthed(true)}
-                />
-              )
-            }
-          />
-          <Route
-            element={
-              authed ? (
-                <Shell version={version} gatewayMode={authMode === "gateway"} onSignOut={() => setAuthed(false)} />
-              ) : (
-                <Navigate to="/login" replace state={{ from: location.pathname }} />
-              )
-            }
-          >
-            <Route index element={<DashboardPage />} />
-            <Route path="/accounts" element={<AccountsPage />} />
-            <Route path="/usage" element={<UsagePage />} />
-            <Route path="/feed" element={<LiveFeedPage />} />
-            <Route path="/routing" element={<RoutingPage />} />
-            <Route path="/keys" element={<KeysPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Route>
-        </Routes>
-      </AnimatePresence>
+      <Routes location={location}>
+        <Route
+          path="/login"
+          element={
+            authed ? (
+              <Navigate to="/" replace />
+            ) : (
+              <LoginPage
+                bootstrap={!passwordSet}
+                gateway={authMode === "gateway"}
+                onLogin={() => setAuthed(true)}
+              />
+            )
+          }
+        />
+        <Route
+          element={
+            authed ? (
+              <Shell version={version} gatewayMode={authMode === "gateway"} onSignOut={() => setAuthed(false)} />
+            ) : (
+              <Navigate to="/login" replace state={{ from: location.pathname }} />
+            )
+          }
+        >
+          <Route index element={<DashboardPage />} />
+          <Route path="/accounts" element={<AccountsPage />} />
+          <Route path="/usage" element={<UsagePage />} />
+          <Route path="/feed" element={<LiveFeedPage />} />
+          <Route path="/routing" element={<RoutingPage />} />
+          <Route path="/keys" element={<KeysPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
     </>
   );
 }
 
 export default function App() {
   return (
-    <MotionConfig reducedMotion="user">
-      <BrowserRouter>
-        <ToastProvider>
-          <AnimatedRoutes />
-        </ToastProvider>
-      </BrowserRouter>
-    </MotionConfig>
+    <BrowserRouter>
+      <ToastProvider>
+        <AnimatedRoutes />
+      </ToastProvider>
+    </BrowserRouter>
   );
 }

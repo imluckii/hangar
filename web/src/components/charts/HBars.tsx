@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { motion, useReducedMotion } from "framer-motion";
 import { cn } from "../../lib/cn";
 
 export function HBars({
@@ -9,7 +8,6 @@ export function HBars({
   rows: Array<{ label: ReactNode; value: number; color?: string }>;
   formatValue: (n: number) => string;
 }) {
-  const reduced = useReducedMotion();
   const max = Math.max(...rows.map((r) => r.value), 1);
   return (
     <div className="flex flex-col gap-3.5">
@@ -23,15 +21,9 @@ export function HBars({
             {formatValue(row.value)}
           </div>
           <div className="col-span-2 h-2 overflow-hidden rounded-full bg-bg3 sm:order-2 sm:col-span-1">
-            <motion.div
+            <div
               className={cn("h-full rounded-full", row.color ?? "bg-accent/80")}
-              initial={{ width: 0 }}
-              animate={{ width: `${(row.value / max) * 100}%` }}
-              transition={{
-                duration: reduced ? 0 : 0.55,
-                delay: reduced ? 0 : i * 0.05,
-                ease: [0.22, 1, 0.36, 1],
-              }}
+              style={{ width: `${(row.value / max) * 100}%` }}
             />
           </div>
         </div>

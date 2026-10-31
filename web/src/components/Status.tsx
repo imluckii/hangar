@@ -9,7 +9,7 @@ const STATE_COLOR: Record<AccountState, string> = {
 };
 
 export const STATE_LABEL: Record<AccountState, string> = {
-  active: "Up",
+  active: "Active",
   paused: "Paused",
   cooldown: "Cooldown",
   error: "Error",
