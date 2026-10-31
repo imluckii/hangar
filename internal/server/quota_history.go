@@ -1,0 +1,333 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net/http"
+	"time"
+
+	"github.com/imluckii/hangar/internal/provider"
+	"github.com/imluckii/hangar/internal/usage"
+)
+
+// This file owns the quota story's data plane: capturing usage-window
+// snapshots into history, the periodic sampler that keeps lines alive
+// through idle gaps, and GET /api/admin/quota-history which folds rows into
+// the pooled remaining series the dashboard charts.
+//
+// Hard rule: nothing here may send a request upstream. Snapshots update
+// only from headers on responses the proxy already served; the panel says
+// "updates on next request" and means it.
+
+// quotaPoint is one folded series point: the pooled remaining percent of
+// every reporting account at ts, plus the drain slope since the previous
+// point (nil on the first one).
+type quotaPoint struct {
+	TS           time.Time
+	Remaining    float64
+	DrainPerHour *float64
+}
+
+// quotaAggregate is the pooled summary over the freshest snapshot per
+// account. Accounts without the window are excluded, never counted as
+// zero: remaining pools Σ(100 − used) and total is 100 × reporters.
+type quotaAggregate struct {
+	Remaining    float64 `json:"remaining_pct"`
+	Total        float64 `json:"total_pct"`
+	Accounts     int     `json:"accounts"`
+	DrainPerHour float64 `json:"drain_per_hour"`
+}
+
+// quotaAccountPoint is the latest raw row for one account.
+type quotaAccountPoint struct {
+	AccountID        string  `json:"account_id"`
+	TS               string  `json:"ts"`
+	PrimaryUsed      float64 `json:"primary_used"`
+	PrimaryResetsS   int64   `json:"primary_resets_s"`
+	SecondaryUsed    float64 `json:"secondary_used"`
+	SecondaryResetsS int64   `json:"secondary_resets_s"`
+}
+
+// quotaSnapshotFrom converts one provider capture into a persisted row.
+// Windows the upstream did not report store as absent (-1).
+func quotaSnapshotFrom(accountID string, snap *provider.RateLimitSnapshot, now time.Time) usage.QuotaSnapshot {
+	q := usage.QuotaSnapshot{
+		AccountID:     accountID,
+		PrimaryUsed:   -1,
+		SecondaryUsed: -1,
+	}
+	if snap != nil {
+		q.TS = snap.CapturedAt
+		if snap.Primary != nil {
+			q.PrimaryUsed = snap.Primary.PercentUsed
+			q.PrimaryResetsS = int64(snap.Primary.ResetsInSeconds)
+		}
+		if snap.Secondary != nil {
+			q.SecondaryUsed = snap.Secondary.PercentUsed
+			q.SecondaryResetsS = int64(snap.Secondary.ResetsInSeconds)
+		}
+	}
+	if q.TS.IsZero() {
+		q.TS = now
+	}
+	return q
+}
+
+// quotaSamplerInterval is how often the sampler re-records the fleet's
+// last-known snapshots: long enough to be free, short enough that a chart
+// point always exists through idle stretches.
+const quotaSamplerInterval = 5 * time.Minute
+
+// SampleQuotaSnapshots periodically re-records each account's latest
+// in-memory snapshot so history lines persist through idle gaps and
+// restarts of the chart's timeline. One goroutine, cancelled with ctx; the
+// store's dedup makes the repeated writes one row per interval.
+func (s *Server) SampleQuotaSnapshots(ctx context.Context, every time.Duration) {
+	if s.quota == nil {
+		return
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			for id, snap := range s.allLimits() {
+				s.quota.RecordQuota(quotaSnapshotFrom(id, snap, time.Now()))
+			}
+		}
+	}
+}
+
+// allLimits snapshots the in-memory capture map.
+func (s *Server) allLimits() map[string]*provider.RateLimitSnapshot {
+	s.limMu.Lock()
+	defer s.limMu.Unlock()
+	out := make(map[string]*provider.RateLimitSnapshot, len(s.limits))
+	for id, snap := range s.limits {
+		out[id] = snap
+	}
+	return out
+}
+
+// ---- folding ----
+
+// quotaFold folds raw rows (oldest first) into the pooled remaining series
+// restricted to the given accounts (nil = all). At each row ts the pool is
+// the sum of (100 − primary_used) over accounts whose latest row at that
+// moment reported a primary window. Downsampled to at most maxPoints by
+// stride; drain_per_hour is the drop between consecutive kept points.
+// Returns the per-account freshest snapshot alongside for the aggregate.
+func quotaFold(rows []usage.QuotaSnapshot, accounts map[string]bool, maxPoints int) ([]quotaPoint, map[string]usage.QuotaSnapshot) {
+	if maxPoints < 2 {
+		maxPoints = 2
+	}
+	latest := make(map[string]usage.QuotaSnapshot)
+	var pts []quotaPoint
+	remaining := 0.0
+	for _, r := range rows {
+		if accounts != nil && !accounts[r.AccountID] {
+			continue
+		}
+		prev, had := latest[r.AccountID]
+		if had && prev.PrimaryUsed >= 0 {
+			remaining -= 100 - prev.PrimaryUsed
+		}
+		latest[r.AccountID] = r
+		if r.PrimaryUsed >= 0 {
+			remaining += 100 - r.PrimaryUsed
+		}
+		pts = append(pts, quotaPoint{TS: r.TS, Remaining: remaining})
+	}
+	// Stride downsample: keep the first and last point, even steps between.
+	if len(pts) > maxPoints {
+		step := float64(len(pts)-1) / float64(maxPoints-1)
+		kept := make([]quotaPoint, 0, maxPoints)
+		for i := 0; i < maxPoints; i++ {
+			kept = append(kept, pts[int(math.Round(float64(i)*step))])
+		}
+		pts = kept
+	}
+	// Drain slope between consecutive kept points, % per hour.
+	for i := 1; i < len(pts); i++ {
+		dh := pts[i].TS.Sub(pts[i-1].TS).Hours()
+		if dh <= 0 {
+			continue
+		}
+		drain := (pts[i-1].Remaining - pts[i].Remaining) / dh
+		pts[i].DrainPerHour = &drain
+	}
+	return pts, latest
+}
+
+// quotaAggregateFrom pools the freshest per-account snapshots. weekly
+// switches to the secondary window. Accounts without that window are
+// excluded (not zero). drain is fitted separately by quotaSlope.
+func quotaAggregateFrom(latest map[string]usage.QuotaSnapshot, weekly bool) quotaAggregate {
+	var agg quotaAggregate
+	for _, q := range latest {
+		used := q.PrimaryUsed
+		if weekly {
+			used = q.SecondaryUsed
+		}
+		if used < 0 {
+			continue
+		}
+		agg.Remaining += 100 - used
+		agg.Total += 100
+		agg.Accounts++
+	}
+	return agg
+}
+
+// quotaSlope fits a least-squares %/hour slope over the folded series so
+// the hero's "~X% per hour" line is robust to single noisy points.
+func quotaSlope(pts []quotaPoint) float64 {
+	if len(pts) < 2 {
+		return 0
+	}
+	t0 := pts[0].TS
+	var n float64
+	var sumT, sumV, sumTT, sumTV float64
+	for _, p := range pts {
+		t := p.TS.Sub(t0).Hours()
+		n++
+		sumT += t
+		sumV += p.Remaining
+		sumTT += t * t
+		sumTV += t * p.Remaining
+	}
+	den := n*sumTT - sumT*sumT
+	if den == 0 {
+		return 0
+	}
+	// Remaining falling over time = draining: report the positive rate.
+	return -(n*sumTV - sumT*sumV) / den
+}
+
+// ---- endpoint ----
+
+// handleAdminQuotaHistory serves the dashboard's quota story:
+//
+//	GET /api/admin/quota-history?window=24h
+//	  { series:   [{ts, remaining_pct, drain_per_hour}],
+//	    accounts: [{account_id, ts, primary_used, ...}],
+//	    pooled:   {remaining_pct, total_pct, accounts, drain_per_hour},
+//	    pooled_weekly: {...} }
+//
+// Pooled remaining is Σ(100 − primary_used) over accounts that HAVE a
+// primary window in the window; total is 100 × those accounts. Accounts
+// without a snapshot are excluded, not zero.
+func (s *Server) handleAdminQuotaHistory(w http.ResponseWriter, r *http.Request) {
+	window := 24 * time.Hour
+	if v := r.URL.Query().Get("window"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			window = d
+		}
+	}
+	if window > 30*24*time.Hour {
+		window = 30 * 24 * time.Hour
+	}
+	if window < 10*time.Minute {
+		window = 10 * time.Minute
+	}
+
+	// Restrict to live pool accounts: removed accounts keep rows until the
+	// 30d prune but must not count toward the pool.
+	accounts := make(map[string]bool, len(s.pool.Statuses()))
+	for _, st := range s.pool.Statuses() {
+		accounts[st.ID] = true
+	}
+
+	var rows []usage.QuotaSnapshot
+	var latest map[string]usage.QuotaSnapshot
+	if s.quota != nil {
+		var err error
+		rows, err = s.quota.QuotaRows(r.Context(), time.Now().Add(-window), 5000)
+		if err != nil {
+			s.logger.Warn("quota-history: rows", "error", err)
+		}
+	}
+	pts, latestFolded := quotaFold(rows, accounts, 480)
+	latest = latestFolded
+	if s.quota == nil {
+		// No store (tests, minimal builds): the in-memory captures still
+		// drive the pooled numbers; the series is honestly empty.
+		latest = map[string]usage.QuotaSnapshot{}
+		for id, snap := range s.allLimits() {
+			if !accounts[id] {
+				continue
+			}
+			latest[id] = quotaSnapshotFrom(id, snap, time.Now())
+		}
+	}
+
+	pooled := quotaAggregateFrom(latest, false)
+	pooled.DrainPerHour = quotaSlope(pts)
+	weekly := quotaAggregateFrom(latest, true)
+
+	series := make([]map[string]any, 0, len(pts))
+	for _, p := range pts {
+		pt := map[string]any{
+			"ts":            p.TS.UTC().Format(time.RFC3339),
+			"remaining_pct": roundPct(p.Remaining),
+		}
+		if p.DrainPerHour != nil {
+			pt["drain_per_hour"] = roundPct(*p.DrainPerHour)
+		}
+		series = append(series, pt)
+	}
+
+	accountPts := make([]quotaAccountPoint, 0, len(latest))
+	for id, q := range latest {
+		ts := q.TS.UTC().Format(time.RFC3339)
+		accountPts = append(accountPts, quotaAccountPoint{
+			AccountID:        id,
+			TS:               ts,
+			PrimaryUsed:      roundPct(q.PrimaryUsed),
+			PrimaryResetsS:   q.PrimaryResetsS,
+			SecondaryUsed:    roundPct(q.SecondaryUsed),
+			SecondaryResetsS: q.SecondaryResetsS,
+		})
+	}
+	// Stable order: most recently captured first.
+	for i := 1; i < len(accountPts); i++ {
+		for j := i; j > 0 && accountPts[j].TS > accountPts[j-1].TS; j-- {
+			accountPts[j], accountPts[j-1] = accountPts[j-1], accountPts[j]
+		}
+	}
+
+	pooled.Remaining = roundPct(pooled.Remaining)
+	weekly.Remaining = roundPct(weekly.Remaining)
+	pooled.DrainPerHour = roundPct(pooled.DrainPerHour)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"window":        quotaWindowLabel(window),
+		"series":        series,
+		"accounts":      accountPts,
+		"pooled":        pooled,
+		"pooled_weekly": weekly,
+	})
+}
+
+// quotaWindowLabel renders a duration the way the panel asks for it
+// ("6h", "24h", "7d") instead of Go's "24h0m0s".
+func quotaWindowLabel(d time.Duration) string {
+	if d%time.Hour != 0 {
+		return d.String()
+	}
+	h := int(d / time.Hour)
+	// 24h stays 24h (the panel's own default label); 48h+ reads as days.
+	if h >= 48 && h%24 == 0 {
+		return fmt.Sprintf("%dd", h/24)
+	}
+	return fmt.Sprintf("%dh", h)
+}
+
+// roundPct keeps payloads to two decimals — the upstream headers' own
+// resolution.
+func roundPct(v float64) float64 {
+	return math.Round(v*100) / 100
+}

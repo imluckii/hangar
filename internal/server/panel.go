@@ -37,6 +37,7 @@ type accountDTO struct {
 	Email        string                      `json:"email,omitempty"`
 	Plan         string                      `json:"plan,omitempty"`
 	LastRefresh  *string                     `json:"last_refresh,omitempty"`
+	LastSeen     *string                     `json:"last_seen,omitempty"`
 	Requests24h  int64                       `json:"requests_24h"`
 	TokensIn24h  int64                       `json:"tokens_in_24h"`
 	TokensOut24h int64                       `json:"tokens_out_24h"`
@@ -88,14 +89,30 @@ func (s *Server) accountsWithUsage(ctx context.Context) []accountDTO {
 			burn[r.Group] = b
 		}
 	}
+	// Last request time per account (cards' "last seen"); from the same
+	// sqlite store, absent when the store is not wired.
+	seen := map[string]time.Time{}
+	if s.quota != nil {
+		if m, err := s.quota.LastSeenByAccount(ctx); err == nil {
+			seen = m
+		} else {
+			s.logger.Warn("accounts: last-seen lookup failed", "error", err)
+		}
+	}
 	for _, st := range statuses {
 		email, plan, lastRefresh := accountMeta(st.AuthFile)
 		b := burn[st.ID]
+		var lastSeen *string
+		if t, ok := seen[st.ID]; ok && !t.IsZero() {
+			v := t.UTC().Format(time.RFC3339)
+			lastSeen = &v
+		}
 		out = append(out, accountDTO{
 			AccountStatus: st,
 			Email:         email,
 			Plan:          plan,
 			LastRefresh:   lastRefresh,
+			LastSeen:      lastSeen,
 			Requests24h:   b.req,
 			TokensIn24h:   b.in,
 			TokensOut24h:  b.out,
@@ -105,10 +122,10 @@ func (s *Server) accountsWithUsage(ctx context.Context) []accountDTO {
 	return out
 }
 
-// recordLimits keeps the freshest usage-window snapshot per account. It
-// lives only in memory: the account's next request refreshes it and a
-// restart starts clean (the panel renders the honest empty state until
-// traffic fills it back in).
+// recordLimits keeps the freshest usage-window snapshot per account and
+// appends it to the quota history (deduped there: unchanged snapshots
+// inside a minute are skipped). History survives restarts; the in-memory
+// map still starts clean so cards say "not loaded yet" honestly.
 func (s *Server) recordLimits(accountID string, snap *provider.RateLimitSnapshot) {
 	if accountID == "" || snap == nil {
 		return
@@ -116,6 +133,9 @@ func (s *Server) recordLimits(accountID string, snap *provider.RateLimitSnapshot
 	s.limMu.Lock()
 	s.limits[accountID] = snap
 	s.limMu.Unlock()
+	if s.quota != nil {
+		s.quota.RecordQuota(quotaSnapshotFrom(accountID, snap, time.Now()))
+	}
 }
 
 // limitsFor returns the latest captured snapshot for an account, or nil

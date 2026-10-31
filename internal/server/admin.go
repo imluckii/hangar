@@ -32,6 +32,7 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/admin/version", wrap(s.handleAdminVersion))
 	mux.Handle("GET /api/admin/summary", wrap(s.handleAdminSummary))
 	mux.Handle("GET /api/admin/accounts", wrap(s.handleAdminAccountsDetail))
+	mux.Handle("GET /api/admin/quota-history", wrap(s.handleAdminQuotaHistory))
 	mux.Handle("POST /api/admin/accounts/{id}/pause", wrap(s.handleAdminAccountPause))
 	mux.Handle("POST /api/admin/accounts/{id}/resume", wrap(s.handleAdminAccountResume))
 	mux.Handle("DELETE /api/admin/accounts/{id}", wrap(s.handleAdminAccountRemove))

@@ -42,6 +42,9 @@ type Options struct {
 	AdminSessions *auth.SessionStore
 	// UsageQuery feeds the admin usage endpoints. Nil disables them.
 	UsageQuery usage.Query
+	// QuotaStore persists usage-window snapshots for the quota history
+	// chart and the account "last seen" column. Nil disables those.
+	QuotaStore usage.QuotaStore
 	Version    string
 	Logger     *slog.Logger
 	Usage      usage.Sink // optional; nil disables event recording
@@ -55,6 +58,7 @@ type Server struct {
 	keys      *auth.KeyStore
 	sessions  *auth.SessionStore
 	usageQ    usage.Query
+	quota     usage.QuotaStore
 	version   string
 	logger    *slog.Logger
 	usage     usage.Sink
@@ -95,6 +99,7 @@ func New(opts Options) *Server {
 		keys:      opts.Keys,
 		sessions:  opts.AdminSessions,
 		usageQ:    opts.UsageQuery,
+		quota:     opts.QuotaStore,
 		version:   opts.Version,
 		logger:    opts.Logger,
 		usage:     opts.Usage,

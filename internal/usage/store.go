@@ -26,6 +26,7 @@ type Store struct {
 	retention time.Duration
 
 	writeCh chan Event
+	quotaCh chan QuotaSnapshot
 	done    chan struct{}
 	wg      sync.WaitGroup
 
@@ -92,6 +93,7 @@ func Open(path string, opts Options) (*Store, error) {
 		now:       opts.Now,
 		retention: opts.Retention,
 		writeCh:   make(chan Event, writeQueueSize),
+		quotaCh:   make(chan QuotaSnapshot, quotaQueueSize),
 		done:      make(chan struct{}),
 		subs:      make(map[int]func(Event)),
 	}
@@ -105,6 +107,13 @@ func Open(path string, opts Options) (*Store, error) {
 		} else if n > 0 {
 			s.logger.Info("usage retention sweep", "deleted", n)
 		}
+	}
+	// Quota history prunes on its own fixed retention, whatever the
+	// requests retention says.
+	if n, err := s.pruneQuota(context.Background()); err != nil {
+		s.logger.Warn("quota history prune failed", "error", err)
+	} else if n > 0 {
+		s.logger.Info("quota history prune", "deleted", n)
 	}
 	s.wg.Add(1)
 	go s.writeLoop()
@@ -137,6 +146,9 @@ CREATE INDEX IF NOT EXISTS idx_requests_account ON requests (account, ts);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("usage: migrate schema: %w", err)
+	}
+	if _, err := s.db.Exec(quotaSchema); err != nil {
+		return fmt.Errorf("usage: migrate quota schema: %w", err)
 	}
 	return nil
 }
@@ -190,7 +202,8 @@ func (s *Store) broadcast(e Event) {
 	}
 }
 
-// writeLoop drains the queue in small batches and sweeps retention daily.
+// writeLoop drains the request and quota queues in small batches and
+// sweeps retention daily.
 func (s *Store) writeLoop() {
 	defer s.wg.Done()
 	sweep := time.NewTicker(24 * time.Hour)
@@ -213,6 +226,22 @@ func (s *Store) writeLoop() {
 			if err := s.insertBatch(batch); err != nil {
 				s.logger.Error("usage insert failed", "count", len(batch), "error", err)
 			}
+		case q := <-s.quotaCh:
+			batch := []QuotaSnapshot{q}
+		drainQuota:
+			for len(batch) < 64 {
+				select {
+				case more := <-s.quotaCh:
+					batch = append(batch, more)
+				default:
+					break drainQuota
+				}
+			}
+			for _, snap := range batch {
+				if err := s.insertQuota(snap); err != nil {
+					s.logger.Error("quota insert failed", "account", snap.AccountID, "error", err)
+				}
+			}
 		case <-sweep.C:
 			if s.retention > 0 {
 				if n, err := s.Sweep(context.Background()); err != nil {
@@ -221,12 +250,22 @@ func (s *Store) writeLoop() {
 					s.logger.Info("usage retention sweep", "deleted", n)
 				}
 			}
+			if n, err := s.pruneQuota(context.Background()); err != nil {
+				s.logger.Warn("quota history prune failed", "error", err)
+			} else if n > 0 {
+				s.logger.Info("quota history prune", "deleted", n)
+			}
 		case <-s.done:
 			for {
 				select {
 				case e := <-s.writeCh:
 					if err := s.insertBatch([]Event{e}); err != nil {
 						s.logger.Error("usage insert failed on close", "error", err)
+					}
+					continue
+				case q := <-s.quotaCh:
+					if err := s.insertQuota(q); err != nil {
+						s.logger.Error("quota insert failed on close", "error", err)
 					}
 					continue
 				default:
@@ -315,22 +354,37 @@ func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 	return e, nil
 }
 
-// FlushNow waits until every event recorded so far is durable in SQLite.
-// Primarily for tests: production paths are async by design.
+// FlushNow waits until every event and quota snapshot recorded so far is
+// durable in SQLite. Primarily for tests: production paths are async by
+// design.
 func (s *Store) FlushNow() {
 	// Round-trip a sentinel through the queue: once it comes back out in
 	// the writer (visible via the DB), everything recorded before it is
 	// committed in the same or an earlier batch.
 	sentinel := Event{Time: time.Unix(0, 0), AccountID: "\x00flush"}
 	s.writeCh <- sentinel
+	quotaSentinel := QuotaSnapshot{TS: s.now(), AccountID: "\x00flush"}
+	s.quotaCh <- quotaSentinel
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	eventsDone := false
+	quotaDone := false
+	for time.Now().Before(deadline) && !(eventsDone && quotaDone) {
 		var one int
-		if err := s.db.QueryRow(
-			"SELECT COUNT(*) FROM requests WHERE account = ?", sentinel.AccountID,
-		).Scan(&one); err == nil && one > 0 {
-			_, _ = s.db.Exec("DELETE FROM requests WHERE account = ?", sentinel.AccountID)
-			return
+		if !eventsDone {
+			if err := s.db.QueryRow(
+				"SELECT COUNT(*) FROM requests WHERE account = ?", sentinel.AccountID,
+			).Scan(&one); err == nil && one > 0 {
+				_, _ = s.db.Exec("DELETE FROM requests WHERE account = ?", sentinel.AccountID)
+				eventsDone = true
+			}
+		}
+		if !quotaDone {
+			if err := s.db.QueryRow(
+				"SELECT COUNT(*) FROM quota_snapshots WHERE account_id = ?", quotaSentinel.AccountID,
+			).Scan(&one); err == nil && one > 0 {
+				_, _ = s.db.Exec("DELETE FROM quota_snapshots WHERE account_id = ?", quotaSentinel.AccountID)
+				quotaDone = true
+			}
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

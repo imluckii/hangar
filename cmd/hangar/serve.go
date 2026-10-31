@@ -117,7 +117,11 @@ func cmdServe(args []string) error {
 		Logger:     logger,
 		Usage:      store,
 		UsageQuery: store,
+		QuotaStore: store,
 	})
+
+	// Quota history sampler: one goroutine, dies with the server's ctx.
+	go srv.SampleQuotaSnapshots(ctx, 5*time.Minute)
 
 	if forcedLoopback {
 		logger.Warn("first run: no admin password set — panel and API stay loopback-only",
