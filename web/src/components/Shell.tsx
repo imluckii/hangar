@@ -10,6 +10,7 @@ import {
   Menu,
   Plane,
   Route,
+  Server,
   Settings2,
   ShieldCheck,
   X,
@@ -41,6 +42,7 @@ const NAV: Array<{ group: string; items: NavItem[] }> = [
     group: "Fleet",
     items: [
       { to: "/accounts", label: "Accounts", icon: Plane },
+      { to: "/environments", label: "Environments", icon: Server },
       { to: "/usage", label: "Usage", icon: BarChart3 },
     ],
   },

@@ -16,6 +16,7 @@ import UsagePage from "./pages/Usage";
 import LiveFeedPage from "./pages/LiveFeed";
 import RoutingPage from "./pages/Routing";
 import KeysPage from "./pages/Keys";
+import EnvironmentsPage from "./pages/Environments";
 import SettingsPage from "./pages/Settings";
 import { Mark } from "./components/Mark";
 
@@ -106,6 +107,7 @@ function AnimatedRoutes() {
           <Route path="/feed" element={<LiveFeedPage />} />
           <Route path="/routing" element={<RoutingPage />} />
           <Route path="/keys" element={<KeysPage />} />
+          <Route path="/environments" element={<EnvironmentsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

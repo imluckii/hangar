@@ -222,6 +222,32 @@ export interface ApiKey {
   createdAt: string | null;
 }
 
+/** One enrolled connect machine (GET /api/admin/environments). */
+export interface Environment {
+  id: number;
+  name: string;
+  /** Consumer key backing this machine (env-<name>); revoked = no access. */
+  keyName: string;
+  mode: string;
+  lastSeenAt: string | null;
+  clientVersion: string;
+  platform: string;
+  createdAt: string;
+  /** Lifetime request count attributed to this environment's key. */
+  requests: number;
+  lastRequestAt: string | null;
+  /** True when the key exists but is switched off. */
+  keyDisabled: boolean;
+}
+
+/** POST /api/admin/enroll-tokens — the raw token is shown exactly once. */
+export interface MintedEnrollToken {
+  id: number;
+  name: string;
+  token: string;
+  expiresAt: string;
+}
+
 export interface Settings {
   bind: { host: string; port: number };
   /** Admin auth: gateway mode disables login (X-Hangar-Trust instead). */

@@ -13,8 +13,10 @@ import type {
   ApiKey,
   AuthStatus,
   DeviceLogin,
+  Environment,
   LimitWindow,
   LoginPoll,
+  MintedEnrollToken,
   Provider,
   QuotaHistory,
   QuotaRange,
@@ -590,6 +592,53 @@ export const api = {
       patch(`/api/admin/keys/${encodeURIComponent(name)}`, { disabled }),
     /** DELETE /api/admin/keys/{name}. */
     delete: (name: string): Promise<void> => del(`/api/admin/keys/${encodeURIComponent(name)}`),
+  },
+
+  environments: {
+    /** GET /api/admin/environments — machines joined with key usage. */
+    list: (): Promise<Environment[]> =>
+      get<{
+        environments: Array<{
+          id: number;
+          name: string;
+          key_name: string;
+          mode: string;
+          last_seen_at: string;
+          client_version: string;
+          platform: string;
+          created_at: string;
+          requests: number;
+          last_request_at?: string;
+          key_disabled: boolean;
+        }>;
+      }>("/api/admin/environments").then((r) =>
+        (r.environments ?? []).map((e) => ({
+          id: e.id,
+          name: e.name,
+          keyName: e.key_name,
+          mode: e.mode,
+          lastSeenAt: isZeroTs(e.last_seen_at) ? null : e.last_seen_at,
+          clientVersion: e.client_version,
+          platform: e.platform,
+          createdAt: e.created_at,
+          requests: e.requests,
+          lastRequestAt: isZeroTs(e.last_request_at ?? undefined) ? null : e.last_request_at!,
+          keyDisabled: e.key_disabled,
+        })),
+      ),
+    /** POST /api/admin/enroll-tokens {name} — raw token shown exactly once. */
+    createToken: (name: string): Promise<MintedEnrollToken> =>
+      post<{ id: number; name: string; token: string; expires_at: string }>(
+        "/api/admin/enroll-tokens",
+        { name },
+      ).then((t) => ({
+        id: t.id,
+        name: t.name,
+        token: t.token,
+        expiresAt: t.expires_at,
+      })),
+    /** DELETE /api/admin/environments/{id} — revokes the key, live. */
+    revoke: (id: number): Promise<void> => del(`/api/admin/environments/${id}`),
   },
 
   settings: {
