@@ -84,6 +84,11 @@ export function fmtPctInt(x: number): string {
   return `${Math.round(x)}%`;
 }
 
+/** Rates: one decimal under 100, plain integers above ("5.2", "11,200"). */
+export function fmtRate(n: number): string {
+  return Math.abs(n) >= 100 ? fmtInt(n) : n.toFixed(1);
+}
+
 export function fmtUptime(seconds: number): string {
   const p = parts(seconds);
   return p.length ? p.map(([v, u]) => `${v}${u}`).join(" ") : "0m";

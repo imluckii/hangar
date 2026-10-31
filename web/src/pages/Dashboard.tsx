@@ -21,7 +21,7 @@ import { SegmentedBar } from "../components/LimitBars";
 import { StatusPill, ProviderDot } from "../components/Status";
 import { IconButton } from "../components/Button";
 import { Segmented } from "../components/Segmented";
-import { fmtDayTime, fmtInt, fmtStamp, fmtTok, relTime } from "../lib/format";
+import { fmtDayTime, fmtInt, fmtRate, fmtStamp, fmtTok, relTime } from "../lib/format";
 import { useInterval, useNow } from "../lib/hooks";
 import { cn } from "../lib/cn";
 
@@ -464,12 +464,12 @@ export default function DashboardPage() {
             <p className="text-[13px] text-mid">
               {hasPooled && drain > 0.05 && (
                 <>
-                  ~<span className="tnum font-mono text-hi">{drain.toFixed(1)}</span>% per hour
+                  ~<span className="tnum font-mono text-hi">{fmtRate(drain)}</span>% per hour
                 </>
               )}
               {hasPooled && drain < -0.05 && (
                 <>
-                  refilling ~<span className="tnum font-mono text-hi">{Math.abs(drain).toFixed(1)}</span>% per hour
+                  refilling ~<span className="tnum font-mono text-hi">{fmtRate(Math.abs(drain))}</span>% per hour
                 </>
               )}
               {hasPooled && Math.abs(drain) <= 0.05 && (
@@ -550,10 +550,10 @@ export default function DashboardPage() {
             <AreaChart
               points={drainSeries}
               height={216}
-              formatValue={(n) => `${n.toFixed(1)}%/h`}
+              formatValue={(n) => `${fmtRate(n)}%/h`}
               renderTip={(p) => (
                 <span className="tnum font-mono text-[11px] text-hi">
-                  {fmtDayTime(p.t)} · {p.v.toFixed(1)}% per hour
+                  {fmtDayTime(p.t)} · {fmtRate(p.v)}% per hour
                 </span>
               )}
             />
@@ -566,7 +566,7 @@ export default function DashboardPage() {
         <p className="border-t border-line px-4 py-2.5 text-[11.5px] text-low sm:px-5">
           {peakDrain != null && peakDrain > 0 ? (
             <>
-              Peak drain <span className="tnum font-mono text-mid">{peakDrain.toFixed(1)}% per hour</span>
+              Peak drain <span className="tnum font-mono text-mid">{fmtRate(peakDrain)}% per hour</span>
               {" · "}
             </>
           ) : null}
