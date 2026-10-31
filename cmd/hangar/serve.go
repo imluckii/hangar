@@ -118,6 +118,7 @@ func cmdServe(args []string) error {
 		Usage:      store,
 		UsageQuery: store,
 		QuotaStore: store,
+		EnvStore:   store,
 	})
 
 	// Quota history sampler: one goroutine, dies with the server's ctx.

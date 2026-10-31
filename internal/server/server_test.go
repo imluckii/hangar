@@ -225,6 +225,7 @@ func newHarnessN(t *testing.T, ids []string, mutate func(*config.Config), useDB 
 		opts.Usage = store
 		opts.UsageQuery = store
 		opts.QuotaStore = store
+		opts.EnvStore = store
 	}
 	s := server.New(opts)
 	hs := httptest.NewServer(s)

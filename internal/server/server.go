@@ -45,9 +45,12 @@ type Options struct {
 	// QuotaStore persists usage-window snapshots for the quota history
 	// chart and the account "last seen" column. Nil disables those.
 	QuotaStore usage.QuotaStore
-	Version    string
-	Logger     *slog.Logger
-	Usage      usage.Sink // optional; nil disables event recording
+	// EnvStore persists connect environments + enroll tokens. Nil disables
+	// the connect routes (enroll answers 503).
+	EnvStore usage.EnvStore
+	Version  string
+	Logger   *slog.Logger
+	Usage    usage.Sink // optional; nil disables event recording
 }
 
 // Server is the Hangar HTTP handler plus lifecycle helpers.
@@ -59,6 +62,7 @@ type Server struct {
 	sessions  *auth.SessionStore
 	usageQ    usage.Query
 	quota     usage.QuotaStore
+	envs      usage.EnvStore
 	version   string
 	logger    *slog.Logger
 	usage     usage.Sink
@@ -100,6 +104,7 @@ func New(opts Options) *Server {
 		sessions:  opts.AdminSessions,
 		usageQ:    opts.UsageQuery,
 		quota:     opts.QuotaStore,
+		envs:      opts.EnvStore,
 		version:   opts.Version,
 		logger:    opts.Logger,
 		usage:     opts.Usage,
@@ -125,6 +130,10 @@ func New(opts Options) *Server {
 
 	// Admin API group: session gated (see admin.go for the routes).
 	s.registerAdminRoutes(mux)
+
+	// Connect surface: /connect.sh, public enroll, key-authed heartbeat,
+	// plus the admin-side enroll-token/environment management routes.
+	s.registerConnectRoutes(mux)
 
 	// Everything else: the embedded SPA (with /api + /v1 reserved).
 	mux.HandleFunc("/", s.handleSPA)
