@@ -16,6 +16,8 @@ import type {
   LimitWindow,
   LoginPoll,
   Provider,
+  QuotaHistory,
+  QuotaRange,
   RateLimits,
   RequestEvent,
   Routing,
@@ -121,6 +123,7 @@ interface RawAccount {
   tokens_in_24h: number;
   tokens_out_24h: number;
   last_refresh?: string;
+  last_seen?: string;
   limits?: RawRateLimits;
 }
 
@@ -139,6 +142,7 @@ function mapAccount(a: RawAccount): Account {
     tokensIn24h: a.tokens_in_24h,
     tokensOut24h: a.tokens_out_24h,
     lastRefreshAt: isZeroTs(a.last_refresh) ? null : a.last_refresh!,
+    lastSeenAt: isZeroTs(a.last_seen) ? null : a.last_seen!,
     limits: mapLimits(a.limits),
   };
 }
@@ -448,6 +452,60 @@ export const api = {
     });
   },
 
+  /** GET /api/admin/quota-history?window= — pooled remaining series. */
+  quotaHistory: (range: QuotaRange): Promise<QuotaHistory> =>
+    get<{
+      window: string;
+      series?: Array<{ ts: string; remaining_pct: number; drain_per_hour?: number }>;
+      accounts?: Array<{
+        account_id: string;
+        ts: string;
+        primary_used: number;
+        primary_resets_s: number;
+        secondary_used: number;
+        secondary_resets_s: number;
+      }>;
+      pooled: {
+        remaining_pct: number;
+        total_pct: number;
+        accounts: number;
+        drain_per_hour: number;
+      };
+      pooled_weekly: {
+        remaining_pct: number;
+        total_pct: number;
+        accounts: number;
+        drain_per_hour: number;
+      };
+    }>(`/api/admin/quota-history?window=${range}`).then((r) => ({
+      range,
+      series: (r.series ?? []).map((p) => ({
+        t: p.ts,
+        remainingPct: p.remaining_pct,
+        drainPerHour: p.drain_per_hour ?? null,
+      })),
+      accounts: (r.accounts ?? []).map((a) => ({
+        accountId: a.account_id,
+        t: a.ts,
+        primaryUsed: a.primary_used,
+        primaryResetsS: a.primary_resets_s,
+        secondaryUsed: a.secondary_used,
+        secondaryResetsS: a.secondary_resets_s,
+      })),
+      pooled: {
+        remainingPct: r.pooled.remaining_pct,
+        totalPct: r.pooled.total_pct,
+        accounts: r.pooled.accounts,
+        drainPerHour: r.pooled.drain_per_hour,
+      },
+      pooledWeekly: {
+        remainingPct: r.pooled_weekly.remaining_pct,
+        totalPct: r.pooled_weekly.total_pct,
+        accounts: r.pooled_weekly.accounts,
+        drainPerHour: r.pooled_weekly.drain_per_hour,
+      },
+    })),
+
   events: {
     /** GET /api/admin/events/recent?limit=n — backlog for the live feed. */
     recent: (n: number): Promise<RequestEvent[]> =>
@@ -541,6 +599,14 @@ export const api = {
 };
 
 export type Api = typeof api;
+
+/**
+ * Drops the app to the login screen without a round-trip (used after an
+ * explicit logout from page-level UI). Same channel 401s use.
+ */
+export function forceUnauthed(): void {
+  window.dispatchEvent(new Event(unauthedEvent));
+}
 
 /** Subscribe to session loss (any 401). Returns an unsubscribe fn. */
 export function onUnauthed(cb: () => void): () => void {

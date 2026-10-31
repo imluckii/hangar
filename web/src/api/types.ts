@@ -47,6 +47,8 @@ export interface Account {
   tokensIn24h: number;
   tokensOut24h: number;
   lastRefreshAt: string | null;
+  /** Time of the account's last served request (ISO), from the usage db. */
+  lastSeenAt: string | null;
   limits: RateLimits | null;
 }
 
@@ -87,6 +89,46 @@ export interface Summary {
 }
 
 export type UsageRange = "24h" | "7d" | "30d";
+
+/** Chart windows for the quota history (the engine clamps others). */
+export type QuotaRange = "6h" | "24h" | "7d";
+
+/** One folded point of the pooled remaining series. */
+export interface QuotaPoint {
+  t: string;
+  /** Σ(100 − used) over reporting accounts at t, in percent. */
+  remainingPct: number;
+  /** Drop between consecutive points, % per hour; null on the first. */
+  drainPerHour: number | null;
+}
+
+/** Latest persisted snapshot for one account. */
+export interface QuotaAccount {
+  accountId: string;
+  t: string;
+  /** -1 = window absent on that capture. */
+  primaryUsed: number;
+  primaryResetsS: number;
+  secondaryUsed: number;
+  secondaryResetsS: number;
+}
+
+/** Pooled remaining summary. Accounts without the window are excluded. */
+export interface QuotaPooled {
+  remainingPct: number;
+  totalPct: number;
+  accounts: number;
+  drainPerHour: number;
+}
+
+/** GET /api/admin/quota-history — the dashboard quota story in one call. */
+export interface QuotaHistory {
+  range: QuotaRange;
+  series: QuotaPoint[];
+  accounts: QuotaAccount[];
+  pooled: QuotaPooled;
+  pooledWeekly: QuotaPooled;
+}
 
 export interface UsageTotals {
   requests: number;

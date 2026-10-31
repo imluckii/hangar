@@ -63,6 +63,27 @@ export function fmtAxis(iso: string, longSpan: boolean): string {
   return `${day} ${hm}`;
 }
 
+/** Crosshair label: "Wed 12:45 AM" — weekday + 12h clock, like the ref. */
+export function fmtDayTime(iso: string): string {
+  const d = new Date(iso);
+  return `${d.toLocaleDateString("en-US", { weekday: "short" })} ${d.toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+  })}`;
+}
+
+/** Stamp for reset targets: "10/31, 21:58". */
+export function fmtStamp(iso: string | number | Date): string {
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getMonth() + 1}/${d.getDate()}, ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Whole percents, no decimals: 68.5 -> "68%". */
+export function fmtPctInt(x: number): string {
+  return `${Math.round(x)}%`;
+}
+
 export function fmtUptime(seconds: number): string {
   const p = parts(seconds);
   return p.length ? p.map(([v, u]) => `${v}${u}`).join(" ") : "0m";

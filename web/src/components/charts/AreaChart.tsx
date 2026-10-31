@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { PointerEvent } from "react";
 import { useMeasure } from "../../lib/hooks";
 import { fmtAxis } from "../../lib/format";
@@ -11,6 +11,8 @@ export interface SeriesPoint {
 /**
  * Hand-rolled SVG area chart with hover crosshair and tooltip.
  * One primary series (filled) plus an optional secondary line (errors).
+ * Pass renderTip to replace the tooltip card's contents (positioning,
+ * crosshair and hover tracking stay built in).
  */
 export function AreaChart({
   points,
@@ -19,13 +21,15 @@ export function AreaChart({
   formatValue,
   primaryLabel = "requests",
   secondaryLabel,
+  renderTip,
 }: {
   points: SeriesPoint[];
   secondary?: SeriesPoint[];
   height?: number;
   formatValue: (n: number) => string;
-  primaryLabel: string;
+  primaryLabel?: string;
   secondaryLabel?: string;
+  renderTip?: (p: SeriesPoint) => ReactNode;
 }) {
   const { ref, width } = useMeasure<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
@@ -65,6 +69,9 @@ export function AreaChart({
   const tip = hover != null && points[hover] ? points[hover] : null;
   const tipX = hover != null ? x(hover) : 0;
   const tipLeft = Math.min(Math.max(tipX - 70, 0), Math.max(width - 156, 0));
+
+  // Empty series: no axes, no division by zero — the caller adds context.
+  if (n === 0) return <div ref={ref} className="w-full" style={{ height }} />;
 
   return (
     <div ref={ref} className="relative w-full" style={{ height }}>
@@ -171,32 +178,40 @@ export function AreaChart({
         </svg>
       )}
 
-      {tip && (
-        <div
-          className="pointer-events-none absolute top-1 w-[148px] rounded-md border border-line2 bg-bg2 px-2.5 py-2"
-          style={{ left: tipLeft }}
-        >
-          <div className="font-mono text-[10.5px] text-low">{fmtAxis(tip.t, longSpan)}</div>
-          <div className="mt-1 flex items-baseline justify-between gap-3">
-            <span className="flex items-center gap-1.5 text-[11.5px] text-mid">
-              <span className="size-1.5 rounded-full bg-accent" />
-              {primaryLabel}
-            </span>
-            <span className="tnum font-mono text-[11.5px] text-hi">{formatValue(tip.v)}</span>
+      {tip &&
+        (renderTip ? (
+          <div
+            className="pointer-events-none absolute top-1 whitespace-nowrap rounded-md border border-line2 bg-bg2 px-2.5 py-1.5"
+            style={{ left: tipLeft }}
+          >
+            {renderTip(tip)}
           </div>
-          {secondaryLabel && secondary?.[hover!] != null && (
-            <div className="mt-0.5 flex items-baseline justify-between gap-3">
+        ) : (
+          <div
+            className="pointer-events-none absolute top-1 w-[148px] rounded-md border border-line2 bg-bg2 px-2.5 py-2"
+            style={{ left: tipLeft }}
+          >
+            <div className="font-mono text-[10.5px] text-low">{fmtAxis(tip.t, longSpan)}</div>
+            <div className="mt-1 flex items-baseline justify-between gap-3">
               <span className="flex items-center gap-1.5 text-[11.5px] text-mid">
-                <span className="size-1.5 rounded-full bg-err" />
-                {secondaryLabel}
+                <span className="size-1.5 rounded-full bg-accent" />
+                {primaryLabel}
               </span>
-              <span className="tnum font-mono text-[11.5px] text-hi">
-                {formatValue(secondary[hover!].v)}
-              </span>
+              <span className="tnum font-mono text-[11.5px] text-hi">{formatValue(tip.v)}</span>
             </div>
-          )}
-        </div>
-      )}
+            {secondaryLabel && secondary?.[hover!] != null && (
+              <div className="mt-0.5 flex items-baseline justify-between gap-3">
+                <span className="flex items-center gap-1.5 text-[11.5px] text-mid">
+                  <span className="size-1.5 rounded-full bg-err" />
+                  {secondaryLabel}
+                </span>
+                <span className="tnum font-mono text-[11.5px] text-hi">
+                  {formatValue(secondary[hover!].v)}
+                </span>
+              </div>
+            )}
+          </div>
+        ))}
     </div>
   );
 }

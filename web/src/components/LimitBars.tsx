@@ -124,8 +124,7 @@ export function LimitBars({
 }
 
 /** One row per window: short name, thin bar, percent. For dense tables. */
-function CompactBar({
-  w,
+function CompactBar({  w,
   kind,
   capturedAt,
   now,
@@ -176,6 +175,56 @@ export function CompactLimitBars({
     <div className="flex flex-col gap-1.5">
       {rows.map(([kind, w]) => (
         <CompactBar key={kind} w={w} kind={kind} capturedAt={limits.capturedAt} now={now} />
+      ))}
+    </div>
+  );
+}
+
+// ---- quota cards (dashboard) ----
+
+/** Discrete fill tone by used percent: green ok, amber warn, red err. */
+export function usedTone(pct: number): string {
+  const u = Math.min(Math.max(pct, 0), 100);
+  if (u >= 90) return "var(--color-err)";
+  if (u >= 70) return "var(--color-warn)";
+  return "var(--color-ok)";
+}
+
+/**
+ * Segmented progress bar for the quota cards: fixed block count whose
+ * filled count tracks the window fill, threshold-colored. The discrete
+ * sibling of the continuous bars above.
+ */
+export function SegmentedBar({
+  used,
+  segments = 10,
+  height = 5,
+  label,
+}: {
+  /** Window fill percent (0-100). */
+  used: number;
+  segments?: number;
+  height?: number;
+  label?: string;
+}) {
+  const pct = Math.min(Math.max(used, 0), 100);
+  const filled = Math.round((pct / 100) * segments);
+  return (
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuenow={Math.round(pct)}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      className="flex w-full gap-px"
+      style={{ height }}
+    >
+      {Array.from({ length: segments }, (_, i) => (
+        <span
+          key={i}
+          className="h-full min-w-0 flex-1 rounded-[1px]"
+          style={{ background: i < filled ? usedTone(pct) : "var(--color-bg3)" }}
+        />
       ))}
     </div>
   );
