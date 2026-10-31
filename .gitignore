@@ -1,5 +1,7 @@
 # runtime state - config.yaml is the truth but holds secrets, never commit it
 config.yaml
+.admin-secret
+.fleet-key
 data/
 *.local.yaml
 
