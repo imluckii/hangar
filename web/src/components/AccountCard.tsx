@@ -1,6 +1,4 @@
 import { useState } from "react";
-import { motion } from "framer-motion";
-import { Pause, Play, RefreshCw } from "lucide-react";
 import type { Account } from "../api/types";
 import { Button } from "./Button";
 import { DangerConfirm } from "./DangerConfirm";
@@ -11,13 +9,10 @@ import { useNow } from "../lib/hooks";
 
 export function AccountCard({
   account,
-  index = 0,
   onPauseToggle,
   onRemove,
 }: {
   account: Account;
-  /** Position in the grid; drives the staggered entrance. */
-  index?: number;
   onPauseToggle: (a: Account) => void | Promise<void>;
   onRemove: (a: Account) => void | Promise<void>;
 }) {
@@ -35,18 +30,7 @@ export function AccountCard({
   };
 
   return (
-    <motion.article
-      layout
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.98 }}
-      transition={{
-        duration: 0.2,
-        delay: Math.min(index * 0.045, 0.24),
-        ease: [0.22, 1, 0.36, 1],
-      }}
-      className="flex flex-col gap-4 rounded-lg border border-line bg-bg1 p-4 sm:p-5"
-    >
+    <article className="flex flex-col gap-4 rounded-lg border border-line bg-bg1 p-4 sm:p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -65,10 +49,7 @@ export function AccountCard({
             {a.email || a.id}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {busy && <RefreshCw size={13} className="animate-spin text-low" />}
-          <StatusPill status={a.state} />
-        </div>
+        <StatusPill status={a.state} />
       </div>
 
       {(a.state === "cooldown" || a.state === "error") && (
@@ -87,41 +68,30 @@ export function AccountCard({
         </p>
       )}
 
-      <dl className="grid grid-cols-3 gap-x-4 gap-y-3 border-t border-line pt-4 sm:grid-cols-4">
-        <div>
-          <dt className="text-caption text-low">Requests 24h</dt>
-          <dd className="tnum mt-0.5 font-mono text-caption text-mid">{fmtInt(a.requests24h)}</dd>
-        </div>
-        <div>
-          <dt className="text-caption text-low">Tokens in 24h</dt>
-          <dd className="tnum mt-0.5 font-mono text-caption text-mid">{fmtTok(a.tokensIn24h)}</dd>
-        </div>
-        <div>
-          <dt className="text-caption text-low">Tokens out 24h</dt>
-          <dd className="tnum mt-0.5 font-mono text-caption text-mid">{fmtTok(a.tokensOut24h)}</dd>
-        </div>
-        <div className="col-span-3 sm:col-span-1">
-          <dt className="text-caption text-low">Token refresh</dt>
-          <dd className="mt-0.5 text-caption text-mid">
-            {a.lastRefreshAt ? relTime(a.lastRefreshAt, now) : "—"}
-          </dd>
-        </div>
-      </dl>
-
       {/* Live usage windows, straight from the upstream's response headers. */}
-      <div className="border-t border-line pt-4">
-        <LimitBars limits={a.limits} now={now} />
-      </div>
+      <LimitBars limits={a.limits} now={now} />
+
+      {/* One quiet line instead of a stat grid; token refresh included. */}
+      <p className="tnum truncate font-mono text-fine text-low" title="Last 24 hours">
+        {fmtInt(a.requests24h)} requests
+        {" · "}
+        {fmtTok(a.tokensIn24h)} in / {fmtTok(a.tokensOut24h)} out
+        {a.lastRefreshAt ? ` · refreshed ${relTime(a.lastRefreshAt, now)}` : ""}
+      </p>
 
       <footer className="flex items-center justify-between border-t border-line pt-3">
         <Button
           variant="ghost"
           size="sm"
+          title={
+            a.state === "paused"
+              ? "Resume — routes requests to this account again"
+              : "Pause — stops routing to this account until you resume"
+          }
           disabled={busy}
           onClick={() => run(async () => onPauseToggle(a))}
         >
-          {a.state === "paused" ? <Play size={13} /> : <Pause size={13} />}
-          {a.state === "paused" ? "Enable" : "Pause"}
+          {a.state === "paused" ? "Resume" : "Pause"}
         </Button>
         <DangerConfirm
           label="Remove"
@@ -129,6 +99,6 @@ export function AccountCard({
           onConfirm={() => run(async () => onRemove(a))}
         />
       </footer>
-    </motion.article>
+    </article>
   );
 }

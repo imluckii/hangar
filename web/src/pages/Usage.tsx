@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { api } from "../api/client";
 import type { Usage, UsageRange } from "../api/types";
-import { Page, PageLoading, StatsSkeleton, Skeleton } from "../components/Page";
+import { Page, Skeleton } from "../components/Page";
 import { PageHeader, Panel } from "../components/Panel";
 import { Segmented } from "../components/Segmented";
+import { Button, IconButton } from "../components/Button";
 import { AreaChart } from "../components/charts/AreaChart";
 import { HBars } from "../components/charts/HBars";
 import { ProviderDot } from "../components/Status";
 import { EmptyState } from "../components/EmptyState";
 import { fmtInt, fmtPct, fmtTok } from "../lib/format";
 import { useInterval } from "../lib/hooks";
+import { cn } from "../lib/cn";
 
 const RANGES: Array<{ value: UsageRange; label: string }> = [
   { value: "24h", label: "24 hours" },
@@ -17,12 +20,11 @@ const RANGES: Array<{ value: UsageRange; label: string }> = [
   { value: "30d", label: "30 days" },
 ];
 
-const RANGE_HOURS: Record<UsageRange, number> = { "24h": 24, "7d": 168, "30d": 720 };
-
 export default function UsagePage() {
   const [range, setRange] = useState<UsageRange>("24h");
   const [data, setData] = useState<Usage | null>(null);
   const [failed, setFailed] = useState(false);
+  const [spinning, setSpinning] = useState(false);
   const rangeRef = useRef(range);
   rangeRef.current = range;
 
@@ -39,6 +41,11 @@ export default function UsagePage() {
       },
     );
 
+  const refreshNow = () => {
+    setSpinning(true);
+    Promise.resolve(load(rangeRef.current)).finally(() => setSpinning(false));
+  };
+
   useEffect(() => {
     void load(range);
   }, [range]);
@@ -52,8 +59,8 @@ export default function UsagePage() {
   if (data === null && loading && !failed)
     return (
       <div className="flex flex-col gap-4">
-        <div className="h-8 w-52 animate-pulse rounded-md bg-bg2/60" />
-        <StatsSkeleton />
+        <div className="h-8 w-52 rounded-md bg-bg2/60" />
+        <Skeleton className="h-24 w-full rounded-lg" />
         <div className="rounded-lg border border-line bg-bg1 p-4 sm:p-5">
           <Skeleton className="h-48 w-full" />
         </div>
@@ -64,70 +71,86 @@ export default function UsagePage() {
       <Page>
         <PageHeader
           title="Usage"
-          description="Per model and account for the chosen window."
+          description="What rode the proxy, per model and per account."
           actions={<Segmented options={RANGES} value={range} onChange={setRange} />}
         />
         <Panel bodyClassName="p-2">
           <EmptyState
             title="Could not load usage"
-            body="The engine may not have a usage store configured. Try again."
+            body="The engine may not have a usage store configured. Check config.yaml, or retry in case it was a blip."
+            action={
+              <Button variant="primary" onClick={() => void load(rangeRef.current)}>
+                Try again
+              </Button>
+            }
           />
         </Panel>
       </Page>
     );
   }
-  if (!data) return <PageLoading rows={4} />;
+  if (!data) return null;
 
   const t = data.totals;
   const maxModelReq = Math.max(...data.byModel.map((m) => m.requests), 1);
   const empty = t.requests === 0;
   const errRate = t.requests > 0 ? (t.errors / t.requests) * 100 : 0;
   const cachedShare = t.tokensIn > 0 ? (t.cached / t.tokensIn) * 100 : 0;
-  const perHour = t.requests / RANGE_HOURS[range];
-
-  const stats: Array<{ label: string; value: string; sub?: string }> = [
-    { label: "Requests", value: fmtInt(t.requests), sub: `≈ ${fmtTok(perHour)}/h` },
-    {
-      label: "Tokens in",
-      value: fmtTok(t.tokensIn),
-      sub: cachedShare >= 1 ? `${fmtPct(cachedShare, 0)} cached` : undefined,
-    },
-    { label: "Tokens out", value: fmtTok(t.tokensOut) },
-    {
-      label: "Errors",
-      value: fmtInt(t.errors),
-      sub: t.requests > 0 ? `${fmtPct(errRate)} of requests` : undefined,
-    },
-  ];
 
   return (
     <Page>
       <PageHeader
         title="Usage"
-        description={`Per model and account over the last ${RANGES.find((r) => r.value === range)?.label.toLowerCase()}.`}
-        actions={<Segmented options={RANGES} value={range} onChange={setRange} />}
+        description={`What rode the proxy over the last ${RANGES.find((r) => r.value === range)?.label.toLowerCase()}.`}
+        actions={
+          <div className="flex items-center gap-2">
+            <IconButton
+              label="Refresh usage"
+              className="hit size-11 sm:size-9"
+              onClick={refreshNow}
+            >
+              <RefreshCw size={15} className={cn(spinning && "animate-spin")} />
+            </IconButton>
+            <Segmented options={RANGES} value={range} onChange={setRange} />
+          </div>
+        }
       />
 
       {empty ? (
         <Panel bodyClassName="p-2">
           <EmptyState
             title="No requests in this window"
-            body="Once traffic rides the proxy every served request lands here — per model, per account."
+            body="Once traffic rides the proxy every served request lands here — per model, per account. Point a client at /v1 to start the stream."
           />
         </Panel>
       ) : (
         <>
-          <div
-            className={`grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line transition-opacity duration-200 sm:grid-cols-4 ${loading ? "opacity-60" : ""}`}
+          {/* One hero number; everything else is a quiet supporting line. */}
+          <section
+            className={cn(
+              "rounded-lg border border-line bg-bg1 px-4 py-4 transition-opacity duration-150 sm:px-5",
+              loading ? "opacity-60" : "",
+            )}
           >
-            {stats.map((s) => (
-              <div key={s.label} className="bg-bg1 px-4 py-4 sm:px-5">
-                <p className="text-caption text-mid">{s.label}</p>
-                <p className="tnum mt-1 font-mono text-stat font-medium text-hi">{s.value}</p>
-                {s.sub && <p className="tnum mt-0.5 text-fine text-low">{s.sub}</p>}
-              </div>
-            ))}
-          </div>
+            <p className="text-caption text-mid">Requests</p>
+            <p className="tnum mt-1 font-mono text-display leading-8 font-semibold text-hi">
+              {fmtInt(t.requests)}
+            </p>
+            <p className="tnum mt-1.5 font-mono text-fine text-low">
+              {fmtTok(t.tokensIn)} tokens in
+              {cachedShare >= 1 ? ` (${fmtPct(cachedShare, 0)} cached)` : ""}
+              {" · "}
+              {fmtTok(t.tokensOut)} out
+              {t.errors > 0 ? (
+                <>
+                  {" · "}
+                  <span className="text-err">{fmtInt(t.errors)} errors</span> (
+                  {fmtPct(errRate, 1)})
+                </>
+              ) : (
+                " · no errors"
+              )}
+            </p>
+          </section>
 
           <Panel title="Requests over time" className="mt-4">
             <AreaChart

@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { motion } from "framer-motion";
-import { Pause, Play } from "lucide-react";
+import { ChevronDown, Pause, Play } from "lucide-react";
 import { api } from "../api/client";
 import type { Provider, RequestEvent } from "../api/types";
 import { Page } from "../components/Page";
@@ -21,7 +20,7 @@ const SLOW_MS = 10_000;
 type StatusFilter = "all" | "ok" | "err";
 type ProviderFilter = "all" | Provider;
 
-/** Color-coded status chip: tinted background, readable at a glance. */
+/** Status chip: tinted background + the number itself, readable at a glance. */
 function StatusChip({ status }: { status: number }) {
   return (
     <span
@@ -42,12 +41,7 @@ function StatusChip({ status }: { status: number }) {
 /** One feed row. Phones get a compact two-line layout, sm+ the full grid. */
 function FeedRow({ e, label }: { e: RequestEvent; label: string | undefined }) {
   return (
-    <motion.div
-      initial={{ opacity: 0, y: -12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.2, ease: "easeOut" }}
-      className="border-b border-line/60 font-mono text-fine hover:bg-bg2/40"
-    >
+    <div className="border-b border-line/60 font-mono text-fine hover:bg-bg2/40">
       {/* phone: two compact lines */}
       <div className="flex min-h-[44px] flex-col justify-center gap-0.5 px-4 py-1.5 sm:hidden">
         <div className="flex items-center gap-2">
@@ -105,7 +99,7 @@ function FeedRow({ e, label }: { e: RequestEvent; label: string | undefined }) {
           {fmtLatency(e.latencyMs)}
         </span>
       </div>
-    </motion.div>
+    </div>
   );
 }
 
@@ -147,6 +141,7 @@ export default function LiveFeedPage() {
   const [modelFilter, setModelFilter] = useState("all");
   const [connected, setConnected] = useState(false);
   const [labels, setLabels] = useState<Record<string, string>>({});
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const pausedRef = useRef(paused);
   useEffect(() => {
@@ -216,7 +211,7 @@ export default function LiveFeedPage() {
     setEvents((list) => [...pending, ...list].slice(0, MAX_ROWS));
     setPending([]);
     setPaused(false);
-    requestAnimationFrame(() => listRef.current?.scrollTo({ top: 0, behavior: "smooth" }));
+    requestAnimationFrame(() => listRef.current?.scrollTo({ top: 0 }));
   };
 
   const models = [...new Set(events.map((e) => e.model))].sort();
@@ -238,23 +233,92 @@ export default function LiveFeedPage() {
     return true;
   });
 
+  const extraFilters =
+    (providerFilter !== "all" ? 1 : 0) +
+    (accountFilter !== "all" ? 1 : 0) +
+    (modelFilter !== "all" ? 1 : 0);
+
   return (
     <Page>
       <PageHeader
         title="Live feed"
-        description="Every request as it lands, newest first. Filter by status, provider, account or model."
+        description="Every request as it lands, newest first."
         actions={
-          <div className="flex w-full flex-wrap items-center gap-2">
-            <Segmented
-              size="sm"
-              options={[
-                { value: "all", label: "All" },
-                { value: "ok", label: "OK" },
-                { value: "err", label: "Errors" },
-              ]}
-              value={statusFilter}
-              onChange={setStatusFilter}
+          <Segmented
+            size="sm"
+            options={[
+              { value: "all", label: "All" },
+              { value: "ok", label: "OK" },
+              { value: "err", label: "Errors" },
+            ]}
+            value={statusFilter}
+            onChange={setStatusFilter}
+          />
+        }
+      />
+
+      {/* Status line + the feed's one control (pause), then filters collapsed. */}
+      <div className="overflow-hidden rounded-lg border border-line bg-bg1">
+        <div className="flex h-11 items-center justify-between gap-3 border-b border-line px-4 sm:px-5">
+          <span className="flex items-center gap-2 text-caption text-mid">
+            <span
+              className={cn(
+                "size-1.5 rounded-full",
+                paused ? "bg-low" : connected ? "bg-ok" : "bg-warn",
+              )}
             />
+            {paused ? "Paused" : connected ? "Live" : "Reconnecting"}
+          </span>
+          <span className="flex items-center gap-3">
+            <span className="tnum font-mono text-fine text-low">{plural(shown.length, "event")}</span>
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((v) => !v)}
+              aria-expanded={filtersOpen}
+              className="hit inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-caption text-mid transition-colors duration-150 hover:bg-bg2 hover:text-hi"
+            >
+              Filters
+              {extraFilters > 0 && (
+                <span className="tnum rounded-full bg-accent/15 px-1.5 py-px font-mono text-fine text-accent">
+                  {extraFilters}
+                </span>
+              )}
+              <ChevronDown
+                size={13}
+                className={cn("transition-transform duration-150", filtersOpen ? "" : "-rotate-90")}
+              />
+            </button>
+            {paused ? (
+              <Button
+                variant="default"
+                size="sm"
+                title="Resume — flush the held events into the feed and keep streaming"
+                onClick={resume}
+              >
+                <Play size={12} />
+                Resume
+                {pending.length > 0 && (
+                  <span className="tnum ml-1 rounded-full bg-accent/15 px-1.5 py-px font-mono text-fine text-accent">
+                    {pending.length} new
+                  </span>
+                )}
+              </Button>
+            ) : (
+              <Button
+                variant="ghost"
+                size="sm"
+                title="Pause — holds new events so the list stops moving; nothing is lost"
+                onClick={() => setPaused(true)}
+              >
+                <Pause size={12} />
+                Pause
+              </Button>
+            )}
+          </span>
+        </div>
+
+        {filtersOpen && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 sm:px-5">
             <Segmented
               size="sm"
               options={[
@@ -277,40 +341,21 @@ export default function LiveFeedPage() {
               onChange={setModelFilter}
               options={modelOptions}
             />
-          </div>
-        }
-      />
-
-      <div className="overflow-hidden rounded-lg border border-line bg-bg1">
-        <div className="flex h-11 items-center justify-between gap-3 border-b border-line px-4 sm:px-5">
-          <span className="flex items-center gap-2 text-caption text-mid">
-            <motion.span
-              className={cn("size-1.5 rounded-full", connected ? "bg-ok" : "bg-warn")}
-              animate={{ scale: [1, 1.5, 1], opacity: [1, 0.55, 1] }}
-              transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-            />
-            {paused ? "Paused" : connected ? "Connected" : "Reconnecting"}
-          </span>
-          <span className="flex items-center gap-3">
-            <span className="tnum font-mono text-fine text-low">{plural(shown.length, "event")}</span>
-            {paused ? (
-              <Button variant="default" size="sm" onClick={resume}>
-                <Play size={12} />
-                Resume
-                {pending.length > 0 && (
-                  <span className="tnum ml-1 rounded-full bg-accent/15 px-1.5 py-px font-mono text-fine text-accent">
-                    {pending.length} new
-                  </span>
-                )}
-              </Button>
-            ) : (
-              <Button variant="ghost" size="sm" onClick={() => setPaused(true)}>
-                <Pause size={12} />
-                Pause
+            {extraFilters > 0 && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setProviderFilter("all");
+                  setAccountFilter("all");
+                  setModelFilter("all");
+                }}
+              >
+                Clear
               </Button>
             )}
-          </span>
-        </div>
+          </div>
+        )}
 
         <div
           ref={listRef}

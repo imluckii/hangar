@@ -1,5 +1,4 @@
 import { useState, type FormEvent } from "react";
-import { motion } from "framer-motion";
 import { Loader2, ShieldCheck } from "lucide-react";
 import { api } from "../api/client";
 import { Button } from "../components/Button";
@@ -62,12 +61,7 @@ export default function LoginPage({
         paddingBottom: "max(2rem, env(safe-area-inset-bottom))",
       }}
     >
-      <motion.div
-        initial={{ opacity: 0, y: 14 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-        className="w-full max-w-[340px]"
-      >
+      <div className="w-full max-w-[340px]">
         <div className="mb-8 flex flex-col items-center">
           <Mark size={38} />
           <h1 className="mt-4 text-stat font-semibold tracking-tight text-hi">Hangar</h1>
@@ -77,10 +71,7 @@ export default function LoginPage({
         </div>
 
         {gateway ? (
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1], delay: 0.05 }}
+          <div
             className="rounded-xl border border-line bg-bg1 p-5 shadow-[0_16px_64px_-24px_rgba(0,0,0,0.7)]"
             role="status"
           >
@@ -97,7 +88,7 @@ export default function LoginPage({
                 </p>
               </div>
             </div>
-          </motion.div>
+          </div>
         ) : (
         <form
           onSubmit={submit}
@@ -137,15 +128,9 @@ export default function LoginPage({
           )}
 
           {(error || mismatch) && (
-            <motion.p
-              initial={{ x: -4 }}
-              animate={{ x: [0, -5, 5, -3, 3, 0] }}
-              transition={{ duration: 0.3 }}
-              className="mt-2.5 text-small text-err"
-              role="alert"
-            >
+            <p className="mt-2.5 text-small text-err" role="alert">
               {mismatch ? "The passwords don't match." : error}
-            </motion.p>
+            </p>
           )}
 
           <Button
@@ -167,7 +152,7 @@ export default function LoginPage({
               ? "First run — the panel is loopback-only until this password is set."
               : "Single admin account. Sessions last 24 hours."}
         </p>
-      </motion.div>
+      </div>
     </div>
   );
 }

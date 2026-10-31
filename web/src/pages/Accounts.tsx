@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from "react";
-import { AnimatePresence } from "framer-motion";
 import { Plus } from "lucide-react";
 import { api } from "../api/client";
 import type { Account } from "../api/types";
@@ -48,10 +47,10 @@ export default function AccountsPage() {
     try {
       if (a.state === "paused") {
         await api.accounts.resume(a.id);
-        toast(`${a.label} enabled`);
+        toast(`${a.label} resumed — requests route to it again`);
       } else {
         await api.accounts.pause(a.id);
-        toast(`${a.label} paused`);
+        toast(`${a.label} paused — requests route elsewhere`);
       }
     } catch (e) {
       toast(e instanceof Error ? e.message : "Action failed", "err");
@@ -73,7 +72,7 @@ export default function AccountsPage() {
     <Page>
       <PageHeader
         title="Accounts"
-        description="Every subscription parked in the hangar, with its live state and 24h burn."
+        description="The fleet: every account that can serve requests, and its state right now."
         actions={
           <Button variant="primary" onClick={() => setWizardOpen(true)}>
             <Plus size={14} /> Add account
@@ -93,17 +92,14 @@ export default function AccountsPage() {
         />
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <AnimatePresence initial={false}>
-            {accounts.map((a, i) => (
-              <AccountCard
-                key={a.id}
-                account={a}
-                index={i}
-                onPauseToggle={pauseToggle}
-                onRemove={remove}
-              />
-            ))}
-          </AnimatePresence>
+          {accounts.map((a) => (
+            <AccountCard
+              key={a.id}
+              account={a}
+              onPauseToggle={pauseToggle}
+              onRemove={remove}
+            />
+          ))}
         </div>
       )}
 

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { motion } from "framer-motion";
 import { Minus, Plus } from "lucide-react";
 import { api } from "../api/client";
 import type { Routing } from "../api/types";
@@ -74,7 +73,7 @@ export default function RoutingPage() {
     <Page>
       <PageHeader
         title="Routing"
-        description="How the pool picks an account for each request, and what happens when one fails."
+        description="How requests pick an account, and what happens when one fails."
       />
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
@@ -93,22 +92,21 @@ export default function RoutingPage() {
         </Panel>
 
         <Panel title="Session affinity">
-          <p className="text-caption text-low">
-            Pin a conversation to one account so its prompt cache stays warm, even across failover.
-            Keys are derived per conversation — session headers, prompt_cache_key, or the first
-            message.
-          </p>
-          <div className="mt-4 flex items-center justify-between">
-            <p className="text-small text-hi">Enable affinity</p>
+          <div className="flex items-start justify-between gap-4">
+            <p className="min-w-0 text-caption text-low">
+              {draft.sessionAffinity
+                ? `On — a conversation stays on one account for ${draft.affinityTtlMin} min, so its prompt cache stays warm.`
+                : "Off — every request picks an account fresh."}
+            </p>
             <Toggle
-              label="Enable affinity"
+              label="Enable affinity — pin each conversation to one account so its prompt cache stays warm"
               checked={draft.sessionAffinity}
               onChange={(v) => patch((d) => void (d.sessionAffinity = v))}
             />
           </div>
           <div
             className={cn(
-              "mt-4 transition-opacity duration-200",
+              "mt-4 transition-opacity duration-150",
               !draft.sessionAffinity && "pointer-events-none opacity-40",
             )}
           >
@@ -218,28 +216,25 @@ export default function RoutingPage() {
         </Panel>
       </div>
 
-      <motion.div
-        initial={false}
-        animate={{ opacity: dirty ? 1 : 0, y: dirty ? 0 : 12, pointerEvents: dirty ? "auto" : "none" }}
-        transition={{ duration: 0.2, ease: "easeOut" }}
-        className="save-dock sticky z-20 mt-4 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3.5 shadow-[0_12px_48px_rgba(0,0,0,0.5)] sm:flex-row sm:items-center sm:justify-between sm:px-5"
-      >
-        <p className="text-small text-mid">Unsaved routing changes</p>
-        <div className="flex gap-2">
-          <Button
-            variant="ghost"
-            className="flex-1 sm:flex-none"
-            onClick={() => {
-              setDraft(structuredClone(loaded));
-            }}
-          >
-            Discard
-          </Button>
-          <Button variant="primary" className="flex-1 sm:flex-none" onClick={save} disabled={saving}>
-            {saving ? "Saving" : "Save changes"}
-          </Button>
+      {dirty && (
+        <div className="save-dock sticky z-20 mt-4 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3.5 shadow-[0_12px_48px_rgba(0,0,0,0.5)] sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <p className="text-small text-mid">Unsaved routing changes</p>
+          <div className="flex gap-2">
+            <Button
+              variant="ghost"
+              className="flex-1 sm:flex-none"
+              onClick={() => {
+                setDraft(structuredClone(loaded));
+              }}
+            >
+              Discard
+            </Button>
+            <Button variant="primary" className="flex-1 sm:flex-none" onClick={save} disabled={saving}>
+              {saving ? "Saving" : "Save changes"}
+            </Button>
+          </div>
         </div>
-      </motion.div>
+      )}
     </Page>
   );
 }

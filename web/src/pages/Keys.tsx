@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { motion } from "framer-motion";
 import { Plus } from "lucide-react";
 import { api } from "../api/client";
 import type { ApiKey } from "../api/types";
-import { Page, RowsSkeleton, staggerContainer, staggerItem } from "../components/Page";
+import { Page, RowsSkeleton } from "../components/Page";
 import { PageHeader, Panel } from "../components/Panel";
 import { Button } from "../components/Button";
 import { Modal } from "../components/Modal";
@@ -110,35 +109,33 @@ export default function KeysPage() {
         ) : (
           <>
             {/* phones: one card per key */}
-            <motion.ul
-              variants={staggerContainer}
-              initial="hidden"
-              animate="show"
-              className="divide-y divide-line sm:hidden"
-            >
+            <ul className="divide-y divide-line sm:hidden">
               {keys.map((k) => (
-                <motion.li
+                <li
                   key={k.name}
-                  variants={staggerItem}
                   className={cn("px-4 py-4", k.disabled && "opacity-45")}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="truncate text-body font-medium text-hi">{k.name}</p>
-                      <p
-                        className="tnum mt-0.5 truncate font-mono text-fine text-low"
-                        title={`sha256 ${k.keyHash.slice(0, 16)}… — only the hash is stored`}
-                      >
-                        {k.keyHash.slice(0, 10)}…
-                        {" · "}
+                      <p className="tnum mt-0.5 truncate font-mono text-fine text-low">
                         {k.rpm > 0 ? `${k.rpm} rpm` : "No limits"}
                       </p>
                     </div>
-                    <Toggle
-                      label={`Enable ${k.name}`}
-                      checked={!k.disabled}
-                      onChange={(v) => void setDisabled(k, !v)}
-                    />
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="text-caption text-low">
+                        {k.disabled ? "Off" : "On"}
+                      </span>
+                      <Toggle
+                        label={
+                          k.disabled
+                            ? `Enable ${k.name} — requests with it are accepted again`
+                            : `Disable ${k.name} — requests with it are rejected`
+                        }
+                        checked={!k.disabled}
+                        onChange={(v) => void setDisabled(k, !v)}
+                      />
+                    </div>
                   </div>
                   <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
                     <p className="text-caption text-low">last used {relTime(k.lastUsedAt)}</p>
@@ -148,9 +145,9 @@ export default function KeysPage() {
                       onConfirm={() => remove(k)}
                     />
                   </div>
-                </motion.li>
+                </li>
               ))}
-            </motion.ul>
+            </ul>
 
             {/* sm and up: the table */}
             <div className="hidden overflow-x-auto sm:block">
@@ -158,7 +155,6 @@ export default function KeysPage() {
                 <thead>
                   <tr className="border-b border-line text-left text-fine text-low">
                     <th className="px-5 py-3 font-normal">Name</th>
-                    <th className="px-5 py-3 font-normal">Key</th>
                     <th className="px-5 py-3 font-normal">Limits</th>
                     <th className="px-5 py-3 font-normal">Last used</th>
                     <th className="px-5 py-3 font-normal">Enabled</th>
@@ -178,14 +174,6 @@ export default function KeysPage() {
                         {k.name}
                       </td>
                       <td className="px-5 py-3.5">
-                        <span
-                          className="font-mono text-caption text-low"
-                          title={`sha256 ${k.keyHash.slice(0, 16)}… — only the hash is stored`}
-                        >
-                          {k.keyHash.slice(0, 10)}…
-                        </span>
-                      </td>
-                      <td className="px-5 py-3.5">
                         {k.rpm > 0 ? (
                           <span className="tnum rounded-md border border-line px-1.5 py-px font-mono text-fine text-mid">
                             {k.rpm} rpm
@@ -196,11 +184,20 @@ export default function KeysPage() {
                       </td>
                       <td className="px-5 py-3.5 text-caption text-mid">{relTime(k.lastUsedAt)}</td>
                       <td className="px-5 py-3.5">
-                        <Toggle
-                          label={`Enable ${k.name}`}
-                          checked={!k.disabled}
-                          onChange={(v) => void setDisabled(k, !v)}
-                        />
+                        <span className="flex items-center gap-2">
+                          <span className="text-caption text-low">
+                            {k.disabled ? "Off" : "On"}
+                          </span>
+                          <Toggle
+                            label={
+                              k.disabled
+                                ? `Enable ${k.name} — requests with it are accepted again`
+                                : `Disable ${k.name} — requests with it are rejected`
+                            }
+                            checked={!k.disabled}
+                            onChange={(v) => void setDisabled(k, !v)}
+                          />
+                        </span>
                       </td>
                       <td className="px-5 py-3.5 text-right">
                         <DangerConfirm

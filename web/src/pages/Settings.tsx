@@ -3,8 +3,9 @@ import { Download, RotateCcw, Upload } from "lucide-react";
 import { api } from "../api/client";
 import type { Settings } from "../api/types";
 import { Page, PageLoading } from "../components/Page";
-import { PageHeader, Panel } from "../components/Panel";
+import { PageHeader } from "../components/Panel";
 import { Button } from "../components/Button";
+import { Disclosure } from "../components/Disclosure";
 import { Field, Input } from "../components/Field";
 import { CopyButton } from "../components/CopyButton";
 import { DangerConfirm } from "../components/DangerConfirm";
@@ -167,16 +168,133 @@ export default function SettingsPage() {
   };
 
   const yamlLines = yaml.split("\n").length;
+  const bindSummary = `${settings.bind.host || "127.0.0.1"}:${settings.bind.port}`;
 
   return (
     <Page>
       <PageHeader
         title="Settings"
-        description="Server binding, admin access, and the raw config — the YAML file is the truth."
+        description="Engine-wide setup. Set these once — most days you won't open this page."
       />
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <Panel title="Server">
+      <div className="flex flex-col gap-3">
+        <Disclosure
+          title="Access & login"
+          summary={
+            gatewayOn ? (
+              <span className="text-warn">Gateway-fronted · password login disabled</span>
+            ) : (
+              "Password login · single admin"
+            )
+          }
+          defaultOpen
+        >
+          <div className="flex flex-col gap-6">
+            {/* gateway mode */}
+            <div>
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-small text-hi">Gateway-fronted auth</p>
+                  <p className="mt-1 max-w-xl text-caption leading-5 text-low">
+                    {gatewayOn
+                      ? "On — the auth-gateway signs humans in and proxies with X-Hangar-Trust. Password login is off."
+                      : "Off — the panel's own password login is the only way in."}
+                  </p>
+                </div>
+                <Toggle
+                  checked={gatewayOn}
+                  disabled={busy === "auth" || yamlDirty}
+                  onChange={(next) => (next ? setConfirmGateway(true) : void disableGateway())}
+                  label="Gateway-fronted auth (disable admin login)"
+                />
+              </div>
+              {yamlDirty && (
+                <p className="mt-2 text-caption text-warn">
+                  Save or revert the config editor below before changing the auth mode — the
+                  engine rewrites config.yaml on the flip.
+                </p>
+              )}
+              {gatewayOn && settings.auth.gatewaySecret && (
+                <div className="mt-4 flex flex-col gap-3">
+                  <div>
+                    <p className="mb-1.5 text-caption text-mid">
+                      Trust secret{" "}
+                      <span className="text-low">— the auth-gateway injects this as X-Hangar-Trust</span>
+                    </p>
+                    <div className="flex items-center gap-1.5 rounded-md border border-line2 bg-bg0 px-3 py-2.5">
+                      <code className="min-w-0 flex-1 break-all font-mono text-caption leading-5 text-hi">
+                        {settings.auth.gatewaySecret}
+                      </code>
+                      <CopyButton text={settings.auth.gatewaySecret} label="Copy trust secret" />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="max-w-md text-caption text-low">
+                      Regenerating immediately invalidates the secret the gateway currently
+                      injects — do it only with the gateway config at hand.
+                    </p>
+                    <DangerConfirm
+                      label="Regenerate secret"
+                      confirmLabel="Regenerate?"
+                      onConfirm={() => void regenerateSecret()}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* admin password */}
+            <div className="border-t border-line pt-5">
+              <p className="text-small text-hi">Admin password</p>
+              <p className="mt-1 text-caption text-low">
+                Sessions last 24 hours. Changing it signs out every other session.
+              </p>
+              <div className="mt-4 flex flex-col gap-4">
+                <Field label="Current password">
+                  <Input
+                    type="password"
+                    value={pw.current}
+                    autoComplete="current-password"
+                    onChange={(e) => setPw((p) => ({ ...p, current: e.target.value }))}
+                  />
+                </Field>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <Field label="New password" hint="At least 8 characters">
+                    <Input
+                      type="password"
+                      value={pw.next}
+                      autoComplete="new-password"
+                      onChange={(e) => setPw((p) => ({ ...p, next: e.target.value }))}
+                    />
+                  </Field>
+                  <Field label="Confirm new password">
+                    <Input
+                      type="password"
+                      value={pw.confirm}
+                      autoComplete="new-password"
+                      onChange={(e) => setPw((p) => ({ ...p, confirm: e.target.value }))}
+                    />
+                  </Field>
+                </div>
+                {pwError && <p className="text-small text-err">{pwError}</p>}
+                <div>
+                  <Button
+                    variant="primary"
+                    disabled={!pw.current || !pw.next || !pw.confirm || busy === "pw"}
+                    onClick={changePassword}
+                  >
+                    {busy === "pw" ? "Updating" : "Update password"}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </Disclosure>
+
+        <Disclosure
+          title="Server address"
+          summary={bindDirty ? <span className="text-warn">edited</span> : `${bindSummary} · needs a restart to change`}
+        >
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_120px]">
             <Field label="Bind host" hint="Empty binds every network interface">
               <Input
@@ -197,107 +315,90 @@ export default function SettingsPage() {
           </div>
           <p className="mt-2 text-caption text-low">
             Until an admin password is set, hangar forces 127.0.0.1 regardless. An empty host
-            (":8080") exposes the panel and API to the network on purpose. Changes rewrite
-            config.yaml and need one restart.
+            (":8080") exposes the panel and API to the network on purpose. Saving rewrites
+            config.yaml and needs one restart.
           </p>
           <div className="mt-4">
             <Button disabled={!bindDirty || busy === "bind" || !bind.port} onClick={saveBind}>
               {busy === "bind" ? "Saving" : "Save bind address"}
             </Button>
           </div>
-        </Panel>
+        </Disclosure>
 
-        <Panel title="Admin password">
-          <div className="flex flex-col gap-4">
-            <Field label="Current password">
-              <Input
-                type="password"
-                value={pw.current}
-                autoComplete="current-password"
-                onChange={(e) => setPw((p) => ({ ...p, current: e.target.value }))}
-              />
-            </Field>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label="New password" hint="At least 8 characters">
-                <Input
-                  type="password"
-                  value={pw.next}
-                  autoComplete="new-password"
-                  onChange={(e) => setPw((p) => ({ ...p, next: e.target.value }))}
-                />
-              </Field>
-              <Field label="Confirm new password">
-                <Input
-                  type="password"
-                  value={pw.confirm}
-                  autoComplete="new-password"
-                  onChange={(e) => setPw((p) => ({ ...p, confirm: e.target.value }))}
-                />
-              </Field>
-            </div>
-            {pwError && <p className="text-small text-err">{pwError}</p>}
-            <div>
-              <Button
-                disabled={!pw.current || !pw.next || !pw.confirm || busy === "pw"}
-                onClick={changePassword}
-              >
-                {busy === "pw" ? "Updating" : "Update password"}
-              </Button>
-            </div>
-          </div>
-        </Panel>
-
-        <Panel title="Gateway auth" className="xl:col-span-2 xl:mt-0">
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <p className="text-small text-hi">Gateway-fronted auth (disable login)</p>
-              <p className="mt-1 max-w-xl text-caption leading-5 text-low">
-                The fleet's auth-gateway signs humans in and proxies to hangar with an{" "}
-                <code className="font-mono text-mid">X-Hangar-Trust</code> header. While
-                this is on, hangar's own password login is disabled.
-              </p>
-            </div>
-            <Toggle
-              checked={gatewayOn}
-              disabled={busy === "auth" || yamlDirty}
-              onChange={(next) => (next ? setConfirmGateway(true) : void disableGateway())}
-              label="Gateway-fronted auth (disable admin login)"
-            />
-          </div>
-          {yamlDirty && (
-            <p className="mt-2 text-caption text-warn">
-              Save or revert the config editor below before changing the auth mode — the
-              engine rewrites config.yaml on the flip.
+        <Disclosure
+          title="config.yaml"
+          summary={
+            yamlDirty ? (
+              <span className="text-warn">edited · not saved</span>
+            ) : settings.firstRun ? (
+              "not on disk yet"
+            ) : (
+              plural(yamlLines, "line") + " · saved"
+            )
+          }
+        >
+          {settings.firstRun && (
+            <p className="mb-3 rounded-md border border-line bg-bg2/40 px-3 py-2 text-small text-mid">
+              config.yaml does not exist yet — the engine is running on defaults. The editor below
+              starts empty; paste or write a config and save to create it.
             </p>
           )}
-          {gatewayOn && settings.auth.gatewaySecret && (
-            <div className="mt-4 flex flex-col gap-3">
-              <div>
-                <p className="mb-1.5 text-caption text-mid">
-                  Trust secret{" "}
-                  <span className="text-low">— the auth-gateway injects this as X-Hangar-Trust</span>
-                </p>
-                <div className="flex items-center gap-1.5 rounded-md border border-line2 bg-bg0 px-3 py-2.5">
-                  <code className="min-w-0 flex-1 break-all font-mono text-caption leading-5 text-hi">
-                    {settings.auth.gatewaySecret}
-                  </code>
-                  <CopyButton text={settings.auth.gatewaySecret} label="Copy trust secret" />
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="max-w-md text-caption text-low">
-                  Regenerating immediately invalidates the secret the gateway currently
-                  injects — do it only with the gateway config at hand.
-                </p>
-                <DangerConfirm
-                  label="Regenerate secret"
-                  confirmLabel="Regenerate?"
-                  onConfirm={() => void regenerateSecret()}
-                />
-              </div>
-            </div>
-          )}
-        </Panel>
+          <textarea
+            value={yaml}
+            onChange={(e) => setYaml(e.target.value)}
+            spellCheck={false}
+            className="h-64 w-full resize-y rounded-md border border-line2 bg-bg0 p-3.5 font-mono text-base leading-6 text-hi focus:border-accent/70 focus:outline-none sm:h-80 sm:p-4 sm:text-caption sm:leading-5"
+            aria-label="config.yaml contents"
+          />
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              disabled={!yamlDirty || busy === "yaml" || !yaml.trim()}
+              onClick={saveYaml}
+            >
+              {busy === "yaml" ? "Writing" : "Save config"}
+            </Button>
+            <Button variant="ghost" disabled={!yamlDirty} onClick={() => setYaml(settings.configYaml)}>
+              <RotateCcw size={13} /> Revert
+            </Button>
+            <p className="text-caption text-low">Saving writes the file and hot-reloads it.</p>
+          </div>
+        </Disclosure>
+
+        <Disclosure title="Export & import" summary="download config · usage CSV · load a file into the editor">
+          <div className="flex flex-wrap gap-2">
+            <Button
+              onClick={() => download("hangar-config.yaml", settings.configYaml, "text/yaml")}
+              disabled={settings.firstRun}
+            >
+              <Download size={13} /> Export config
+            </Button>
+            <Button onClick={() => void exportUsageCsv()}>
+              <Download size={13} /> Export usage (CSV)
+            </Button>
+            <Button onClick={() => fileRef.current?.click()}>
+              <Upload size={13} /> Import config
+            </Button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".yaml,.yml,text/yaml"
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                setYaml(await file.text());
+                toast(`${file.name} loaded — review and save`);
+                e.target.value = "";
+              }}
+            />
+          </div>
+          <p className="mt-3 text-caption text-low">
+            Config exports are the file on disk. The usage export contains the most recent 1000
+            requests from the event log. Importing only fills the editor — nothing is written until
+            you save.
+          </p>
+        </Disclosure>
       </div>
 
       <Modal
@@ -335,79 +436,6 @@ export default function SettingsPage() {
           </p>
         </div>
       </Modal>
-
-      <Panel
-        title="Configuration"
-        className="mt-4"
-        right={
-          <span className="tnum flex items-center gap-2 font-mono text-fine text-low">
-            {yamlDirty && <span className="size-1.5 rounded-full bg-warn" />}
-            {settings.firstRun ? "not on disk yet" : plural(yamlLines, "line")}
-            {yamlDirty ? " · edited" : ""}
-          </span>
-        }
-      >
-        {settings.firstRun && (
-          <p className="mb-3 rounded-md border border-line bg-bg2/40 px-3 py-2 text-small text-mid">
-            config.yaml does not exist yet — the engine is running on defaults. The editor below
-            starts empty; paste or write a config and save to create it.
-          </p>
-        )}
-        <textarea
-          value={yaml}
-          onChange={(e) => setYaml(e.target.value)}
-          spellCheck={false}
-          className="h-64 w-full resize-y rounded-md border border-line2 bg-bg0 p-3.5 font-mono text-base leading-6 text-hi focus:border-accent/70 focus:outline-none sm:h-80 sm:p-4 sm:text-caption sm:leading-5"
-          aria-label="config.yaml contents"
-        />
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <Button
-            variant="primary"
-            disabled={!yamlDirty || busy === "yaml" || !yaml.trim()}
-            onClick={saveYaml}
-          >
-            {busy === "yaml" ? "Writing" : "Save config"}
-          </Button>
-          <Button variant="ghost" disabled={!yamlDirty} onClick={() => setYaml(settings.configYaml)}>
-            <RotateCcw size={13} /> Revert
-          </Button>
-        </div>
-      </Panel>
-
-      <Panel title="Data" className="mt-4">
-        <div className="flex flex-wrap gap-2">
-          <Button
-            onClick={() => download("hangar-config.yaml", settings.configYaml, "text/yaml")}
-            disabled={settings.firstRun}
-          >
-            <Download size={13} /> Export config
-          </Button>
-          <Button onClick={() => void exportUsageCsv()}>
-            <Download size={13} /> Export usage (CSV)
-          </Button>
-          <Button onClick={() => fileRef.current?.click()}>
-            <Upload size={13} /> Import config
-          </Button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".yaml,.yml,text/yaml"
-            className="hidden"
-            onChange={async (e) => {
-              const file = e.target.files?.[0];
-              if (!file) return;
-              setYaml(await file.text());
-              toast(`${file.name} loaded — review and save`);
-              e.target.value = "";
-            }}
-          />
-        </div>
-        <p className="mt-3 text-caption text-low">
-          Config exports are the file on disk. The usage export contains the most recent 1000
-          requests from the event log. Importing only fills the editor — nothing is written until
-          you save.
-        </p>
-      </Panel>
     </Page>
   );
 }
