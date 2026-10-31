@@ -7,7 +7,11 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -38,15 +42,53 @@ func HashPassword(password string) (string, error) {
 // AdminSessionCookie is the cookie name carrying the admin session.
 const AdminSessionCookie = "hangar_admin_session"
 
+// TrustHeader is the header the fleet's auth-gateway injects when it has
+// authenticated the human and proxies the request to hangar (admin.auth_mode
+// must be "gateway" and the value must equal admin.gateway_secret).
+const TrustHeader = "X-Hangar-Trust"
+
+// GatewayTrusted reports whether the request carries the gateway trust
+// header with the configured secret. The check is source-agnostic (loopback
+// or not) and constant-time; a wrong or absent secret is simply false. An
+// empty configured secret never trusts anything.
+func GatewayTrusted(cfg *config.Config, r *http.Request) bool {
+	if cfg == nil || cfg.Admin.AuthMode != config.AuthModeGateway || cfg.Admin.GatewaySecret == "" {
+		return false
+	}
+	presented := r.Header.Get(TrustHeader)
+	if presented == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(presented), []byte(cfg.Admin.GatewaySecret)) == 1
+}
+
+// gatewaySecretEntropy is the random body of a gateway secret: 32 bytes ->
+// 64 hex chars, 256 bits of entropy.
+const gatewaySecretEntropy = 32
+
+// GenerateGatewaySecret mints a fresh X-Hangar-Trust shared secret. Unlike
+// consumer keys it is stored verbatim in config.yaml (the auth-gateway needs
+// the plaintext to inject the header).
+func GenerateGatewaySecret() (string, error) {
+	buf := make([]byte, gatewaySecretEntropy)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("auth: generate gateway secret: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
+
 // AdminAuth gates the /api/admin/* route group. With no password hash
-// configured the instance is in first-run state and the group stays open
-// for the setup wizard; otherwise a valid session cookie is required
-// (minted by POST /api/admin/login).
+// configured (and password auth mode) the instance is in first-run state
+// and the group stays open for the setup wizard; otherwise a valid session
+// cookie is required (minted by POST /api/admin/login). In gateway mode the
+// login is disabled and a request carrying the X-Hangar-Trust header with
+// the configured gateway secret is accepted instead — a still-valid session
+// cookie keeps working in both modes.
 func AdminAuth(cfg *config.Manager, sessions *SessionStore) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			current := cfg.Current()
-			if current.Admin.PasswordHash == "" {
+			if current.Admin.PasswordHash == "" && current.Admin.AuthMode != config.AuthModeGateway {
 				// first-run: wizard not completed yet
 				next.ServeHTTP(w, r)
 				return
@@ -56,6 +98,10 @@ func AdminAuth(cfg *config.Manager, sessions *SessionStore) func(http.Handler) h
 					next.ServeHTTP(w, r)
 					return
 				}
+			}
+			if GatewayTrusted(current, r) {
+				next.ServeHTTP(w, r)
+				return
 			}
 			writeJSONError(w, http.StatusUnauthorized, "admin session required")
 		})

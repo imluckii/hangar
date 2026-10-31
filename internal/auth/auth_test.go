@@ -98,6 +98,156 @@ func TestVerifyAdminPassword(t *testing.T) {
 	}
 }
 
+// gatewayConfig builds a config locked behind gateway auth mode.
+func gatewayConfig(t *testing.T, secret string) *config.Config {
+	t.Helper()
+	hash, err := HashPassword("hunter2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Admin.PasswordHash = hash
+	cfg.Admin.AuthMode = config.AuthModeGateway
+	cfg.Admin.GatewaySecret = secret
+	return cfg
+}
+
+func TestAdminAuthGatewayMode(t *testing.T) {
+	const secret = "gw-" + "0123456789abcdef0123456789abcdef" // >= 16 chars
+	handlerFor := func(mgr *config.Manager, sessions *SessionStore) http.Handler {
+		return AdminAuth(mgr, sessions)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+	}
+
+	cfg := gatewayConfig(t, secret)
+	mgr := newMgr(t, cfg)
+	sessions := NewSessionStore(time.Hour)
+	handler := handlerFor(mgr, sessions)
+
+	codeWith := func(prepare func(*http.Request)) int {
+		req := httptest.NewRequest("GET", "/api/admin/version", nil)
+		prepare(req)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// Missing header: 401, same as any unauthenticated caller.
+	if code := codeWith(func(*http.Request) {}); code != http.StatusUnauthorized {
+		t.Errorf("no header code = %d, want 401", code)
+	}
+	// Wrong secret: still 401, no distinction.
+	if code := codeWith(func(r *http.Request) { r.Header.Set(TrustHeader, "gw-wrong-wrong-wrong") }); code != http.StatusUnauthorized {
+		t.Errorf("wrong secret code = %d, want 401", code)
+	}
+	// Correct header: through.
+	if code := codeWith(func(r *http.Request) { r.Header.Set(TrustHeader, secret) }); code != http.StatusOK {
+		t.Errorf("correct header code = %d, want 200", code)
+	}
+	// A still-valid session cookie keeps working in gateway mode.
+	token, err := sessions.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := codeWith(func(r *http.Request) { r.AddCookie(&http.Cookie{Name: AdminSessionCookie, Value: token}) }); code != http.StatusOK {
+		t.Errorf("session cookie in gateway mode code = %d, want 200", code)
+	}
+	// Cookie + header together: fine (either suffices).
+	if code := codeWith(func(r *http.Request) {
+		r.AddCookie(&http.Cookie{Name: AdminSessionCookie, Value: token})
+		r.Header.Set(TrustHeader, secret)
+	}); code != http.StatusOK {
+		t.Errorf("cookie+header code = %d, want 200", code)
+	}
+}
+
+func TestAdminAuthGatewayFirstRunStaysClosed(t *testing.T) {
+	// Gateway mode hand-edited into config before any password exists: the
+	// group must NOT fall into the open first-run state.
+	cfg := config.Default()
+	cfg.Admin.AuthMode = config.AuthModeGateway
+	cfg.Admin.GatewaySecret = "gw-" + "0123456789abcdef0123456789abcdef"
+	mgr := newMgr(t, cfg)
+	handler := AdminAuth(mgr, NewSessionStore(0))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/api/admin/version", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("first-run gateway code = %d, want 401", rec.Code)
+	}
+	rec2 := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/admin/version", nil)
+	req.Header.Set(TrustHeader, cfg.Admin.GatewaySecret)
+	handler.ServeHTTP(rec2, req)
+	if rec2.Code != http.StatusOK {
+		t.Errorf("first-run gateway with header code = %d, want 200", rec2.Code)
+	}
+}
+
+func TestGatewayTrusted(t *testing.T) {
+	const secret = "gw-" + "0123456789abcdef0123456789abcdef"
+	reqWithHeader := func(mode, configured, presented string) *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		if presented != "" {
+			r.Header.Set(TrustHeader, presented)
+		}
+		return r
+	}
+
+	// Password mode: the header is ignored even when the secret matches.
+	pw := config.Default()
+	pw.Admin.AuthMode = config.AuthModePassword
+	pw.Admin.GatewaySecret = secret
+	if GatewayTrusted(pw, reqWithHeader("", secret, secret)) {
+		t.Error("trust header accepted in password mode")
+	}
+	// Gateway mode with an empty configured secret trusts nothing.
+	empty := config.Default()
+	empty.Admin.AuthMode = config.AuthModeGateway
+	if GatewayTrusted(empty, reqWithHeader("", "", "some-header-value")) {
+		t.Error("empty configured secret trusted a header")
+	}
+	// Gateway mode: exact secret only.
+	gw := gatewayConfig(t, secret)
+	if !GatewayTrusted(gw, reqWithHeader("", secret, secret)) {
+		t.Error("correct secret refused")
+	}
+	if GatewayTrusted(gw, reqWithHeader("", secret, secret+"x")) {
+		t.Error("prefix secret accepted")
+	}
+	if GatewayTrusted(gw, reqWithHeader("", secret, "")) {
+		t.Error("empty presented header accepted")
+	}
+	if GatewayTrusted(nil, reqWithHeader("", secret, secret)) {
+		t.Error("nil config trusted")
+	}
+}
+
+func TestGenerateGatewaySecret(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 16; i++ {
+		secret, err := GenerateGatewaySecret()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(secret) != 64 {
+			t.Errorf("secret length = %d (%q)", len(secret), secret)
+		}
+		for _, r := range secret {
+			if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+				t.Fatalf("secret not lowercase hex: %q", secret)
+			}
+		}
+		if seen[secret] {
+			t.Fatalf("duplicate secret generated: %q", secret)
+		}
+		seen[secret] = true
+	}
+}
+
 func TestSessionStoreExpiry(t *testing.T) {
 	s := NewSessionStore(50 * time.Millisecond)
 	token, err := s.Create()

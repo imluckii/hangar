@@ -17,6 +17,14 @@ const (
 	StrategyRoundRobin = "round-robin" // spread load across accounts
 )
 
+// Admin auth modes. "password" is today's behavior (sessions minted by
+// POST /api/admin/login); "gateway" disables that login and trusts the
+// fleet's auth-gateway instead, via the X-Hangar-Trust header.
+const (
+	AuthModePassword = "password"
+	AuthModeGateway  = "gateway"
+)
+
 // Config is the root of config.yaml.
 type Config struct {
 	Server   Server `yaml:"server"`
@@ -43,11 +51,19 @@ type Server struct {
 	BaseURL string `yaml:"base_url"`
 }
 
-// Admin holds the single-admin credentials.
+// Admin holds the single-admin credentials and auth mode.
 type Admin struct {
 	// PasswordHash is a bcrypt hash of the admin password. Empty until the
 	// first-run wizard sets it; the admin API refuses to authenticate then.
 	PasswordHash string `yaml:"password_hash"`
+	// AuthMode selects how the admin surface authenticates: "password"
+	// (default) or "gateway" (login disabled; the auth-gateway injects
+	// X-Hangar-Trust with GatewaySecret when proxying authenticated users).
+	AuthMode string `yaml:"auth_mode"`
+	// GatewaySecret is the shared secret accepted in the X-Hangar-Trust
+	// header while AuthMode is "gateway". Cleared when flipping back to
+	// password mode, so no dormant credential sits in the file.
+	GatewaySecret string `yaml:"gateway_secret"`
 }
 
 // Account references one logged-in provider account. Credentials live in
@@ -178,6 +194,7 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 func Default() *Config {
 	return &Config{
 		Server:   Server{Bind: "127.0.0.1:8080"},
+		Admin:    Admin{AuthMode: AuthModePassword},
 		DataDir:  "data",
 		LogLevel: "info",
 		Routing: Routing{
@@ -225,6 +242,22 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("routing.strategy: unknown strategy %q (want %q or %q)",
 			c.Routing.Strategy, StrategyFillFirst, StrategyRoundRobin)
 	}
+
+	switch c.Admin.AuthMode {
+	case "", AuthModePassword:
+		// default (filled by ApplyDefaults) — today's behavior
+	case AuthModeGateway:
+		// Gateway mode without a secret would trust nothing but stale
+		// session cookies and lock the public URL out; refuse at parse
+		// time so a hand-edited config cannot brick the panel.
+		if n := len(c.Admin.GatewaySecret); n < 16 {
+			return fmt.Errorf("admin.gateway_secret: must be at least 16 characters in gateway mode, got %d", n)
+		}
+	default:
+		return fmt.Errorf("admin.auth_mode: unknown mode %q (want %q or %q)",
+			c.Admin.AuthMode, AuthModePassword, AuthModeGateway)
+	}
+
 	if c.Routing.AffinityTTL.D() < 0 {
 		return fmt.Errorf("routing.affinity_ttl: must not be negative")
 	}
@@ -358,6 +391,9 @@ func (c *Config) ApplyDefaults() *Config {
 	def := Default()
 	if c.Server.Bind == "" {
 		c.Server.Bind = def.Server.Bind
+	}
+	if c.Admin.AuthMode == "" {
+		c.Admin.AuthMode = AuthModePassword
 	}
 	if c.DataDir == "" {
 		c.DataDir = def.DataDir

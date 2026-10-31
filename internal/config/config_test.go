@@ -166,6 +166,9 @@ accounts:
 		{"bad bind", `server: {bind: "not an addr:port"}`, "server.bind"},
 		{"unknown field", "bogus_field: 1\n", "field bogus_field"},
 		{"bad duration", "routing:\n  affinity_ttl: soonish", "invalid duration"},
+		{"bad auth mode", "admin:\n  auth_mode: sso\n", "admin.auth_mode"},
+		{"gateway without secret", "admin:\n  auth_mode: gateway\n", "admin.gateway_secret"},
+		{"gateway short secret", "admin:\n  auth_mode: gateway\n  gateway_secret: tooshort\n", "admin.gateway_secret"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -177,6 +180,45 @@ accounts:
 				t.Fatalf("error %q does not contain %q", err.Error(), tt.want)
 			}
 		})
+	}
+}
+
+// gatewaySecret64 is a valid-shaped shared secret for round-trip tests.
+const gatewaySecret64 = "5f4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b5f4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b"
+
+func TestAdminAuthModeRoundTrip(t *testing.T) {
+	// Default stays password mode, byte-for-byte today's behavior.
+	def, err := Parse([]byte("server:\n  bind: 127.0.0.1:8080\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Admin.AuthMode != AuthModePassword || def.Admin.GatewaySecret != "" {
+		t.Errorf("default admin = %+v, want password mode with no secret", def.Admin)
+	}
+
+	// Gateway mode parses, survives a save/load round trip.
+	cfg, err := Parse([]byte("admin:\n  auth_mode: gateway\n  gateway_secret: " + gatewaySecret64 + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Admin.AuthMode != AuthModeGateway || cfg.Admin.GatewaySecret != gatewaySecret64 {
+		t.Fatalf("parsed admin = %+v", cfg.Admin)
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	disk, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk.Admin.AuthMode != AuthModeGateway || disk.Admin.GatewaySecret != gatewaySecret64 {
+		t.Errorf("round-tripped admin = %+v", disk.Admin)
+	}
+	// The file really holds the fields (the watcher reloads from bytes).
+	raw, _ := os.ReadFile(path)
+	if !strings.Contains(string(raw), "auth_mode: gateway") || !strings.Contains(string(raw), "gateway_secret: "+gatewaySecret64) {
+		t.Errorf("yaml missing gateway fields:\n%s", raw)
 	}
 }
 

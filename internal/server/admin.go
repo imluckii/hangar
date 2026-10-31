@@ -41,6 +41,7 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/admin/accounts/login/cancel", wrap(s.handleAdminLoginCancel))
 	mux.Handle("GET /api/admin/settings", wrap(s.handleAdminSettingsGet))
 	mux.Handle("PUT /api/admin/settings", wrap(s.handleAdminSettingsPut))
+	mux.Handle("POST /api/admin/settings/auth", wrap(s.handleAdminSettingsAuthPost))
 	mux.Handle("GET /api/admin/routing", wrap(s.handleAdminRoutingGet))
 	mux.Handle("PUT /api/admin/routing", wrap(s.handleAdminRoutingPut))
 	mux.Handle("GET /api/admin/keys", wrap(s.handleAdminKeysList))
@@ -68,13 +69,19 @@ func (s *Server) handleAdminVersion(w http.ResponseWriter, r *http.Request) {
 const failedLoginDelay = 500 * time.Millisecond
 
 func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfg.Current()
+	if cfg.Admin.AuthMode == config.AuthModeGateway {
+		// The auth-gateway owns human auth in this mode; the panel shows
+		// this message as a notice instead of the password form.
+		writeError(w, http.StatusForbidden, "admin auth is handled by the gateway", "authentication_error")
+		return
+	}
 	var body struct {
 		Password string `json:"password"`
 	}
 	if err := decodeJSON(w, r, io.LimitReader(r.Body, 16<<10), &body); err != nil {
 		return
 	}
-	cfg := s.cfg.Current()
 	if cfg.Admin.PasswordHash == "" {
 		writeError(w, http.StatusConflict, "admin password not configured yet (first run)", "invalid_request_error")
 		return
@@ -115,20 +122,38 @@ func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAdminAuthStatus answers the panel's first question on load: is this
-// a first run (no password yet) and do we already hold a session? It is
-// intentionally unguarded — it leaks no secrets and the login screen needs it
-// before any session exists.
+// a first run (no password yet), how is admin auth configured, and do we
+// already hold access? It is intentionally unguarded — it leaks no secrets
+// and the login screen needs it before any session exists. A valid gateway
+// trust header counts as authed so the panel boots straight in when fronted
+// by the auth-gateway (no login wall, no redirect loop).
 func (s *Server) handleAdminAuthStatus(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfg.Current()
 	authed := false
 	if cookie, err := r.Cookie(auth.AdminSessionCookie); err == nil {
 		authed = s.sessions.Valid(cookie.Value)
 	}
+	if !authed && auth.GatewayTrusted(cfg, r) {
+		authed = true
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"password_set": cfg.Admin.PasswordHash != "",
+		"auth_mode":    cfg.Admin.AuthMode,
 		"authed":       authed,
 		"version":      s.version,
 	})
+}
+
+// adminAuthenticated reports whether the caller presents admin access
+// directly: a live session cookie or the gateway trust header. The route
+// guard already enforces this; flip endpoints re-check explicitly so even
+// the open first-run state can never let a caller without either lock the
+// owner out.
+func (s *Server) adminAuthenticated(r *http.Request) bool {
+	if cookie, err := r.Cookie(auth.AdminSessionCookie); err == nil && s.sessions.Valid(cookie.Value) {
+		return true
+	}
+	return auth.GatewayTrusted(s.cfg.Current(), r)
 }
 
 // minAdminPassword is the floor for bootstrap and rotated passwords.

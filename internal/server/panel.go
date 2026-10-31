@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/imluckii/hangar/internal/auth"
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/pool"
 	"github.com/imluckii/hangar/internal/provider"
@@ -182,9 +183,28 @@ func (s *Server) handleAdminAccountRemove(w http.ResponseWriter, r *http.Request
 // ---- settings ----
 
 type settingsDTO struct {
-	Bind       bindDTO `json:"bind"`
-	ConfigYaml string  `json:"config_yaml"`
-	FirstRun   bool    `json:"first_run"` // config.yaml does not exist on disk yet
+	Bind       bindDTO         `json:"bind"`
+	Auth       authSettingsDTO `json:"auth"`
+	ConfigYaml string          `json:"config_yaml"`
+	FirstRun   bool            `json:"first_run"` // config.yaml does not exist on disk yet
+}
+
+// authSettingsDTO is the admin-auth section: the active mode plus the
+// gateway shared secret (present when gateway mode is on — the route is
+// admin-gated and the secret lives in config.yaml anyway, so the Settings
+// page can show it with a copy button).
+type authSettingsDTO struct {
+	AuthMode      string `json:"auth_mode"`
+	GatewaySecret string `json:"gateway_secret,omitempty"`
+	HasSecret     bool   `json:"has_secret"`
+}
+
+func authToDTO(a config.Admin) authSettingsDTO {
+	return authSettingsDTO{
+		AuthMode:      a.AuthMode,
+		GatewaySecret: a.GatewaySecret,
+		HasSecret:     a.GatewaySecret != "",
+	}
 }
 
 type bindDTO struct {
@@ -214,6 +234,7 @@ func (s *Server) settingsSnapshot() settingsDTO {
 	}
 	return settingsDTO{
 		Bind:       splitBind(cfg.Server.Bind),
+		Auth:       authToDTO(cfg.Admin),
 		ConfigYaml: string(raw),
 		FirstRun:   firstRun,
 	}
@@ -264,6 +285,77 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 		}
 		s.cfg.Update(parsed)
 	}
+	writeJSON(w, http.StatusOK, s.settingsSnapshot())
+}
+
+// handleAdminSettingsAuthPost flips admin.auth_mode and (re)generates the
+// gateway shared secret. The caller must be authenticated right now (session
+// cookie or trust header — re-checked explicitly, the guard alone is not
+// enough in the open first-run state): the API must never let an
+// unauthenticated caller lock the owner out. Flipping to gateway always
+// mints a fresh secret; regenerate_secret rotates it in place; flipping
+// back to password clears it. The response carries the settings snapshot,
+// so the secret is available exactly at mint time.
+func (s *Server) handleAdminSettingsAuthPost(w http.ResponseWriter, r *http.Request) {
+	if !s.adminAuthenticated(r) {
+		writeError(w, http.StatusForbidden,
+			"changing the admin auth mode requires an authenticated admin (session cookie or gateway trust header)",
+			"authentication_error")
+		return
+	}
+	var in struct {
+		AuthMode         string `json:"auth_mode"`
+		RegenerateSecret bool   `json:"regenerate_secret"`
+	}
+	if err := decodeJSON(w, r, io.LimitReader(r.Body, 4<<10), &in); err != nil {
+		return
+	}
+	mode := strings.TrimSpace(in.AuthMode)
+
+	// Decide the secret rotation before touching config so generation
+	// failures never half-apply.
+	var newSecret string
+	rotate := false
+	switch mode {
+	case config.AuthModeGateway:
+		cur := s.cfg.Current()
+		if cur.Admin.AuthMode != config.AuthModeGateway || in.RegenerateSecret {
+			secret, err := auth.GenerateGatewaySecret()
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
+				return
+			}
+			newSecret, rotate = secret, true
+		}
+	case config.AuthModePassword:
+	default:
+		writeError(w, http.StatusBadRequest,
+			fmt.Sprintf("auth_mode: unknown mode %q (want %q or %q)", mode, config.AuthModePassword, config.AuthModeGateway),
+			"invalid_request_error")
+		return
+	}
+
+	if _, err := s.cfg.Edit(func(c *config.Config) {
+		if mode == config.AuthModeGateway {
+			if rotate {
+				c.Admin.GatewaySecret = newSecret
+			}
+			c.Admin.AuthMode = config.AuthModeGateway
+		} else {
+			c.Admin.AuthMode = config.AuthModePassword
+			c.Admin.GatewaySecret = "" // no dormant credential in the file
+		}
+	}); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
+		return
+	}
+	if mode == config.AuthModeGateway {
+		s.logger.Info("admin auth mode set to gateway; password login disabled")
+	} else {
+		s.logger.Info("admin auth mode set to password; gateway secret cleared")
+	}
+	// The snapshot carries the new secret in auth.gateway_secret (once, at
+	// mint time) — same shape as GET /api/admin/settings.
 	writeJSON(w, http.StatusOK, s.settingsSnapshot())
 }
 
