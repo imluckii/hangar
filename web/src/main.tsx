@@ -7,6 +7,13 @@ import "@fontsource/archivo/700.css";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "./index.css";
+
+// Dev-only populated look for design audits: ?fixture serves canned admin
+// API data instead of the engine. Dead-code-eliminated from prod builds.
+if (import.meta.env.DEV && new URLSearchParams(location.search).has("fixture")) {
+  await import("./api/fixture");
+}
+
 import App from "./App";
 
 createRoot(document.getElementById("root")!).render(
