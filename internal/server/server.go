@@ -123,6 +123,9 @@ func New(opts Options) *Server {
 	mux.Handle("GET /models", proxy) // codex CLI hits {base}/models directly
 	mux.Handle("POST /v1/chat/completions", proxy)
 	mux.Handle("POST /v1/responses", proxy)
+	// Websocket handshakes for the responses face arrive as GET + Upgrade;
+	// handleProxy answers 404 for a plain GET (no upgrade) as before.
+	mux.Handle("GET /v1/responses", proxy)
 
 	// Provider-native faces (anthropic /v1/messages) own their dialect:
 	// anthropic auth spelling, routing preference and error shape.
@@ -205,6 +208,12 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/v1/chat/completions":
 		s.handleCompletion(w, r, provider.FaceChatCompletions)
 	case r.URL.Path == "/v1/responses":
+		if r.Method == http.MethodGet && !isUpgradeRequest(r) {
+			// Only websocket handshakes use GET here; anything else keeps
+			// the pre-ws 404 shape.
+			writeError(w, http.StatusNotFound, "not found", "invalid_request_error")
+			return
+		}
 		s.handleCompletion(w, r, provider.FaceResponses)
 	default:
 		writeError(w, http.StatusNotFound, "not found", "invalid_request_error")
@@ -250,6 +259,15 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 // route through the pool (session affinity, failover, cooldown), stream the
 // provider reply back, and record one usage event per request.
 func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face provider.Face) {
+	// Websocket upgrade on the responses face takes the relay path first
+	// (M2, dark until a client sends Upgrade). On upstream dial failure it
+	// declines, falling through to the ordinary HTTP/SSE request below.
+	if face == provider.FaceResponses && isUpgradeRequest(r) {
+		if s.maybeResponsesWebsocket(w, r) {
+			return
+		}
+	}
+
 	started := time.Now()
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxProxyBody+1))

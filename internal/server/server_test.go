@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/imluckii/hangar/internal/auth"
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/pool"
@@ -33,6 +35,7 @@ const (
 	behave500                   // transient upstream failure
 	behave429                   // quota upstream failure
 	behaveEmpty                 // 200 with an empty stream body
+	behaveNoWS                  // refuse the websocket upgrade (GET /responses)
 )
 
 type fakeUpstream struct {
@@ -43,6 +46,9 @@ type fakeUpstream struct {
 	attempts map[string]int
 	behavior map[string]behavior
 	accID    string // chatgpt-account-id of the last /responses call
+	// websocket endpoint state (GET /responses)
+	wsHeaders   http.Header
+	wsCloseCode websocket.StatusCode
 }
 
 func newFakeUpstream(t *testing.T) *fakeUpstream {
@@ -108,6 +114,47 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 			return
 		}
 		_, _ = w.Write(data)
+	})
+
+	mux.HandleFunc("GET /responses", func(w http.ResponseWriter, r *http.Request) {
+		// Websocket upgrade endpoint for the responses-ws relay tests:
+		// echoes every frame back verbatim and records the handshake
+		// headers + the close code it observed. Scripted "no ws" behavior
+		// refuses the upgrade so the relay's HTTP fallback gets exercised.
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		f.mu.Lock()
+		f.attempts[token]++
+		f.wsHeaders = r.Header.Clone()
+		b := f.behavior[token]
+		f.mu.Unlock()
+		if b == behaveNoWS {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"no websockets here"}`))
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("fake ws accept: %v", err)
+			return
+		}
+		defer conn.Close(websocket.StatusInternalError, "fake done")
+		for {
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			typ, data, err := conn.Read(ctx)
+			cancel()
+			if err != nil {
+				f.mu.Lock()
+				f.wsCloseCode = websocket.CloseStatus(err)
+				f.mu.Unlock()
+				return
+			}
+			wctx, wcancel := context.WithTimeout(r.Context(), 5*time.Second)
+			werr := conn.Write(wctx, typ, data)
+			wcancel()
+			if werr != nil {
+				return
+			}
+		}
 	})
 
 	f.srv = httptest.NewServer(mux)

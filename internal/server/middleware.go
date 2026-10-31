@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 )
@@ -35,6 +38,17 @@ func (w *statusWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// Hijack passes the connection through for websocket upgrades: the relay
+// needs the raw conn after the 101. Without this promotion the wrapped
+// writer hides the underlying http.Hijacker and upgrades would fail.
+func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("server: underlying response writer does not support hijack")
+	}
+	return hj.Hijack()
 }
 
 // withMiddleware adds panic recovery and request logging with ids.
