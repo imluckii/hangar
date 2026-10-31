@@ -523,7 +523,7 @@ export default function DashboardPage() {
                 )}
               />
             ) : (
-              <p className="flex h-52 items-center justify-center px-6 text-center text-small text-low">
+              <p className="flex h-36 items-center justify-center px-6 text-center text-small text-low sm:h-52">
                 No history in this window yet — the first proxied request starts the line.
               </p>
             )
@@ -539,7 +539,7 @@ export default function DashboardPage() {
               )}
             />
           ) : (
-            <p className="flex h-52 items-center justify-center px-6 text-center text-small text-low">
+            <p className="flex h-36 items-center justify-center px-6 text-center text-small text-low sm:h-52">
               No drain recorded yet — it appears once quota moves between two points.
             </p>
           )}

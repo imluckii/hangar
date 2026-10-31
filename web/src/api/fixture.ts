@@ -9,6 +9,9 @@
   snake_case shapes (see client.ts's Raw* interfaces).
 */
 
+// Stick for the whole tab session, so SPA navigations keep the fixture data.
+sessionStorage.setItem("fixture", "1");
+
 const NOW = Date.now();
 const min = 60_000;
 const iso = (offsetMs: number) => new Date(NOW + offsetMs).toISOString();

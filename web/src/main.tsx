@@ -9,8 +9,13 @@ import "@fontsource/ibm-plex-mono/500.css";
 import "./index.css";
 
 // Dev-only populated look for design audits: ?fixture serves canned admin
-// API data instead of the engine. Dead-code-eliminated from prod builds.
-if (import.meta.env.DEV && new URLSearchParams(location.search).has("fixture")) {
+// API data instead of the engine (sessionStorage keeps it across SPA route
+// changes). Dead-code-eliminated from prod builds.
+if (
+  import.meta.env.DEV &&
+  (new URLSearchParams(location.search).has("fixture") ||
+    sessionStorage.getItem("fixture") === "1")
+) {
   await import("./api/fixture");
 }
 

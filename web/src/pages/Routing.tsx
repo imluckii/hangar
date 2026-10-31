@@ -114,16 +114,17 @@ export default function RoutingPage() {
           >
             <p className="mb-1.5 text-caption text-mid">Affinity TTL</p>
             <div className="flex items-center gap-2">
-              <Input
-                type="number"
-                min={1}
-                max={1440}
-                value={draft.affinityTtlMin}
-                onChange={(e) =>
-                  patch((d) => void (d.affinityTtlMin = Math.max(1, Number(e.target.value) || 1)))
-                }
-                className="w-24"
-              />
+              <div className="w-24">
+                <Input
+                  type="number"
+                  min={1}
+                  max={1440}
+                  value={draft.affinityTtlMin}
+                  onChange={(e) =>
+                    patch((d) => void (d.affinityTtlMin = Math.max(1, Number(e.target.value) || 1)))
+                  }
+                />
+              </div>
               <span className="text-caption text-low">minutes</span>
             </div>
           </div>
@@ -199,16 +200,17 @@ export default function RoutingPage() {
             <div>
               <p className="mb-1.5 text-caption text-mid">Cooldown after quota / auth errors</p>
               <div className="flex items-center gap-2">
-                <Input
-                  type="number"
-                  min={1}
-                  max={240}
-                  value={draft.failover.cooldownMin}
-                  onChange={(e) =>
-                    patch((d) => void (d.failover.cooldownMin = Math.max(1, Number(e.target.value) || 1)))
-                  }
-                  className="w-24"
-                />
+                <div className="w-24">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={240}
+                    value={draft.failover.cooldownMin}
+                    onChange={(e) =>
+                      patch((d) => void (d.failover.cooldownMin = Math.max(1, Number(e.target.value) || 1)))
+                    }
+                  />
+                </div>
                 <span className="text-caption text-low">minutes</span>
               </div>
             </div>
