@@ -38,11 +38,11 @@ export function Segmented<T extends string>({
             aria-selected={active}
             onClick={() => onChange(opt.value)}
             className={cn(
-              "hit relative cursor-pointer rounded-[5px] text-mid transition-colors duration-150 active:opacity-75",
+              "hit relative cursor-pointer rounded-sm text-mid transition-colors duration-150 active:opacity-75",
               // 44px targets on touch; compact from sm
               size === "sm"
-                ? "min-h-11 px-3 text-[13px] sm:min-h-0 sm:px-2.5 sm:py-1 sm:text-[12px]"
-                : "min-h-11 px-3.5 text-[13.5px] sm:min-h-0 sm:px-3 sm:py-1.5 sm:text-[13px]",
+                ? "min-h-11 px-3 text-small sm:min-h-0 sm:px-2.5 sm:py-1 sm:text-caption"
+                : "min-h-11 px-3.5 text-small sm:min-h-0 sm:px-3 sm:py-1.5",
               active && "text-hi",
               !active && "hover:text-hi",
             )}
@@ -50,7 +50,7 @@ export function Segmented<T extends string>({
             {active && (
               <motion.span
                 layoutId={layoutId}
-                className="absolute inset-0 rounded-[5px] border border-line2 bg-bg2"
+                className="absolute inset-0 rounded-sm border border-line2 bg-bg2"
                 transition={{ type: "spring", stiffness: 500, damping: 38 }}
               />
             )}

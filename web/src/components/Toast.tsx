@@ -45,7 +45,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: 12 }}
               transition={{ duration: 0.18, ease: "easeOut" }}
-              className="flex items-center gap-2.5 rounded-md border border-line2 bg-bg2 px-3.5 py-2.5 text-[13px] text-hi shadow-[0_8px_32px_rgba(0,0,0,0.5)]"
+              className="flex items-center gap-2.5 rounded-lg border border-line2 bg-bg2 px-3.5 py-2.5 text-small text-hi shadow-[0_8px_32px_rgba(0,0,0,0.5)]"
             >
               {t.kind === "ok" ? (
                 <Check size={14} className="shrink-0 text-ok" />

@@ -145,15 +145,15 @@ export function AddAccountWizard({
               <ProviderTag provider={p.id} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-[13.5px] font-medium text-hi">{p.name}</span>
-                  <span className="text-[11px] text-low">{p.flow}</span>
+                  <span className="text-small font-medium text-hi">{p.name}</span>
+                  <span className="text-fine text-low">{p.flow}</span>
                 </div>
-                <p className="mt-1 text-[12.5px] leading-5 text-mid">{p.note}</p>
+                <p className="mt-1 text-small leading-5 text-mid">{p.note}</p>
               </div>
             </button>
           ))}
-          {error && <p className="text-[12.5px] text-err">{error}</p>}
-          <p className="mt-1 text-[12px] text-low">
+          {error && <p className="text-small text-err">{error}</p>}
+          <p className="mt-1 text-caption text-low">
             Logins run through the provider's own device flow — Hangar never sees your password.
           </p>
         </div>
@@ -163,18 +163,18 @@ export function AddAccountWizard({
         <div className="flex flex-col items-center py-2 text-center">
           {device.userCode ? (
             <>
-              <p className="text-[13px] text-mid">Enter this code at</p>
+              <p className="text-small text-mid">Enter this code at</p>
               <a
                 href={device.verificationUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 text-[13.5px] text-accent hover:text-accent-hi"
+                className="inline-flex max-w-full items-center gap-1.5 break-all text-small text-accent hover:text-accent-hi"
               >
                 {device.verificationUrl}
-                <ExternalLink size={12} />
+                <ExternalLink size={12} className="shrink-0" />
               </a>
               <div className="mt-5 flex items-center gap-2 rounded-lg border border-line2 bg-bg0 px-6 py-4">
-                <span className="font-mono text-2xl font-medium tracking-[0.18em] text-hi">
+                <span className="font-mono text-title font-medium tracking-[0.18em] text-hi">
                   {device.userCode}
                 </span>
                 <CopyButton text={device.userCode} label="Copy code" />
@@ -182,26 +182,26 @@ export function AddAccountWizard({
             </>
           ) : (
             <>
-              <p className="text-[13px] text-mid">Open this link to authorize Hangar</p>
-              <div className="mt-4 flex items-center gap-2 rounded-lg border border-line2 bg-bg0 px-5 py-3">
-                <span className="truncate font-mono text-[13px] text-hi">
+              <p className="text-small text-mid">Open this link to authorize Hangar</p>
+              <div className="mt-4 flex max-w-full items-center gap-2 rounded-lg border border-line2 bg-bg0 px-5 py-3">
+                <span className="min-w-0 truncate font-mono text-small text-hi">
                   {device.verificationUrl}
                 </span>
                 <CopyButton text={device.verificationUrl} label="Copy link" />
               </div>
-              <p className="mt-3 max-w-[380px] text-[12px] text-low">
+              <p className="mt-3 max-w-[380px] text-caption text-low">
                 The browser must land on the local callback — forward the port first when working
                 over SSH (ssh -L 54545:localhost:54545 this-host).
               </p>
             </>
           )}
 
-          <div className="mt-6 flex items-center gap-2.5 text-[12.5px] text-mid">
+          <div className="mt-6 flex items-center gap-2.5 text-small text-mid">
             <Loader2 size={13} className="animate-spin text-accent" />
             {pollMsg}
-            <span className="tnum font-mono text-[11.5px] text-low">{elapsed}s</span>
+            <span className="tnum font-mono text-fine text-low">{elapsed}s</span>
           </div>
-          <p className="mt-2 text-[12px] text-low">Closing this dialog cancels the login.</p>
+          <p className="mt-2 text-caption text-low">Closing this dialog cancels the login.</p>
         </div>
       )}
 
@@ -210,8 +210,8 @@ export function AddAccountWizard({
           <span className="flex size-10 items-center justify-center rounded-full border border-ok/30 bg-ok/10">
             <Check size={18} className="text-ok" />
           </span>
-          <p className="mt-4 text-[15px] font-medium text-hi">{done.label} parked</p>
-          <p className="mt-1 text-[13px] text-mid">
+          <p className="mt-4 text-lead font-medium text-hi">{done.label} parked</p>
+          <p className="mt-1 text-small text-mid">
             {done.provider === "codex" ? "Codex" : "Claude"}
             {done.plan ? ` · ${done.plan}` : ""} · routing enabled
           </p>

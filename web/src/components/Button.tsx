@@ -29,8 +29,8 @@ export function Button({ variant = "default", size = "md", className, ...rest }:
         "disabled:pointer-events-none disabled:opacity-45",
         // 44px targets on touch; the compact desktop size returns at sm
         size === "sm"
-          ? "h-11 px-4 text-[13px] sm:h-8 sm:px-3 sm:text-[12.5px]"
-          : "h-11 px-4 text-[14px] sm:h-9 sm:px-4 sm:text-[13.5px]",
+          ? "h-11 px-4 text-small sm:h-8 sm:px-3 sm:text-caption"
+          : "h-11 px-4 text-body sm:h-9 sm:px-4 sm:text-small",
         variants[variant],
         className,
       )}

@@ -37,6 +37,28 @@
   --color-codex: #35b489;
   --color-claude: #e08a6d;
   --color-gemini: #7b9de8;
+
+  /*
+    Type scale — the only font sizes in the app. Nothing gets a raw px
+    size; pick the nearest step. (Inputs stay 16px on phones via text-base:
+    that one is an iOS rule, not a scale choice.)
+  */
+  --text-micro: 0.625rem; /* 10px — axis ticks, tab labels */
+  --text-fine: 0.6875rem; /* 11px — mono data, table heads, meta */
+  --text-caption: 0.75rem; /* 12px — hints, labels, secondary info */
+  --text-small: 0.8125rem; /* 13px — dense body, descriptions */
+  --text-body: 0.875rem; /* 14px — default body, buttons */
+  --text-lead: 0.9375rem; /* 15px — brand, emphasized rows */
+  --text-stat: 1.1875rem; /* 19px — stat tiles */
+  --text-title: 1.5rem; /* 24px — page titles */
+  --text-display: 1.875rem; /* 30px — card hero numbers */
+  --text-hero: 2.75rem; /* 44px — the dashboard hero */
+
+  /* radii: controls < cards < overlays. One ladder, no one-offs. */
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
 }
 
 @layer base {
@@ -120,6 +142,7 @@
   /*
     Touch ergonomics: small visual controls keep their size but grow an
     invisible hit area on coarse pointers. Desktop never sees these.
+    -8px pads a 28px control to the 44px minimum; -13px covers the 18px toggle.
   */
   @media (pointer: coarse) {
     .hit {
@@ -128,7 +151,7 @@
     .hit::after {
       content: "";
       position: absolute;
-      inset: -7px;
+      inset: -8px;
       border-radius: inherit;
     }
     .hit-lg::after {

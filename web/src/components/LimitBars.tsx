@@ -23,11 +23,6 @@ function windowName(w: LimitWindow, kind: "primary" | "secondary"): string {
   return kind === "primary" ? "5h window" : "Weekly window";
 }
 
-function shortName(w: LimitWindow, kind: "primary" | "secondary"): string {
-  if (kind === "secondary") return "weekly";
-  return w.windowSeconds > 0 ? windowLen(w.windowSeconds) : "5h";
-}
-
 /**
  * The fill drifts from the calm accent toward the alarm red as the window
  * fills: untouched up to ~70%, fully red at 100%. One continuous shift,
@@ -72,8 +67,8 @@ function LimitBar({
   return (
     <div title={title}>
       <div className="flex items-baseline justify-between gap-3">
-        <span className="text-[11px] text-low">{name}</span>
-        <span className="tnum font-mono text-[11px] text-mid">{fmtPct(pct, 0)}</span>
+        <span className="text-fine text-low">{name}</span>
+        <span className="tnum font-mono text-fine text-mid">{fmtPct(pct, 0)}</span>
       </div>
       <div className="mt-1.5 flex items-center gap-2.5">
         <div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-bg3">
@@ -83,7 +78,7 @@ function LimitBar({
           />
         </div>
         {reset && (
-          <span className="tnum shrink-0 font-mono text-[10.5px] text-low">
+          <span className="tnum shrink-0 font-mono text-micro text-low">
             resets {relTime(reset, now)}
           </span>
         )}
@@ -106,7 +101,7 @@ export function LimitBars({
 }) {
   if (!limits || (!limits.primary && !limits.secondary)) {
     return (
-      <p className="text-[11.5px] text-low">
+      <p className="text-fine text-low">
         No window data yet — captured from the next request this account serves.
       </p>
     );
@@ -123,67 +118,8 @@ export function LimitBars({
   );
 }
 
-/** One row per window: short name, thin bar, percent. For dense tables. */
-function CompactBar({  w,
-  kind,
-  capturedAt,
-  now,
-}: {
-  w: LimitWindow;
-  kind: "primary" | "secondary";
-  capturedAt: string;
-  now: number;
-}) {
-  const pct = clampPct(w);
-  const reset = resetISO(w, capturedAt);
-  const name = windowName(w, kind);
-  const title = reset
-    ? `${name}: ${fmtPct(pct)} used — resets ${relTime(reset, now)}`
-    : `${name}: ${fmtPct(pct)} used`;
-  return (
-    <div className="flex items-center gap-2" title={title}>
-      <span className="w-12 shrink-0 text-[10px] leading-none text-low">
-        {shortName(w, kind)}
-      </span>
-      <div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-bg3">
-        <div className="h-full rounded-full" style={{ width: `${pct}%`, ...fillStyle(pct) }} />
-      </div>
-      <span className="tnum w-8 shrink-0 text-right font-mono text-[10px] leading-none text-mid">
-        {Math.round(pct)}%
-      </span>
-    </div>
-  );
-}
-
-/**
- * Dense limit strips for the dashboard fleet rows. Renders nothing until
- * a snapshot exists — absence stays quiet instead of growing a stub.
- */
-export function CompactLimitBars({
-  limits,
-  now,
-}: {
-  limits: RateLimits | null | undefined;
-  now: number;
-}) {
-  if (!limits) return null;
-  const rows: Array<[("primary" | "secondary"), LimitWindow]> = [];
-  if (limits.primary) rows.push(["primary", limits.primary]);
-  if (limits.secondary) rows.push(["secondary", limits.secondary]);
-  if (rows.length === 0) return null;
-  return (
-    <div className="flex flex-col gap-1.5">
-      {rows.map(([kind, w]) => (
-        <CompactBar key={kind} w={w} kind={kind} capturedAt={limits.capturedAt} now={now} />
-      ))}
-    </div>
-  );
-}
-
-// ---- quota cards (dashboard) ----
-
 /** Discrete fill tone by used percent: green ok, amber warn, red err. */
-export function usedTone(pct: number): string {
+function usedTone(pct: number): string {
   const u = Math.min(Math.max(pct, 0), 100);
   if (u >= 90) return "var(--color-err)";
   if (u >= 70) return "var(--color-warn)";
@@ -222,7 +158,7 @@ export function SegmentedBar({
       {Array.from({ length: segments }, (_, i) => (
         <span
           key={i}
-          className="h-full min-w-0 flex-1 rounded-[1px]"
+          className="h-full min-w-0 flex-1 rounded-xs"
           style={{ background: i < filled ? usedTone(pct) : "var(--color-bg3)" }}
         />
       ))}

@@ -15,7 +15,7 @@ export const STATE_LABEL: Record<AccountState, string> = {
   error: "Error",
 };
 
-export function StatusDot({
+function StatusDot({
   status,
   className,
 }: {
@@ -32,7 +32,7 @@ export function StatusDot({
 
 export function StatusPill({ status }: { status: AccountState }) {
   return (
-    <span className="inline-flex items-center gap-1.5 text-[12px] text-mid">
+    <span className="inline-flex items-center gap-1.5 text-caption text-mid">
       <StatusDot status={status} />
       {STATE_LABEL[status]}
     </span>
@@ -55,7 +55,7 @@ export function ProviderDot({ provider }: { provider: Provider }) {
 
 export function ProviderTag({ provider }: { provider: Provider }) {
   return (
-    <span className="inline-flex items-center gap-1.5 text-[12px] text-mid">
+    <span className="inline-flex items-center gap-1.5 text-caption text-mid">
       <span className={cn("inline-block size-1.5 rounded-full", PROVIDER_COLOR[provider])} />
       {provider === "codex" ? "Codex" : "Claude"}
     </span>

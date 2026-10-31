@@ -101,7 +101,7 @@ function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: bo
                 />
                 <span
                   className={cn(
-                    "relative text-[10px] leading-none transition-colors duration-150",
+                    "relative text-micro leading-none transition-colors duration-150",
                     isActive ? "text-hi" : "text-mid",
                   )}
                 >
@@ -132,7 +132,7 @@ function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: bo
           )}
           <span
             className={cn(
-              "relative text-[10px] leading-none",
+              "relative text-micro leading-none",
               moreActive ? "text-hi" : "text-mid",
             )}
           >
@@ -175,7 +175,10 @@ function MoreSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
             }}
           >
             <div className="mx-auto mt-2.5 h-1 w-9 rounded-full bg-line2" aria-hidden />
-            <div className="px-3 pb-2 pt-3">
+            <div
+              className="px-3 pt-3"
+              style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
+            >
               {MORE_ITEMS.map((item, i) => (
                 <motion.div
                   key={item.to}
@@ -188,7 +191,7 @@ function MoreSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
                     onClick={onClose}
                     className={({ isActive }) =>
                       cn(
-                        "flex h-12 items-center gap-3 rounded-lg px-3 text-[14px] transition-colors duration-150 active:bg-bg3",
+                        "flex h-12 items-center gap-3 rounded-lg px-3 text-body transition-colors duration-150 active:bg-bg3",
                         isActive ? "bg-bg2 text-hi" : "text-mid",
                       )
                     }
@@ -242,13 +245,13 @@ export function Shell({
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-52 flex-col border-r border-line bg-bg0 lg:flex">
         <div className="flex h-14 items-center gap-2.5 border-b border-line px-5">
           <Mark size={22} />
-          <span className="text-[15px] font-semibold tracking-tight text-hi">Hangar</span>
+          <span className="text-lead font-semibold tracking-tight text-hi">Hangar</span>
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-5">
           {NAV.map((section) => (
             <div key={section.group} className="mb-6 last:mb-0">
-              <p className="mb-1.5 px-2 text-[11.5px] text-low">{section.group}</p>
+              <p className="mb-1.5 px-2 text-fine text-low">{section.group}</p>
               <ul className="flex flex-col gap-0.5">
                 {section.items.map((item) => (
                   <li key={item.to}>
@@ -257,7 +260,7 @@ export function Shell({
                       end={item.end}
                       className={({ isActive }) =>
                         cn(
-                          "relative flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors duration-150",
+                          "relative flex h-8 items-center gap-2.5 rounded-md px-2 text-small transition-colors duration-150",
                           isActive
                             ? "bg-bg2 text-hi"
                             : "text-mid hover:bg-bg2/60 hover:text-hi",
@@ -282,7 +285,7 @@ export function Shell({
         </nav>
 
         <div className="border-t border-line px-5 py-3.5">
-          <p className="font-mono text-[10.5px] text-low">
+          <p className="font-mono text-micro text-low">
             {version ? (version === "dev" ? "dev build" : `v${version}`) : "engine"}
           </p>
         </div>
@@ -294,7 +297,7 @@ export function Shell({
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <div className="flex shrink-0 items-center gap-2 lg:hidden">
               <Mark size={20} />
-              <span className="text-[14px] font-semibold tracking-tight text-hi">Hangar</span>
+              <span className="text-body font-semibold tracking-tight text-hi">Hangar</span>
             </div>
             <PoolPill className="min-w-0" />
           </div>

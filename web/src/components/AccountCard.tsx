@@ -50,16 +50,16 @@ export function AccountCard({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <h3 className="text-[14.5px] font-medium text-hi">{a.label}</h3>
+            <h3 className="text-body font-medium text-hi">{a.label}</h3>
             <ProviderTag provider={a.provider} />
             {a.plan && (
-              <span className="rounded border border-line px-1.5 py-px text-[11px] text-mid">
+              <span className="rounded-md border border-line px-1.5 py-px text-caption text-mid">
                 {a.plan}
               </span>
             )}
           </div>
           <p
-            className="mt-1 truncate font-mono text-[11.5px] text-low"
+            className="mt-1 truncate font-mono text-fine text-low"
             title={a.email ? `${a.email} · ${a.authFile}` : a.authFile}
           >
             {a.email || a.id}
@@ -74,7 +74,7 @@ export function AccountCard({
       {(a.state === "cooldown" || a.state === "error") && (
         <p
           className={
-            "rounded-md border px-3 py-2 text-[12.5px] " +
+            "rounded-md border px-3 py-2 text-small break-words " +
             (a.state === "cooldown"
               ? "border-warn/30 bg-warn/5 text-warn"
               : "border-err/30 bg-err/5 text-err")
@@ -89,20 +89,20 @@ export function AccountCard({
 
       <dl className="grid grid-cols-3 gap-x-4 gap-y-3 border-t border-line pt-4 sm:grid-cols-4">
         <div>
-          <dt className="text-[11px] text-low">Requests 24h</dt>
-          <dd className="tnum mt-0.5 font-mono text-[12px] text-mid">{fmtInt(a.requests24h)}</dd>
+          <dt className="text-caption text-low">Requests 24h</dt>
+          <dd className="tnum mt-0.5 font-mono text-caption text-mid">{fmtInt(a.requests24h)}</dd>
         </div>
         <div>
-          <dt className="text-[11px] text-low">Tokens in 24h</dt>
-          <dd className="tnum mt-0.5 font-mono text-[12px] text-mid">{fmtTok(a.tokensIn24h)}</dd>
+          <dt className="text-caption text-low">Tokens in 24h</dt>
+          <dd className="tnum mt-0.5 font-mono text-caption text-mid">{fmtTok(a.tokensIn24h)}</dd>
         </div>
         <div>
-          <dt className="text-[11px] text-low">Tokens out 24h</dt>
-          <dd className="tnum mt-0.5 font-mono text-[12px] text-mid">{fmtTok(a.tokensOut24h)}</dd>
+          <dt className="text-caption text-low">Tokens out 24h</dt>
+          <dd className="tnum mt-0.5 font-mono text-caption text-mid">{fmtTok(a.tokensOut24h)}</dd>
         </div>
         <div className="col-span-3 sm:col-span-1">
-          <dt className="text-[11px] text-low">Token refresh</dt>
-          <dd className="mt-0.5 text-[12px] text-mid">
+          <dt className="text-caption text-low">Token refresh</dt>
+          <dd className="mt-0.5 text-caption text-mid">
             {a.lastRefreshAt ? relTime(a.lastRefreshAt, now) : "—"}
           </dd>
         </div>

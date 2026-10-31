@@ -16,6 +16,14 @@ export function fmtPct(x: number, digits = 1): string {
   return `${x.toFixed(digits)}%`;
 }
 
+/**
+ * Count + noun with singular/plural handled: plural(1, "account") ->
+ * "1 account", plural(3, "account") -> "3 accounts".
+ */
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${fmtInt(n)} ${n === 1 ? one : many}`;
+}
+
 export function fmtLatency(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`;
 }
@@ -79,17 +87,7 @@ export function fmtStamp(iso: string | number | Date): string {
   return `${d.getMonth() + 1}/${d.getDate()}, ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** Whole percents, no decimals: 68.5 -> "68%". */
-export function fmtPctInt(x: number): string {
-  return `${Math.round(x)}%`;
-}
-
 /** Rates: one decimal under 100, plain integers above ("5.2", "11,200"). */
 export function fmtRate(n: number): string {
   return Math.abs(n) >= 100 ? fmtInt(n) : n.toFixed(1);
-}
-
-export function fmtUptime(seconds: number): string {
-  const p = parts(seconds);
-  return p.length ? p.map(([v, u]) => `${v}${u}`).join(" ") : "0m";
 }

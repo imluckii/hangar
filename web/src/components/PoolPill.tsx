@@ -32,17 +32,17 @@ export function PoolPill({ className }: { className?: string }) {
     <div className={cn("flex min-w-0 items-center gap-4", className)}>
       <div className="flex h-7 min-w-0 items-center gap-2 overflow-hidden rounded-full border border-line bg-bg1 px-3">
         <span className={`size-1.5 shrink-0 rounded-full ${tone}`} />
-        <span className="tnum shrink-0 text-[12px] text-hi">{p.activeAccounts} up</span>
+        <span className="tnum shrink-0 text-caption text-hi">{p.activeAccounts} up</span>
         {exceptions.length > 0 && (
           <span
-            className="truncate text-[12px] text-low"
+            className="truncate text-caption text-low"
             title={exceptions.join(" · ")}
           >
             {exceptions.join(" · ")}
           </span>
         )}
       </div>
-      <span className="tnum hidden text-[12px] text-mid sm:inline">
+      <span className="tnum hidden text-caption text-mid sm:inline">
         <Ticker value={s.requestsPerMinute} /> rpm
       </span>
     </div>
@@ -54,7 +54,7 @@ export function Clock({ className }: { className?: string }) {
   useInterval(() => setNow(new Date()), 1000);
   const p = (n: number) => String(n).padStart(2, "0");
   return (
-    <span className={cn("tnum font-mono text-[12px] text-low", className)}>
+    <span className={cn("tnum font-mono text-caption text-low", className)}>
       {p(now.getHours())}:{p(now.getMinutes())}:{p(now.getSeconds())}
     </span>
   );

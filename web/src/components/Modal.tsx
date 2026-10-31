@@ -31,7 +31,7 @@ export function Modal({
     <AnimatePresence>
       {open && (
         <motion.div
-          className="fixed inset-0 z-50 flex items-end justify-center p-3 sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:items-center sm:p-4"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -52,8 +52,8 @@ export function Modal({
             exit={{ opacity: 0, scale: 0.98, y: 8 }}
             transition={{ duration: 0.18, ease: [0.2, 0.8, 0.3, 1] }}
           >
-            <header className="flex h-13 shrink-0 items-center justify-between border-b border-line px-5">
-              <h2 className="text-[13.5px] font-medium text-hi">{title}</h2>
+            <header className="flex h-12 shrink-0 items-center justify-between border-b border-line px-5">
+              <h2 className="text-small font-medium text-hi">{title}</h2>
               <IconButton label="Close" className="hit" onClick={onClose}>
                 <X size={15} />
               </IconButton>
