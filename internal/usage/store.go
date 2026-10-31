@@ -150,6 +150,9 @@ CREATE INDEX IF NOT EXISTS idx_requests_account ON requests (account, ts);
 	if _, err := s.db.Exec(quotaSchema); err != nil {
 		return fmt.Errorf("usage: migrate quota schema: %w", err)
 	}
+	if _, err := s.db.Exec(envSchema); err != nil {
+		return fmt.Errorf("usage: migrate env schema: %w", err)
+	}
 	return nil
 }
 
