@@ -119,7 +119,7 @@ export default function UsagePage() {
         <Panel bodyClassName="p-2">
           <EmptyState
             title="No requests in this window"
-            body="Once traffic rides the proxy every served request lands here — per model, per account. Point a client at /v1 to start the stream."
+            body="Once traffic rides the proxy every served request lands here: per model, per account. Point a client at /v1 to start the stream."
           />
         </Panel>
       ) : (

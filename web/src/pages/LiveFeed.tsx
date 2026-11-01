@@ -62,7 +62,7 @@ function FeedRow({ e, label }: { e: RequestEvent; label: string | undefined }) {
             </span>
           </span>
           <span className="tnum ml-auto shrink-0">
-            {e.status < 400 ? `${fmtTok(e.tokensIn)} / ${fmtTok(e.tokensOut)}` : "—"}
+            {e.status < 400 ? `${fmtTok(e.tokensIn)} / ${fmtTok(e.tokensOut)}` : "-"}
           </span>
         </div>
       </div>
@@ -88,7 +88,7 @@ function FeedRow({ e, label }: { e: RequestEvent; label: string | undefined }) {
           {e.keyName ? ` · ${e.keyName}` : ""}
         </span>
         <span className="tnum hidden w-[112px] shrink-0 text-right text-mid sm:block">
-          {e.status < 400 ? `${fmtTok(e.tokensIn)} / ${fmtTok(e.tokensOut)}` : "—"}
+          {e.status < 400 ? `${fmtTok(e.tokensIn)} / ${fmtTok(e.tokensOut)}` : "-"}
         </span>
         <span
           className={cn(
@@ -293,7 +293,7 @@ export default function LiveFeedPage() {
               <Button
                 variant="default"
                 size="sm"
-                title="Resume — flush the held events into the feed and keep streaming"
+                title="Resume: flush the held events into the feed and keep streaming"
                 onClick={resume}
               >
                 <Play size={12} />
@@ -308,7 +308,7 @@ export default function LiveFeedPage() {
               <Button
                 variant="ghost"
                 size="sm"
-                title="Pause — holds new events so the list stops moving; nothing is lost"
+                title="Pause: holds new events so the list stops moving; nothing is lost"
                 onClick={() => setPaused(true)}
               >
                 <Pause size={12} />
@@ -376,7 +376,7 @@ export default function LiveFeedPage() {
                 }
                 body={
                   events.length === 0
-                    ? "Point a client at /v1/chat/completions or /v1/messages — every served request lands here in real time."
+                    ? "Point a client at /v1/chat/completions or /v1/messages. Every served request lands here in real time."
                     : "Loosen the filters above, or wait for the next request."
                 }
               />

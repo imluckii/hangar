@@ -47,10 +47,10 @@ export default function AccountsPage() {
     try {
       if (a.state === "paused") {
         await api.accounts.resume(a.id);
-        toast(`${a.label} resumed — requests route to it again`);
+        toast(`${a.label} resumed, requests route to it again`);
       } else {
         await api.accounts.pause(a.id);
-        toast(`${a.label} paused — requests route elsewhere`);
+        toast(`${a.label} paused, requests route elsewhere`);
       }
     } catch (e) {
       toast(e instanceof Error ? e.message : "Action failed", "err");
@@ -61,7 +61,7 @@ export default function AccountsPage() {
   const remove = async (a: Account) => {
     try {
       await api.accounts.remove(a.id);
-      toast(`${a.label} removed — its credentials stay on disk`);
+      toast(`${a.label} removed, its credentials stay on disk`);
     } catch (e) {
       toast(e instanceof Error ? e.message : "Remove failed", "err");
     }
@@ -83,7 +83,7 @@ export default function AccountsPage() {
       {accounts.length === 0 ? (
         <EmptyState
           title="No accounts parked yet"
-          body="Add your first Codex or Claude account — logins run through the provider's own device flow."
+          body="Add your first Codex or Claude account. Logins run through the provider's own device flow."
           action={
             <Button variant="primary" onClick={() => setWizardOpen(true)}>
               <Plus size={14} /> Add account

@@ -147,9 +147,9 @@ export default function LoginPage({
 
         <p className="mt-4 text-center text-fine text-low">
           {gateway
-            ? "Password sign-in is disabled in gateway mode — reach the panel via the auth-gateway."
+            ? "Password sign-in is disabled in gateway mode. Reach the panel via the auth-gateway."
             : bootstrap
-              ? "First run — the panel is loopback-only until this password is set."
+              ? "First run: the panel is loopback-only until this password is set."
               : "Single admin account. Sessions last 24 hours."}
         </p>
       </div>

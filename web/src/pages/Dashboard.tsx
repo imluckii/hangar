@@ -169,8 +169,8 @@ function QuotaAccountCard({
           <IconButton
             label={
               a.state === "paused"
-                ? `Resume ${a.label} — routes requests to it again`
-                : `Pause ${a.label} — stops routing to it until you resume`
+                ? `Resume ${a.label}: routes requests to it again`
+                : `Pause ${a.label}: stops routing to it until you resume`
             }
             className="hit size-8 shrink-0"
             disabled={busy}
@@ -367,7 +367,7 @@ export default function DashboardPage() {
     <Page>
       <PageHeader
         title="Dashboard"
-        description="The two quota clocks, pooled across the fleet — and which accounts can serve."
+        description="The two quota clocks, pooled across the fleet, and which accounts can serve."
         actions={
           <IconButton
             label="Refresh panel data"

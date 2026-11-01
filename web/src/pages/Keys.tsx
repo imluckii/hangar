@@ -120,8 +120,8 @@ export default function KeysPage() {
                         <Toggle
                           label={
                             k.disabled
-                              ? `Enable ${k.name} — requests with it are accepted again`
-                              : `Disable ${k.name} — requests with it are rejected`
+                              ? `Enable ${k.name}: requests with it are accepted again`
+                              : `Disable ${k.name}: requests with it are rejected`
                           }
                           checked={!k.disabled}
                           onChange={(v) => void setDisabled(k, !v)}
@@ -186,8 +186,8 @@ export default function KeysPage() {
                           <Toggle
                             label={
                               k.disabled
-                                ? `Enable ${k.name} — requests with it are accepted again`
-                                : `Disable ${k.name} — requests with it are rejected`
+                                ? `Enable ${k.name}: requests with it are accepted again`
+                                : `Disable ${k.name}: requests with it are rejected`
                             }
                             checked={!k.disabled}
                             onChange={(v) => void setDisabled(k, !v)}
@@ -236,7 +236,7 @@ export default function KeysPage() {
           </div>
         ) : (
           <div className="flex flex-col gap-4">
-            <Field label="Name" hint="Who or what uses this key — e.g. opencode on the t3 fleet.">
+            <Field label="Name" hint="Who or what uses this key, e.g. opencode on my laptop.">
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}

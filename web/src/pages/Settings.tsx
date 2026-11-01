@@ -52,7 +52,7 @@ export default function SettingsPage() {
     try {
       const saved = await api.settings.save({ bind });
       setSettings((s) => (s ? { ...s, bind: saved.bind } : s));
-      toast("Bind address saved — restart hangar to apply");
+      toast("Bind address saved. Restart hangar to apply");
     } catch (e) {
       toast(e instanceof Error ? e.message : "Save failed", "err");
     } finally {
@@ -65,7 +65,7 @@ export default function SettingsPage() {
     try {
       const saved = await api.settings.save({ configYaml: yaml });
       setSettings((s) => (s ? { ...s, configYaml: saved.configYaml, firstRun: saved.firstRun } : s));
-      toast("config.yaml written — hot reload queued");
+      toast("config.yaml written, hot reload queued");
     } catch (e) {
       toast(e instanceof Error ? e.message : "Write failed", "err");
     } finally {
@@ -83,7 +83,7 @@ export default function SettingsPage() {
       await api.auth.changePassword(pw.current, pw.next);
       setPw({ current: "", next: "", confirm: "" });
       setPwError(null);
-      toast("Admin password updated — other sessions were signed out");
+      toast("Admin password updated. Other sessions were signed out");
     } catch (e) {
       setPwError(e instanceof Error ? e.message : "Could not change the password.");
     } finally {
@@ -109,7 +109,7 @@ export default function SettingsPage() {
       const saved = await api.settings.setAuthMode("gateway");
       applyAuthSave(saved);
       setConfirmGateway(false);
-      toast("Gateway mode on — login disabled. Copy the trust secret into the auth-gateway.");
+      toast("Gateway mode on, login disabled. Copy the trust secret into the auth-gateway.");
     } catch (e) {
       toast(e instanceof Error ? e.message : "Could not enable gateway mode", "err");
     } finally {
@@ -122,7 +122,7 @@ export default function SettingsPage() {
     try {
       const saved = await api.settings.setAuthMode("password");
       applyAuthSave(saved);
-      toast("Password login restored — gateway secret cleared");
+      toast("Password login restored, gateway secret cleared");
     } catch (e) {
       toast(e instanceof Error ? e.message : "Could not restore password login", "err");
     } finally {
@@ -135,7 +135,7 @@ export default function SettingsPage() {
     try {
       const saved = await api.settings.setAuthMode("gateway", true);
       applyAuthSave(saved);
-      toast("New trust secret generated — update the auth-gateway config");
+      toast("New trust secret generated. Update the auth-gateway config");
     } catch (e) {
       toast(e instanceof Error ? e.message : "Could not regenerate the secret", "err");
     } finally {
@@ -175,7 +175,7 @@ export default function SettingsPage() {
     <Page>
       <PageHeader
         title="Settings"
-        description="Engine-wide setup. Set these once — most days you won't open this page."
+        description="Engine-wide setup. Set these once; most days you won't open this page."
       />
 
       <div className="flex flex-col gap-3">
@@ -206,8 +206,8 @@ export default function SettingsPage() {
               >
                 <p className="mt-1 text-caption leading-5 text-low">
                   {gatewayOn
-                    ? "On — the auth-gateway signs humans in and injects X-Hangar-Trust. Password login is off."
-                    : "Off — the panel's own password login is the only way in."}
+                    ? "On. The auth-gateway signs humans in and injects X-Hangar-Trust. Password login is off."
+                    : "Off. The panel's own password login is the only way in."}
                 </p>
               </ControlRow>
               {yamlDirty && (
@@ -226,7 +226,7 @@ export default function SettingsPage() {
                     <div className="flex items-center gap-1.5 rounded-md border border-line2 bg-bg0 px-3 py-2">
                       <code
                         className="min-w-0 flex-1 truncate font-mono text-caption text-hi"
-                        title="First and last 6 characters shown — Copy carries the full secret"
+                        title="First and last 6 characters shown; Copy carries the full secret"
                       >
                         {settings.auth.gatewaySecret.slice(0, 6)}…
                         {settings.auth.gatewaySecret.slice(-6)}
@@ -394,7 +394,7 @@ export default function SettingsPage() {
                 const file = e.target.files?.[0];
                 if (!file) return;
                 setYaml(await file.text());
-                toast(`${file.name} loaded — review and save`);
+                toast(`${file.name} loaded, review and save`);
                 e.target.value = "";
               }}
             />

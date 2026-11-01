@@ -96,7 +96,7 @@ export default function EnvironmentsPage() {
   const revoke = async (env: Environment) => {
     try {
       await api.environments.revoke(env.id);
-      toast(`${env.name} revoked — its key stops working immediately`);
+      toast(`${env.name} revoked, its key stops working immediately`);
     } catch (e) {
       toast(e instanceof Error ? e.message : "Revoke failed", "err");
     }
@@ -113,7 +113,7 @@ export default function EnvironmentsPage() {
     <Page>
       <PageHeader
         title="Environments"
-        description="Machines that pull from the proxy. One command onboards a new box — key, config and all."
+        description="Machines that pull from the proxy. One command onboards a new box: key, config and all."
         actions={
           <Button variant="primary" onClick={() => setAddOpen(true)}>
             <Plus size={14} /> Add environment
@@ -195,7 +195,7 @@ export default function EnvironmentsPage() {
                         {env.lastSeenAt ? relTime(env.lastSeenAt, now) : "never"}
                       </td>
                       <td className="max-w-44 truncate px-5 py-3 text-caption text-mid">
-                        {env.clientVersion || "—"}
+                        {env.clientVersion || "-"}
                       </td>
                       <td className="tnum px-5 py-3 text-caption text-mid">
                         {fmtInt(env.requests)}
@@ -245,7 +245,7 @@ export default function EnvironmentsPage() {
           </div>
         ) : (
           <div className="flex flex-col gap-4">
-            <Field label="Name" hint="Slug for the machine — e.g. server, desk, nas.">
+            <Field label="Name" hint="Slug for the machine, e.g. office, laptop, pi.">
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}

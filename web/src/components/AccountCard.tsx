@@ -62,7 +62,7 @@ export function AccountCard({
           }
         >
           {a.state === "cooldown" && a.cooldownUntil
-            ? `Cooling down — back ${relTime(a.cooldownUntil, now)}`
+            ? `Cooling down, back ${relTime(a.cooldownUntil, now)}`
             : "Needs attention"}
           {a.reason ? ` · ${a.reason}` : ""}
         </p>
@@ -85,8 +85,8 @@ export function AccountCard({
           size="sm"
           title={
             a.state === "paused"
-              ? "Resume — routes requests to this account again"
-              : "Pause — stops routing to this account until you resume"
+              ? "Resume: routes requests to this account again"
+              : "Pause: stops routing to this account until you resume"
           }
           disabled={busy}
           onClick={() => run(async () => onPauseToggle(a))}

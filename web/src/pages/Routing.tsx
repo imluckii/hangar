@@ -62,7 +62,7 @@ export default function RoutingPage() {
       const saved = await api.routing.save(draft);
       setLoaded(saved);
       setDraft(structuredClone(saved));
-      toast("Routing saved — config.yaml written, hot-reloaded");
+      toast("Routing saved: config.yaml written, hot-reloaded");
     } catch (e) {
       toast(e instanceof Error ? e.message : "Save failed", "err");
     } finally {
@@ -97,7 +97,7 @@ export default function RoutingPage() {
           <ControlRow
             control={
               <Toggle
-                label="Enable affinity — pin each conversation to one account so its prompt cache stays warm"
+                label="Enable affinity: pin each conversation to one account so its prompt cache stays warm"
                 checked={draft.sessionAffinity}
                 onChange={(v) => patch((d) => void (d.sessionAffinity = v))}
               />
@@ -105,8 +105,8 @@ export default function RoutingPage() {
           >
             <p className="text-caption leading-5 text-low">
               {draft.sessionAffinity
-                ? `On — a conversation stays on one account for ${draft.affinityTtlMin} min, so its prompt cache stays warm.`
-                : "Off — every request picks an account fresh."}
+                ? `On: a conversation stays on one account for ${draft.affinityTtlMin} min, so its prompt cache stays warm.`
+                : "Off. Every request picks an account fresh."}
             </p>
           </ControlRow>
           <div

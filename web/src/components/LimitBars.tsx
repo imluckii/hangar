@@ -62,7 +62,7 @@ function LimitBar({
   const reset = resetISO(w, capturedAt);
   const name = windowName(w, kind);
   const title = reset
-    ? `${fmtPct(pct)} of the ${name.toLowerCase()} used — resets ${relTime(reset, now)}`
+    ? `${fmtPct(pct)} of the ${name.toLowerCase()} used, resets ${relTime(reset, now)}`
     : `${fmtPct(pct)} of the ${name.toLowerCase()} used`;
   return (
     <div title={title}>
