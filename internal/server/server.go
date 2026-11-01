@@ -138,6 +138,9 @@ func New(opts Options) *Server {
 	// plus the admin-side enroll-token/environment management routes.
 	s.registerConnectRoutes(mux)
 
+	// The installer, served like connect.sh so one hangar can seed the next.
+	s.registerInstallScript(mux)
+
 	// Everything else: the embedded SPA (with /api + /v1 reserved).
 	mux.HandleFunc("/", s.handleSPA)
 
