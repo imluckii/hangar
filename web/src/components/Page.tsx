@@ -14,7 +14,7 @@ export function Skeleton({ className }: { className?: string }) {
 /** Generic loading page: N panel rows. */
 export function PageLoading({ rows = 3 }: { rows?: number }) {
   return (
-    <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading">
+    <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading">
       {Array.from({ length: rows }).map((_, i) => (
         <div key={i} className="h-20 rounded-lg border border-line bg-bg1" />
       ))}
@@ -25,7 +25,7 @@ export function PageLoading({ rows = 3 }: { rows?: number }) {
 /** One account/key-style card skeleton. */
 export function CardSkeleton() {
   return (
-    <div className="flex flex-col gap-4 rounded-lg border border-line bg-bg1 p-4 sm:p-5">
+    <div className="flex flex-col gap-4 rounded-lg border border-line bg-bg1 p-4 md:p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="w-1/2 space-y-2">
           <div className="h-3.5 w-3/5 rounded bg-bg2/70" />
@@ -52,7 +52,7 @@ export function RowsSkeleton({ rows = 5 }: { rows?: number }) {
       {Array.from({ length: rows }).map((_, i) => (
         <div
           key={i}
-          className="flex items-center gap-4 border-b border-line px-4 py-3.5 last:border-0 sm:px-5"
+          className="flex items-center gap-4 border-b border-line px-4 py-3 last:border-0 md:px-5"
         >
           <div className="h-3 rounded bg-bg2/60" style={{ width: `${34 + ((i * 13) % 22)}%` }} />
           <div className="ml-auto h-3 w-14 rounded bg-bg2/40" />

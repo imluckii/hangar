@@ -21,12 +21,12 @@ export function Disclosure({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className={cn("rounded-lg border border-line bg-bg1", className)}>
+    <section className={cn("card", className)}>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="hit flex w-full cursor-pointer items-center justify-between gap-x-4 gap-y-1 flex-wrap px-4 py-3.5 text-left sm:px-5"
+        className="hit flex w-full cursor-pointer items-center justify-between gap-x-4 gap-y-1 flex-wrap px-4 py-3 text-left md:px-5"
       >
         <span className="text-small font-medium text-hi">{title}</span>
         <span className="flex min-w-0 items-center gap-2">
@@ -42,7 +42,7 @@ export function Disclosure({
           />
         </span>
       </button>
-      {open && <div className="border-t border-line px-4 py-4 sm:px-5">{children}</div>}
+      {open && <div className="border-t border-line px-4 pb-4 pt-3 md:px-5">{children}</div>}
     </section>
   );
 }

@@ -65,6 +65,9 @@
   html {
     color-scheme: dark;
     -webkit-text-size-adjust: 100%;
+    /* anchored and focus scrolls stop below the 56px sticky header
+       instead of half-hiding the first card under it */
+    scroll-padding-top: 3.5rem;
   }
   body {
     @apply bg-bg0 text-hi font-sans text-sm antialiased;
@@ -115,6 +118,18 @@
 }
 
 @layer components {
+  /*
+    Spacing scale — 4px base: 6 (label→input) / 8 / 12 / 16 / 20 / 24.
+    Card walls are 16px on phones, 20px from md (768px). Gaps between
+    cards are 12px; a card's title block sits 12px above its content.
+    Off-scale steps (10px, 14px) are smells — snap to a neighbor.
+  */
+  .card {
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--color-line);
+    background: var(--color-bg1);
+  }
+
   /*
     Page body clears the fixed bottom tab bar (mobile only). This class owns
     padding-bottom at every breakpoint so Tailwind py utilities can't
