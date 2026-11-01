@@ -46,14 +46,3 @@ export function PoolPill({ className }: { className?: string }) {
     </div>
   );
 }
-
-export function Clock({ className }: { className?: string }) {
-  const [now, setNow] = useState(() => new Date());
-  useInterval(() => setNow(new Date()), 1000);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return (
-    <span className={cn("tnum font-mono text-caption text-low", className)}>
-      {p(now.getHours())}:{p(now.getMinutes())}:{p(now.getSeconds())}
-    </span>
-  );
-}

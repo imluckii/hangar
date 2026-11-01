@@ -22,24 +22,6 @@ export function PageLoading({ rows = 3 }: { rows?: number }) {
   );
 }
 
-/** Stat-tile grid skeleton (usage totals). */
-export function StatsSkeleton({ count = 4 }: { count?: number }) {
-  return (
-    <div
-      className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4"
-      aria-busy="true"
-      aria-label="Loading"
-    >
-      {Array.from({ length: count }).map((_, i) => (
-        <div
-          key={i}
-          className="h-[104px] rounded-lg border border-line bg-bg1 sm:h-[116px]"
-        />
-      ))}
-    </div>
-  );
-}
-
 /** One account/key-style card skeleton. */
 export function CardSkeleton() {
   return (
