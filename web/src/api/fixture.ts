@@ -52,7 +52,14 @@ const usageSeries = Array.from({ length: 24 }, (_, i) => {
 });
 
 const ROUTES: Record<string, Route> = {
-  "/api/admin/auth/status": () => ({ password_set: true, authed: true, version: "0.9.4" }),
+  // Gateway-fronted, like the production panel (login disabled, trust secret
+  // set) — so Settings audits the secret box and the topbar hides logout.
+  "/api/admin/auth/status": () => ({
+    password_set: true,
+    auth_mode: "gateway",
+    authed: true,
+    version: "0.9.4",
+  }),
 
   "/api/admin/summary": () => ({
     pool: {
@@ -207,6 +214,37 @@ const ROUTES: Record<string, Route> = {
     return { rows: usageSeries };
   },
 
+  "/api/admin/environments": () => ({
+    environments: [
+      {
+        id: 1,
+        name: "server",
+        key_name: "server-box",
+        mode: "codex",
+        last_seen_at: iso(-2 * min),
+        client_version: "0.9.2",
+        platform: "darwin",
+        created_at: iso(-6 * 24 * 60 * min),
+        requests: 412,
+        last_request_at: iso(-2 * min),
+        key_disabled: false,
+      },
+      {
+        id: 2,
+        name: "nas",
+        key_name: "nas-agent",
+        mode: "codex",
+        last_seen_at: iso(-46 * 60 * min),
+        client_version: "0.8.7",
+        platform: "linux",
+        created_at: iso(-20 * 24 * 60 * min),
+        requests: 2689,
+        last_request_at: iso(-46 * 60 * min),
+        key_disabled: false,
+      },
+    ],
+  }),
+
   "/api/admin/keys": () => ({
     keys: [
       {
@@ -243,6 +281,11 @@ const ROUTES: Record<string, Route> = {
 
   "/api/admin/settings": () => ({
     bind: { host: "127.0.0.1", port: 8080 },
+    auth: {
+      auth_mode: "gateway",
+      gateway_secret:
+        "9f2c7a41d8b34e06c5a19f80d2e7b463a58c0192d7e4f8b3a6c1d0e2f4a5b6c7d",
+    },
     config_yaml: `# hangar config (fixture)
 pool:
   accounts:
