@@ -53,7 +53,7 @@ export default function AccountsPage() {
         toast(`${a.label} paused, requests route elsewhere`);
       }
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Action failed", "err");
+      toast(e instanceof Error ? e.message : "That didn't work. Try again", "err");
     }
     void load();
   };
@@ -63,7 +63,7 @@ export default function AccountsPage() {
       await api.accounts.remove(a.id);
       toast(`${a.label} removed, its credentials stay on disk`);
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Remove failed", "err");
+      toast(e instanceof Error ? e.message : "Could not remove the account. Try again", "err");
     }
     void load();
   };

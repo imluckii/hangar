@@ -69,7 +69,7 @@ function resetLine(w: LimitWindow | null, capturedAt: string, now: number): stri
   if (!w || w.resetsInSeconds <= 0) return "No reset pending";
   const at = new Date(capturedAt).getTime() + w.resetsInSeconds * 1000;
   if (!Number.isFinite(at)) return "No reset pending";
-  if (at <= now) return "window rolled · updates on next request";
+  if (at <= now) return "window rolled over · updates on the next request";
   return `resets ${relTime(new Date(at).toISOString(), now)}`;
 }
 
@@ -94,7 +94,7 @@ function WindowBlock({
     <div className="min-w-0 flex-1 px-4 py-3 md:px-5 md:py-4">
       <p className="text-caption text-mid">{name}</p>
       {remaining == null ? (
-        <p className="mt-2 text-small text-low">no data yet</p>
+        <p className="mt-2 text-small text-low">no numbers yet</p>
       ) : (
         <>
           <p
@@ -437,7 +437,7 @@ export default function DashboardPage() {
       </section>
       {!hasPooled && (
         <p className="mt-2 text-small text-low">
-          Windows come from real traffic headers — the next proxied request starts the numbers.
+          Windows come from real traffic headers. The next proxied request starts the numbers.
         </p>
       )}
 
@@ -476,7 +476,7 @@ export default function DashboardPage() {
           />
         ) : (
           <p className="flex h-36 items-center justify-center px-6 text-center text-small text-low sm:h-52">
-            No history in this window yet — the first proxied request starts the line.
+            No history in this window yet. The first proxied request starts the line.
           </p>
         )}
       </Panel>
@@ -484,11 +484,11 @@ export default function DashboardPage() {
       {/* Account cards: one per account, hero number each. */}
       {accounts.length === 0 ? (
         <p className="mt-3 rounded-lg border border-line bg-bg1 px-4 py-10 text-center text-small text-low">
-          No accounts yet — add one on the <span className="text-mid">Accounts</span> page.
+          No accounts yet. Add one on the <span className="text-mid">Accounts</span> page.
         </p>
       ) : visible.length === 0 ? (
         <p className="mt-3 rounded-lg border border-line bg-bg1 px-4 py-10 text-center text-small text-low">
-          Nothing is in this state right now — switch to All to see every account.
+          Nothing is in this state right now. Switch to All to see every account.
         </p>
       ) : (
         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">

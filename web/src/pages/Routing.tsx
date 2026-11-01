@@ -62,9 +62,9 @@ export default function RoutingPage() {
       const saved = await api.routing.save(draft);
       setLoaded(saved);
       setDraft(structuredClone(saved));
-      toast("Routing saved: config.yaml written, hot-reloaded");
+      toast("Routing saved. config.yaml was written and applies right away");
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Save failed", "err");
+      toast(e instanceof Error ? e.message : "Could not save routing. Try again", "err");
     } finally {
       setSaving(false);
     }
@@ -163,8 +163,8 @@ export default function RoutingPage() {
             })}
           </div>
           <p className="mt-3 text-caption text-low">
-            429s always cool the account down instead · an empty 200 stream always
-            fails over per request.
+            429s always start a cooldown instead. A 200 response that streams nothing
+            also retries on another account.
           </p>
 
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-6">

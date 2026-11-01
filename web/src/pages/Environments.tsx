@@ -81,7 +81,7 @@ export default function EnvironmentsPage() {
       setMinted({ token: t.token, name: t.name });
       void load();
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Could not mint token", "err");
+      toast(e instanceof Error ? e.message : "Could not create the token. Try again", "err");
     } finally {
       setBusy(false);
     }
@@ -98,7 +98,7 @@ export default function EnvironmentsPage() {
       await api.environments.revoke(env.id);
       toast(`${env.name} revoked, its key stops working immediately`);
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Revoke failed", "err");
+      toast(e instanceof Error ? e.message : "Could not revoke the environment. Try again", "err");
     }
     void load();
   };
@@ -126,7 +126,7 @@ export default function EnvironmentsPage() {
           <div className="p-6">
             <EmptyState
               title="No environments yet"
-              body="Add one to get a single command that connects a machine: it enrolls, writes the codex config and prints the restart step."
+              body="Add one to get a single command that connects a machine. It registers the machine, writes the codex config and prints the restart step."
               action={
                 <Button variant="primary" onClick={() => setAddOpen(true)}>
                   <Plus size={14} /> Add environment
@@ -224,7 +224,7 @@ export default function EnvironmentsPage() {
         {minted ? (
           <div>
             <p className="text-small text-mid">
-              Paste this one command on the new machine. It enrolls <span className="font-medium text-hi">{minted.name}</span>,
+              Paste this one command on the new machine. It registers <span className="font-medium text-hi">{minted.name}</span>,
               writes the codex config, and prints the restart step. The token is
               single-use and expires in 30 minutes.
             </p>
@@ -235,9 +235,8 @@ export default function EnvironmentsPage() {
               <CopyButton text={oneLiner(minted.token)} label="Copy command" />
             </div>
             <p className="mt-3 text-caption text-low">
-              The machine appears below once the command runs; it heartbeats every
-              few minutes. Revoking deletes its key — the box loses access
-              immediately.
+              The machine appears below once the command runs. It checks in every few
+              minutes. Revoking deletes its key, and the box loses access immediately.
             </p>
             <Button variant="primary" className="mt-5 w-full" onClick={closeAdd}>
               Done
@@ -245,7 +244,7 @@ export default function EnvironmentsPage() {
           </div>
         ) : (
           <div className="flex flex-col gap-4">
-            <Field label="Name" hint="Slug for the machine, e.g. office, laptop, pi.">
+            <Field label="Name" hint="Short name for the machine, e.g. office, laptop, pi.">
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}

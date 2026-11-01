@@ -121,7 +121,7 @@ func (s *Server) handleConnectEnroll(w http.ResponseWriter, r *http.Request) {
 	tok, err := s.envs.ConsumeEnrollToken(r.Context(), auth.HashKey(body.Token))
 	if err != nil {
 		// Unknown, spent or expired: one 401 shape so nothing leaks state.
-		writeError(w, http.StatusUnauthorized, "invalid, expired or already-used enroll token", "authentication_error")
+		writeError(w, http.StatusUnauthorized, "invalid enroll token, expired or already used — get a fresh one from the panel", "authentication_error")
 		return
 	}
 

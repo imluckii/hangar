@@ -156,7 +156,7 @@ export default function UsagePage() {
               secondary={data.series.map((b) => ({ t: b.t, v: b.errors }))}
               primaryLabel="requests"
               secondaryLabel="errors"
-              label={`Requests served per ${range === "24h" ? "hour" : range === "7d" ? "few hours" : "day"} over the last ${RANGES.find((r) => r.value === range)?.label.toLowerCase()}, with errors`}
+              label={`Requests and errors over the last ${RANGES.find((r) => r.value === range)?.label.toLowerCase()}`}
               formatValue={fmtInt}
             />
           </Panel>

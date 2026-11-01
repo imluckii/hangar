@@ -108,7 +108,7 @@ export function AddAccountWizard({
         timer = setTimeout(tick, device.intervalSec * 1000);
       } catch (e) {
         if (cancelled.current) return;
-        setError(e instanceof Error ? e.message : "Login polling failed.");
+        setError(e instanceof Error ? e.message : "Could not check the login status. Start again.");
         setStep("pick");
       }
     };
@@ -154,7 +154,7 @@ export function AddAccountWizard({
           ))}
           {error && <p className="text-small text-err">{error}</p>}
           <p className="mt-1 text-caption text-low">
-            Logins run through the provider's own device flow — Hangar never sees your password.
+            Logins run through the provider's own device flow. Hangar never sees your password.
           </p>
         </div>
       )}
@@ -190,8 +190,8 @@ export function AddAccountWizard({
                 <CopyButton text={device.verificationUrl} label="Copy link" />
               </div>
               <p className="mt-3 max-w-[380px] text-caption text-low">
-                The browser must land on the local callback — forward the port first when working
-                over SSH (ssh -L 54545:localhost:54545 this-host).
+                The browser must land on the local callback. When working over SSH, forward
+                the port first (ssh -L 54545:localhost:54545 this-host).
               </p>
             </>
           )}

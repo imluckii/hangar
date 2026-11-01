@@ -102,7 +102,7 @@ export function LimitBars({
   if (!limits || (!limits.primary && !limits.secondary)) {
     return (
       <p className="text-fine text-low">
-        No window data yet — captured from the next request this account serves.
+        No window data yet. The next request this account serves captures it.
       </p>
     );
   }

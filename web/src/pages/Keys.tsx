@@ -49,7 +49,7 @@ export default function KeysPage() {
       setCreated(out);
       void load();
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Create failed", "err");
+      toast(e instanceof Error ? e.message : "Could not create the key. Try again", "err");
     } finally {
       setBusy(false);
     }
@@ -67,7 +67,7 @@ export default function KeysPage() {
       await api.keys.setDisabled(k.name, disabled);
       toast(disabled ? `${k.name} disabled` : `${k.name} enabled`);
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Update failed", "err");
+      toast(e instanceof Error ? e.message : "Could not update the key. Try again", "err");
     }
     void load();
   };
@@ -77,7 +77,7 @@ export default function KeysPage() {
       await api.keys.delete(k.name);
       toast(`${k.name} deleted`);
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Delete failed", "err");
+      toast(e instanceof Error ? e.message : "Could not delete the key. Try again", "err");
     }
     void load();
   };
@@ -86,7 +86,7 @@ export default function KeysPage() {
     <Page>
       <PageHeader
         title="API keys"
-        description="Keys your tools use against the proxy. One each per consumer, revocable any time."
+        description="Keys your tools use to reach the proxy. One per tool or machine, revocable any time."
         actions={
           <Button variant="primary" onClick={() => setCreateOpen(true)}>
             <Plus size={14} /> Create key
@@ -98,7 +98,7 @@ export default function KeysPage() {
         {keys.length === 0 ? (
           <div className="p-6">
             <EmptyState
-              title="No consumer keys yet"
+              title="No keys yet"
               body="Until a key exists, /v1 accepts every request. Create one so only your tools get through."
               action={
                 <Button variant="primary" onClick={() => setCreateOpen(true)}>
@@ -227,8 +227,8 @@ export default function KeysPage() {
               <CopyButton text={created.raw} label="Copy key" />
             </div>
             <p className="mt-3 text-caption text-low">
-              Client usage: set <span className="font-mono text-mid">Authorization: Bearer</span> to
-              this value, point the base URL at the proxy.
+              In your client, set the <span className="font-mono text-mid">Authorization: Bearer</span> header
+              to this value and point the base URL at the proxy.
             </p>
             <Button variant="primary" className="mt-5 w-full" onClick={closeCreate}>
               Done
