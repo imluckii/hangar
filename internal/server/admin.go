@@ -71,9 +71,9 @@ const failedLoginDelay = 500 * time.Millisecond
 func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfg.Current()
 	if cfg.Admin.AuthMode == config.AuthModeGateway {
-		// The auth-gateway owns human auth in this mode; the panel shows
+		// A reverse proxy owns human auth in this mode; the panel shows
 		// this message as a notice instead of the password form.
-		writeError(w, http.StatusForbidden, "admin auth is handled by the gateway", "authentication_error")
+		writeError(w, http.StatusForbidden, "admin sign-in is handled by the reverse proxy in front of the panel", "authentication_error")
 		return
 	}
 	var body struct {

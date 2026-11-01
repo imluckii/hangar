@@ -48,7 +48,7 @@ export default function LoginPage({
       }
       onLogin();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Sign-in failed");
+      setError(err instanceof Error ? err.message : "Sign-in failed. Try again");
       setBusy(false);
     }
   };
@@ -80,11 +80,10 @@ export default function LoginPage({
                 <ShieldCheck size={16} />
               </span>
               <div>
-                <p className="text-small text-hi">This panel is gateway-fronted</p>
+                <p className="text-small text-hi">This panel uses proxy sign-in</p>
                 <p className="mt-1.5 text-caption leading-5 text-mid">
-                  Admin auth is handled by the gateway. Open hangar through the fleet's
-                  auth-gateway and you'll be signed in automatically — there is no password
-                  to enter here.
+                  Your reverse proxy signs you in. Open hangar through its public URL and
+                  you'll be signed in automatically. There is no password to enter here.
                 </p>
               </div>
             </div>
@@ -147,9 +146,9 @@ export default function LoginPage({
 
         <p className="mt-4 text-center text-fine text-low">
           {gateway
-            ? "Password sign-in is disabled in gateway mode. Reach the panel via the auth-gateway."
+            ? "Password sign-in is off. Open the panel through your reverse proxy instead."
             : bootstrap
-              ? "First run: the panel is loopback-only until this password is set."
+              ? "First run: until this password is set, the panel only answers on this machine."
               : "Single admin account. Sessions last 24 hours."}
         </p>
       </div>

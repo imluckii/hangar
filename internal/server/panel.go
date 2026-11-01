@@ -299,7 +299,7 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAdminSettingsAuthPost(w http.ResponseWriter, r *http.Request) {
 	if !s.adminAuthenticated(r) {
 		writeError(w, http.StatusForbidden,
-			"changing the admin auth mode requires an authenticated admin (session cookie or gateway trust header)",
+			"changing the admin auth mode requires an authenticated admin (session cookie or trust header)",
 			"authentication_error")
 		return
 	}

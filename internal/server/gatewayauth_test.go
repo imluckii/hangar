@@ -153,9 +153,9 @@ func TestGatewayAuthModeFlipFlow(t *testing.T) {
 		t.Errorf("summary with session in gateway mode = %d, want 200", code)
 	}
 
-	// Login is refused with the clear gateway message.
+	// Login is refused with the clear proxy sign-in message.
 	code, body := doAuth(t, base, "POST", "/api/admin/login", "", "", `{"password":"correct-horse"}`)
-	if code != 403 || !strings.Contains(body, "admin auth is handled by the gateway") {
+	if code != 403 || !strings.Contains(body, "admin sign-in is handled by the reverse proxy") {
 		t.Errorf("login in gateway mode = %d %s", code, body)
 	}
 

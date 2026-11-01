@@ -54,7 +54,7 @@ export default function SettingsPage() {
       setSettings((s) => (s ? { ...s, bind: saved.bind } : s));
       toast("Bind address saved. Restart hangar to apply");
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Save failed", "err");
+      toast(e instanceof Error ? e.message : "Could not save the bind address. Try again", "err");
     } finally {
       setBusy(null);
     }
@@ -65,9 +65,9 @@ export default function SettingsPage() {
     try {
       const saved = await api.settings.save({ configYaml: yaml });
       setSettings((s) => (s ? { ...s, configYaml: saved.configYaml, firstRun: saved.firstRun } : s));
-      toast("config.yaml written, hot reload queued");
+      toast("config.yaml written. Changes apply without a restart");
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Write failed", "err");
+      toast(e instanceof Error ? e.message : "Could not write config.yaml. Try again", "err");
     } finally {
       setBusy(null);
     }
@@ -109,9 +109,9 @@ export default function SettingsPage() {
       const saved = await api.settings.setAuthMode("gateway");
       applyAuthSave(saved);
       setConfirmGateway(false);
-      toast("Gateway mode on, login disabled. Copy the trust secret into the auth-gateway.");
+      toast("Proxy sign-in is on and password login is off. Copy the trust secret into your proxy.");
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Could not enable gateway mode", "err");
+      toast(e instanceof Error ? e.message : "Could not turn on proxy sign-in", "err");
     } finally {
       setBusy(null);
     }
@@ -122,7 +122,7 @@ export default function SettingsPage() {
     try {
       const saved = await api.settings.setAuthMode("password");
       applyAuthSave(saved);
-      toast("Password login restored, gateway secret cleared");
+      toast("Password login is back, the trust secret was cleared");
     } catch (e) {
       toast(e instanceof Error ? e.message : "Could not restore password login", "err");
     } finally {
@@ -135,7 +135,7 @@ export default function SettingsPage() {
     try {
       const saved = await api.settings.setAuthMode("gateway", true);
       applyAuthSave(saved);
-      toast("New trust secret generated. Update the auth-gateway config");
+      toast("New trust secret generated. Paste it into your proxy config");
     } catch (e) {
       toast(e instanceof Error ? e.message : "Could not regenerate the secret", "err");
     } finally {
@@ -164,7 +164,7 @@ export default function SettingsPage() {
       }
       download("hangar-usage.csv", rows.join("\n") + "\n", "text/csv");
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Export failed");
+      toast(e instanceof Error ? e.message : "Could not export. Try again");
     }
   };
 
@@ -183,7 +183,7 @@ export default function SettingsPage() {
           title="Access & login"
           summary={
             gatewayOn ? (
-              <span className="text-warn">Gateway-fronted · password login disabled</span>
+              <span className="text-warn">Proxy sign-in · password login off</span>
             ) : (
               "Password login · single admin"
             )
@@ -194,25 +194,25 @@ export default function SettingsPage() {
             {/* gateway mode */}
             <div>
               <ControlRow
-                title="Gateway-fronted auth"
+                title="Proxy sign-in"
                 control={
                   <Toggle
                     checked={gatewayOn}
                     disabled={busy === "auth" || yamlDirty}
                     onChange={(next) => (next ? setConfirmGateway(true) : void disableGateway())}
-                    label="Gateway-fronted auth (disable admin login)"
+                    label="Proxy sign-in (disable admin login)"
                   />
                 }
               >
                 <p className="mt-1 text-caption leading-5 text-low">
                   {gatewayOn
-                    ? "On. The auth-gateway signs humans in and injects X-Hangar-Trust. Password login is off."
+                    ? "On. Your reverse proxy signs people in and proves it with a secret header. Password login is off."
                     : "Off. The panel's own password login is the only way in."}
                 </p>
               </ControlRow>
               {yamlDirty && (
                 <p className="mt-2 text-caption text-warn">
-                  Save or revert the config editor below before changing the auth mode — the
+                  Save or revert the config editor below before changing the sign-in mode. The
                   engine rewrites config.yaml on the flip.
                 </p>
               )}
@@ -221,7 +221,7 @@ export default function SettingsPage() {
                   <div>
                     <p className="mb-1.5 text-caption text-mid">
                       Trust secret{" "}
-                      <span className="text-low">— the gateway injects it as X-Hangar-Trust</span>
+                      <span className="text-low">(your proxy sends it in the X-Hangar-Trust header)</span>
                     </p>
                     <div className="flex items-center gap-1.5 rounded-md border border-line2 bg-bg0 px-3 py-2">
                       <code
@@ -236,8 +236,8 @@ export default function SettingsPage() {
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="max-w-md text-caption text-low">
-                      Regenerating immediately invalidates the secret the gateway currently
-                      injects — do it only with the gateway config at hand.
+                      Regenerating immediately invalidates the secret your proxy currently
+                      sends. Do it only with the proxy config at hand.
                     </p>
                     <DangerConfirm
                       label="Regenerate secret"
@@ -345,8 +345,8 @@ export default function SettingsPage() {
         >
           {settings.firstRun && (
             <p className="mb-3 rounded-md border border-line bg-bg2/40 px-3 py-2 text-small text-mid">
-              config.yaml does not exist yet — the engine is running on defaults. The editor below
-              starts empty; paste or write a config and save to create it.
+              config.yaml does not exist yet, so the engine is running on defaults. The editor
+              below starts empty. Paste or write a config and save to create it.
             </p>
           )}
           <textarea
@@ -367,7 +367,7 @@ export default function SettingsPage() {
             <Button variant="ghost" disabled={!yamlDirty} onClick={() => setYaml(settings.configYaml)}>
               <RotateCcw size={13} /> Revert
             </Button>
-            <p className="text-caption text-low">Saving writes the file and hot-reloads it.</p>
+            <p className="text-caption text-low">Saving writes the file and applies it right away, no restart.</p>
           </div>
         </Disclosure>
 
@@ -401,7 +401,7 @@ export default function SettingsPage() {
           </div>
           <p className="mt-3 text-caption text-low">
             Config exports are the file on disk. The usage export contains the most recent 1000
-            requests from the event log. Importing only fills the editor — nothing is written until
+            requests from the event log. Importing only fills the editor. Nothing is written until
             you save.
           </p>
         </Disclosure>
@@ -417,7 +417,7 @@ export default function SettingsPage() {
               Cancel
             </Button>
             <Button variant="danger" disabled={busy === "auth"} onClick={() => void enableGateway()}>
-              {busy === "auth" ? "Enabling" : "Enable gateway mode"}
+              {busy === "auth" ? "Enabling" : "Enable proxy sign-in"}
             </Button>
           </>
         }
@@ -425,15 +425,15 @@ export default function SettingsPage() {
         <div className="flex flex-col gap-3 text-small leading-6 text-mid">
           <p>
             Hangar will stop accepting password logins. The public URL only keeps working
-            when the auth-gateway injects{" "}
+            when your reverse proxy sends{" "}
             <code className="rounded bg-bg2 px-1 py-0.5 font-mono text-caption text-hi">
               X-Hangar-Trust
             </code>{" "}
             with the shared secret on every proxied request.
           </p>
           <p className="rounded-md border border-err/25 bg-err/10 px-3 py-2 text-caption text-err">
-            Requires the auth-gateway to inject X-Hangar-Trust — or you lock yourself out
-            of the public URL. Loopback access keeps working with the secret.
+            Your proxy must send X-Hangar-Trust on every request, or the public URL locks
+            you out. Loopback access keeps working with the secret.
           </p>
           <p>
             A fresh 64-character secret is generated now; copy it into the gateway config.
