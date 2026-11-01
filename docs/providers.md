@@ -1,7 +1,8 @@
 # Providers
 
 Each provider owns its login flow, token refresh and wire translation; the
-pool only sees accounts. Status below is honest as of M5.
+pool only sees accounts. Status below is kept honest — no aspirational
+checkmarks.
 
 | Provider | Login | Serving | Status |
 |---|---|---|---|
@@ -87,11 +88,16 @@ claude subscription exists. Treat it as ready-but-unverified; endpoint
 overrides live under `providers.claude` in config.yaml if Anthropic moves
 anything.
 
-## Adding a provider (notes to self)
+## Adding a provider
 
 The pattern both providers follow: implement `provider.Provider` —
 `Login` (flow + auth file), `Refresh` (token lifetime), `Models`,
 `Execute` (translate wire dialect in/out) — then register it in
 `cmd/hangar/serve.go`'s provider map; the pool, panel and usage store pick
-it up generically. API-key account mode (console keys without a
-subscription) is on the phase-2 backlog.
+it up generically.
+
+One standing constraint: other proxy implementations (e.g.
+router-for-me/CLIProxyAPI) are protocol reference only — never imported,
+never forked. Wire shapes are re-implemented from scratch; that is what
+keeps hangar clean-room. API-key account mode (console keys without a
+subscription) is on the roadmap.

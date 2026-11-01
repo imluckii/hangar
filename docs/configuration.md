@@ -47,6 +47,8 @@ is never written back to the file.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `admin.password_hash` | string | *(empty)* | bcrypt hash of the admin password. Empty ⇒ first-run state: loopback-locked, panel open to localhost for bootstrap. Set via the serve wizard, the panel, or `POST /api/admin/password` |
+| `admin.auth_mode` | string | `password` | `password` = the panel's own login mints sessions. `gateway` = login is disabled; the auth-gateway in front of the panel authenticates humans and injects `X-Hangar-Trust` |
+| `admin.gateway_secret` | string | *(empty)* | shared secret the gateway must send in `X-Hangar-Trust`; required (≥ 16 chars) while `auth_mode` is `gateway`, cleared automatically when switching back to `password` |
 
 ## `accounts[]`
 

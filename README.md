@@ -112,7 +112,7 @@ Details: [docs/security.md](docs/security.md).
 |---|---|---|---|
 | **Codex** (ChatGPT plan) | ✅ device-code flow (CLI + panel) | ✅ live — `/v1/chat/completions`, `/v1/responses`, `/v1/models` | production-tested |
 | **Claude** (Pro/Max) | ✅ OAuth (CLI + panel) | ⚠️ implemented (`/v1/messages` native face + openai-face translation), live testing pending a subscription | see [docs/providers.md](docs/providers.md) |
-| Gemini, zai, opencode-go | — | — | phase 2 (see PLAN.md backlog) |
+| Gemini, zai, opencode-go | — | — | phase 2, see [roadmap](#roadmap) |
 
 ## Configuration
 
@@ -141,11 +141,16 @@ embedded SPA), `internal/pool`, `internal/provider/{codex,claude}`,
 `internal/usage` (sqlite), `internal/auth`, `web/` (React+Vite panel).
 
 Docs: [configuration](docs/configuration.md) · [security](docs/security.md)
-· [providers](docs/providers.md) · [PLAN.md](PLAN.md)
+· [providers](docs/providers.md)
 
-## Running it on the author's fleet
+## Roadmap
 
-The author dogfoods hangar on a small fleet of boxes: one instance per
-machine, connected environments per agent, gateway-mode panel auth where a
-Discord gate is wanted. Nothing above depends on that setup — it is just
-the deployment the code is tested hardest on.
+Phase 2, in no particular order: a Gemini provider (key + OAuth doors),
+zai (coding plan), opencode-go (reverse opencode's backend auth), a claude
+API-key account mode (console keys via `/v1/messages`, for users without a
+subscription), a Discord OAuth gate as a built-in panel auth option, and
+multi-node/cluster mode.
+
+Hangar is dogfooded daily on a small fleet of boxes: one instance per
+machine, every agent a connected environment. Nothing above depends on
+that setup; it is just the deployment the code is tested hardest on.
