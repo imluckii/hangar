@@ -70,7 +70,7 @@ type Admin struct {
 // AuthFile (inside DataDir), never in config.yaml.
 type Account struct {
 	ID       string `yaml:"id"`
-	Provider string `yaml:"provider"` // "codex" (later: "claude", ...)
+	Provider string `yaml:"provider"` // "codex" | "claude"
 	Label    string `yaml:"label"`
 	AuthFile string `yaml:"auth_file"`
 	Enabled  *bool  `yaml:"enabled"` // defaults to true when nil

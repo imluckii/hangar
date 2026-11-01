@@ -33,7 +33,7 @@ import (
 //     never saw, which cannot be done faithfully.
 //   - Frames are relayed verbatim both ways — the verbatim rule applies to
 //     frames exactly as it does to HTTP bodies. Nothing is sniffed out of
-//     the event stream (no token accounting in this milestone).
+//     the event stream, and there is no token accounting on this path.
 //   - Ping/pong control frames are answered by the websocket library while
 //     a read is active (both directions read continuously), plus a generous
 //     idle timeout (wsIdleTimeout >= 120s) so idle turns don't die.

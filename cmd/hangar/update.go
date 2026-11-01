@@ -158,7 +158,7 @@ func cmdUpdate(args []string) error {
 // health, so a bad release leaves the box exactly as it was.
 func rollback(self, backup, unit, healthCheckURL string) error {
 	if err := installBinary(self, mustRead(backup)); err != nil {
-		return fmt.Errorf("ROLLBACK FAILED — could not restore %s from %s: %v (service may be down; restore manually)", self, backup, err)
+		return fmt.Errorf("rollback failed: could not restore %s from %s: %v (service may be down; restore manually)", self, backup, err)
 	}
 	fmt.Println("   previous binary restored")
 	if err := systemctl("restart", unit); err != nil {

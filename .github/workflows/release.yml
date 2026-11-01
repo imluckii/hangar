@@ -1,9 +1,9 @@
 # Release builder: on a pushed v* tag, build both Linux architectures with
 # the panel embedded and attach them to the GitHub release.
 #
-# NOTE(M5): this workflow is committed but deliberately unexercised — the
-# repo is private and Actions is not enabled. Enabling Actions (or flipping
-# the repo public) is a publish-time step (M6); until then this file is
+# NOTE: this workflow is committed but deliberately unexercised — the
+# repo is private and Actions is not enabled. Enabling Actions (or making
+# the repo public) is a publish-time step; until then this file is
 # validated for syntax only. No tag pushes until then.
 
 name: release
