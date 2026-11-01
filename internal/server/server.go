@@ -131,6 +131,11 @@ func New(opts Options) *Server {
 	// anthropic auth spelling, routing preference and error shape.
 	s.registerFaces(mux)
 
+	// Management surface: cliproxy-compatible /v0/management/* endpoints
+	// (usage-limit source for the T3 app). Key-authed like /v1/*, never
+	// session-authed. See management.go.
+	s.registerManagementRoutes(mux)
+
 	// Admin API group: session gated (see admin.go for the routes).
 	s.registerAdminRoutes(mux)
 

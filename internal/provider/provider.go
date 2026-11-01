@@ -133,6 +133,20 @@ type Provider interface {
 	Execute(ctx context.Context, acct Account, req *Request) (*Response, error)
 }
 
+// TokenSource is an optional Provider capability: handing out a usable
+// OAuth bearer token for one of its accounts. The cliproxy-compatible
+// management surface (see internal/server/management.go) uses it to call
+// provider usage endpoints as the account. Implementers back it with their
+// existing per-account token cache + refresh machinery — it introduces no
+// separate token storage.
+type TokenSource interface {
+	// AccessToken returns a ready-to-use bearer token plus the account-id
+	// claim riding the credential (codex: the chatgpt workspace id; ""
+	// when the provider has no such notion), refreshing first when the
+	// stored token is near expiry.
+	AccessToken(ctx context.Context, acct Account) (token, accountID string, err error)
+}
+
 // StatusError is an upstream HTTP failure.
 type StatusError struct {
 	Code    int

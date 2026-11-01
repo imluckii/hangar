@@ -138,6 +138,13 @@ func (c *Client) accessTokenMargin(ctx context.Context, authFile string, leeway 
 // Name implements provider.Provider.
 func (c *Client) Name() string { return "codex" }
 
+// AccessToken implements provider.TokenSource: a usable bearer token plus
+// the chatgpt account id, through the shared per-account session cache
+// (load, refresh and persist included).
+func (c *Client) AccessToken(ctx context.Context, acct provider.Account) (string, string, error) {
+	return c.accessToken(ctx, acct.AuthFile)
+}
+
 // Login runs the device-code flow: prints the verification URL + code via ui,
 // polls until the human approves, exchanges tokens and persists them under
 // dataDir. It never enters any code itself.

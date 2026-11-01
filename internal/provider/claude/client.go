@@ -141,6 +141,15 @@ func (c *Client) accessToken(ctx context.Context, authFile string, leeway time.D
 // Name implements provider.Provider.
 func (c *Client) Name() string { return "claude" }
 
+// AccessToken implements provider.TokenSource: a usable bearer token
+// through the shared per-account session cache (load, refresh and persist
+// included). Claude credentials carry no chatgpt-style account id, so the
+// id returns empty.
+func (c *Client) AccessToken(ctx context.Context, acct provider.Account) (string, string, error) {
+	tok, err := c.accessToken(ctx, acct.AuthFile, accessLeeway)
+	return tok, "", err
+}
+
 // Refresh implements provider.Provider: make sure stored credentials are
 // usable, refreshing well before expiry (background margin).
 func (c *Client) Refresh(ctx context.Context, acct provider.Account) error {

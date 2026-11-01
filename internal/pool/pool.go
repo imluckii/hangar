@@ -425,6 +425,18 @@ func (p *Pool) bench(cfg *config.Config, accountID string, class provider.ErrorC
 	)
 }
 
+// ClearCooldown drops any cooldown bench on the account — the management
+// reset-quota path calls it after a rate-limit credit was redeemed
+// upstream. It reports whether a bench existed; clearing nothing is a
+// no-op, not an error.
+func (p *Pool) ClearCooldown(accountID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, benched := p.cooldown[accountID]
+	delete(p.cooldown, accountID)
+	return benched
+}
+
 func summarize(err error) string {
 	msg := err.Error()
 	if len(msg) > 200 {
