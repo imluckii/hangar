@@ -128,7 +128,7 @@ export default function LoginPage({
           )}
 
           {(error || mismatch) && (
-            <p className="mt-2.5 text-small text-err" role="alert">
+            <p className="mt-2 text-small text-err" role="alert">
               {mismatch ? "The passwords don't match." : error}
             </p>
           )}

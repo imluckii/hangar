@@ -41,7 +41,7 @@ function StatusChip({ status }: { status: number }) {
 /** One feed row. Phones get a compact two-line layout, sm+ the full grid. */
 function FeedRow({ e, label }: { e: RequestEvent; label: string | undefined }) {
   return (
-    <div className="border-b border-line/60 font-mono text-fine hover:bg-bg2/40">
+    <div className="border-b border-line font-mono text-fine last:border-b-0 hover:bg-bg2/40">
       {/* phone: two compact lines */}
       <div className="flex min-h-[44px] flex-col justify-center gap-0.5 px-4 py-1.5 sm:hidden">
         <div className="flex items-center gap-2">
@@ -120,7 +120,7 @@ function FilterSelect({
       value={value}
       onChange={(e) => onChange(e.target.value)}
       // 16px on phones: iOS zooms any smaller focused form control
-      className="hit h-11 max-w-56 cursor-pointer rounded-md border border-line bg-bg0 px-2.5 text-base text-mid sm:h-8 sm:max-w-none sm:text-caption"
+      className="hit h-11 max-w-56 cursor-pointer rounded-md border border-line bg-bg0 px-2 text-base text-mid sm:h-8 sm:max-w-none sm:text-caption"
     >
       {options.map((o) => (
         <option key={o.value} value={o.value}>
@@ -259,8 +259,8 @@ export default function LiveFeedPage() {
       />
 
       {/* Status line + the feed's one control (pause), then filters collapsed. */}
-      <div className="overflow-hidden rounded-lg border border-line bg-bg1">
-        <div className="flex h-11 items-center justify-between gap-3 border-b border-line px-4 sm:px-5">
+      <div className="card overflow-hidden">
+        <div className="flex h-11 items-center justify-between gap-3 border-b border-line px-4 md:px-5">
           <span className="flex items-center gap-2 text-caption text-mid">
             <span
               className={cn(
@@ -271,7 +271,7 @@ export default function LiveFeedPage() {
             {paused ? "Paused" : connected ? "Live" : "Reconnecting"}
           </span>
           <span className="flex items-center gap-3">
-            <span className="tnum font-mono text-fine text-low">{plural(shown.length, "event")}</span>
+            <span className="tnum text-fine text-low">{plural(shown.length, "event")}</span>
             <button
               type="button"
               onClick={() => setFiltersOpen((v) => !v)}
@@ -319,7 +319,7 @@ export default function LiveFeedPage() {
         </div>
 
         {filtersOpen && (
-          <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 sm:px-5">
+          <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 md:px-5">
             <Segmented
               size="sm"
               ariaLabel="Filter by provider"

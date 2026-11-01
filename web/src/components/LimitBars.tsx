@@ -70,7 +70,7 @@ function LimitBar({
         <span className="text-fine text-low">{name}</span>
         <span className="tnum font-mono text-fine text-mid">{fmtPct(pct, 0)}</span>
       </div>
-      <div className="mt-1.5 flex items-center gap-2.5">
+      <div className="mt-1.5 flex items-center gap-2">
         <div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-bg3">
           <div
             className="h-full rounded-full transition-[width] duration-700 ease-out"
@@ -78,7 +78,7 @@ function LimitBar({
           />
         </div>
         {reset && (
-          <span className="tnum shrink-0 font-mono text-micro text-low">
+          <span className="tnum shrink-0 text-micro text-low">
             resets {relTime(reset, now)}
           </span>
         )}
@@ -107,7 +107,7 @@ export function LimitBars({
     );
   }
   return (
-    <div className="flex flex-col gap-3.5">
+    <div className="flex flex-col gap-3">
       {limits.primary && (
         <LimitBar w={limits.primary} kind="primary" capturedAt={limits.capturedAt} now={now} />
       )}

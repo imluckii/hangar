@@ -30,7 +30,7 @@ export function AccountCard({
   };
 
   return (
-    <article className="flex flex-col gap-4 rounded-lg border border-line bg-bg1 p-4 sm:p-5">
+    <article className="card flex flex-col gap-3 p-4 md:p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -72,7 +72,7 @@ export function AccountCard({
       <LimitBars limits={a.limits} now={now} />
 
       {/* One quiet line instead of a stat grid; token refresh included. */}
-      <p className="tnum truncate font-mono text-fine text-low" title="Last 24 hours">
+      <p className="tnum truncate text-fine text-low" title="Last 24 hours">
         {fmtInt(a.requests24h)} requests
         {" · "}
         {fmtTok(a.tokensIn24h)} in / {fmtTok(a.tokensOut24h)} out

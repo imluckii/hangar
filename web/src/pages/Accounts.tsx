@@ -37,7 +37,7 @@ export default function AccountsPage() {
 
   if (!accounts)
     return (
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" aria-busy="true" aria-label="Loading">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2" aria-busy="true" aria-label="Loading">
         <CardSkeleton />
         <CardSkeleton />
       </div>
@@ -91,7 +91,7 @@ export default function AccountsPage() {
           }
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
           {accounts.map((a) => (
             <AccountCard
               key={a.id}

@@ -12,6 +12,7 @@ import type {
 } from "../api/types";
 import { Page, RowsSkeleton, Skeleton } from "../components/Page";
 import { AreaChart } from "../components/charts/AreaChart";
+import { PageHeader, Panel } from "../components/Panel";
 import { SegmentedBar, usedTone } from "../components/LimitBars";
 import { StatusPill, ProviderDot } from "../components/Status";
 import { IconButton } from "../components/Button";
@@ -90,7 +91,7 @@ function WindowBlock({
 }) {
   const used = remaining == null ? null : 100 - remaining;
   return (
-    <div className="min-w-0 flex-1 px-4 py-3.5 sm:px-5">
+    <div className="min-w-0 flex-1 px-4 py-3 md:px-5 md:py-4">
       <p className="text-caption text-mid">{name}</p>
       {remaining == null ? (
         <p className="mt-2 text-small text-low">no data yet</p>
@@ -102,7 +103,7 @@ function WindowBlock({
           >
             {Math.round(Math.max(remaining, 0))}
             <span className="text-lead text-mid">%</span>
-            <span className="ml-2 align-middle text-small font-normal text-low">left</span>
+            <span className="ml-2 align-middle font-sans text-small font-normal text-low">left</span>
           </p>
           <div
             role="progressbar"
@@ -117,7 +118,7 @@ function WindowBlock({
               style={{ width: `${Math.min(Math.max(used ?? 0, 0), 100)}%`, background: usedTone(used ?? 0) }}
             />
           </div>
-          <p className="tnum mt-1.5 font-mono text-fine text-low">
+          <p className="tnum mt-1.5 text-fine text-low">
             {resetsIn ?? ""}
             {drain != null && drain > 0.05 && <> · {fmtRate(drain)}%/h drain</>}
           </p>
@@ -145,7 +146,7 @@ function QuotaAccountCard({
   const weeklyRemaining = win?.secondary != null ? 100 - win.secondary.percentUsed : null;
 
   return (
-    <article className="flex flex-col rounded-lg border border-line bg-bg1 p-4">
+    <article className="card flex flex-col p-4 md:p-5">
       <div className="flex items-start justify-between gap-2">
         <span className="flex min-w-0 items-center gap-2">
           <ProviderDot provider={a.provider} />
@@ -161,7 +162,7 @@ function QuotaAccountCard({
         <span className="flex shrink-0 items-center gap-1.5">
           <StatusPill status={a.state} />
           {a.state === "cooldown" && a.cooldownUntil && (
-            <span className="tnum font-mono text-fine text-warn">
+            <span className="tnum text-fine text-warn">
               {relTime(a.cooldownUntil, now).replace(/^in /, "")}
             </span>
           )}
@@ -205,15 +206,15 @@ function QuotaAccountCard({
             <div className="mt-1.5">
               <SegmentedBar used={win.primary?.percentUsed ?? 0} label="5h window fill" />
             </div>
-            <p className="tnum mt-1.5 font-mono text-fine text-low">
+            <p className="tnum mt-1.5 text-fine text-low">
               {resetLine(win.primary, win.capturedAt, now)}
             </p>
 
             {win.secondary && (
-              <div className="mt-2.5">
+              <div className="mt-3">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="text-fine text-low">Weekly</span>
-                  <span className="tnum font-mono text-fine text-low">
+                  <span className="tnum text-fine text-low">
                     {weeklyRemaining != null ? `${Math.round(weeklyRemaining)}% left` : ""}
                   </span>
                 </div>
@@ -225,7 +226,7 @@ function QuotaAccountCard({
                     label="Weekly window fill"
                   />
                 </div>
-                <p className="tnum mt-1 font-mono text-fine text-low">
+                <p className="tnum mt-1 text-fine text-low">
                   {resetLine(win.secondary, win.capturedAt, now)}
                 </p>
               </div>
@@ -323,7 +324,7 @@ export default function DashboardPage() {
 
   if (!summary || !accounts) {
     return (
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-3">
         <Skeleton className="h-10 w-56" />
         <Skeleton className="h-28 w-full" />
         <Skeleton className="h-64 w-full" />
@@ -364,26 +365,23 @@ export default function DashboardPage() {
 
   return (
     <Page>
-      {/* Header: page purpose + the one quiet control. */}
-      <header className="mb-4 flex flex-wrap items-end justify-between gap-x-4 gap-y-3 sm:mb-5">
-        <div className="min-w-0">
-          <h1 className="text-title leading-8 font-semibold tracking-tight text-hi">Dashboard</h1>
-          <p className="mt-1 text-small text-mid">
-            The two quota clocks, pooled across the fleet — and which accounts can serve.
-          </p>
-        </div>
-        <IconButton
-          label="Refresh panel data"
-          className="hit size-11 sm:size-9"
-          onClick={refreshNow}
-        >
-          <RefreshCw size={15} className={cn(spinning && "animate-spin")} />
-        </IconButton>
-      </header>
+      <PageHeader
+        title="Dashboard"
+        description="The two quota clocks, pooled across the fleet — and which accounts can serve."
+        actions={
+          <IconButton
+            label="Refresh panel data"
+            className="hit size-11 sm:size-9"
+            onClick={refreshNow}
+          >
+            <RefreshCw size={15} className={cn(spinning && "animate-spin")} />
+          </IconButton>
+        }
+      />
 
       {/* Attention strip, only when the whole pool is cooling. */}
       {allCooling && (
-        <div className="mb-4 rounded-lg border border-warn/30 bg-warn/5 px-4 py-2.5 text-small text-warn">
+        <div className="mb-3 rounded-lg border border-warn/30 bg-warn/5 px-4 py-2 text-small text-warn">
           All accounts are cooling. Next window opens{" "}
           {relTime(
             cooling
@@ -399,19 +397,19 @@ export default function DashboardPage() {
       {/* Filter tabs: only worth their row once a glance can't cover the
           fleet — below three accounts the cards already show every state. */}
       {counts.all >= 3 && (
-        <div className="mb-4 flex gap-1 overflow-x-auto" aria-label="Filter accounts">
+        <div className="mb-3 flex gap-1 overflow-x-auto" aria-label="Filter accounts">
           {(Object.keys(TAB_LABEL) as FleetTab[]).map((t) => (
             <button
               key={t}
               aria-pressed={tab === t}
               onClick={() => setTab(t)}
               className={cn(
-                "hit relative min-h-11 shrink-0 cursor-pointer px-3 pb-2.5 pt-2 text-small transition-colors",
+                "hit relative min-h-11 shrink-0 cursor-pointer px-3 pb-2 pt-2 text-small transition-colors",
                 tab === t ? "text-hi" : "text-mid hover:text-hi",
               )}
             >
               {TAB_LABEL[t]}{" "}
-              <span className={cn("tnum font-mono text-fine", tab === t ? "text-mid" : "text-low")}>
+              <span className={cn("tnum text-fine", tab === t ? "text-mid" : "text-low")}>
                 {counts[t]}
               </span>
               {tab === t && (
@@ -423,14 +421,14 @@ export default function DashboardPage() {
       )}
 
       {/* Hero: both windows, equal weight. The page's one emphasis. */}
-      <section className="flex rounded-lg border border-line bg-bg1" aria-label="Pooled quota">
+      <section className="card flex" aria-label="Pooled quota">
         <WindowBlock
           name="5-hour window"
           remaining={hasPooled ? pooled!.remainingPct : null}
           resetsIn={hasPooled ? pooledReset("primary") : null}
           drain={hasPooled ? drain : undefined}
         />
-        <div className="my-3.5 w-px shrink-0 bg-line" aria-hidden />
+        <div className="my-3 w-px shrink-0 bg-line" aria-hidden />
         <WindowBlock
           name="Weekly window"
           remaining={hasWeekly ? pooledWeekly!.remainingPct : null}
@@ -444,9 +442,10 @@ export default function DashboardPage() {
       )}
 
       {/* Drain chart: pooled remaining over the chosen range. */}
-      <section className="mt-4 rounded-lg border border-line bg-bg1">
-        <header className="flex min-h-12 items-center justify-between gap-x-4 gap-y-2 px-4 py-2 sm:px-5">
-          <h2 className="text-small font-medium text-hi">Remaining quota</h2>
+      <Panel
+        title="Remaining quota"
+        className="mt-3"
+        right={
           <Segmented<QuotaRange>
             size="sm"
             ariaLabel="Chart time range"
@@ -458,41 +457,41 @@ export default function DashboardPage() {
               { value: "7d", label: "7d" },
             ]}
           />
-        </header>
-        <div className="px-4 pb-2 sm:px-5">
-          {quota === null ? (
-            <Skeleton className="h-52 w-full" />
-          ) : remainingSeries.length > 0 ? (
-            <AreaChart
-              points={remainingSeries}
-              height={216}
-              label="Pooled quota remaining over the selected range, in percent"
-              formatValue={(n) => `${Math.round(n)}%`}
-              renderTip={(p) => (
-                <span className="tnum font-mono text-fine text-hi">
-                  {fmtDayTime(p.t)} · {Math.round(p.v)}% remaining
-                </span>
-              )}
-            />
-          ) : (
-            <p className="flex h-36 items-center justify-center px-6 text-center text-small text-low sm:h-52">
-              No history in this window yet — the first proxied request starts the line.
-            </p>
-          )}
-        </div>
-      </section>
+        }
+        bodyClassName="pb-2"
+      >
+        {quota === null ? (
+          <Skeleton className="h-52 w-full" />
+        ) : remainingSeries.length > 0 ? (
+          <AreaChart
+            points={remainingSeries}
+            height={216}
+            label="Pooled quota remaining over the selected range, in percent"
+            formatValue={(n) => `${Math.round(n)}%`}
+            renderTip={(p) => (
+              <span className="tnum font-mono text-fine text-hi">
+                {fmtDayTime(p.t)} · {Math.round(p.v)}% remaining
+              </span>
+            )}
+          />
+        ) : (
+          <p className="flex h-36 items-center justify-center px-6 text-center text-small text-low sm:h-52">
+            No history in this window yet — the first proxied request starts the line.
+          </p>
+        )}
+      </Panel>
 
       {/* Account cards: one per account, hero number each. */}
       {accounts.length === 0 ? (
-        <p className="mt-4 rounded-lg border border-line bg-bg1 px-4 py-10 text-center text-small text-low">
+        <p className="mt-3 rounded-lg border border-line bg-bg1 px-4 py-10 text-center text-small text-low">
           No accounts yet — add one on the <span className="text-mid">Accounts</span> page.
         </p>
       ) : visible.length === 0 ? (
-        <p className="mt-4 rounded-lg border border-line bg-bg1 px-4 py-10 text-center text-small text-low">
+        <p className="mt-3 rounded-lg border border-line bg-bg1 px-4 py-10 text-center text-small text-low">
           Nothing is in this state right now — switch to All to see every account.
         </p>
       ) : (
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {visible.map((a) => (
             <QuotaAccountCard
               key={a.id}

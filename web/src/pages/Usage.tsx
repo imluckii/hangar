@@ -58,10 +58,10 @@ export default function UsagePage() {
   const loading = data === null || data.range !== range;
   if (data === null && loading && !failed)
     return (
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-3">
         <div className="h-8 w-52 rounded-md bg-bg2/60" />
         <Skeleton className="h-24 w-full rounded-lg" />
-        <div className="rounded-lg border border-line bg-bg1 p-4 sm:p-5">
+        <div className="rounded-lg border border-line bg-bg1 p-4 md:p-5">
           <Skeleton className="h-48 w-full" />
         </div>
       </div>
@@ -125,17 +125,15 @@ export default function UsagePage() {
       ) : (
         <>
           {/* One hero number; everything else is a quiet supporting line. */}
-          <section
-            className={cn(
-              "rounded-lg border border-line bg-bg1 px-4 py-4 transition-opacity duration-150 sm:px-5",
-              loading ? "opacity-60" : "",
-            )}
+          <Panel
+            bodyClassName="p-4 md:p-5"
+            className={cn("transition-opacity duration-150", loading ? "opacity-60" : "")}
           >
             <p className="text-caption text-mid">Requests</p>
             <p className="tnum mt-1 font-mono text-display leading-8 font-semibold text-hi">
               {fmtInt(t.requests)}
             </p>
-            <p className="tnum mt-1.5 font-mono text-fine text-low">
+            <p className="tnum mt-1.5 text-fine text-low">
               {fmtTok(t.tokensIn)} tokens in
               {cachedShare >= 1 ? ` (${fmtPct(cachedShare, 0)} cached)` : ""}
               {" · "}
@@ -150,9 +148,9 @@ export default function UsagePage() {
                 " · no errors"
               )}
             </p>
-          </section>
+          </Panel>
 
-          <Panel title="Requests over time" className="mt-4">
+          <Panel title="Requests over time" className="mt-3">
             <AreaChart
               points={data.series.map((b) => ({ t: b.t, v: b.requests }))}
               secondary={data.series.map((b) => ({ t: b.t, v: b.errors }))}
@@ -164,16 +162,16 @@ export default function UsagePage() {
           </Panel>
 
           {data.byModel.length > 0 && (
-            <Panel title="By model" className="mt-4" bodyClassName="p-0">
+            <Panel title="By model" className="mt-3" bodyClassName="p-0">
               {/* phones: compact card per model */}
               <ul className="divide-y divide-line sm:hidden">
                 {data.byModel.map((m) => (
-                  <li key={m.model} className="px-4 py-3.5">
+                  <li key={m.model} className="px-4 py-3">
                     <div className="flex items-baseline justify-between gap-3">
                       <span className="min-w-0 truncate font-mono text-caption text-hi">
                         {m.model}
                       </span>
-                      <span className="tnum shrink-0 font-mono text-caption text-mid">
+                      <span className="tnum shrink-0 text-caption text-mid">
                         {fmtInt(m.requests)}
                       </span>
                     </div>
@@ -183,7 +181,7 @@ export default function UsagePage() {
                         style={{ width: `${(m.requests / maxModelReq) * 100}%` }}
                       />
                     </div>
-                    <div className="tnum mt-1.5 flex justify-between font-mono text-fine text-low">
+                    <div className="tnum mt-1.5 flex justify-between text-fine text-low">
                       <span>
                         {fmtTok(m.tokensIn)} in / {fmtTok(m.tokensOut)} out
                       </span>
@@ -223,18 +221,18 @@ export default function UsagePage() {
                             />
                           </div>
                         </td>
-                        <td className="tnum px-5 py-3 text-right font-mono text-caption text-mid">
+                        <td className="tnum px-5 py-3 text-right text-caption text-mid">
                           {fmtInt(m.requests)}
                         </td>
-                        <td className="tnum px-5 py-3 text-right font-mono text-caption text-mid">
+                        <td className="tnum px-5 py-3 text-right text-caption text-mid">
                           {fmtTok(m.tokensIn)}
                         </td>
-                        <td className="tnum px-5 py-3 text-right font-mono text-caption text-mid">
+                        <td className="tnum px-5 py-3 text-right text-caption text-mid">
                           {fmtTok(m.tokensOut)}
                         </td>
                         {t.errors > 0 && (
                           <td
-                            className={`tnum px-5 py-3 text-right font-mono text-caption ${m.errors > 0 ? "text-err" : "text-mid"}`}
+                            className={`tnum px-5 py-3 text-right text-caption ${m.errors > 0 ? "text-err" : "text-mid"}`}
                           >
                             {fmtInt(m.errors)}
                           </td>
@@ -250,7 +248,7 @@ export default function UsagePage() {
           {/* A single 100% bar says nothing — shares need at least two
               accounts to be a share. */}
           {data.byAccount.length > 1 && (
-            <Panel title="Share by account" className="mt-4">
+            <Panel title="Share by account" className="mt-3">
               <HBars
                 rows={data.byAccount.map((a) => ({
                   label: (
