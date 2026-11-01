@@ -99,7 +99,14 @@ func TestResponsesWebsocketRelay(t *testing.T) {
 	}
 
 	// One usage row for the connection, face responses-ws, clean close.
-	var events = h.sink.Snapshot()
+	// The terminal event is written as the connection winds down, so poll
+	// for it like the close code above instead of racing the snapshot.
+	events := h.sink.Snapshot()
+	deadline = time.Now().Add(5 * time.Second)
+	for len(events) != 1 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		events = h.sink.Snapshot()
+	}
 	if len(events) != 1 {
 		t.Fatalf("usage events = %d, want 1", len(events))
 	}
