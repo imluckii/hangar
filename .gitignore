@@ -2,6 +2,7 @@
 config.yaml
 .admin-secret
 .fleet-key
+.usage-source-key
 data/
 *.local.yaml
 
