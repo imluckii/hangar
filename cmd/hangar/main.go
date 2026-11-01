@@ -7,8 +7,13 @@ import (
 	"os"
 )
 
-// version is set at build time via -ldflags "-X main.version=...".
-var version = "dev"
+// version/commit/date are set at build time via
+// -ldflags "-X main.version=... -X main.commit=... -X main.date=...".
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
 
 const usageText = `hangar - one endpoint for every AI subscription account
 
@@ -24,7 +29,17 @@ Usage:
         write /etc/systemd/system/hangar.service (WorkingDirectory on the
         config dir, Restart=on-failure) and enable --now it
   hangar service uninstall                                 reverse the above
-  hangar version                                           print the version
+
+Lifecycle:
+  hangar update [--force]      download the newest release, swap the binary
+                               atomically, restart the service and roll
+                               back automatically if /health fails
+  hangar status                service, version, uptime, panel URL,
+                               accounts and health on one screen
+  hangar logs [n] [-f]         last n journal lines (default 50), -f follows
+  hangar uninstall [--purge]   stop + remove service and binary; asks
+                               before deleting data (default: keep it)
+  hangar version               print version, commit and build date
 
 The YAML config file is the truth: accounts, routing, api keys and provider
 settings live there, are hot-reloaded on change, and are edited by the admin
@@ -44,8 +59,16 @@ func main() {
 		err = cmdLogin(os.Args[2:])
 	case "service":
 		err = cmdService(os.Args[2:])
+	case "update":
+		err = cmdUpdate(os.Args[2:])
+	case "status":
+		err = cmdStatus(os.Args[2:])
+	case "logs":
+		err = cmdLogs(os.Args[2:])
+	case "uninstall":
+		err = cmdUninstall(os.Args[2:])
 	case "version", "-v", "--version":
-		fmt.Println("hangar " + version)
+		fmt.Println("hangar " + displayVersion())
 	case "help", "-h", "--help":
 		fmt.Print(usageText)
 	default:
