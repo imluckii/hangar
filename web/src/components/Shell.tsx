@@ -4,15 +4,14 @@ import {
   Activity,
   BarChart3,
   ChevronRight,
+  Ellipsis,
   KeyRound,
   LayoutDashboard,
   LogOut,
-  Menu,
   Plane,
   Route,
   Server,
   Settings2,
-  X,
 } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import type { LucideProps } from "lucide-react";
@@ -121,14 +120,17 @@ function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: bo
           {moreActive && (
             <span className="absolute inset-x-2 inset-y-1.5 rounded-lg bg-bg2" />
           )}
-          {moreActive ? (
-            <X size={20} strokeWidth={1.75} className="relative text-accent" />
-          ) : (
-            <Menu size={20} strokeWidth={1.75} className="relative text-mid" />
-          )}
+          <Ellipsis
+            size={20}
+            strokeWidth={1.75}
+            className={cn(
+              "relative transition-colors duration-150",
+              moreActive ? "text-accent" : "text-mid",
+            )}
+          />
           <span
             className={cn(
-              "relative text-micro leading-none",
+              "relative text-micro leading-none transition-colors duration-150",
               moreActive ? "text-hi" : "text-mid",
             )}
           >
@@ -151,7 +153,7 @@ function MoreSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
         aria-label="More pages"
         className="absolute inset-x-0 bottom-0 rounded-t-2xl border-t border-line2 bg-bg1 shadow-[0_-16px_64px_rgba(0,0,0,0.6)]"
       >
-        <div className="mx-auto mt-2.5 h-1 w-9 rounded-full bg-line2" aria-hidden />
+        <div className="mx-auto mt-2 h-1 w-9 rounded-full bg-line2" aria-hidden />
         <div
           className="px-3 pt-3"
           style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
@@ -256,7 +258,7 @@ export function Shell({
           ))}
         </nav>
 
-        <div className="border-t border-line px-5 py-3.5">
+        <div className="border-t border-line px-5 py-3">
           <p className="font-mono text-micro text-low">
             {version ? (version === "dev" ? "dev build" : `v${version}`) : "engine"}
           </p>
@@ -282,7 +284,7 @@ export function Shell({
           </div>
         </header>
 
-        <main className="nav-clearance mx-auto w-full max-w-[1180px] px-4 pt-5 sm:px-6 sm:pt-8 lg:px-10 lg:pt-10">
+        <main className="nav-clearance mx-auto w-full max-w-[1180px] px-4 pt-5 sm:px-6 sm:pt-8 lg:px-10">
           <Outlet />
         </main>
       </div>
