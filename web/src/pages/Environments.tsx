@@ -10,6 +10,7 @@ import { Field, Input } from "../components/Field";
 import { CopyButton } from "../components/CopyButton";
 import { DangerConfirm } from "../components/DangerConfirm";
 import { EmptyState } from "../components/EmptyState";
+import { ControlRow } from "../components/ControlRow";
 import { useToast } from "../components/Toast";
 import { fmtInt, relTime } from "../lib/format";
 import { useNow } from "../lib/hooks";
@@ -44,7 +45,7 @@ function EnvStatus({ env, now }: { env: Environment; now: number }) {
 
 function modeChip(mode: string) {
   return (
-    <span className="rounded-md border border-line px-1.5 py-px font-mono text-fine text-mid">
+    <span className="rounded-md border border-line px-1.5 py-px text-caption text-mid">
       {mode}
     </span>
   );
@@ -138,18 +139,17 @@ export default function EnvironmentsPage() {
             {/* phones: one card per environment */}
             <ul className="divide-y divide-line sm:hidden">
               {envs.map((env) => (
-                <li key={env.id}>
-                  <div className="flex items-start justify-between gap-3 px-4 py-4">
-                    <div className="min-w-0">
-                      <p className="truncate text-body font-medium text-hi">{env.name}</p>
-                      <p className="mt-0.5 truncate font-mono text-fine text-low">
-                        {env.clientVersion || "unknown version"}
-                        {env.platform ? ` · ${env.platform}` : ""}
-                      </p>
-                    </div>
-                    <EnvStatus env={env} now={now} />
-                  </div>
-                  <div className="mt-3 flex items-center justify-between border-t border-line px-4 pt-3">
+                <li key={env.id} className="px-4 py-3">
+                  <ControlRow
+                    control={<EnvStatus env={env} now={now} />}
+                  >
+                    <p className="truncate text-body font-medium text-hi">{env.name}</p>
+                    <p className="mt-0.5 truncate font-mono text-fine text-low">
+                      {env.clientVersion || "unknown version"}
+                      {env.platform ? ` · ${env.platform}` : ""}
+                    </p>
+                  </ControlRow>
+                  <div className="mt-3 flex items-center justify-between">
                     <p className="tnum text-caption text-low">
                       {modeChip(env.mode)} {fmtInt(env.requests)} requests
                     </p>
@@ -184,23 +184,23 @@ export default function EnvironmentsPage() {
                       className="transition-colors hover:bg-bg2/40"
                       title={`key ${env.keyName}${env.lastRequestAt ? ` · last request ${relTime(env.lastRequestAt, now)}` : ""}`}
                     >
-                      <td className="max-w-52 truncate px-5 py-3.5 font-medium text-hi">
+                      <td className="max-w-52 truncate px-5 py-3 font-medium text-hi">
                         {env.name}
                       </td>
-                      <td className="px-5 py-3.5">{modeChip(env.mode)}</td>
-                      <td className="px-5 py-3.5">
+                      <td className="px-5 py-3">{modeChip(env.mode)}</td>
+                      <td className="px-5 py-3">
                         <EnvStatus env={env} now={now} />
                       </td>
-                      <td className="px-5 py-3.5 text-caption text-mid">
+                      <td className="px-5 py-3 text-caption text-mid">
                         {env.lastSeenAt ? relTime(env.lastSeenAt, now) : "never"}
                       </td>
-                      <td className="max-w-44 truncate px-5 py-3.5 text-caption text-mid">
+                      <td className="max-w-44 truncate px-5 py-3 text-caption text-mid">
                         {env.clientVersion || "—"}
                       </td>
-                      <td className="tnum px-5 py-3.5 text-caption text-mid">
+                      <td className="tnum px-5 py-3 text-caption text-mid">
                         {fmtInt(env.requests)}
                       </td>
-                      <td className="px-5 py-3.5 text-right">
+                      <td className="px-5 py-3 text-right">
                         <DangerConfirm
                           label="Revoke"
                           confirmLabel={`Revoke ${env.name}? Its key stops working immediately.`}
@@ -228,7 +228,7 @@ export default function EnvironmentsPage() {
               writes the codex config, and prints the restart step. The token is
               single-use and expires in 30 minutes.
             </p>
-            <div className="mt-4 flex items-start gap-1.5 rounded-lg border border-line2 bg-bg0 p-3.5">
+            <div className="mt-3 flex items-start gap-1.5 rounded-lg border border-line2 bg-bg0 p-3">
               <code className="min-w-0 flex-1 break-all font-mono text-caption leading-5 text-hi">
                 {oneLiner(minted.token)}
               </code>

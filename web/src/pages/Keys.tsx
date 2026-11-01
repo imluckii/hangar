@@ -10,6 +10,7 @@ import { Field, Input } from "../components/Field";
 import { CopyButton } from "../components/CopyButton";
 import { DangerConfirm } from "../components/DangerConfirm";
 import { EmptyState } from "../components/EmptyState";
+import { ControlRow } from "../components/ControlRow";
 import { Toggle } from "../components/Toggle";
 import { useToast } from "../components/Toast";
 import { relTime } from "../lib/format";
@@ -111,33 +112,29 @@ export default function KeysPage() {
             {/* phones: one card per key */}
             <ul className="divide-y divide-line sm:hidden">
               {keys.map((k) => (
-                <li
-                  key={k.name}
-                  className={cn("px-4 py-4", k.disabled && "opacity-45")}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-body font-medium text-hi">{k.name}</p>
-                      <p className="tnum mt-0.5 truncate font-mono text-fine text-low">
-                        {k.rpm > 0 ? `${k.rpm} rpm` : "No limits"}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <span className="text-caption text-low">
-                        {k.disabled ? "Off" : "On"}
+                <li key={k.name} className={cn("px-4 py-3", k.disabled && "opacity-45")}>
+                  <ControlRow
+                    control={
+                      <span className="flex items-center gap-2">
+                        <span className="text-caption text-low">{k.disabled ? "Off" : "On"}</span>
+                        <Toggle
+                          label={
+                            k.disabled
+                              ? `Enable ${k.name} — requests with it are accepted again`
+                              : `Disable ${k.name} — requests with it are rejected`
+                          }
+                          checked={!k.disabled}
+                          onChange={(v) => void setDisabled(k, !v)}
+                        />
                       </span>
-                      <Toggle
-                        label={
-                          k.disabled
-                            ? `Enable ${k.name} — requests with it are accepted again`
-                            : `Disable ${k.name} — requests with it are rejected`
-                        }
-                        checked={!k.disabled}
-                        onChange={(v) => void setDisabled(k, !v)}
-                      />
-                    </div>
-                  </div>
-                  <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
+                    }
+                  >
+                    <p className="truncate text-body font-medium text-hi">{k.name}</p>
+                    <p className="tnum mt-0.5 truncate text-caption text-low">
+                      {k.rpm > 0 ? `${k.rpm} rpm` : "No limits"}
+                    </p>
+                  </ControlRow>
+                  <div className="mt-3 flex items-center justify-between">
                     <p className="text-caption text-low">last used {relTime(k.lastUsedAt)}</p>
                     <DangerConfirm
                       label="Delete"
@@ -170,20 +167,18 @@ export default function KeysPage() {
                         k.disabled && "opacity-45 hover:opacity-45",
                       )}
                     >
-                      <td className="max-w-52 truncate px-5 py-3.5 font-medium text-hi" title={k.name}>
+                      <td className="max-w-52 truncate px-5 py-3 font-medium text-hi" title={k.name}>
                         {k.name}
                       </td>
-                      <td className="px-5 py-3.5">
+                      <td className="px-5 py-3">
                         {k.rpm > 0 ? (
-                          <span className="tnum rounded-md border border-line px-1.5 py-px font-mono text-fine text-mid">
-                            {k.rpm} rpm
-                          </span>
+                          <span className="tnum text-caption text-mid">{k.rpm} rpm</span>
                         ) : (
                           <span className="text-caption text-low">No limits</span>
                         )}
                       </td>
-                      <td className="px-5 py-3.5 text-caption text-mid">{relTime(k.lastUsedAt)}</td>
-                      <td className="px-5 py-3.5">
+                      <td className="px-5 py-3 text-caption text-mid">{relTime(k.lastUsedAt)}</td>
+                      <td className="px-5 py-3">
                         <span className="flex items-center gap-2">
                           <span className="text-caption text-low">
                             {k.disabled ? "Off" : "On"}
@@ -199,7 +194,7 @@ export default function KeysPage() {
                           />
                         </span>
                       </td>
-                      <td className="px-5 py-3.5 text-right">
+                      <td className="px-5 py-3 text-right">
                         <DangerConfirm
                           label="Delete"
                           confirmLabel="Delete key?"
@@ -225,7 +220,7 @@ export default function KeysPage() {
             <p className="text-small text-mid">
               This is the only time the full key is shown. Copy it into your client now.
             </p>
-            <div className="mt-4 flex items-start gap-1.5 rounded-lg border border-line2 bg-bg0 p-3.5">
+            <div className="mt-3 flex items-start gap-1.5 rounded-lg border border-line2 bg-bg0 p-3">
               <code className="min-w-0 flex-1 break-all font-mono text-caption leading-5 text-hi">
                 {created.raw}
               </code>
