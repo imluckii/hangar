@@ -5,6 +5,7 @@ import type { Routing } from "../api/types";
 import { Page, PageLoading } from "../components/Page";
 import { PageHeader, Panel } from "../components/Panel";
 import { Button, IconButton } from "../components/Button";
+import { ControlRow } from "../components/ControlRow";
 import { Input } from "../components/Field";
 import { Segmented } from "../components/Segmented";
 import { Toggle } from "../components/Toggle";
@@ -73,10 +74,10 @@ export default function RoutingPage() {
     <Page>
       <PageHeader
         title="Routing"
-        description="How requests pick an account, and what happens when one fails."
+        description="How requests pick an account, and what happens on failure."
       />
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
         <Panel title="Strategy">
           <Segmented<Routing["strategy"]>
             ariaLabel="Routing strategy"
@@ -93,21 +94,24 @@ export default function RoutingPage() {
         </Panel>
 
         <Panel title="Session affinity">
-          <div className="flex items-start justify-between gap-4">
-            <p className="min-w-0 text-caption text-low">
+          <ControlRow
+            control={
+              <Toggle
+                label="Enable affinity — pin each conversation to one account so its prompt cache stays warm"
+                checked={draft.sessionAffinity}
+                onChange={(v) => patch((d) => void (d.sessionAffinity = v))}
+              />
+            }
+          >
+            <p className="text-caption leading-5 text-low">
               {draft.sessionAffinity
                 ? `On — a conversation stays on one account for ${draft.affinityTtlMin} min, so its prompt cache stays warm.`
                 : "Off — every request picks an account fresh."}
             </p>
-            <Toggle
-              label="Enable affinity — pin each conversation to one account so its prompt cache stays warm"
-              checked={draft.sessionAffinity}
-              onChange={(v) => patch((d) => void (d.sessionAffinity = v))}
-            />
-          </div>
+          </ControlRow>
           <div
             className={cn(
-              "mt-4 transition-opacity duration-150",
+              "mt-3 transition-opacity duration-150",
               !draft.sessionAffinity && "pointer-events-none opacity-40",
             )}
           >
@@ -133,7 +137,7 @@ export default function RoutingPage() {
           <p className="text-caption text-mid">
             Retry a request on another account when the upstream returns
           </p>
-          <div className="mt-2.5 flex flex-wrap gap-1.5">
+          <div className="mt-2 flex flex-wrap gap-2">
             {TRANSIENT_CODES.map((code) => {
               const on = draft.failover.transientStatuses.includes(code);
               return (
@@ -147,7 +151,7 @@ export default function RoutingPage() {
                     })
                   }
                   className={cn(
-                    "tnum inline-flex min-h-11 cursor-pointer items-center justify-center rounded-full border px-3.5 font-mono text-small transition-colors duration-150 active:scale-[0.96] sm:min-h-0 sm:px-2.5 sm:py-1 sm:text-fine",
+                    "hit tnum inline-flex cursor-pointer items-center rounded-md border px-2 py-1 font-mono text-caption leading-4 transition-colors duration-150 active:scale-[0.96]",
                     on
                       ? "border-accent/50 bg-accent/10 text-accent"
                       : "border-line2 text-mid hover:border-low hover:text-hi",
@@ -163,10 +167,10 @@ export default function RoutingPage() {
             fails over per request.
           </p>
 
-          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <p className="mb-1.5 text-caption text-mid">Total attempts per request</p>
-              <div className="flex h-11 items-center justify-between rounded-md border border-line2 bg-bg0 sm:h-9">
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-6">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-caption text-mid">Total attempts per request</p>
+              <div className="flex h-11 w-40 shrink-0 items-center justify-between rounded-md border border-line2 bg-bg0 sm:h-9">
                 <IconButton
                   label="Fewer attempts"
                   className="hit size-11 sm:size-8"
@@ -210,7 +214,7 @@ export default function RoutingPage() {
       </div>
 
       {dirty && (
-        <div className="save-dock sticky z-20 mt-4 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3.5 shadow-[0_12px_48px_rgba(0,0,0,0.5)] sm:flex-row sm:items-center sm:justify-between sm:px-5">
+        <div className="save-dock sticky z-20 mt-3 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3 shadow-[0_12px_48px_rgba(0,0,0,0.5)] sm:flex-row sm:items-center sm:justify-between md:px-5">
           <p className="text-small text-mid">Unsaved routing changes</p>
           <div className="flex gap-2">
             <Button
