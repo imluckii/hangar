@@ -72,7 +72,7 @@ export default function UsagePage() {
         <PageHeader
           title="Usage"
           description="What rode the proxy, per model and per account."
-          actions={<Segmented options={RANGES} value={range} onChange={setRange} />}
+          actions={<Segmented ariaLabel="Time range" options={RANGES} value={range} onChange={setRange} />}
         />
         <Panel bodyClassName="p-2">
           <EmptyState
@@ -110,7 +110,7 @@ export default function UsagePage() {
             >
               <RefreshCw size={15} className={cn(spinning && "animate-spin")} />
             </IconButton>
-            <Segmented options={RANGES} value={range} onChange={setRange} />
+            <Segmented ariaLabel="Time range" options={RANGES} value={range} onChange={setRange} />
           </div>
         }
       />
@@ -158,6 +158,7 @@ export default function UsagePage() {
               secondary={data.series.map((b) => ({ t: b.t, v: b.errors }))}
               primaryLabel="requests"
               secondaryLabel="errors"
+              label={`Requests served per ${range === "24h" ? "hour" : range === "7d" ? "few hours" : "day"} over the last ${RANGES.find((r) => r.value === range)?.label.toLowerCase()}, with errors`}
               formatValue={fmtInt}
             />
           </Panel>
@@ -186,13 +187,16 @@ export default function UsagePage() {
                       <span>
                         {fmtTok(m.tokensIn)} in / {fmtTok(m.tokensOut)} out
                       </span>
-                      <span>{m.errors > 0 ? `${fmtInt(m.errors)} err` : "clean"}</span>
+                      {m.errors > 0 && (
+                        <span className="text-err">{fmtInt(m.errors)} err</span>
+                      )}
                     </div>
                   </li>
                 ))}
               </ul>
 
-              {/* sm and up: the table */}
+              {/* sm and up: the table. The errors column only exists when
+                  there are errors — a column of zeros says nothing. */}
               <div className="hidden overflow-x-auto sm:block">
                 <table className="w-full text-small">
                   <thead>
@@ -202,7 +206,9 @@ export default function UsagePage() {
                       <th className="px-5 py-3 text-right font-normal">Requests</th>
                       <th className="px-5 py-3 text-right font-normal">Tokens in</th>
                       <th className="px-5 py-3 text-right font-normal">Tokens out</th>
-                      <th className="px-5 py-3 text-right font-normal">Errors</th>
+                      {t.errors > 0 && (
+                        <th className="px-5 py-3 text-right font-normal">Errors</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
@@ -226,11 +232,13 @@ export default function UsagePage() {
                         <td className="tnum px-5 py-3 text-right font-mono text-caption text-mid">
                           {fmtTok(m.tokensOut)}
                         </td>
-                        <td
-                          className={`tnum px-5 py-3 text-right font-mono text-caption ${m.errors > 0 ? "text-err" : "text-mid"}`}
-                        >
-                          {fmtInt(m.errors)}
-                        </td>
+                        {t.errors > 0 && (
+                          <td
+                            className={`tnum px-5 py-3 text-right font-mono text-caption ${m.errors > 0 ? "text-err" : "text-mid"}`}
+                          >
+                            {fmtInt(m.errors)}
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -239,7 +247,9 @@ export default function UsagePage() {
             </Panel>
           )}
 
-          {data.byAccount.length > 0 && (
+          {/* A single 100% bar says nothing — shares need at least two
+              accounts to be a share. */}
+          {data.byAccount.length > 1 && (
             <Panel title="Share by account" className="mt-4">
               <HBars
                 rows={data.byAccount.map((a) => ({

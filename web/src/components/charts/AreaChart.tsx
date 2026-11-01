@@ -8,16 +8,21 @@ export interface SeriesPoint {
   v: number;
 }
 
+/** Local calendar day of an ISO stamp ("Sat Nov 1 2026"). */
+const localDay = (iso: string) => new Date(iso).toDateString();
+
 /**
  * Hand-rolled SVG area chart with hover crosshair and tooltip.
  * One primary series (filled) plus an optional secondary line (errors).
- * Pass renderTip to replace the tooltip card's contents (positioning,
- * crosshair and hover tracking stay built in).
+ * The x-axis marks local midnights when the window crosses days, so a
+ * multi-day span reads instantly. Pass renderTip to replace the tooltip
+ * card's contents (positioning, crosshair and hover tracking stay built in).
  */
 export function AreaChart({
   points,
   secondary,
   height = 216,
+  label,
   formatValue,
   primaryLabel = "requests",
   secondaryLabel,
@@ -26,6 +31,8 @@ export function AreaChart({
   points: SeriesPoint[];
   secondary?: SeriesPoint[];
   height?: number;
+  /** What the chart shows, for screen readers (the number is the alt). */
+  label: string;
   formatValue: (n: number) => string;
   primaryLabel?: string;
   secondaryLabel?: string;
@@ -62,9 +69,22 @@ export function AreaChart({
     setHover(Math.max(0, Math.min(n - 1, i)));
   };
 
+  // Day boundaries: an index per local midnight the window crosses. Up to
+  // eight get a faint line + weekday label; beyond that (30d views) the
+  // fractional weekday+time labels carry the days instead.
+  const midnightIdx: number[] = [];
+  for (let i = 1; i < n; i++) {
+    if (localDay(points[i - 1].t) !== localDay(points[i].t)) midnightIdx.push(i);
+  }
+  const showMidnights = midnightIdx.length > 0 && midnightIdx.length <= 8;
+
   const tickIdx = [0, Math.round((n - 1) / 3), Math.round((2 * (n - 1)) / 3), n - 1].filter(
     (v, i, a) => a.indexOf(v) === i,
   );
+  // Fractional ticks step aside for midnight marks (>=44px apart).
+  const ticks = showMidnights
+    ? tickIdx.filter((i) => !midnightIdx.some((m) => Math.abs(x(m) - x(i)) < 44))
+    : tickIdx;
 
   const tip = hover != null && points[hover] ? points[hover] : null;
   const tipX = hover != null ? x(hover) : 0;
@@ -74,9 +94,15 @@ export function AreaChart({
   if (n === 0) return <div ref={ref} className="w-full" style={{ height }} />;
 
   return (
-    <div ref={ref} className="relative w-full" style={{ height }}>
+    <div
+      ref={ref}
+      role="img"
+      aria-label={label}
+      className="relative w-full"
+      style={{ height }}
+    >
       {width > 0 && (
-        <svg width={width} height={height} className="block">
+        <svg width={width} height={height} className="block" aria-hidden>
           <defs>
             <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.16" />
@@ -110,7 +136,33 @@ export function AreaChart({
             );
           })}
 
-          {tickIdx.map((i) => (
+          {/* Day boundaries: faint full-height line + weekday. */}
+          {showMidnights &&
+            midnightIdx.map((i) => (
+              <g key={`mid${i}`}>
+                <line
+                  x1={x(i)}
+                  x2={x(i)}
+                  y1={padT}
+                  y2={padT + innerH}
+                  stroke="var(--color-line2)"
+                  strokeWidth="1"
+                  strokeDasharray="2 4"
+                />
+                <text
+                  x={x(i)}
+                  y={height - 6}
+                  textAnchor="middle"
+                  fontSize="10"
+                  fill="var(--color-mid)"
+                  className="font-mono"
+                >
+                  {new Date(points[i].t).toLocaleDateString("en-US", { weekday: "short" })}
+                </text>
+              </g>
+            ))}
+
+          {ticks.map((i) => (
             <text
               key={i}
               x={x(i)}
