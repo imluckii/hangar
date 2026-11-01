@@ -10,6 +10,7 @@ import { Field, Input } from "../components/Field";
 import { CopyButton } from "../components/CopyButton";
 import { DangerConfirm } from "../components/DangerConfirm";
 import { Modal } from "../components/Modal";
+import { ControlRow } from "../components/ControlRow";
 import { Toggle } from "../components/Toggle";
 import { useToast } from "../components/Toast";
 import { plural } from "../lib/format";
@@ -192,22 +193,23 @@ export default function SettingsPage() {
           <div className="flex flex-col gap-6">
             {/* gateway mode */}
             <div>
-              <div className="flex items-start justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-small text-hi">Gateway-fronted auth</p>
-                  <p className="mt-1 max-w-xl text-caption leading-5 text-low">
-                    {gatewayOn
-                      ? "On — the auth-gateway signs humans in and proxies with X-Hangar-Trust. Password login is off."
-                      : "Off — the panel's own password login is the only way in."}
-                  </p>
-                </div>
-                <Toggle
-                  checked={gatewayOn}
-                  disabled={busy === "auth" || yamlDirty}
-                  onChange={(next) => (next ? setConfirmGateway(true) : void disableGateway())}
-                  label="Gateway-fronted auth (disable admin login)"
-                />
-              </div>
+              <ControlRow
+                title="Gateway-fronted auth"
+                control={
+                  <Toggle
+                    checked={gatewayOn}
+                    disabled={busy === "auth" || yamlDirty}
+                    onChange={(next) => (next ? setConfirmGateway(true) : void disableGateway())}
+                    label="Gateway-fronted auth (disable admin login)"
+                  />
+                }
+              >
+                <p className="mt-1 text-caption leading-5 text-low">
+                  {gatewayOn
+                    ? "On — the auth-gateway signs humans in and injects X-Hangar-Trust. Password login is off."
+                    : "Off — the panel's own password login is the only way in."}
+                </p>
+              </ControlRow>
               {yamlDirty && (
                 <p className="mt-2 text-caption text-warn">
                   Save or revert the config editor below before changing the auth mode — the
@@ -215,15 +217,19 @@ export default function SettingsPage() {
                 </p>
               )}
               {gatewayOn && settings.auth.gatewaySecret && (
-                <div className="mt-4 flex flex-col gap-3">
+                <div className="mt-3 flex flex-col gap-3">
                   <div>
                     <p className="mb-1.5 text-caption text-mid">
                       Trust secret{" "}
-                      <span className="text-low">— the auth-gateway injects this as X-Hangar-Trust</span>
+                      <span className="text-low">— the gateway injects it as X-Hangar-Trust</span>
                     </p>
-                    <div className="flex items-center gap-1.5 rounded-md border border-line2 bg-bg0 px-3 py-2.5">
-                      <code className="min-w-0 flex-1 break-all font-mono text-caption leading-5 text-hi">
-                        {settings.auth.gatewaySecret}
+                    <div className="flex items-center gap-1.5 rounded-md border border-line2 bg-bg0 px-3 py-2">
+                      <code
+                        className="min-w-0 flex-1 truncate font-mono text-caption text-hi"
+                        title="First and last 6 characters shown — Copy carries the full secret"
+                      >
+                        {settings.auth.gatewaySecret.slice(0, 6)}…
+                        {settings.auth.gatewaySecret.slice(-6)}
                       </code>
                       <CopyButton text={settings.auth.gatewaySecret} label="Copy trust secret" />
                     </div>
@@ -347,7 +353,7 @@ export default function SettingsPage() {
             value={yaml}
             onChange={(e) => setYaml(e.target.value)}
             spellCheck={false}
-            className="h-64 w-full resize-y rounded-md border border-line2 bg-bg0 p-3.5 font-mono text-base leading-6 text-hi focus:border-accent/70 sm:h-80 sm:p-4 sm:text-caption sm:leading-5"
+            className="h-64 w-full resize-y rounded-md border border-line2 bg-bg0 p-3 font-mono text-base leading-6 text-hi focus:border-accent/70 sm:h-80 sm:p-4 sm:text-caption sm:leading-5"
             aria-label="config.yaml contents"
           />
           <div className="mt-4 flex flex-wrap items-center gap-2">
