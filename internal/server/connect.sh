@@ -1,5 +1,5 @@
 #!/bin/sh
-# hangar-connect — enroll this machine with a hangar proxy (t3-connect style).
+# hangar-connect — enroll this machine with a hangar proxy.
 #
 # Usage (one command, no repo checkout needed):
 #   curl -fsSL https://<hangar>/connect.sh | \
@@ -15,8 +15,8 @@
 #
 # What it does: burns the enroll token for a one-time hangar API key, writes
 # /root/.codex-hangar/{config.toml,auth.json} for the codex CLI, then prints
-# the systemctl --user line that hands the key to the t3 service. POSIX sh +
-# curl only.
+# the environment line and next steps that hand the key to a systemd user
+# service. POSIX sh + curl only.
 set -eu
 
 HANGAR_URL="${HANGAR_URL%/}"
