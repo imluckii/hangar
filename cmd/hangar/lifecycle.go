@@ -128,19 +128,25 @@ func detectUnit() (name, content string, err error) {
 	return "hangar.service", content, nil
 }
 
-// parseUnitExecStartBinary extracts the binary path from ExecStart (quotes
-// trimmed). Empty when the line is missing.
+// parseUnitExecStartBinary extracts the binary path from ExecStart,
+// honoring systemd's quoting for paths with spaces. Empty when the line is
+// missing.
 func parseUnitExecStartBinary(unitContent string) string {
 	for _, line := range strings.Split(unitContent, "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "ExecStart=") {
 			continue
 		}
-		fields := strings.Fields(strings.TrimPrefix(line, "ExecStart="))
-		if len(fields) == 0 {
+		val := strings.TrimSpace(strings.TrimPrefix(line, "ExecStart="))
+		if val == "" {
 			return ""
 		}
-		return strings.Trim(fields[0], `"`)
+		if strings.HasPrefix(val, `"`) {
+			if end := strings.Index(val[1:], `"`); end >= 0 {
+				return val[1 : 1+end]
+			}
+		}
+		return strings.Fields(val)[0]
 	}
 	return ""
 }
