@@ -80,13 +80,6 @@ export function fmtDayTime(iso: string): string {
   })}`;
 }
 
-/** Stamp for reset targets: "10/31, 21:58". */
-export function fmtStamp(iso: string | number | Date): string {
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getMonth() + 1}/${d.getDate()}, ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 /** Rates: one decimal under 100, plain integers above ("5.2", "11,200"). */
 export function fmtRate(n: number): string {
   return Math.abs(n) >= 100 ? fmtInt(n) : n.toFixed(1);

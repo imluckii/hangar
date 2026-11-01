@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, Pause, Play, Plus, RefreshCw } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Pause, Play, RefreshCw } from "lucide-react";
 import { api } from "../api/client";
 import type {
   Account,
@@ -13,11 +12,11 @@ import type {
 } from "../api/types";
 import { Page, RowsSkeleton, Skeleton } from "../components/Page";
 import { AreaChart } from "../components/charts/AreaChart";
-import { SegmentedBar } from "../components/LimitBars";
+import { SegmentedBar, usedTone } from "../components/LimitBars";
 import { StatusPill, ProviderDot } from "../components/Status";
 import { IconButton } from "../components/Button";
 import { Segmented } from "../components/Segmented";
-import { fmtDayTime, fmtRate, fmtStamp, plural, relTime } from "../lib/format";
+import { fmtDayTime, fmtRate, relTime } from "../lib/format";
 import { useInterval, useNow } from "../lib/hooks";
 import { cn } from "../lib/cn";
 
@@ -64,13 +63,68 @@ function resolveCardWindow(a: Account, hist: QuotaAccount | undefined): CardWind
   };
 }
 
-/** "resets in 3h 12m (10/31, 21:58)" / "No reset pending" / honest when stale. */
+/** "resets in 3h 12m" / "resets 21:58" for long targets / honest when stale. */
 function resetLine(w: LimitWindow | null, capturedAt: string, now: number): string {
   if (!w || w.resetsInSeconds <= 0) return "No reset pending";
   const at = new Date(capturedAt).getTime() + w.resetsInSeconds * 1000;
   if (!Number.isFinite(at)) return "No reset pending";
   if (at <= now) return "window rolled · updates on next request";
-  return `resets ${relTime(new Date(at).toISOString(), now)} · ${fmtStamp(at)}`;
+  return `resets ${relTime(new Date(at).toISOString(), now)}`;
+}
+
+/**
+ * The hero: both quota clocks as equal citizens. One block per window —
+ * percent remaining, a thin threshold-colored bar, reset in human words.
+ * Pooled reset = the soonest reset among reporting accounts.
+ */
+function WindowBlock({
+  name,
+  remaining,
+  resetsIn,
+  drain,
+}: {
+  name: string;
+  remaining: number | null;
+  resetsIn: string | null;
+  drain?: number;
+}) {
+  const used = remaining == null ? null : 100 - remaining;
+  return (
+    <div className="min-w-0 flex-1 px-4 py-3.5 sm:px-5">
+      <p className="text-caption text-mid">{name}</p>
+      {remaining == null ? (
+        <p className="mt-2 text-small text-low">no data yet</p>
+      ) : (
+        <>
+          <p
+            className="tnum mt-1 font-mono text-display leading-9 font-semibold tracking-tight text-hi"
+            title={`${remaining.toFixed(1)}% of the ${name.toLowerCase()} left`}
+          >
+            {Math.round(Math.max(remaining, 0))}
+            <span className="text-lead text-mid">%</span>
+            <span className="ml-2 align-middle text-small font-normal text-low">left</span>
+          </p>
+          <div
+            role="progressbar"
+            aria-label={`${name} fill`}
+            aria-valuenow={Math.round(used ?? 0)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            className="mt-1 h-[3px] overflow-hidden rounded-full bg-bg3"
+          >
+            <div
+              className="h-full rounded-full"
+              style={{ width: `${Math.min(Math.max(used ?? 0, 0), 100)}%`, background: usedTone(used ?? 0) }}
+            />
+          </div>
+          <p className="tnum mt-1.5 font-mono text-fine text-low">
+            {resetsIn ?? ""}
+            {drain != null && drain > 0.05 && <> · {fmtRate(drain)}%/h drain</>}
+          </p>
+        </>
+      )}
+    </div>
+  );
 }
 
 function QuotaAccountCard({
@@ -128,10 +182,9 @@ function QuotaAccountCard({
 
       {win === null || (win.primary === null && win.secondary === null) ? (
         <div className="mt-3 flex-1 rounded-md border border-line bg-bg0 px-3 py-3">
-          <p className="text-caption text-mid">Not loaded yet</p>
+          <p className="text-caption text-mid">No window data yet</p>
           <p className="mt-1 text-fine leading-relaxed text-low">
-            The first request this account serves reports its windows — quota data updates on next
-            request, never by probing.
+            The first request this account serves reports its windows.
           </p>
         </div>
       ) : (
@@ -190,7 +243,6 @@ export default function DashboardPage() {
   const [quota, setQuota] = useState<QuotaHistory | null>(null);
   const [range, setRange] = useState<QuotaRange>("24h");
   const [tab, setTab] = useState<FleetTab>("all");
-  const [heroOpen, setHeroOpen] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [spinning, setSpinning] = useState(false);
   const now = useNow(15_000);
@@ -283,38 +335,50 @@ export default function DashboardPage() {
   const pooled = quota?.pooled;
   const pooledWeekly = quota?.pooledWeekly;
   const hasPooled = !!pooled && pooled.accounts > 0;
+  const hasWeekly = !!pooledWeekly && pooledWeekly.accounts > 0;
   const drain = pooled?.drainPerHour ?? 0;
 
   const cooling = accounts.filter((a) => a.state === "cooldown");
   const allCooling =
     counts.all > 0 && counts.active === 0 && cooling.length === counts.all;
 
+  // Pooled reset = soonest future reset among reporting accounts. Stale
+  // captures (reset already passed, waiting for the next request to refresh)
+  // don't count — another account's live window is the honest answer.
+  const pooledReset = (kind: "primary" | "secondary"): string | null => {
+    let best: number | null = null;
+    let reporting = false;
+    for (const a of accounts) {
+      const win = resolveCardWindow(a, histById.get(a.id));
+      const w = win?.[kind];
+      if (!win || !w || w.resetsInSeconds <= 0) continue;
+      reporting = true;
+      const at = new Date(win.capturedAt).getTime();
+      if (!Number.isFinite(at)) continue;
+      const target = at + w.resetsInSeconds * 1000;
+      if (target > now && (best === null || target < best)) best = target;
+    }
+    if (best !== null) return `resets ${relTime(new Date(best).toISOString(), now)}`;
+    return reporting ? "window rolled" : null;
+  };
+
   return (
     <Page>
-      {/* Header: page purpose + the action cluster (refresh top-right, one primary). */}
+      {/* Header: page purpose + the one quiet control. */}
       <header className="mb-4 flex flex-wrap items-end justify-between gap-x-4 gap-y-3 sm:mb-5">
         <div className="min-w-0">
           <h1 className="text-title leading-8 font-semibold tracking-tight text-hi">Dashboard</h1>
           <p className="mt-1 text-small text-mid">
-            See how much of the pooled 5-hour window is left — and which accounts can serve.
+            The two quota clocks, pooled across the fleet — and which accounts can serve.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <IconButton
-            label="Refresh panel data"
-            className="hit size-11 sm:size-9"
-            onClick={refreshNow}
-          >
-            <RefreshCw size={15} className={cn(spinning && "animate-spin")} />
-          </IconButton>
-          <Link
-            to="/accounts"
-            className="hit inline-flex h-11 items-center gap-1.5 rounded-full border border-transparent bg-accent px-4 text-small font-medium text-[#1d1503] transition-colors hover:bg-accent-hi sm:h-9"
-          >
-            <Plus size={14} strokeWidth={2.25} />
-            Add account
-          </Link>
-        </div>
+        <IconButton
+          label="Refresh panel data"
+          className="hit size-11 sm:size-9"
+          onClick={refreshNow}
+        >
+          <RefreshCw size={15} className={cn(spinning && "animate-spin")} />
+        </IconButton>
       </header>
 
       {/* Attention strip, only when the whole pool is cooling. */}
@@ -332,108 +396,52 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Filter tabs directly under the title; static active state. */}
-      <div className="mb-4 flex gap-1 overflow-x-auto" role="tablist" aria-label="Filter accounts">
-        {(Object.keys(TAB_LABEL) as FleetTab[]).map((t) => (
-          <button
-            key={t}
-            role="tab"
-            aria-selected={tab === t}
-            onClick={() => setTab(t)}
-            className={cn(
-              "hit relative min-h-11 shrink-0 cursor-pointer px-3 pb-2.5 pt-2 text-small transition-colors",
-              tab === t ? "text-hi" : "text-mid hover:text-hi",
-            )}
-          >
-            {TAB_LABEL[t]}{" "}
-            <span className={cn("tnum font-mono text-fine", tab === t ? "text-mid" : "text-low")}>
-              {counts[t]}
-            </span>
-            {tab === t && (
-              <span className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-accent" />
-            )}
-          </button>
-        ))}
-      </div>
-
-      {/* Hero: the page's one big number. Everything else stays quiet. */}
-      <section className="rounded-lg border border-line bg-bg1">
-        <button
-          type="button"
-          onClick={() => setHeroOpen((v) => !v)}
-          aria-expanded={heroOpen}
-          className="hit flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3.5 text-left sm:px-5"
-        >
-          <span className="min-w-0">
-            <span className="block text-fine text-low">Pooled remaining · 5h windows</span>
-            {heroOpen ? (
-              hasPooled ? (
-                <span className="mt-1 flex items-baseline gap-2.5">
-                  <span className="tnum font-mono text-hero leading-[1.05] font-semibold tracking-tight text-hi">
-                    {Math.round(pooled!.remainingPct)}%
-                  </span>
-                  <span className="text-small text-low">
-                    of the pooled window left
-                  </span>
-                </span>
-              ) : (
-                <span className="mt-1 block text-small text-low">
-                  No window data yet — updates on the next proxied request.
-                </span>
-              )
-            ) : (
-              <span className="tnum mt-1 block font-mono text-body text-mid">
-                {hasPooled ? `${Math.round(pooled!.remainingPct)}%` : "no data yet"}
+      {/* Filter tabs: only worth their row once a glance can't cover the
+          fleet — below three accounts the cards already show every state. */}
+      {counts.all >= 3 && (
+        <div className="mb-4 flex gap-1 overflow-x-auto" aria-label="Filter accounts">
+          {(Object.keys(TAB_LABEL) as FleetTab[]).map((t) => (
+            <button
+              key={t}
+              aria-pressed={tab === t}
+              onClick={() => setTab(t)}
+              className={cn(
+                "hit relative min-h-11 shrink-0 cursor-pointer px-3 pb-2.5 pt-2 text-small transition-colors",
+                tab === t ? "text-hi" : "text-mid hover:text-hi",
+              )}
+            >
+              {TAB_LABEL[t]}{" "}
+              <span className={cn("tnum font-mono text-fine", tab === t ? "text-mid" : "text-low")}>
+                {counts[t]}
               </span>
-            )}
-          </span>
-          <ChevronDown
-            size={16}
-            className={cn(
-              "shrink-0 text-low transition-transform duration-150",
-              heroOpen ? "" : "-rotate-90",
-            )}
-          />
-        </button>
+              {tab === t && (
+                <span className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-accent" />
+              )}
+            </button>
+          ))}
+        </div>
+      )}
 
-        {heroOpen && (
-          <div className="border-t border-line px-4 py-3 sm:px-5">
-            <p className="text-small text-low">
-              {hasPooled && drain > 0.05 && (
-                <>
-                  Draining ~<span className="tnum font-mono text-mid">{fmtRate(drain)}</span>% per hour
-                </>
-              )}
-              {hasPooled && drain < -0.05 && (
-                <>
-                  Refilling ~<span className="tnum font-mono text-mid">{fmtRate(Math.abs(drain))}</span>% per hour
-                </>
-              )}
-              {hasPooled && Math.abs(drain) <= 0.05 && <>No drain recorded in this window</>}
-              {pooledWeekly && pooledWeekly.accounts > 0 && (
-                <>
-                  {" · "}
-                  weekly pool{" "}
-                  <span className="tnum font-mono text-mid">
-                    {Math.round(pooledWeekly.remainingPct)}%
-                  </span>{" "}
-                  left
-                </>
-              )}
-            </p>
-            <p className="tnum mt-1 text-fine text-low">
-              {hasPooled ? (
-                <>
-                  {pooled!.accounts} of {plural(counts.all, "account")} reporting · quota windows
-                  update on next request
-                </>
-              ) : (
-                <>windows come from real traffic headers — nothing probes upstream</>
-              )}
-            </p>
-          </div>
-        )}
+      {/* Hero: both windows, equal weight. The page's one emphasis. */}
+      <section className="flex rounded-lg border border-line bg-bg1" aria-label="Pooled quota">
+        <WindowBlock
+          name="5-hour window"
+          remaining={hasPooled ? pooled!.remainingPct : null}
+          resetsIn={hasPooled ? pooledReset("primary") : null}
+          drain={hasPooled ? drain : undefined}
+        />
+        <div className="my-3.5 w-px shrink-0 bg-line" aria-hidden />
+        <WindowBlock
+          name="Weekly window"
+          remaining={hasWeekly ? pooledWeekly!.remainingPct : null}
+          resetsIn={hasWeekly ? pooledReset("secondary") : null}
+        />
       </section>
+      {!hasPooled && (
+        <p className="mt-2 text-small text-low">
+          Windows come from real traffic headers — the next proxied request starts the numbers.
+        </p>
+      )}
 
       {/* Drain chart: pooled remaining over the chosen range. */}
       <section className="mt-4 rounded-lg border border-line bg-bg1">
@@ -441,6 +449,7 @@ export default function DashboardPage() {
           <h2 className="text-small font-medium text-hi">Remaining quota</h2>
           <Segmented<QuotaRange>
             size="sm"
+            ariaLabel="Chart time range"
             value={range}
             onChange={setRange}
             options={[
@@ -457,6 +466,7 @@ export default function DashboardPage() {
             <AreaChart
               points={remainingSeries}
               height={216}
+              label="Pooled quota remaining over the selected range, in percent"
               formatValue={(n) => `${Math.round(n)}%`}
               renderTip={(p) => (
                 <span className="tnum font-mono text-fine text-hi">
@@ -475,7 +485,7 @@ export default function DashboardPage() {
       {/* Account cards: one per account, hero number each. */}
       {accounts.length === 0 ? (
         <p className="mt-4 rounded-lg border border-line bg-bg1 px-4 py-10 text-center text-small text-low">
-          No accounts yet — use “Add account” (top right) to park your first one.
+          No accounts yet — add one on the <span className="text-mid">Accounts</span> page.
         </p>
       ) : visible.length === 0 ? (
         <p className="mt-4 rounded-lg border border-line bg-bg1 px-4 py-10 text-center text-small text-low">
@@ -495,13 +505,6 @@ export default function DashboardPage() {
           ))}
         </div>
       )}
-
-      {/* Quiet pointers: request-level detail lives on its own pages. */}
-      <p className="mt-6 text-caption text-low">
-        Per-request detail: <Link to="/feed" className="text-mid underline decoration-line2 underline-offset-2 hover:text-hi">live feed</Link>
-        {" · "}
-        totals per model: <Link to="/usage" className="text-mid underline decoration-line2 underline-offset-2 hover:text-hi">usage</Link>
-      </p>
     </Page>
   );
 }

@@ -119,7 +119,7 @@ export function LimitBars({
 }
 
 /** Discrete fill tone by used percent: green ok, amber warn, red err. */
-function usedTone(pct: number): string {
+export function usedTone(pct: number): string {
   const u = Math.min(Math.max(pct, 0), 100);
   if (u >= 90) return "var(--color-err)";
   if (u >= 70) return "var(--color-warn)";
