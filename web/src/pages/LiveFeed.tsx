@@ -246,6 +246,7 @@ export default function LiveFeedPage() {
         actions={
           <Segmented
             size="sm"
+            ariaLabel="Filter by status"
             options={[
               { value: "all", label: "All" },
               { value: "ok", label: "OK" },
@@ -275,7 +276,7 @@ export default function LiveFeedPage() {
               type="button"
               onClick={() => setFiltersOpen((v) => !v)}
               aria-expanded={filtersOpen}
-              className="hit inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-caption text-mid transition-colors duration-150 hover:bg-bg2 hover:text-hi"
+              className="hit inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md px-2 text-caption text-mid transition-colors duration-150 hover:bg-bg2 hover:text-hi sm:min-h-0 sm:py-1"
             >
               Filters
               {extraFilters > 0 && (
@@ -321,6 +322,7 @@ export default function LiveFeedPage() {
           <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 sm:px-5">
             <Segmented
               size="sm"
+              ariaLabel="Filter by provider"
               options={[
                 { value: "all", label: "All" },
                 { value: "codex", label: "Codex" },

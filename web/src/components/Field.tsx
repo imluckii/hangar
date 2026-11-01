@@ -29,8 +29,8 @@ export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputEleme
         // 16px under lg so iOS never zooms on focus; desktop keeps the compact size
         "h-11 w-full rounded-md border border-line2 bg-bg0 px-3.5 text-base text-hi",
         "sm:h-10 lg:h-9 lg:px-3 lg:text-small",
-        "placeholder:text-low transition-colors duration-150",
-        "focus:border-accent/70 focus:outline-none",
+        // border shift on any focus, ring on keyboard focus (global rule)
+        "placeholder:text-low transition-colors duration-150 focus:border-accent/70",
         className,
       )}
     />

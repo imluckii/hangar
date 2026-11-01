@@ -79,6 +79,7 @@ export default function RoutingPage() {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Panel title="Strategy">
           <Segmented<Routing["strategy"]>
+            ariaLabel="Routing strategy"
             options={[
               { value: "fill-first", label: "Fill first" },
               { value: "round-robin", label: "Round robin" },
@@ -156,19 +157,11 @@ export default function RoutingPage() {
                 </button>
               );
             })}
-            <span
-              className="cursor-default rounded-full border border-line2 bg-bg2/60 px-2.5 py-1 text-small text-mid sm:text-fine"
-              title="Quota errors always cool the account down and rebind the session"
-            >
-              429 → cooldown
-            </span>
-            <span
-              className="cursor-default rounded-full border border-line2 bg-bg2/60 px-2.5 py-1 text-small text-mid sm:text-fine"
-              title="A 200 with zero bytes always fails over per request"
-            >
-              empty stream → failover
-            </span>
           </div>
+          <p className="mt-3 text-caption text-low">
+            429s always cool the account down instead · an empty 200 stream always
+            fails over per request.
+          </p>
 
           <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>

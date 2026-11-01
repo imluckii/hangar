@@ -19,19 +19,20 @@
   --color-line: #1e2530;
   --color-line2: #2a3444;
 
-  /* ink */
+  /* ink — mid and low both clear WCAG AA on every surface they sit on
+     (checked programmatically; low is #7e8aa4, not a darker gray) */
   --color-hi: #e9edf5;
   --color-mid: #97a1b4;
-  --color-low: #5b6579;
+  --color-low: #7e8aa4;
 
   /* the one accent */
   --color-accent: #e8a33d;
   --color-accent-hi: #f6b955;
 
-  /* status */
+  /* status (err lightened to clear AA on bg3 too) */
   --color-ok: #46b586;
   --color-warn: #e8a33d;
-  --color-err: #e05a60;
+  --color-err: #e46369;
 
   /* provider identity */
   --color-codex: #35b489;
@@ -51,8 +52,7 @@
   --text-lead: 0.9375rem; /* 15px — brand, emphasized rows */
   --text-stat: 1.1875rem; /* 19px — stat tiles */
   --text-title: 1.5rem; /* 24px — page titles */
-  --text-display: 1.875rem; /* 30px — card hero numbers */
-  --text-hero: 2.75rem; /* 44px — the dashboard hero */
+  --text-display: 1.875rem; /* 30px — the dashboard hero numbers */
 
   /* radii: controls < cards < overlays. One ladder, no one-offs. */
   --radius-sm: 0.25rem;

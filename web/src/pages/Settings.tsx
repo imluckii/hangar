@@ -347,7 +347,7 @@ export default function SettingsPage() {
             value={yaml}
             onChange={(e) => setYaml(e.target.value)}
             spellCheck={false}
-            className="h-64 w-full resize-y rounded-md border border-line2 bg-bg0 p-3.5 font-mono text-base leading-6 text-hi focus:border-accent/70 focus:outline-none sm:h-80 sm:p-4 sm:text-caption sm:leading-5"
+            className="h-64 w-full resize-y rounded-md border border-line2 bg-bg0 p-3.5 font-mono text-base leading-6 text-hi focus:border-accent/70 sm:h-80 sm:p-4 sm:text-caption sm:leading-5"
             aria-label="config.yaml contents"
           />
           <div className="mt-4 flex flex-wrap items-center gap-2">

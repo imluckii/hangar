@@ -11,16 +11,20 @@ export function Segmented<T extends string>({
   onChange,
   size = "md",
   className,
+  ariaLabel,
 }: {
   options: SegmentOption<T>[];
   value: T;
   onChange: (next: T) => void;
   size?: "sm" | "md";
   className?: string;
+  /** What the group chooses between, e.g. "Time range". */
+  ariaLabel: string;
 }) {
   return (
     <div
-      role="tablist"
+      role="group"
+      aria-label={ariaLabel}
       className={cn(
         "inline-flex items-center gap-0.5 rounded-md border border-line bg-bg0 p-0.5",
         className,
@@ -31,8 +35,8 @@ export function Segmented<T extends string>({
         return (
           <button
             key={opt.value}
-            role="tab"
-            aria-selected={active}
+            type="button"
+            aria-pressed={active}
             onClick={() => onChange(opt.value)}
             className={cn(
               "hit cursor-pointer rounded-sm text-mid transition-colors duration-150 active:opacity-75",
