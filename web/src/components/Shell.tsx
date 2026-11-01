@@ -12,7 +12,6 @@ import {
   Route,
   Server,
   Settings2,
-  ShieldCheck,
   X,
 } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
@@ -64,7 +63,12 @@ const TABS: NavItem[] = [
   { to: "/usage", label: "Usage", icon: BarChart3 },
 ];
 
-const MORE_ITEMS = NAV[2].items;
+// Every page not on the tab bar must appear here — the More sheet is the
+// only other mobile entry point.
+const MORE_ITEMS: NavItem[] = [
+  { to: "/environments", label: "Environments", icon: Server },
+  ...NAV[2].items,
+];
 const MORE_PATHS = MORE_ITEMS.map((i) => i.to);
 
 function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: boolean }) {
@@ -270,15 +274,6 @@ export function Shell({
             <PoolPill className="min-w-0" />
           </div>
           <div className="flex shrink-0 items-center gap-3 sm:gap-4">
-            {gatewayMode && (
-              <span
-                title="Admin login is disabled — the auth-gateway fronts this panel (no logout button)"
-                className="hidden items-center gap-1.5 rounded-full border border-accent/25 bg-accent/10 px-2.5 py-1 text-fine text-accent sm:inline-flex"
-              >
-                <ShieldCheck size={12} />
-                login disabled — gateway-fronted
-              </span>
-            )}
             {!gatewayMode && (
               <IconButton label="Sign out" className="hit" onClick={() => void signOut()}>
                 <LogOut size={15} />
