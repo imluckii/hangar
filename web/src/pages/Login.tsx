@@ -72,7 +72,7 @@ export default function LoginPage({
 
         {gateway ? (
           <div
-            className="rounded-xl border border-line bg-bg1 p-5 shadow-[0_16px_64px_-24px_rgba(0,0,0,0.7)]"
+            className="rounded-xl border border-line bg-bg1 p-5"
             role="status"
           >
             <div className="flex items-start gap-3">
@@ -91,7 +91,7 @@ export default function LoginPage({
         ) : (
         <form
           onSubmit={submit}
-          className="rounded-xl border border-line bg-bg1 p-5 shadow-[0_16px_64px_-24px_rgba(0,0,0,0.7)]"
+          className="rounded-xl border border-line bg-bg1 p-5"
         >
           <label className="block">
             <span className="mb-1.5 block text-caption text-mid">

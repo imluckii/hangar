@@ -74,7 +74,7 @@ function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: bo
   return (
     <nav
       aria-label="Primary"
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg0/90 backdrop-blur-md lg:hidden"
+      className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg0 lg:hidden"
       style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
     >
       <div className="mx-auto grid max-w-md grid-cols-5">
@@ -151,9 +151,8 @@ function MoreSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
         role="dialog"
         aria-modal="true"
         aria-label="More pages"
-        className="absolute inset-x-0 bottom-0 rounded-t-2xl border-t border-line2 bg-bg1 shadow-[0_-16px_64px_rgba(0,0,0,0.6)]"
+        className="absolute inset-x-0 bottom-0 rounded-t-xl border-t border-line2 bg-bg1"
       >
-        <div className="mx-auto mt-2 h-1 w-9 rounded-full bg-line2" aria-hidden />
         <div
           className="px-3 pt-3"
           style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
@@ -266,7 +265,7 @@ export function Shell({
       </aside>
 
       <div className="lg:pl-52">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-bg0/85 px-4 backdrop-blur sm:px-6 lg:px-10">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-bg0 px-4 sm:px-6 lg:px-10">
           {/* mobile: wordmark + pool pulse share the bar */}
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <div className="flex shrink-0 items-center gap-2 lg:hidden">

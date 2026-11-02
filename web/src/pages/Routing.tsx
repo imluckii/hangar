@@ -214,7 +214,7 @@ export default function RoutingPage() {
       </div>
 
       {dirty && (
-        <div className="save-dock sticky z-20 mt-3 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3 shadow-[0_12px_48px_rgba(0,0,0,0.5)] sm:flex-row sm:items-center sm:justify-between md:px-5">
+        <div className="save-dock sticky z-20 mt-3 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between md:px-5">
           <p className="text-small text-mid">Unsaved routing changes</p>
           <div className="flex gap-2">
             <Button

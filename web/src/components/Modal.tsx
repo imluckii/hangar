@@ -41,7 +41,7 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`relative flex max-h-[calc(100dvh-1.5rem)] w-full flex-col overflow-hidden rounded-xl border border-line2 bg-bg1 shadow-[0_24px_80px_-16px_rgba(0,0,0,0.7)] sm:max-h-[calc(100dvh-4rem)] ${width}`}
+        className={`relative flex max-h-[calc(100dvh-1.5rem)] w-full flex-col overflow-hidden rounded-xl border border-line2 bg-bg1 sm:max-h-[calc(100dvh-4rem)] ${width}`}
       >
         <header className="flex h-12 shrink-0 items-center justify-between border-b border-line px-5">
           <h2 className="text-small font-medium text-hi">{title}</h2>
