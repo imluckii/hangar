@@ -1,4 +1,5 @@
 import type { InputHTMLAttributes, ReactNode } from "react";
+import { useState } from "react";
 import { cn } from "../lib/cn";
 
 export function Field({
@@ -33,6 +34,49 @@ export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputEleme
         "placeholder:text-low transition-colors duration-150 focus:border-accent/70",
         className,
       )}
+    />
+  );
+}
+
+// NumField: type freely while focused (clearing "30" stays empty, no forced
+// clamp fighting the keyboard); the clamped number lands on blur or Enter.
+export function NumField({
+  value,
+  onCommit,
+  min = 1,
+  max,
+  className,
+  ...rest
+}: {
+  value: number;
+  onCommit: (n: number) => void;
+  min?: number;
+  max?: number;
+} & Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "type">) {
+  const [raw, setRaw] = useState<string | null>(null);
+  const commit = () => {
+    if (raw === null) return;
+    setRaw(null);
+    const parsed = Math.round(Number(raw));
+    const n = Math.min(max ?? Infinity, Math.max(min, Number.isFinite(parsed) ? parsed : min));
+    if (n !== value) onCommit(n);
+  };
+  return (
+    <Input
+      {...rest}
+      type="number"
+      min={min}
+      max={max}
+      value={raw ?? String(value)}
+      onChange={(e) => setRaw(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          (e.target as HTMLInputElement).blur();
+        }
+      }}
+      className={className}
     />
   );
 }

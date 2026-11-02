@@ -6,7 +6,7 @@ import { Page, PageLoading } from "../components/Page";
 import { PageHeader } from "../components/Panel";
 import { Button } from "../components/Button";
 import { Disclosure } from "../components/Disclosure";
-import { Field, Input } from "../components/Field";
+import { Field, Input, NumField } from "../components/Field";
 import { CopyButton } from "../components/CopyButton";
 import { DangerConfirm } from "../components/DangerConfirm";
 import { Modal } from "../components/Modal";
@@ -310,12 +310,11 @@ export default function SettingsPage() {
               />
             </Field>
             <Field label="Port">
-              <Input
-                type="number"
+              <NumField
                 min={1}
                 max={65535}
                 value={bind.port}
-                onChange={(e) => setBind((b) => ({ ...b, port: Number(e.target.value) || 0 }))}
+                onCommit={(n) => setBind((b) => ({ ...b, port: n }))}
               />
             </Field>
           </div>

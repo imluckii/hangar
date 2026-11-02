@@ -6,7 +6,7 @@ import { Page, PageLoading } from "../components/Page";
 import { PageHeader, Panel } from "../components/Panel";
 import { Button, IconButton } from "../components/Button";
 import { ControlRow } from "../components/ControlRow";
-import { Input } from "../components/Field";
+import { NumField } from "../components/Field";
 import { Segmented } from "../components/Segmented";
 import { Toggle } from "../components/Toggle";
 import { useToast } from "../components/Toast";
@@ -118,14 +118,11 @@ export default function RoutingPage() {
             <p className="mb-1.5 text-caption text-mid">Affinity TTL</p>
             <div className="flex items-center gap-2">
               <div className="w-24">
-                <Input
-                  type="number"
+                <NumField
                   min={1}
                   max={1440}
                   value={draft.affinityTtlMin}
-                  onChange={(e) =>
-                    patch((d) => void (d.affinityTtlMin = Math.max(1, Number(e.target.value) || 1)))
-                  }
+                  onCommit={(n) => patch((d) => void (d.affinityTtlMin = n))}
                 />
               </div>
               <span className="text-caption text-low">minutes</span>
@@ -196,14 +193,11 @@ export default function RoutingPage() {
               <p className="mb-1.5 text-caption text-mid">Cooldown after quota / auth errors</p>
               <div className="flex items-center gap-2">
                 <div className="w-24">
-                  <Input
-                    type="number"
+                  <NumField
                     min={1}
                     max={240}
                     value={draft.failover.cooldownMin}
-                    onChange={(e) =>
-                      patch((d) => void (d.failover.cooldownMin = Math.max(1, Number(e.target.value) || 1)))
-                    }
+                    onCommit={(n) => patch((d) => void (d.failover.cooldownMin = n))}
                   />
                 </div>
                 <span className="text-caption text-low">minutes</span>
