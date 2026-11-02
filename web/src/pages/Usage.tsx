@@ -106,9 +106,10 @@ export default function UsagePage() {
             <IconButton
               label="Refresh usage"
               className="hit size-11 sm:size-9"
+              disabled={spinning}
               onClick={refreshNow}
             >
-              <RefreshCw size={15} className={cn(spinning && "animate-spin")} />
+              <RefreshCw size={15} />
             </IconButton>
             <Segmented ariaLabel="Time range" options={RANGES} value={range} onChange={setRange} />
           </div>

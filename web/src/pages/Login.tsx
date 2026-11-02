@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Loader2, ShieldCheck } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 import { api } from "../api/client";
 import { Button } from "../components/Button";
 import { Input } from "../components/Field";
@@ -138,7 +138,6 @@ export default function LoginPage({
             className="mt-4 h-12 w-full sm:h-10"
             disabled={!password || busy || mismatch}
           >
-            {busy && <Loader2 size={14} className="animate-spin" />}
             {busy ? "Checking" : bootstrap ? "Set password & unlock" : "Unlock panel"}
           </Button>
         </form>

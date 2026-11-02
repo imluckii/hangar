@@ -73,7 +73,7 @@ function LimitBar({
       <div className="mt-1.5 flex items-center gap-2">
         <div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-bg3">
           <div
-            className="h-full rounded-full transition-[width] duration-700 ease-out"
+            className="h-full rounded-full"
             style={{ width: `${pct}%`, ...fillStyle(pct) }}
           />
         </div>

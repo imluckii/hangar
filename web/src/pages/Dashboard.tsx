@@ -372,9 +372,10 @@ export default function DashboardPage() {
           <IconButton
             label="Refresh panel data"
             className="hit size-11 sm:size-9"
+            disabled={spinning}
             onClick={refreshNow}
           >
-            <RefreshCw size={15} className={cn(spinning && "animate-spin")} />
+            <RefreshCw size={15} />
           </IconButton>
         }
       />

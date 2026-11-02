@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, ExternalLink, Loader2 } from "lucide-react";
+import { Check, ExternalLink } from "lucide-react";
 import type { DeviceLogin, LoginPoll, Provider } from "../api/types";
 import { api } from "../api/client";
 import { Button } from "./Button";
@@ -197,7 +197,7 @@ export function AddAccountWizard({
           )}
 
           <div className="mt-6 flex items-center gap-2.5 text-small text-mid">
-            <Loader2 size={13} className="animate-spin text-accent" />
+            <span className="size-1.5 shrink-0 rounded-full bg-accent" aria-hidden />
             {pollMsg}
             <span className="tnum font-mono text-fine text-low">{elapsed}s</span>
           </div>
