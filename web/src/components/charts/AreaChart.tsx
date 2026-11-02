@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { PointerEvent } from "react";
 import { useMeasure } from "../../lib/hooks";
 import { fmtAxis } from "../../lib/format";
@@ -40,7 +40,6 @@ export function AreaChart({
 }) {
   const { ref, width } = useMeasure<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
-  const gradId = useId();
 
   const padL = 38;
   const padR = 10;
@@ -103,13 +102,6 @@ export function AreaChart({
     >
       {width > 0 && (
         <svg width={width} height={height} className="block" aria-hidden>
-          <defs>
-            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.16" />
-              <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0" />
-            </linearGradient>
-          </defs>
-
           {[0, 0.5, 1].map((f) => {
             const gy = padT + innerH * (1 - f);
             return (
@@ -176,7 +168,8 @@ export function AreaChart({
             </text>
           ))}
 
-          <path d={area} fill={`url(#${gradId})`} />
+          {/* Flat area fill — one value, no gradient ramp. */}
+          <path d={area} fill="var(--color-accent)" fillOpacity="0.12" />
           {secondary && (
             <path
               d={line(secondary)}
@@ -243,21 +236,21 @@ export function AreaChart({
             className="pointer-events-none absolute top-1 w-[148px] rounded-md border border-line2 bg-bg2 px-2.5 py-2"
             style={{ left: tipLeft }}
           >
-            <div className="font-mono text-[10.5px] text-low">{fmtAxis(tip.t, longSpan)}</div>
+            <div className="font-mono text-fine text-low">{fmtAxis(tip.t, longSpan)}</div>
             <div className="mt-1 flex items-baseline justify-between gap-3">
-              <span className="flex items-center gap-1.5 text-[11.5px] text-mid">
+              <span className="flex items-center gap-1.5 text-fine text-mid">
                 <span className="size-1.5 rounded-full bg-accent" />
                 {primaryLabel}
               </span>
-              <span className="tnum font-mono text-[11.5px] text-hi">{formatValue(tip.v)}</span>
+              <span className="tnum font-mono text-fine text-hi">{formatValue(tip.v)}</span>
             </div>
             {secondaryLabel && secondary?.[hover!] != null && (
               <div className="mt-0.5 flex items-baseline justify-between gap-3">
-                <span className="flex items-center gap-1.5 text-[11.5px] text-mid">
+                <span className="flex items-center gap-1.5 text-fine text-mid">
                   <span className="size-1.5 rounded-full bg-err" />
                   {secondaryLabel}
                 </span>
-                <span className="tnum font-mono text-[11.5px] text-hi">
+                <span className="tnum font-mono text-fine text-hi">
                   {formatValue(secondary[hover!].v)}
                 </span>
               </div>

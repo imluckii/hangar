@@ -16,8 +16,8 @@ export function HBars({
           key={i}
           className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 sm:grid-cols-[150px_1fr_64px] sm:gap-y-0"
         >
-          <div className="min-w-0 truncate text-[12.5px] text-mid sm:order-1">{row.label}</div>
-          <div className="tnum text-[12.5px] text-hi sm:order-3 sm:text-right">
+          <div className="min-w-0 truncate text-caption text-mid sm:order-1">{row.label}</div>
+          <div className="tnum text-caption text-hi sm:order-3 sm:text-right">
             {formatValue(row.value)}
           </div>
           <div className="col-span-2 h-2 overflow-hidden rounded-full bg-bg3 sm:order-2 sm:col-span-1">
