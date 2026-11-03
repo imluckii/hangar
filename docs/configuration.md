@@ -31,6 +31,7 @@ Facts that apply to every key below:
 | `api_keys` | list | `[]` | consumer keys for the `/v1` faces (empty = open, lab mode) |
 | `usage` | object | — | usage event store settings |
 | `providers` | object | — | per-provider endpoint overrides |
+| `models` | object | *(unset)* | model visibility (unset = everything visible) |
 
 ## `server`
 
@@ -98,6 +99,15 @@ Consumer keys for the `/v1` faces, minted via the panel or
 With **zero** keys configured the `/v1` faces accept every request —
 single-user/lab mode. The boot log warns when that combination meets a
 non-loopback bind.
+
+## `models`
+
+Managed from the panel (Models page); edits hot-reload like the rest of
+the file.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `models.hidden` | list | `[]` | models excluded from `/v1/models` and rejected with a clear 404 on request. Entries are `provider/model` (one owner's row) or a bare model id (hidden on every provider serving it); the list is normalized on load (trim, dedupe, sort). Entries that no longer match any catalog row are kept — the upstream catalogs rotate |
 
 ## `usage`
 
