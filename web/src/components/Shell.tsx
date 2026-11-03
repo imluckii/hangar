@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Ellipsis,
   KeyRound,
+  Layers,
   LayoutDashboard,
   LogOut,
   Plane,
@@ -48,6 +49,7 @@ const NAV: Array<{ group: string; items: NavItem[] }> = [
     group: "Control",
     items: [
       { to: "/routing", label: "Routing", icon: Route },
+      { to: "/catalog", label: "Models", icon: Layers },
       { to: "/keys", label: "API keys", icon: KeyRound },
       { to: "/settings", label: "Settings", icon: Settings2 },
     ],

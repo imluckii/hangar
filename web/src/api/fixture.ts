@@ -51,6 +51,59 @@ const usageSeries = Array.from({ length: 24 }, (_, i) => {
   };
 });
 
+// Fixture model catalog: the codex ids observed live plus a slice of the
+// gateway seed list, one dual-served id (gpt-5.5) for the "also on" note.
+const fixtureCodex = [
+  "codex-auto-review",
+  "gpt-5.6-luna",
+  "gpt-5.6-sol",
+  "gpt-5.6-terra",
+  "gpt-6.1-sol",
+  "gpt-6-luna",
+  "gpt-6-sol",
+  "gpt-6-astra",
+  "gpt-5.5",
+  "gpt-reserve",
+];
+const fixtureGo = [
+  "beam-free",
+  "big-pickle",
+  "claude-haiku-5-5",
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "deepseek-v4-pro",
+  "deepseek-v4.1-flash",
+  "flint-40b-free",
+  "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-4-argon",
+  "glm-5.3",
+  "glm-5.3-flash",
+  "glm-5.3-flash-free",
+  "gpt-5.3-codex",
+  "gpt-5.3-codex-spark",
+  "gpt-5.4-mini",
+  "gpt-5.4-nano",
+  "gpt-5.5",
+  "gpt-5.5-pro",
+  "grok-4.6",
+  "grok-4.7",
+  "kimi-k2.7-code",
+  "kimi-k3",
+  "minimax-m3",
+  "mistral-large-4",
+  "muse-spark-1.2",
+  "muse-spark-1.3",
+  "muse-wonder-1.0",
+  "nemotron-3.5-lightning",
+  "nemotron-3.5-super-vl-free",
+  "pulse-alpha-free",
+  "qwen3.6-plus",
+  "qwen3.8-flash",
+  "qwen3.8-max",
+];
+let fixtureHidden = new Set(["gpt-reserve", "opencode-go/rotated-away"]);
+
 const ROUTES: Record<string, Route> = {
   // Gateway-fronted, like the production panel (login disabled, trust secret
   // set) — so Settings audits the secret box and the topbar hides logout.
@@ -278,6 +331,29 @@ const ROUTES: Record<string, Route> = {
       transient_statuses: [408, 500, 502, 503],
     },
   }),
+
+  // Models page: catalog grouped codex + opencode-go (fixture rides on the
+  // real seed ids so the audit sees production-like rows), with the PUT
+  // applied in memory so fixture-mode toggles actually stage and save.
+  "/api/admin/models": (_url, init) => {
+    if (init?.method === "PUT" && typeof init.body === "string") {
+      const body = JSON.parse(init.body) as { hidden: string[] };
+      fixtureHidden = new Set(body.hidden ?? []);
+    }
+    const catalog = [
+      ...fixtureCodex.map((id) => ({ provider: "codex", id })),
+      ...fixtureGo.map((id) => ({ provider: "opencode-go", id })),
+    ];
+    return {
+      models: catalog.map((m) => ({
+        ...m,
+        visible: !fixtureHidden.has(`${m.provider}/${m.id}`),
+      })),
+      unknown_hidden: [...fixtureHidden].filter(
+        (e) => !catalog.some((m) => e === `${m.provider}/${m.id}`),
+      ),
+    };
+  },
 
   "/api/admin/settings": () => ({
     bind: { host: "127.0.0.1", port: 8080 },

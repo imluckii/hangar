@@ -209,6 +209,21 @@ export interface Routing {
   };
 }
 
+/** GET /api/admin/models — one catalog row per serving provider. */
+export interface ModelRow {
+  /** Owning provider; an id served twice appears once per provider. */
+  provider: string;
+  id: string;
+  /** False when the model is hidden (unlisted, requests rejected). */
+  visible: boolean;
+}
+
+/** Hidden entries that match no current catalog row (the catalog rotates). */
+export interface ModelsState {
+  models: ModelRow[];
+  unknownHidden: string[];
+}
+
 /** GET /api/admin/keys — consumer keys (hash only; the raw exists once). */
 export interface ApiKey {
   name: string;

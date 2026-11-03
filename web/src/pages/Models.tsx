@@ -1,0 +1,273 @@
+import { useEffect, useMemo, useState } from "react";
+import { Search, X } from "lucide-react";
+import { api } from "../api/client";
+import type { ModelRow, ModelsState } from "../api/types";
+import { Page, RowsSkeleton } from "../components/Page";
+import { PageHeader, Panel } from "../components/Panel";
+import { Button } from "../components/Button";
+import { Input } from "../components/Field";
+import { ControlRow } from "../components/ControlRow";
+import { Toggle } from "../components/Toggle";
+import { useToast } from "../components/Toast";
+import { cn } from "../lib/cn";
+
+/** The staged hidden set derives from server state: hidden rows become
+ * qualified provider/id entries, unknown entries ride along untouched. */
+const stagedFromState = (s: ModelsState): string[] => [
+  ...s.models.filter((m) => !m.visible).map((m) => `${m.provider}/${m.id}`),
+  ...s.unknownHidden,
+];
+
+interface Group {
+  provider: string;
+  rows: ModelRow[];
+  visible: number;
+}
+
+export default function ModelsPage() {
+  const [state, setState] = useState<ModelsState | null>(null);
+  const [staged, setStaged] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [saving, setSaving] = useState(false);
+  const toast = useToast();
+
+  useEffect(() => {
+    let alive = true;
+    api.models
+      .list()
+      .then((s) => {
+        if (!alive) return;
+        setState(s);
+        setStaged(stagedFromState(s));
+      })
+      .catch((e) => toast(e instanceof Error ? e.message : "Could not load models", "err"));
+    return () => {
+      alive = false;
+    };
+  }, [toast]);
+
+  // ids served by more than one provider get an "also on" note: the rows
+  // are separate visibilities even though the merged list shows one.
+  const providersOf = useMemo(() => {
+    const byId = new Map<string, Set<string>>();
+    for (const m of state?.models ?? []) {
+      const set = byId.get(m.id) ?? new Set<string>();
+      set.add(m.provider);
+      byId.set(m.id, set);
+    }
+    return byId;
+  }, [state]);
+
+  const hiddenSet = useMemo(() => new Set(staged), [staged]);
+
+  // Grouping mirrors the engine's merge order (codex, claude, opencode-go);
+  // the server already sends rows in that order.
+  const groups = useMemo<Group[]>(() => {
+    if (!state) return [];
+    const q = query.trim().toLowerCase();
+    const order: string[] = [];
+    const byProvider = new Map<string, ModelRow[]>();
+    for (const m of state.models) {
+      if (q && !m.id.toLowerCase().includes(q)) continue;
+      if (!byProvider.has(m.provider)) {
+        byProvider.set(m.provider, []);
+        order.push(m.provider);
+      }
+      byProvider.get(m.provider)!.push(m);
+    }
+    return order.map((provider) => {
+      const rows = byProvider.get(provider)!;
+      return {
+        provider,
+        rows,
+        visible: rows.filter((r) => !hiddenSet.has(`${r.provider}/${r.id}`)).length,
+      };
+    });
+  }, [state, query, hiddenSet]);
+
+  const unknown = useMemo(
+    () => staged.filter((e) => !state?.models.some((m) => e === `${m.provider}/${m.id}`)),
+    [staged, state],
+  );
+  const hiddenRowCount = staged.length - unknown.length;
+  const codexStaged = staged.some((e) => e.startsWith("codex/"));
+  const dirty = useMemo(() => {
+    if (!state) return false;
+    const a = [...staged].sort();
+    const b = [...stagedFromState(state)].sort();
+    return a.join("\n") !== b.join("\n");
+  }, [staged, state]);
+
+  if (!state) return <RowsSkeleton rows={8} />;
+
+  const toggle = (row: ModelRow) => {
+    const qualified = `${row.provider}/${row.id}`;
+    setStaged((prev) =>
+      prev.includes(qualified) ? prev.filter((e) => e !== qualified) : [...prev, qualified],
+    );
+  };
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const next = await api.models.save(staged);
+      setState(next);
+      setStaged(stagedFromState(next));
+      toast("Visibility saved. The model list updates right away");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not save visibility. Try again", "err");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Page>
+      <PageHeader
+        title="Models"
+        description="Which models appear in the model list and accept requests. Hidden models are unlisted and rejected."
+      />
+
+      <Panel bodyClassName="p-0">
+        <div className="border-b border-line px-4 py-3 md:px-5">
+          <div className="relative">
+            <Search
+              size={14}
+              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-low"
+            />
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search models"
+              aria-label="Search models by id"
+              className="pl-9"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setQuery("")}
+                className="hit absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-low hover:text-hi"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {unknown.length > 0 && (
+          <div className="border-b border-line px-4 py-3 md:px-5">
+            <p className="text-caption text-mid">
+              Hidden but not in the current catalog. They stay hidden until removed.
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {unknown.map((entry) => (
+                <span
+                  key={entry}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-line2 py-1 pr-1 pl-2 font-mono text-caption text-mid"
+                >
+                  {entry}
+                  <button
+                    type="button"
+                    aria-label={`Stop hiding ${entry}`}
+                    onClick={() => setStaged((prev) => prev.filter((e) => e !== entry))}
+                    className="hit flex size-5 cursor-pointer items-center justify-center rounded text-low hover:text-hi"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {groups.length === 0 ? (
+          <div className="px-4 py-8 text-center md:px-5">
+            {state.models.length === 0 ? (
+              <p className="text-small text-mid">
+                No models yet. Log in to an account and its catalog appears here.
+              </p>
+            ) : (
+              <p className="text-small text-mid">No models match the search.</p>
+            )}
+          </div>
+        ) : (
+          groups.map((g) => (
+            <section key={g.provider}>
+              <div className="sticky top-14 z-10 flex items-baseline justify-between gap-3 border-b border-line bg-bg1 px-4 py-2 md:px-5">
+                <p className="text-fine text-low">{g.provider}</p>
+                <p className="tnum text-fine text-low">
+                  {g.visible}/{g.rows.length} visible
+                </p>
+              </div>
+              <ul className="divide-y divide-line">
+                {g.rows.map((row) => {
+                  const qualified = `${row.provider}/${row.id}`;
+                  const hidden = hiddenSet.has(qualified);
+                  const notes: string[] = [];
+                  if (row.provider === "codex") notes.push("serves codex");
+                  const others = [...(providersOf.get(row.id) ?? [])].filter(
+                    (p) => p !== row.provider,
+                  );
+                  if (others.length > 0) notes.push(`also on ${others.join(", ")}`);
+                  return (
+                    <li key={qualified} className={cn("px-4 py-2.5 md:px-5", hidden && "opacity-45")}>
+                      <ControlRow
+                        control={
+                          <Toggle
+                            label={
+                              hidden
+                                ? `Show ${row.id}: it returns to the model list and requests work again`
+                                : `Hide ${row.id}: it leaves the model list and requests for it are rejected`
+                            }
+                            checked={!hidden}
+                            onChange={() => toggle(row)}
+                          />
+                        }
+                      >
+                        <p className="truncate font-mono text-small text-hi" title={row.id}>
+                          {row.id}
+                        </p>
+                        {notes.length > 0 && (
+                          <p className="mt-0.5 truncate text-caption text-low">{notes.join(" · ")}</p>
+                        )}
+                      </ControlRow>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))
+        )}
+      </Panel>
+
+      {dirty && (
+        <div className="save-dock sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-20 mt-3 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between md:px-5 lg:bottom-4">
+          <div>
+            <p className="text-small text-mid">
+              {hiddenRowCount} hidden
+              {unknown.length > 0 && ` · ${unknown.length} not in the current catalog`}
+            </p>
+            {codexStaged && (
+              <p className="mt-1 text-caption text-warn">
+                Hiding codex models affects the codex driver.
+              </p>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <Button
+              variant="ghost"
+              className="flex-1 sm:flex-none"
+              onClick={() => setStaged(stagedFromState(state))}
+            >
+              Discard
+            </Button>
+            <Button variant="primary" className="flex-1 sm:flex-none" onClick={save} disabled={saving}>
+              {saving ? "Saving" : "Save changes"}
+            </Button>
+          </div>
+        </div>
+      )}
+    </Page>
+  );
+}

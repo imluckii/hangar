@@ -17,6 +17,7 @@ import type {
   LimitWindow,
   LoginPoll,
   MintedEnrollToken,
+  ModelsState,
   Provider,
   QuotaHistory,
   QuotaRange,
@@ -281,6 +282,18 @@ function mapAuthSettings(a: RawAuthSettings): Settings["auth"] {
     authMode: a.auth_mode === "gateway" ? "gateway" : "password",
     gatewaySecret: a.gateway_secret ?? "",
     hasSecret: a.has_secret ?? false,
+  };
+}
+
+interface RawModelsState {
+  models: Array<{ provider: string; id: string; visible: boolean }>;
+  unknown_hidden?: string[];
+}
+
+function mapModels(r: RawModelsState): ModelsState {
+  return {
+    models: (r.models ?? []).map((m) => ({ provider: m.provider, id: m.id, visible: m.visible })),
+    unknownHidden: r.unknown_hidden ?? [],
   };
 }
 
@@ -575,6 +588,19 @@ export const api = {
           transient_statuses: next.failover.transientStatuses,
         },
       }).then(mapRouting),
+  },
+
+  models: {
+    /** GET /api/admin/models — every catalog row with visibility state. */
+    list: (): Promise<ModelsState> =>
+      get<RawModelsState>("/api/admin/models").then(mapModels),
+    /**
+     * PUT /api/admin/models/visibility — full-set replace of the hidden
+     * list (qualified "provider/model" ids; what the page shows is what
+     * it sends). Writes config.yaml, applies right away.
+     */
+    save: (hidden: string[]): Promise<ModelsState> =>
+      put<RawModelsState>("/api/admin/models/visibility", { hidden }).then(mapModels),
   },
 
   keys: {

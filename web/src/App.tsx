@@ -15,6 +15,7 @@ import AccountsPage from "./pages/Accounts";
 import UsagePage from "./pages/Usage";
 import LiveFeedPage from "./pages/LiveFeed";
 import RoutingPage from "./pages/Routing";
+import ModelsPage from "./pages/Models";
 import KeysPage from "./pages/Keys";
 import EnvironmentsPage from "./pages/Environments";
 import SettingsPage from "./pages/Settings";
@@ -106,6 +107,10 @@ function AnimatedRoutes() {
           <Route path="/usage" element={<UsagePage />} />
           <Route path="/feed" element={<LiveFeedPage />} />
           <Route path="/routing" element={<RoutingPage />} />
+          {/* /catalog, not /models: the engine answers GET /models with the
+              codex CLI's model listing (wire compat), so the SPA route can
+              never own that path. */}
+          <Route path="/catalog" element={<ModelsPage />} />
           <Route path="/keys" element={<KeysPage />} />
           <Route path="/environments" element={<EnvironmentsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
