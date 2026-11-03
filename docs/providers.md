@@ -8,6 +8,7 @@ checkmarks.
 |---|---|---|---|
 | codex (ChatGPT plan) | device-code flow | `/v1/chat/completions`, `/v1/responses`, `/v1/models` | **live** — dogfooded on the fleet |
 | claude (Pro/Max) | OAuth + local callback | `/v1/messages` (native) + openai-face translation | implemented; live testing deferred until a subscription exists |
+| opencode-go (zen gateway) | static API key (`oc_sk_...`) | `/v1/chat/completions` + merged `/v1/models` | implemented (M17); account placeholder deployed disabled — live smoke pending |
 
 ## Codex (ChatGPT plan) — walkthrough
 
@@ -87,6 +88,43 @@ subscription — live testing was deliberately skipped (2026-10-27) until a
 claude subscription exists. Treat it as ready-but-unverified; endpoint
 overrides live under `providers.claude` in config.yaml if Anthropic moves
 anything.
+
+## opencode-go (zen gateway) — implemented (M17)
+
+The opencode-go provider relays opencode's Go gateway
+(`https://opencode.ai/zen/v1`, OpenAI-compatible) with a static API key:
+
+```
+$ hangar login opencode-go [--label N] [--api-key oc_sk_...]
+hangar login (opencode-go) — API key
+  · paste the opencode-go API key (starts with oc_sk_):   # or OPENCODE_GO_API_KEY, or --api-key
+  · checking the key against the opencode-go gateway...
+account registered: opencode-go (plan: opencode-go)
+  auth file: data/opencode-go.json
+  config:    config.yaml
+```
+
+Serving, once an account exists and is enabled:
+
+- `/v1/chat/completions` is proxied byte-for-byte with the account's
+  bearer key and an `x-opencode-session` header (the client's
+  `X-OpenCode-Session` when it sends one, else a fresh UUID per request).
+  Replies — SSE included — stream back unchanged; upstream errors relay
+  verbatim at the original status.
+- `/v1/models` (OpenAI shape) merges every provider's catalog; the
+  gateway's listing is fetched live with a 3-minute cache and a seed
+  fallback for gateway blips.
+- Routing: models the gateway serves but codex does not (e.g. `glm-5.3`)
+  scope to opencode-go accounts automatically; models both serve (e.g.
+  `gpt-6.1-sol`) stay on codex; unknown models stay unscoped. The
+  `/v1/responses` face is codex-only, always. A `routing.model_providers`
+  map in config.yaml pins any model to a provider and wins over the
+  inference.
+
+The gateway URL lives under `providers.opencode-go.base_url`. The
+account is a plain key file (`data/opencode-go-<label>.json`), so
+`Refresh` is a no-op and there is no token source — the gateway has no
+per-account usage endpoints.
 
 ## Adding a provider
 
