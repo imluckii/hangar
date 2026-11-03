@@ -265,8 +265,15 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			s.writeUpstreamError(w, err)
 			return
 		}
+		// Visibility applies here too: hidden codex models vanish from
+		// the codex CLI's list the same way they vanish from the merged
+		// listing (the branch shape itself is untouched).
+		hidden := s.modelVisibility()
 		list := make([]json.RawMessage, 0, len(res.Value))
 		for _, m := range res.Value {
+			if hidden.rowHidden("codex", m.ID) {
+				continue
+			}
 			list = append(list, json.RawMessage(m.Raw))
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"models": list})
@@ -278,8 +285,15 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		s.writeUpstreamError(w, err)
 		return
 	}
+	// Hidden entries drop out after the merge+dedupe: the owner that won
+	// the collision decides, and a hidden winner removes the id from the
+	// listing entirely.
+	hidden := s.modelVisibility()
 	data := make([]any, 0, len(merged))
 	for _, m := range merged {
+		if hidden.rowHidden(m.Provider, m.ID) {
+			continue
+		}
 		data = append(data, map[string]any{
 			"id":       m.ID,
 			"object":   "model",
@@ -313,54 +327,7 @@ func modelsRank(provider string) int {
 // The consumer key's account scope restricts which accounts — and
 // therefore which providers — contribute.
 func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedModel, error) {
-	cfg := s.cfg.Current()
-
-	byProvider := map[string][]string{}
-	order := []string{}
-	for _, a := range cfg.EnabledAccounts() {
-		if _, registered := s.providers[a.Provider]; !registered {
-			continue
-		}
-		if _, seen := byProvider[a.Provider]; !seen {
-			order = append(order, a.Provider)
-		}
-		byProvider[a.Provider] = append(byProvider[a.Provider], a.ID)
-	}
-	sort.SliceStable(order, func(i, j int) bool { return modelsRank(order[i]) < modelsRank(order[j]) })
-
-	type listing struct {
-		provider string
-		models   []provider.Model
-		err      error
-	}
-	listings := make([]listing, len(order))
-	var wg sync.WaitGroup
-	for i, name := range order {
-		ids := byProvider[name]
-		scope := ids
-		if len(keyScope) > 0 {
-			scope = intersectIDs(keyScope, ids)
-			if len(scope) == 0 {
-				continue // key cannot use this provider: it contributes nothing
-			}
-		}
-		wg.Add(1)
-		go func(i int, name string, scope []string) {
-			defer wg.Done()
-			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			res, err := pool.Do(s.pool, cctx, "", "", scope,
-				func(ctx context.Context, prov provider.Provider, acct provider.Account) ([]provider.Model, error) {
-					return prov.Models(ctx, acct)
-				})
-			if err != nil {
-				listings[i] = listing{provider: name, err: err}
-				return
-			}
-			listings[i] = listing{provider: name, models: res.Value}
-		}(i, name, scope)
-	}
-	wg.Wait()
+	listings := s.fetchProviderModels(ctx, keyScope)
 
 	var firstErr error
 	seen := map[string]bool{}
@@ -388,6 +355,157 @@ func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedM
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
+}
+
+// providerCatalog lists every (provider, id) row the enabled providers
+// serve — no dedupe, so an id served by two providers appears once per
+// provider. That is the admin visibility view; the merged /v1/models
+// listing collapses collisions to one owner instead.
+func (s *Server) providerCatalog(ctx context.Context) ([]mergedModel, error) {
+	listings := s.fetchProviderModels(ctx, nil)
+
+	var firstErr error
+	out := make([]mergedModel, 0, 64)
+	for _, l := range listings {
+		if l.err != nil {
+			if firstErr == nil {
+				firstErr = l.err
+			}
+			continue
+		}
+		for _, m := range l.models {
+			if m.ID == "" {
+				continue
+			}
+			out = append(out, mergedModel{ID: m.ID, Provider: l.provider})
+		}
+	}
+	if len(out) == 0 {
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, pool.ErrNoAccounts
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Provider != out[j].Provider {
+			return modelsRank(out[i].Provider) < modelsRank(out[j].Provider)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+// providerListing is one provider's raw model fetch: its models, or the
+// failure that skipped it.
+type providerListing struct {
+	provider string
+	models   []provider.Model
+	err      error
+}
+
+// fetchProviderModels runs one Models() call per provider that has an
+// enabled registered account, in parallel (5s timeout each, riding the
+// pool's failover rules), and returns the listings in merge-rank order.
+// The consumer key's account scope restricts which accounts — and
+// therefore which providers — contribute.
+func (s *Server) fetchProviderModels(ctx context.Context, keyScope []string) []providerListing {
+	cfg := s.cfg.Current()
+
+	byProvider := map[string][]string{}
+	order := []string{}
+	for _, a := range cfg.EnabledAccounts() {
+		if _, registered := s.providers[a.Provider]; !registered {
+			continue
+		}
+		if _, seen := byProvider[a.Provider]; !seen {
+			order = append(order, a.Provider)
+		}
+		byProvider[a.Provider] = append(byProvider[a.Provider], a.ID)
+	}
+	sort.SliceStable(order, func(i, j int) bool { return modelsRank(order[i]) < modelsRank(order[j]) })
+
+	listings := make([]providerListing, len(order))
+	var wg sync.WaitGroup
+	for i, name := range order {
+		ids := byProvider[name]
+		scope := ids
+		if len(keyScope) > 0 {
+			scope = intersectIDs(keyScope, ids)
+			if len(scope) == 0 {
+				continue // key cannot use this provider: it contributes nothing
+			}
+		}
+		wg.Add(1)
+		go func(i int, name string, scope []string) {
+			defer wg.Done()
+			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			res, err := pool.Do(s.pool, cctx, "", "", scope,
+				func(ctx context.Context, prov provider.Provider, acct provider.Account) ([]provider.Model, error) {
+					return prov.Models(ctx, acct)
+				})
+			if err != nil {
+				listings[i] = providerListing{provider: name, err: err}
+				return
+			}
+			listings[i] = providerListing{provider: name, models: res.Value}
+		}(i, name, scope)
+	}
+	wg.Wait()
+	return listings
+}
+
+// modelVisibility is the request-time view of models.hidden from the live
+// config snapshot (rebuilt per request; hot reload applies with no
+// restart). Bare entries hide the id on every provider serving it;
+// qualified "provider/id" entries hide one owner's row. Request gating is
+// id-based — an id hidden on any provider is never served, which matches
+// the merged listing where that provider may own the deduped row.
+type modelVisibility struct {
+	bare      map[string]bool
+	qualified map[string]bool // "provider/id"
+	anyID     map[string]bool // every id named by any entry
+}
+
+// newModelVisibility indexes one hidden-entries list.
+func newModelVisibility(entries []string) modelVisibility {
+	v := modelVisibility{
+		bare:      make(map[string]bool, len(entries)),
+		qualified: make(map[string]bool, len(entries)),
+		anyID:     make(map[string]bool, len(entries)),
+	}
+	for _, entry := range entries {
+		if prov, id, ok := strings.Cut(entry, "/"); ok && prov != "" && id != "" {
+			v.qualified[prov+"/"+id] = true
+			v.anyID[id] = true
+		} else {
+			v.bare[entry] = true
+			v.anyID[entry] = true
+		}
+	}
+	return v
+}
+
+// modelVisibility reads the hidden set from the current config snapshot.
+// The zero value hides nothing, so the common no-block config costs no
+// allocations.
+func (s *Server) modelVisibility() modelVisibility {
+	entries := s.cfg.Current().HiddenModels()
+	if len(entries) == 0 {
+		return modelVisibility{}
+	}
+	return newModelVisibility(entries)
+}
+
+// rowHidden reports whether one catalog row (provider, id) is hidden.
+func (v modelVisibility) rowHidden(provider, id string) bool {
+	return v.bare[id] || v.qualified[provider+"/"+id]
+}
+
+// idHidden reports whether a requested model id is hidden anywhere: bare
+// or on any provider. Hidden models never reach the pool.
+func (v modelVisibility) idHidden(id string) bool {
+	return v.anyID[id]
 }
 
 // intersectIDs returns the ids of the second list that appear in the
@@ -448,6 +566,13 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	scope, scopeErr := s.completionScope(r, face, model)
 	if scopeErr != "" {
 		writeError(w, http.StatusServiceUnavailable, scopeErr, "server_error")
+		return
+	}
+	// Visibility is checked after scope resolution and before the pool:
+	// hidden models answer 404 even when a healthy account could serve
+	// them, mirroring their absence from the listing.
+	if s.modelVisibility().idHidden(model) {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("model '%s' is hidden", model), "invalid_request_error")
 		return
 	}
 	res, err := pool.Do(s.pool, r.Context(), model, sessionKey, scope,

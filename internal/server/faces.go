@@ -80,6 +80,13 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		writeMessagesError(w, http.StatusServiceUnavailable, "overloaded_error", scopeErr)
 		return
 	}
+	// Same visibility rule as the OpenAI faces: hidden models never reach
+	// the pool (checked after scope resolution, before account pick).
+	if s.modelVisibility().idHidden(model) {
+		writeMessagesError(w, http.StatusNotFound, anthropicErrorType(http.StatusNotFound),
+			fmt.Sprintf("model '%s' is hidden", model))
+		return
+	}
 	pick, err := s.pool.Pick(model, sessionKey, scope)
 	if err != nil {
 		if errors.Is(err, pool.ErrNoAccounts) && len(scope) == 0 {

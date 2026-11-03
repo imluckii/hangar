@@ -7,6 +7,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"sort"
 	"strings"
 	"time"
 )
@@ -16,6 +17,14 @@ const (
 	StrategyFillFirst  = "fill-first"  // primary/backup: use first healthy account
 	StrategyRoundRobin = "round-robin" // spread load across accounts
 )
+
+// providerNames is the closed set of providers a config value may name
+// (account providers, routing.model_providers pins, models.hidden
+// qualifiers). A new provider lands here and in the pool registry together.
+var providerNames = map[string]bool{"codex": true, "claude": true, "opencode-go": true}
+
+// IsKnownProvider reports whether name is a provider hangar can route to.
+func IsKnownProvider(name string) bool { return providerNames[name] }
 
 // Admin auth modes. "password" is today's behavior (sessions minted by
 // POST /api/admin/login); "gateway" disables that login and trusts the
@@ -38,6 +47,7 @@ type Config struct {
 	Usage    Usage     `yaml:"usage"`
 
 	Providers Providers `yaml:"providers"`
+	Models    *Models   `yaml:"models,omitempty"`
 }
 
 // Server holds HTTP listen settings.
@@ -167,6 +177,26 @@ type OpencodeGoSettings struct {
 	BaseURL string `yaml:"base_url"`
 }
 
+// Models controls which models hangar lists and serves. Nil (no block in
+// config.yaml) means every catalog model is visible.
+type Models struct {
+	// Hidden lists models excluded from /v1/models and rejected on
+	// request. Canonical entries are qualified "provider/model" (one
+	// owner's row); a bare model id hides that id on every provider
+	// serving it. Load normalizes the list (trim, dedupe, sort) and the
+	// panel reads and writes qualified ids only.
+	Hidden []string `yaml:"hidden,omitempty"`
+}
+
+// HiddenModels returns the hidden model entries, nil-safe for configs
+// without a models block.
+func (c *Config) HiddenModels() []string {
+	if c.Models == nil {
+		return nil
+	}
+	return c.Models.Hidden
+}
+
 // Duration is a time.Duration that marshals to/from YAML as "30m", "1h30m", ...
 type Duration time.Duration
 
@@ -287,10 +317,21 @@ func (c *Config) Validate() error {
 		if model == "" {
 			return fmt.Errorf("routing.model_providers: model id must not be empty")
 		}
-		switch prov {
-		case "codex", "claude", "opencode-go":
-		default:
+		if !IsKnownProvider(prov) {
 			return fmt.Errorf("routing.model_providers[%s]: unknown provider %q (want codex, claude or opencode-go)", model, prov)
+		}
+	}
+	for i, entry := range c.HiddenModels() {
+		if entry == "" {
+			return fmt.Errorf("models.hidden[%d]: must not be empty", i)
+		}
+		if prov, id, ok := strings.Cut(entry, "/"); ok {
+			if id == "" {
+				return fmt.Errorf("models.hidden[%d]: missing model id after %q", i, prov)
+			}
+			if !IsKnownProvider(prov) {
+				return fmt.Errorf("models.hidden[%d]: unknown provider %q (want codex, claude or opencode-go)", i, prov)
+			}
 		}
 	}
 
@@ -475,5 +516,32 @@ func (c *Config) ApplyDefaults() *Config {
 	if c.Providers.OpencodeGo.BaseURL == "" {
 		c.Providers.OpencodeGo.BaseURL = def.Providers.OpencodeGo.BaseURL
 	}
+	if c.Models != nil {
+		c.Models.Hidden = normalizeHiddenModels(c.Models.Hidden)
+	}
 	return c
+}
+
+// normalizeHiddenModels trims, drops empties, dedupes and sorts the hidden
+// model list so config.yaml and the panel always see one canonical form.
+// An emptied list collapses to nil so Save drops the block entirely.
+func normalizeHiddenModels(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, entry := range in {
+		entry = strings.TrimSpace(entry)
+		if entry == "" || seen[entry] {
+			continue
+		}
+		seen[entry] = true
+		out = append(out, entry)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
 }

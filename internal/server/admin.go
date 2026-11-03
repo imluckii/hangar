@@ -44,6 +44,8 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/admin/settings/auth", wrap(s.handleAdminSettingsAuthPost))
 	mux.Handle("GET /api/admin/routing", wrap(s.handleAdminRoutingGet))
 	mux.Handle("PUT /api/admin/routing", wrap(s.handleAdminRoutingPut))
+	mux.Handle("GET /api/admin/models", wrap(s.handleAdminModels))
+	mux.Handle("PUT /api/admin/models/visibility", wrap(s.handleAdminModelsVisibility))
 	mux.Handle("GET /api/admin/keys", wrap(s.handleAdminKeysList))
 	mux.Handle("POST /api/admin/keys", wrap(s.handleAdminKeysCreate))
 	mux.Handle("PATCH /api/admin/keys/{name}", wrap(s.handleAdminKeysPatch))
