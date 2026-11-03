@@ -22,9 +22,10 @@ Usage:
         first run on a TTY: prompts to set the admin password, then binds
         as configured; headless runs stay loopback-only and print a
         bootstrap curl one-liner until a password exists.
-  hangar login codex|claude [--config config.yaml] [--label N]
+  hangar login codex|claude|opencode-go [--config config.yaml] [--label N]
         add a subscription account (codex: device-code flow you approve
-        in a browser; claude: OAuth with a local callback)
+        in a browser; claude: OAuth with a local callback; opencode-go:
+        static API key via --api-key, env or stdin)
   hangar service install [--config config.yaml] [--force]
         write /etc/systemd/system/hangar.service (WorkingDirectory on the
         config dir, Restart=on-failure) and enable --now it

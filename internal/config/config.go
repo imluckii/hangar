@@ -70,7 +70,7 @@ type Admin struct {
 // AuthFile (inside DataDir), never in config.yaml.
 type Account struct {
 	ID       string `yaml:"id"`
-	Provider string `yaml:"provider"` // "codex" | "claude"
+	Provider string `yaml:"provider"` // "codex" | "claude" | "opencode-go"
 	Label    string `yaml:"label"`
 	AuthFile string `yaml:"auth_file"`
 	Enabled  *bool  `yaml:"enabled"` // defaults to true when nil
@@ -85,6 +85,11 @@ type Routing struct {
 	SessionAffinity bool     `yaml:"session_affinity"`
 	AffinityTTL     Duration `yaml:"affinity_ttl"`
 	Failover        Failover `yaml:"failover"`
+	// ModelProviders pins a model id to one provider ("codex", "claude",
+	// "opencode-go"). It wins over catalog-based inference when a model
+	// is served by more than one provider, so ambiguity stays
+	// controllable from config.yaml.
+	ModelProviders map[string]string `yaml:"model_providers"`
 }
 
 // Failover controls retry and cooldown behaviour on upstream errors.
@@ -120,8 +125,9 @@ type Usage struct {
 
 // Providers groups per-provider settings.
 type Providers struct {
-	Codex  CodexSettings  `yaml:"codex"`
-	Claude ClaudeSettings `yaml:"claude"`
+	Codex      CodexSettings      `yaml:"codex"`
+	Claude     ClaudeSettings     `yaml:"claude"`
+	OpencodeGo OpencodeGoSettings `yaml:"opencode-go"`
 }
 
 // CodexSettings tunes the ChatGPT-plan codex backend integration.
@@ -152,6 +158,13 @@ type ClaudeSettings struct {
 	// RedirectURI is the OAuth redirect target; the login flow serves the
 	// callback locally on its port (default http://localhost:54545/callback).
 	RedirectURI string `yaml:"redirect_uri"`
+}
+
+// OpencodeGoSettings tunes the opencode-go gateway integration.
+type OpencodeGoSettings struct {
+	// BaseURL overrides the opencode-go gateway base
+	// (default https://opencode.ai/zen/v1).
+	BaseURL string `yaml:"base_url"`
 }
 
 // Duration is a time.Duration that marshals to/from YAML as "30m", "1h30m", ...
@@ -222,6 +235,9 @@ func Default() *Config {
 				ClientID:     "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
 				RedirectURI:  "http://localhost:54545/callback",
 			},
+			OpencodeGo: OpencodeGoSettings{
+				BaseURL: "https://opencode.ai/zen/v1",
+			},
 		},
 	}
 }
@@ -266,6 +282,16 @@ func (c *Config) Validate() error {
 	}
 	if c.Routing.Failover.Cooldown.D() < 0 {
 		return fmt.Errorf("routing.failover.cooldown: must not be negative")
+	}
+	for model, prov := range c.Routing.ModelProviders {
+		if model == "" {
+			return fmt.Errorf("routing.model_providers: model id must not be empty")
+		}
+		switch prov {
+		case "codex", "claude", "opencode-go":
+		default:
+			return fmt.Errorf("routing.model_providers[%s]: unknown provider %q (want codex, claude or opencode-go)", model, prov)
+		}
 	}
 
 	seenAccount := map[string]string{}
@@ -445,6 +471,9 @@ func (c *Config) ApplyDefaults() *Config {
 	}
 	if c.Providers.Claude.RedirectURI == "" {
 		c.Providers.Claude.RedirectURI = def.Providers.Claude.RedirectURI
+	}
+	if c.Providers.OpencodeGo.BaseURL == "" {
+		c.Providers.OpencodeGo.BaseURL = def.Providers.OpencodeGo.BaseURL
 	}
 	return c
 }

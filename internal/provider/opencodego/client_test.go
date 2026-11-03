@@ -1,0 +1,316 @@
+package opencodego
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/imluckii/hangar/internal/config"
+	"github.com/imluckii/hangar/internal/provider"
+)
+
+// stubUI captures login UI callbacks.
+type stubUI struct{ progress []string }
+
+func (u *stubUI) DeviceCode(url, code string) error { return nil }
+func (u *stubUI) Progress(msg string)               { u.progress = append(u.progress, msg) }
+
+// fakeGateway serves the opencode-go wire: a public /models listing and
+// a /chat/completions echo, recording what it saw.
+type fakeGateway struct {
+	srv     *httptest.Server
+	mu      sync.Mutex
+	auth    string
+	session string
+	body    []byte
+	models  string // /models reply body
+}
+
+func newFakeGateway(t *testing.T, models string) *fakeGateway {
+	t.Helper()
+	f := &fakeGateway{models: models}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /models", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(f.models))
+	})
+	mux.HandleFunc("POST /chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.auth = r.Header.Get("Authorization")
+		f.session = r.Header.Get("x-opencode-session")
+		f.body = body
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"c1","object":"chat.completion","model":"glm-5.3","choices":[{"index":0,"message":{"role":"assistant","content":"Hola."},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":1}}}`))
+	})
+	f.srv = httptest.NewServer(mux)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func newTestClient(t *testing.T, baseURL string) *Client {
+	t.Helper()
+	return New(config.OpencodeGoSettings{BaseURL: baseURL}, t.TempDir())
+}
+
+func TestAuthRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "opencode-go-test.json")
+	if err := SaveAuth(path, newAuth("oc_sk_x", "test")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("auth file perm = %o, want 600", perm)
+	}
+	got, err := LoadAuth(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Type != ProviderName || got.APIKey != "oc_sk_x" || got.Label != "test" {
+		t.Errorf("round trip = %+v", got)
+	}
+	if got.Created == "" {
+		t.Error("created stamp missing")
+	}
+
+	// A file with a foreign type must be refused.
+	foreign := filepath.Join(dir, "foreign.json")
+	if err := os.WriteFile(foreign, []byte(`{"type":"codex","api_key":"k"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadAuth(foreign); err == nil {
+		t.Error("foreign auth type accepted")
+	}
+}
+
+func TestModelsLiveThenSeedFallback(t *testing.T) {
+	gw := newFakeGateway(t, `{"object":"list","data":[{"id":"glm-5.3","object":"model"},{"id":"beam-free","object":"model"}]}`)
+	c := newTestClient(t, gw.srv.URL)
+
+	models, err := c.Models(context.Background(), provider.Account{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 || models[0].ID != "glm-5.3" || models[1].ID != "beam-free" {
+		t.Fatalf("live models = %+v", models)
+	}
+
+	// Dead upstream: the seed list serves instead.
+	dead := newTestClient(t, "http://127.0.0.1:1")
+	models, err = dead.Models(context.Background(), provider.Account{})
+	if err != nil {
+		t.Fatalf("Models must not fail on fetch errors: %v", err)
+	}
+	ids := map[string]bool{}
+	for _, m := range models {
+		ids[m.ID] = true
+	}
+	if len(models) != len(seedModelIDs) {
+		t.Errorf("seed fallback returned %d models, want %d", len(models), len(seedModelIDs))
+	}
+	for _, want := range []string{"glm-5.3", "claude-opus-5-5", "big-pickle", "pulse-alpha-free"} {
+		if !ids[want] {
+			t.Errorf("seed missing %q", want)
+		}
+	}
+}
+
+func TestServesModel(t *testing.T) {
+	gw := newFakeGateway(t, `{"object":"list","data":[{"id":"glm-5.3"},{"id":"gpt-6.1-sol"}]}`)
+	c := newTestClient(t, gw.srv.URL)
+
+	if ok, err := c.ServesModel(context.Background(), "glm-5.3"); err != nil || !ok {
+		t.Errorf("glm-5.3 = %v, %v; want true, nil", ok, err)
+	}
+	if ok, err := c.ServesModel(context.Background(), "totally-unknown"); err != nil || ok {
+		t.Errorf("unknown = %v, %v; want false, nil", ok, err)
+	}
+
+	// Fetch failure: the seed answers (routing callers treat the error as
+	// not-owned, but the boolean must still be honest about the seed).
+	dead := newTestClient(t, "http://127.0.0.1:1")
+	if ok, err := dead.ServesModel(context.Background(), "glm-5.3"); err == nil {
+		t.Error("dead catalog should surface the fetch error")
+	} else if !ok {
+		t.Error("seed member should still report owned=true alongside the error")
+	}
+}
+
+func TestExecutePassthrough(t *testing.T) {
+	gw := newFakeGateway(t, `{"object":"list","data":[{"id":"glm-5.3"}]}`)
+	c := newTestClient(t, gw.srv.URL)
+	dir := t.TempDir()
+	authFile := filepath.Join(dir, "opencode-go.json")
+	if err := SaveAuth(authFile, newAuth("oc_sk_live", "opencode-go")); err != nil {
+		t.Fatal(err)
+	}
+	acct := provider.Account{ID: "opencode-go", Provider: ProviderName, AuthFile: authFile}
+
+	body := `{"model":"glm-5.3","stream":false,"messages":[{"role":"user","content":"hola"}]}`
+	resp, err := c.Execute(context.Background(), acct, &provider.Request{
+		Face:   provider.FaceChatCompletions,
+		Model:  "glm-5.3",
+		Stream: false,
+		Body:   []byte(body),
+		Header: http.Header{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ContentType != "application/json" {
+		t.Fatalf("status/ctype = %d/%s", resp.StatusCode, resp.ContentType)
+	}
+	if resp.RateLimits != nil {
+		t.Error("RateLimits should be nil without real upstream headers")
+	}
+	out, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(out), "Hola.") {
+		t.Errorf("relay body = %s", out)
+	}
+
+	gw.mu.Lock()
+	auth, session, seen := gw.auth, gw.session, string(gw.body)
+	gw.mu.Unlock()
+	if auth != "Bearer oc_sk_live" {
+		t.Errorf("upstream auth = %q", auth)
+	}
+	if len(session) != 36 || strings.Count(session, "-") != 4 {
+		t.Errorf("x-opencode-session = %q, want a fresh UUID v4", session)
+	}
+	if seen != body {
+		t.Errorf("body changed in transit:\n got %s\nwant %s", seen, body)
+	}
+}
+
+func TestExecuteRelaysClientSessionHeader(t *testing.T) {
+	gw := newFakeGateway(t, `{"object":"list","data":[{"id":"glm-5.3"}]}`)
+	c := newTestClient(t, gw.srv.URL)
+	authFile := filepath.Join(t.TempDir(), "opencode-go.json")
+	if err := SaveAuth(authFile, newAuth("oc_sk_live", "opencode-go")); err != nil {
+		t.Fatal(err)
+	}
+	hdr := http.Header{}
+	hdr.Set("X-OpenCode-Session", "opencode-session-42")
+	resp, err := c.Execute(context.Background(), provider.Account{AuthFile: authFile}, &provider.Request{
+		Face:   provider.FaceChatCompletions,
+		Stream: true,
+		Body:   []byte(`{"model":"glm-5.3","stream":true}`),
+		Header: hdr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if gw.session != "opencode-session-42" {
+		t.Errorf("client session relayed = %q, want opencode-session-42", gw.session)
+	}
+}
+
+func TestExecuteErrorVerbatim(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTeapot)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"MissingSessionID","message":"nope"}}`))
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv.URL)
+	authFile := filepath.Join(t.TempDir(), "opencode-go.json")
+	if err := SaveAuth(authFile, newAuth("oc_sk_live", "opencode-go")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Execute(context.Background(), provider.Account{AuthFile: authFile}, &provider.Request{
+		Face: provider.FaceChatCompletions,
+		Body: []byte(`{"model":"glm-5.3"}`),
+	})
+	se, ok := err.(*provider.StatusError)
+	if !ok {
+		t.Fatalf("err = %T (%v), want StatusError", err, err)
+	}
+	if se.Code != http.StatusTeapot {
+		t.Errorf("status = %d, want 418", se.Code)
+	}
+	if !strings.Contains(se.Body, "MissingSessionID") {
+		t.Errorf("body not verbatim: %s", se.Body)
+	}
+}
+
+func TestExecuteFaceGuard(t *testing.T) {
+	c := newTestClient(t, "http://127.0.0.1:1")
+	for _, face := range []provider.Face{provider.FaceResponses, provider.FaceMessages} {
+		_, err := c.Execute(context.Background(), provider.Account{AuthFile: "x"}, &provider.Request{Face: face})
+		se, ok := err.(*provider.StatusError)
+		if !ok {
+			t.Fatalf("%s: err = %T (%v), want StatusError", face, err, err)
+		}
+		if se.Code != http.StatusBadRequest || !strings.Contains(se.Body, "/v1/chat/completions only") {
+			t.Errorf("%s: StatusError = %d %q", face, se.Code, se.Body)
+		}
+	}
+}
+
+func TestLoginWithKey(t *testing.T) {
+	gw := newFakeGateway(t, `{"object":"list","data":[{"id":"glm-5.3"}]}`)
+	dir := t.TempDir()
+	c := New(config.OpencodeGoSettings{BaseURL: gw.srv.URL}, dir)
+
+	res, err := c.LoginWithKey(context.Background(), &stubUI{}, " oc_sk_fresh ", provider.LoginOptions{Label: "zen"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Provider != ProviderName || res.ID != "opencode-go-zen" || res.Label != "zen" {
+		t.Errorf("result = %+v", res)
+	}
+	if res.Email != "" || res.PlanType != ProviderName {
+		t.Errorf("email/plan = %q/%q", res.Email, res.PlanType)
+	}
+	if res.AuthFile != filepath.Join(dir, "opencode-go-zen.json") {
+		t.Errorf("auth file = %q", res.AuthFile)
+	}
+	auth, err := LoadAuth(res.AuthFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auth.APIKey != "oc_sk_fresh" || auth.Type != "opencode-go" {
+		t.Errorf("persisted = %+v", auth)
+	}
+	var raw map[string]any
+	data, _ := os.ReadFile(res.AuthFile)
+	_ = json.Unmarshal(data, &raw)
+	for _, field := range []string{"type", "api_key", "label", "created"} {
+		if _, ok := raw[field]; !ok {
+			t.Errorf("auth file missing field %q: %s", field, data)
+		}
+	}
+
+	// Default label: account id and file are plain "opencode-go".
+	res2, err := c.LoginWithKey(context.Background(), &stubUI{}, "oc_sk_x", provider.LoginOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.ID != ProviderName || res2.AuthFile != filepath.Join(dir, "opencode-go.json") {
+		t.Errorf("default-label result = %+v", res2)
+	}
+
+	// Unreachable gateway: login must fail and persist nothing.
+	bad := New(config.OpencodeGoSettings{BaseURL: "http://127.0.0.1:1"}, dir)
+	if _, err := bad.LoginWithKey(context.Background(), &stubUI{}, "oc_sk_y", provider.LoginOptions{Label: "nope"}); err == nil {
+		t.Error("login succeeded against a dead gateway")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "opencode-go-nope.json")); !os.IsNotExist(err) {
+		t.Error("failed login must not persist an auth file")
+	}
+}

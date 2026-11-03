@@ -13,21 +13,23 @@ import (
 	"github.com/imluckii/hangar/internal/provider"
 	"github.com/imluckii/hangar/internal/provider/claude"
 	"github.com/imluckii/hangar/internal/provider/codex"
+	"github.com/imluckii/hangar/internal/provider/opencodego"
 )
 
 func cmdLogin(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	configPath := fs.String("config", "config.yaml", "path to config.yaml")
 	label := fs.String("label", "", "account label (defaults to the account email)")
+	apiKey := fs.String("api-key", "", "API key for key-based providers (opencode-go; else env OPENCODE_GO_API_KEY or stdin)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: hangar login <provider>  (providers: codex, claude)")
+		return fmt.Errorf("usage: hangar login <provider>  (providers: codex, claude, opencode-go)")
 	}
 	provName := strings.ToLower(fs.Arg(0))
-	if provName != "codex" && provName != "claude" {
-		return fmt.Errorf("unknown provider %q (available: codex, claude)", provName)
+	if provName != "codex" && provName != "claude" && provName != "opencode-go" {
+		return fmt.Errorf("unknown provider %q (available: codex, claude, opencode-go)", provName)
 	}
 
 	cfgMgr, err := config.NewManager(*configPath, nil)
@@ -51,6 +53,15 @@ func cmdLogin(args []string) error {
 		fmt.Println()
 		client := claude.New(current.Providers.Claude, current.DataDir)
 		res, err = client.Login(ctx, &termLoginUI{}, provider.LoginOptions{Label: *label})
+	case "opencode-go":
+		fmt.Println("hangar login (opencode-go) — API key")
+		fmt.Println()
+		client := opencodego.New(current.Providers.OpencodeGo, current.DataDir)
+		if strings.TrimSpace(*apiKey) != "" {
+			res, err = client.LoginWithKey(ctx, &termLoginUI{}, *apiKey, provider.LoginOptions{Label: *label})
+		} else {
+			res, err = client.Login(ctx, &termLoginUI{}, provider.LoginOptions{Label: *label})
+		}
 	}
 	if err != nil {
 		if ctx.Err() != nil {
