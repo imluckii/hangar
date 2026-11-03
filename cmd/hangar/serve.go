@@ -17,6 +17,7 @@ import (
 	"github.com/imluckii/hangar/internal/provider"
 	"github.com/imluckii/hangar/internal/provider/claude"
 	"github.com/imluckii/hangar/internal/provider/codex"
+	"github.com/imluckii/hangar/internal/provider/opencodego"
 	"github.com/imluckii/hangar/internal/server"
 	"github.com/imluckii/hangar/internal/usage"
 )
@@ -80,9 +81,11 @@ func cmdServe(args []string) error {
 	current := cfgMgr.Current()
 	codexProvider := codex.New(current.Providers.Codex, current.DataDir)
 	claudeProvider := claude.New(current.Providers.Claude, current.DataDir)
+	goProvider := opencodego.New(current.Providers.OpencodeGo, current.DataDir)
 	providers := map[string]provider.Provider{
 		codexProvider.Name():  codexProvider,
 		claudeProvider.Name(): claudeProvider,
+		goProvider.Name():     goProvider,
 	}
 
 	p := pool.New(cfgMgr, providers, logger)
@@ -119,6 +122,11 @@ func cmdServe(args []string) error {
 		UsageQuery: store,
 		QuotaStore: store,
 		EnvStore:   store,
+		// Model-ownership hooks for chat routing: which pool serves a
+		// given model id (both are cached in-process, no per-request
+		// upstream round-trips).
+		CodexServesModel:      codexProvider.ServesModel,
+		OpencodeGoServesModel: goProvider.ServesModel,
 	})
 
 	// Quota history sampler: one goroutine, dies with the server's ctx.

@@ -47,6 +47,64 @@ type Client struct {
 
 	mu       sync.Mutex
 	sessions map[string]*session // keyed by absolute auth file path
+
+	catMu   sync.Mutex
+	catalog map[string]bool // model slugs this backend serves (live ∪ seed)
+}
+
+// seedCatalogSlugs is the fallback codex catalog for model-ownership
+// checks (routing a chat request away from codex), observed live
+// 2026-11-03. Every successful Models() call refreshes the live set on
+// top of it, so the seed only matters before the first listing.
+var seedCatalogSlugs = []string{
+	"codex-auto-review",
+	"gpt-5.6-luna",
+	"gpt-5.6-sol",
+	"gpt-5.6-terra",
+	"gpt-6-astra",
+	"gpt-6-luna",
+	"gpt-6-sol",
+	"gpt-6.1-sol",
+	"gpt-6.1-terra",
+	"gpt-reserve",
+}
+
+// ServesModel reports whether the codex backend catalog lists a model
+// slug — the union of the seed list above and every slug seen in live
+// Models() listings. Routing uses it to keep models both codex and the
+// opencode-go gateway serve on the codex pool; it never dials upstream.
+func (c *Client) ServesModel(model string) bool {
+	if model == "" {
+		return false
+	}
+	c.catMu.Lock()
+	set := c.catalog
+	c.catMu.Unlock()
+	if set != nil {
+		return set[model]
+	}
+	for _, s := range seedCatalogSlugs {
+		if s == model {
+			return true
+		}
+	}
+	return false
+}
+
+// rememberCatalog folds one live listing into the cached ownership set.
+// The seed stays merged in: a stale live listing must never drop a codex
+// claim and silently hand a codex model to another provider.
+func (c *Client) rememberCatalog(slugs []string) {
+	set := make(map[string]bool, len(slugs)+len(seedCatalogSlugs))
+	for _, s := range slugs {
+		set[s] = true
+	}
+	for _, s := range seedCatalogSlugs {
+		set[s] = true
+	}
+	c.catMu.Lock()
+	c.catalog = set
+	c.catMu.Unlock()
 }
 
 type session struct {
@@ -278,6 +336,7 @@ func (c *Client) Models(ctx context.Context, acct provider.Account) ([]provider.
 		return nil, fmt.Errorf("codex: models response: %w", err)
 	}
 	out := make([]provider.Model, 0, len(payload.Models))
+	slugs := make([]string, 0, len(payload.Models))
 	for _, raw := range payload.Models {
 		var m Model
 		if err := json.Unmarshal(raw, &m); err != nil || m.Slug == "" {
@@ -285,7 +344,9 @@ func (c *Client) Models(ctx context.Context, acct provider.Account) ([]provider.
 		}
 		m.Raw = raw
 		out = append(out, provider.Model{ID: m.Slug, Raw: raw})
+		slugs = append(slugs, m.Slug)
 	}
+	c.rememberCatalog(slugs)
 	return out, nil
 }
 

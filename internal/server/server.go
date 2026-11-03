@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,15 @@ type Options struct {
 	// Providers backs the in-panel login wizard (provider login flows).
 	// Nil disables the wizard endpoints.
 	Providers map[string]provider.Provider
+	// CodexServesModel reports whether the codex backend catalog lists a
+	// model id (cached in-process; the pool never dials upstream for it).
+	// Nil means codex claims nothing — catalog-based chat routing off.
+	CodexServesModel func(model string) bool
+	// OpencodeGoServesModel reports whether the opencode-go gateway
+	// catalog lists a model id (live listing cached in-process). A
+	// non-nil error is a catalog-fetch failure: treat the model as not
+	// owned. Nil means the gateway claims nothing.
+	OpencodeGoServesModel func(ctx context.Context, model string) (bool, error)
 	// Keys owns consumer-key state (rate limits, last_used). Nil builds a
 	// default store over Config.
 	Keys *auth.KeyStore
@@ -55,19 +65,21 @@ type Options struct {
 
 // Server is the Hangar HTTP handler plus lifecycle helpers.
 type Server struct {
-	cfg       *config.Manager
-	pool      *pool.Pool
-	providers map[string]provider.Provider
-	keys      *auth.KeyStore
-	sessions  *auth.SessionStore
-	usageQ    usage.Query
-	quota     usage.QuotaStore
-	envs      usage.EnvStore
-	version   string
-	logger    *slog.Logger
-	usage     usage.Sink
-	handler   http.Handler
-	startedAt time.Time
+	cfg         *config.Manager
+	pool        *pool.Pool
+	providers   map[string]provider.Provider
+	codexServes func(model string) bool
+	goServes    func(ctx context.Context, model string) (bool, error)
+	keys        *auth.KeyStore
+	sessions    *auth.SessionStore
+	usageQ      usage.Query
+	quota       usage.QuotaStore
+	envs        usage.EnvStore
+	version     string
+	logger      *slog.Logger
+	usage       usage.Sink
+	handler     http.Handler
+	startedAt   time.Time
 
 	// Latest usage-window snapshot per account id, captured from upstream
 	// response headers on each served request. Deliberately in-memory: the
@@ -97,20 +109,22 @@ func New(opts Options) *Server {
 		opts.AdminSessions = auth.NewSessionStore(24 * time.Hour)
 	}
 	s := &Server{
-		cfg:       opts.Config,
-		pool:      opts.Pool,
-		providers: opts.Providers,
-		keys:      opts.Keys,
-		sessions:  opts.AdminSessions,
-		usageQ:    opts.UsageQuery,
-		quota:     opts.QuotaStore,
-		envs:      opts.EnvStore,
-		version:   opts.Version,
-		logger:    opts.Logger,
-		usage:     opts.Usage,
-		startedAt: time.Now(),
-		limits:    make(map[string]*provider.RateLimitSnapshot),
-		logins:    make(map[string]*loginSession),
+		cfg:         opts.Config,
+		pool:        opts.Pool,
+		providers:   opts.Providers,
+		codexServes: opts.CodexServesModel,
+		goServes:    opts.OpencodeGoServesModel,
+		keys:        opts.Keys,
+		sessions:    opts.AdminSessions,
+		usageQ:      opts.UsageQuery,
+		quota:       opts.QuotaStore,
+		envs:        opts.EnvStore,
+		version:     opts.Version,
+		logger:      opts.Logger,
+		usage:       opts.Usage,
+		startedAt:   time.Now(),
+		limits:      make(map[string]*provider.RateLimitSnapshot),
+		logins:      make(map[string]*loginSession),
 	}
 
 	mux := http.NewServeMux()
@@ -230,37 +244,166 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 
 // handleModels serves the model list in the dialect the client expects:
 // codex CLI (client_version query or codex originator) gets the codex
-// {models:[...]} shape, everyone else gets the OpenAI list shape. Model
-// listing routes through the pool's failover rules like any request.
+// {models:[...]} shape from a codex account, everyone else gets the
+// OpenAI list shape merged across every provider with a healthy account.
+// Model listing routes through the pool's failover rules like any request.
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
-	res, err := pool.Do(s.pool, r.Context(), "", "", auth.KeyScope(r),
-		func(ctx context.Context, prov provider.Provider, acct provider.Account) ([]provider.Model, error) {
-			return prov.Models(ctx, acct)
-		})
-	if err != nil {
-		s.writeUpstreamError(w, err)
-		return
-	}
-	models := res.Value
-
 	if r.URL.Query().Get("client_version") != "" || strings.Contains(strings.ToLower(r.Header.Get("Originator")), "codex") {
-		list := make([]json.RawMessage, 0, len(models))
-		for _, m := range models {
+		// Codex dialect, codex accounts only — the other providers cannot
+		// execute that wire and must never leak into this listing.
+		scope, scopeErr := s.providerScope("codex", auth.KeyScope(r),
+			"no codex account configured; run `hangar login codex` first")
+		if scopeErr != "" {
+			writeError(w, http.StatusServiceUnavailable, scopeErr, "server_error")
+			return
+		}
+		res, err := pool.Do(s.pool, r.Context(), "", "", scope,
+			func(ctx context.Context, prov provider.Provider, acct provider.Account) ([]provider.Model, error) {
+				return prov.Models(ctx, acct)
+			})
+		if err != nil {
+			s.writeUpstreamError(w, err)
+			return
+		}
+		list := make([]json.RawMessage, 0, len(res.Value))
+		for _, m := range res.Value {
 			list = append(list, json.RawMessage(m.Raw))
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"models": list})
 		return
 	}
 
-	data := make([]any, 0, len(models))
-	for _, m := range models {
+	merged, err := s.mergedModels(r.Context(), auth.KeyScope(r))
+	if err != nil {
+		s.writeUpstreamError(w, err)
+		return
+	}
+	data := make([]any, 0, len(merged))
+	for _, m := range merged {
 		data = append(data, map[string]any{
 			"id":       m.ID,
 			"object":   "model",
-			"owned_by": "hangar/" + res.ProviderName,
+			"owned_by": "hangar/" + m.Provider,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+}
+
+// mergedModel is one entry of the merged /v1/models listing.
+type mergedModel struct {
+	ID       string
+	Provider string
+}
+
+// modelsMergeRank is the collision precedence for the merged listing:
+// codex wins over claude, claude over opencode-go, anything else last.
+var modelsMergeRank = map[string]int{"codex": 0, "claude": 1, "opencode-go": 2}
+
+func modelsRank(provider string) int {
+	if r, ok := modelsMergeRank[provider]; ok {
+		return r
+	}
+	return len(modelsMergeRank)
+}
+
+// mergedModels lists models across every provider that has an account in
+// scope: one Models() call per provider (in parallel, 5s timeout each,
+// routed through the pool's failover rules), failures skipped, ids
+// deduped with codex > claude > opencode-go precedence on collisions.
+// The consumer key's account scope restricts which accounts — and
+// therefore which providers — contribute.
+func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedModel, error) {
+	cfg := s.cfg.Current()
+
+	byProvider := map[string][]string{}
+	order := []string{}
+	for _, a := range cfg.EnabledAccounts() {
+		if _, registered := s.providers[a.Provider]; !registered {
+			continue
+		}
+		if _, seen := byProvider[a.Provider]; !seen {
+			order = append(order, a.Provider)
+		}
+		byProvider[a.Provider] = append(byProvider[a.Provider], a.ID)
+	}
+	sort.SliceStable(order, func(i, j int) bool { return modelsRank(order[i]) < modelsRank(order[j]) })
+
+	type listing struct {
+		provider string
+		models   []provider.Model
+		err      error
+	}
+	listings := make([]listing, len(order))
+	var wg sync.WaitGroup
+	for i, name := range order {
+		ids := byProvider[name]
+		scope := ids
+		if len(keyScope) > 0 {
+			scope = intersectIDs(keyScope, ids)
+			if len(scope) == 0 {
+				continue // key cannot use this provider: it contributes nothing
+			}
+		}
+		wg.Add(1)
+		go func(i int, name string, scope []string) {
+			defer wg.Done()
+			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			res, err := pool.Do(s.pool, cctx, "", "", scope,
+				func(ctx context.Context, prov provider.Provider, acct provider.Account) ([]provider.Model, error) {
+					return prov.Models(ctx, acct)
+				})
+			if err != nil {
+				listings[i] = listing{provider: name, err: err}
+				return
+			}
+			listings[i] = listing{provider: name, models: res.Value}
+		}(i, name, scope)
+	}
+	wg.Wait()
+
+	var firstErr error
+	seen := map[string]bool{}
+	out := make([]mergedModel, 0, 64)
+	for _, l := range listings {
+		if l.err != nil {
+			if firstErr == nil {
+				firstErr = l.err
+			}
+			continue
+		}
+		for _, m := range l.models {
+			if m.ID == "" || seen[m.ID] {
+				continue
+			}
+			seen[m.ID] = true
+			out = append(out, mergedModel{ID: m.ID, Provider: l.provider})
+		}
+	}
+	if len(out) == 0 {
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, pool.ErrNoAccounts
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// intersectIDs returns the ids of the second list that appear in the
+// first, preserving the second list's order.
+func intersectIDs(scope, ids []string) []string {
+	allowed := make(map[string]bool, len(scope))
+	for _, id := range scope {
+		allowed[id] = true
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if allowed[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // handleCompletion serves POST /v1/chat/completions and POST /v1/responses:
@@ -302,7 +445,12 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	}
 
 	sessionKey := sessionKeyFor(r, body)
-	res, err := pool.Do(s.pool, r.Context(), model, sessionKey, auth.KeyScope(r),
+	scope, scopeErr := s.completionScope(r, face, model)
+	if scopeErr != "" {
+		writeError(w, http.StatusServiceUnavailable, scopeErr, "server_error")
+		return
+	}
+	res, err := pool.Do(s.pool, r.Context(), model, sessionKey, scope,
 		func(ctx context.Context, prov provider.Provider, acct provider.Account) (*provider.Response, error) {
 			resp, err := prov.Execute(ctx, acct, req)
 			if err != nil {
@@ -346,6 +494,85 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	ev.OutputTok = stats.tokens.Output
 	ev.CachedTok = stats.tokens.Cached
 	s.usage.Record(ev)
+}
+
+// completionScope resolves which account ids may serve one proxy request
+// (the pool itself is model-blind). The /v1/responses dialect is codex's
+// and codex-only; a chat/completions model that only the opencode-go
+// gateway serves scopes there, so cross-provider requests can never land
+// on an executor that does not speak their dialect. Unknown models and
+// models served by both stay unscoped — exactly the pre-opencode-go
+// behavior. An empty result keeps the consumer key's own scope.
+func (s *Server) completionScope(r *http.Request, face provider.Face, model string) ([]string, string) {
+	keyScope := auth.KeyScope(r)
+	switch face {
+	case provider.FaceResponses:
+		return s.providerScope("codex", keyScope,
+			"no codex account is available for the /v1/responses face; run `hangar login codex` to add one")
+	case provider.FaceChatCompletions:
+		if pref := s.preferredChatProvider(r.Context(), model); pref != "" {
+			return s.providerScope(pref, keyScope, fmt.Sprintf(
+				"no %s account is available for model %q; add one (`hangar login %s`) or adjust routing.model_providers",
+				pref, model, pref))
+		}
+	}
+	return keyScope, ""
+}
+
+// providerScope narrows routing to one provider's enabled accounts,
+// intersected with the consumer key's account scope. The returned error
+// string explains an empty result (same shape as messagesScope).
+func (s *Server) providerScope(name string, keyScope []string, noAccountMsg string) ([]string, string) {
+	cfg := s.cfg.Current()
+	var ids []string
+	for _, a := range cfg.EnabledAccounts() {
+		if a.Provider == name {
+			ids = append(ids, a.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, noAccountMsg
+	}
+	if len(keyScope) == 0 {
+		return ids, ""
+	}
+	both := intersectIDs(keyScope, ids)
+	if len(both) == 0 {
+		return nil, fmt.Sprintf("no %s account is inside this API key's account scope", name)
+	}
+	return both, ""
+}
+
+// preferredChatProvider decides whether a chat/completions model scopes
+// to one provider: the routing.model_providers override wins; otherwise
+// the opencode-go gateway claims models the codex pool does not serve.
+// Catalog lookups ride the providers' in-process caches — no per-request
+// upstream round-trip after the first — and a catalog-fetch failure
+// counts as "not owned" so a gateway blip keeps today's routing.
+func (s *Server) preferredChatProvider(ctx context.Context, model string) string {
+	if model == "" {
+		return ""
+	}
+	if pref, ok := s.cfg.Current().Routing.ModelProviders[model]; ok && pref != "" {
+		if _, registered := s.providers[pref]; registered {
+			return pref
+		}
+		// Unreachable through config validation; guard anyway so a stale
+		// override can never blank-scope traffic.
+		s.logger.Warn("routing.model_providers names an unregistered provider; ignoring",
+			"model", model, "provider", pref)
+	}
+	if s.goServes == nil || s.codexServes == nil {
+		return "" // catalog inference needs both sides wired
+	}
+	owned, err := s.goServes(ctx, model)
+	if err != nil || !owned {
+		return ""
+	}
+	if s.codexServes(model) {
+		return "" // both serve it: keep today's behavior (the codex pool)
+	}
+	return "opencode-go"
 }
 
 // ensureNonEmpty rejects 200 replies whose body carries zero bytes (an

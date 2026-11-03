@@ -250,17 +250,19 @@ func newHarnessN(t *testing.T, ids []string, mutate func(*config.Config), useDB 
 		t.Fatal(err)
 	}
 	codexClient := codex.New(cfg.Providers.Codex, cfg.DataDir)
-	p := pool.New(mgr, map[string]provider.Provider{"codex": codexClient}, logger)
+	providers := map[string]provider.Provider{"codex": codexClient}
+	p := pool.New(mgr, providers, logger)
 
 	sink := usage.NewMemorySink(100)
 	var store *usage.Store
 	recorder := usage.Sink(sink)
 	opts := server.Options{
-		Config:  mgr,
-		Pool:    p,
-		Version: "test-1",
-		Logger:  logger,
-		Usage:   recorder,
+		Config:    mgr,
+		Pool:      p,
+		Providers: providers,
+		Version:   "test-1",
+		Logger:    logger,
+		Usage:     recorder,
 	}
 	if useDB {
 		store, err = usage.Open(filepath.Join(dir, "data", "usage.db"), usage.Options{Logger: logger})
