@@ -51,7 +51,9 @@ export function PageHeader({
 }) {
   return (
     <header className="mb-5 flex flex-wrap items-end justify-between gap-x-4 gap-y-3 sm:mb-8">
-      <div className="min-w-0">
+      {/* flex-1 keeps the basis at zero: a long description can't push a
+          lone action onto its own wrapped row on phones */}
+      <div className="min-w-0 flex-1">
         <h1 className="text-title leading-8 font-semibold tracking-tight text-hi">{title}</h1>
         <p className="mt-1 text-small text-mid">{description}</p>
       </div>

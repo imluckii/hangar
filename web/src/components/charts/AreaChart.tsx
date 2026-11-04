@@ -49,13 +49,32 @@ export function AreaChart({
   const innerH = height - padT - padB;
   const n = points.length;
 
-  const maxV =
-    Math.max(...points.map((p) => p.v), ...(secondary?.map((p) => p.v) ?? [0]), 1) * 1.15;
+  /*
+    Y domain: padded around the data and snapped to a 1/2/5 step, so the
+    series fills the plot and ticks read as round numbers (30 / 40 / 50,
+    never max*1.15 / mid / 0). The floor clamps at zero — counts and
+    percents have no business below it.
+  */
+  const vals = [...points.map((p) => p.v), ...(secondary?.map((p) => p.v) ?? [])];
+  const rawLo = Math.min(...vals);
+  const rawHi = Math.max(...vals);
+  const range = rawHi - rawLo || Math.max(Math.abs(rawHi) * 0.2, 1);
+  const step = niceStep(range / 2);
+  const yLo =
+    rawLo >= 0
+      ? Math.max(0, Math.floor((rawLo - range * 0.05) / step) * step)
+      : Math.floor((rawLo - range * 0.05) / step) * step;
+  const yHi = Math.ceil((rawHi + range * 0.05) / step) * step;
+  if (yHi <= yLo) return <div ref={ref} className="w-full" style={{ height }} />;
+  const yTicks = Array.from(
+    { length: Math.round((yHi - yLo) / step) + 1 },
+    (_, i) => yLo + i * step,
+  );
   const spanMs = n > 1 ? +new Date(points[n - 1].t) - +new Date(points[0].t) : 0;
   const longSpan = spanMs > 36 * 3600_000;
 
   const x = (i: number) => padL + (n > 1 ? (innerW * i) / (n - 1) : 0);
-  const y = (v: number) => padT + innerH * (1 - v / maxV);
+  const y = (v: number) => padT + innerH * (1 - (v - yLo) / (yHi - yLo));
 
   const line = (data: SeriesPoint[]) =>
     data.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
@@ -102,10 +121,10 @@ export function AreaChart({
     >
       {width > 0 && (
         <svg width={width} height={height} className="block" aria-hidden>
-          {[0, 0.5, 1].map((f) => {
-            const gy = padT + innerH * (1 - f);
+          {yTicks.map((v) => {
+            const gy = y(v);
             return (
-              <g key={f}>
+              <g key={v}>
                 <line
                   x1={padL}
                   x2={width - padR}
@@ -122,7 +141,7 @@ export function AreaChart({
                   fill="var(--color-low)"
                   className="tnum font-mono"
                 >
-                  {f === 0 ? "0" : axisLabel(maxV * f)}
+                  {axisLabel(v)}
                 </text>
               </g>
             );
@@ -168,8 +187,9 @@ export function AreaChart({
             </text>
           ))}
 
-          {/* Flat area fill — one value, no gradient ramp. */}
-          <path d={area} fill="var(--color-accent)" fillOpacity="0.12" />
+          {/* Flat area fill — one value, no gradient ramp. Quiet enough
+              that the 1.5px line, not the wash, is the data. */}
+          <path d={area} fill="var(--color-accent)" fillOpacity="0.06" />
           {secondary && (
             <path
               d={line(secondary)}
@@ -270,6 +290,13 @@ function compact(n: number): string {
 /** Axis ticks stay distinct on quiet charts: 0 / 0.6 / 1.2, not 0 / 1 / 1. */
 function axisLabel(n: number): string {
   if (n >= 1000) return compact(n);
-  if (n < 10) return n.toFixed(1);
+  if (n < 10) return Number.isInteger(n) ? String(n) : n.toFixed(1);
   return String(Math.round(n));
+}
+
+/** 1/2/5 ladder so domain ticks land on round values (30 / 40 / 50). */
+function niceStep(raw: number): number {
+  const pow = 10 ** Math.floor(Math.log10(raw));
+  const unit = raw / pow;
+  return (unit <= 1 ? 1 : unit <= 2 ? 2 : unit <= 5 ? 5 : 10) * pow;
 }
