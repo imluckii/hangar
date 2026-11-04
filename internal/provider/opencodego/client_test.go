@@ -121,7 +121,7 @@ func TestModelsLiveThenSeedFallback(t *testing.T) {
 	if len(models) != len(seedModelIDs) {
 		t.Errorf("seed fallback returned %d models, want %d", len(models), len(seedModelIDs))
 	}
-	for _, want := range []string{"glm-5.3", "claude-opus-5-5", "big-pickle", "pulse-alpha-free"} {
+	for _, want := range []string{"glm-5.3", "mimo-v2.6-pro", "kimi-k3.1-pro", "muse-spark-1.3-contributor"} {
 		if !ids[want] {
 			t.Errorf("seed missing %q", want)
 		}

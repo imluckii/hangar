@@ -20,55 +20,39 @@ const catalogTTL = 3 * time.Minute
 // fast, and routing must never hang on it.
 const catalogFetchTimeout = 5 * time.Second
 
-// seedModelIDs is the fallback catalog, observed live 2026-11-03. Used
-// verbatim whenever the live listing cannot be fetched, so the picker
-// (and ownership-based routing) keep working through gateway blips.
+// seedModelIDs is the fallback catalog, observed live 2026-11-04 from the
+// Go-plan endpoint (zen/go/v1/models). Used verbatim whenever the live
+// listing cannot be fetched, so the picker (and ownership-based routing)
+// keep working through gateway blips.
 var seedModelIDs = []string{
-	"big-pickle",
 	"beam-free",
-	"flint-40b-free",
-	"mimo-v2.6-flash-free",
-	"nemotron-3.5-super-vl-free",
-	"nemotron-3.5-lightning-free",
-	"deepseek-v4.1-flash-free",
-	"glm-5.3-flash-free",
 	"claude-haiku-5-5",
-	"claude-opus-5-5",
-	"claude-sonnet-5-5",
-	"deepseek-v4.1-flash",
 	"deepseek-v4-pro",
-	"gemini-3.5-flash-lite",
-	"gemini-3.8-flash",
+	"deepseek-v4.1-flash",
 	"gemini-4-argon",
+	"glm-5.2",
 	"glm-5.3",
 	"glm-5.3-flash",
-	"gpt-5.3-codex",
-	"gpt-5.3-codex-spark",
-	"gpt-5.4-mini",
-	"gpt-5.4-nano",
-	"gpt-5.5",
-	"gpt-5.5-pro",
 	"gpt-5.6-luna",
-	"gpt-5.6-sol",
-	"gpt-6-astra",
-	"gpt-6-sol",
-	"gpt-6.1-sol",
 	"gpt-6-luna",
-	"gpt-5.6-terra",
-	"grok-4.6",
 	"grok-4.7",
-	"grok-build-0.1",
+	"hy3",
+	"hy4-preview",
+	"iceman-contributor-free",
 	"kimi-k2.7-code",
 	"kimi-k3",
+	"kimi-k3.1-pro",
+	"longcat-2.0",
+	"mimo-v2.6-flash",
+	"mimo-v2.6-pro",
 	"minimax-m3",
-	"muse-spark-1.2",
-	"muse-spark-1.3",
-	"muse-wonder-1.0",
-	"mistral-large-4",
-	"qwen3.6-plus",
+	"minimax-m3.1-flash",
+	"muse-spark-1.2-contributor",
+	"muse-spark-1.3-contributor",
+	"qwen3.7-plus",
 	"qwen3.8-flash",
 	"qwen3.8-max",
-	"pulse-alpha-free",
+	"step-5-preview",
 }
 
 // catalog is one snapshot of the gateway model list: the live listing
