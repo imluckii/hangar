@@ -180,6 +180,30 @@ func TestHiddenModelRejectedBeforePool(t *testing.T) {
 	}
 }
 
+func TestHiddenRowDoesNotBlockOtherProviderSameID(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Models = &config.Models{Hidden: []string{"opencode-go/gpt-6-luna"}}
+	})
+
+	// Responses face serves codex only, where the id is visible: a hidden
+	// row on another provider must not 404 it (catalog ids collide).
+	resp, err := http.Post(h.srv.URL+"/v1/responses", "application/json",
+		strings.NewReader(`{"model":"gpt-6-luna","stream":true,"input":"hi"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		t.Fatalf("responses for codex-visible id blocked by another provider's hidden row")
+	}
+
+	// Chat face keeps the bare-id gate: the hidden row is the provider chat serves.
+	code, body := h.postChat(t, "", "", `{"model":"gpt-6-luna","messages":[{"role":"user","content":"hi"}]}`)
+	if code != http.StatusNotFound {
+		t.Fatalf("chat for hidden go id = %d %s, want 404", code, body)
+	}
+}
+
 func TestAdminModelsRequiresTrust(t *testing.T) {
 	h := gatewayMode(t)
 	base := h.srv.URL

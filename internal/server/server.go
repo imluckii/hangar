@@ -570,8 +570,17 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	}
 	// Visibility is checked after scope resolution and before the pool:
 	// hidden models answer 404 even when a healthy account could serve
-	// them, mirroring their absence from the listing.
-	if s.modelVisibility().idHidden(model) {
+	// them, mirroring their absence from the listing. The responses face
+	// pins the codex provider, so the check is provider-qualified there:
+	// a hidden row on one provider must not block a visible id on another
+	// (catalog ids collide across providers, e.g. codex/gpt-6-luna vs a
+	// hidden opencode-go/gpt-6-luna).
+	if face == provider.FaceResponses {
+		if s.modelVisibility().rowHidden("codex", model) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("model '%s' is hidden", model), "invalid_request_error")
+			return
+		}
+	} else if s.modelVisibility().idHidden(model) {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("model '%s' is hidden", model), "invalid_request_error")
 		return
 	}
