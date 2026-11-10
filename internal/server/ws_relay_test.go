@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/imluckii/hangar/internal/config"
 )
 
 // dialHangarWS opens a websocket to hangar's /v1/responses face.
@@ -163,5 +164,35 @@ func TestWSUpstreamRefusedFallsBackToHTTP(t *testing.T) {
 	body := readAll(t, resp.Body)
 	if !strings.Contains(body, "response.output_text.delta") {
 		t.Fatalf("fallback body is not the responses SSE stream: %s", body)
+	}
+}
+
+func TestResponsesWebsocketPinsCodexProvider(t *testing.T) {
+	h := newRoutingHarness(t, func(c *config.Config) {
+		c.Accounts[1].Label = "0-first"
+	})
+	conn := dialHangarWS(t, h.srv.URL)
+	payload := []byte(`{"type":"response.create","model":"sample"}`)
+	if got := wsRoundtrip(t, conn, websocket.MessageText, payload); string(got) != string(payload) {
+		t.Fatalf("frame changed: %s", got)
+	}
+}
+func TestResponsesWebsocketRejectsHiddenModel(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Models = &config.Models{Hidden: []string{"codex/sample", "opencode-go/visible"}}
+	})
+	conn := dialHangarWS(t, h.srv.URL)
+	allowed := []byte(`{"type":"response.create","model":"visible"}`)
+	if got := wsRoundtrip(t, conn, websocket.MessageText, allowed); string(got) != string(allowed) {
+		t.Fatal("unrelated provider blocked visible model")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.create","model":"sample"}`)); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := conn.Read(ctx)
+	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("hidden model was relayed: %v", err)
 	}
 }

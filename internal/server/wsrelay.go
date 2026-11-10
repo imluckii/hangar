@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -32,8 +34,9 @@ import (
 //     A failover would have to re-emit opaque frames a different backend
 //     never saw, which cannot be done faithfully.
 //   - Frames are relayed verbatim both ways — the verbatim rule applies to
-//     frames exactly as it does to HTTP bodies. Nothing is sniffed out of
-//     the event stream, and there is no token accounting on this path.
+//     frames exactly as it does to HTTP bodies. Model visibility is checked
+//     on client response.create frames; hidden models close with 1008.
+//     There is no token accounting on this path.
 //   - Ping/pong control frames are answered by the websocket library while
 //     a read is active (both directions read continuously), plus a generous
 //     idle timeout (wsIdleTimeout >= 120s) so idle turns don't die.
@@ -78,7 +81,12 @@ func isUpgradeRequest(r *http.Request) bool {
 // needs it.
 func (s *Server) maybeResponsesWebsocket(w http.ResponseWriter, r *http.Request) bool {
 	// Account selection at connect time only (see the header comment).
-	pick, err := s.pool.Pick("", "", auth.KeyScope(r))
+	scope, scopeErr := s.providerScope("codex", auth.KeyScope(r),
+		"no codex account configured; run `hangar login codex` first")
+	if scopeErr != "" {
+		return false
+	}
+	pick, err := s.pool.Pick("", "", scope)
 	if err != nil {
 		return false // let the normal path answer 503 with its own shape
 	}
@@ -142,8 +150,8 @@ func (s *Server) relayWebsocket(r *http.Request, client, up *websocket.Conn, pic
 	defer cancel()
 
 	done := make(chan wsResult, 2)
-	go func() { done <- pumpWebsocket(ctx, up, client) }() // upstream -> client
-	go func() { done <- pumpWebsocket(ctx, client, up) }() // client -> upstream
+	go func() { done <- pumpWebsocket(ctx, up, client, nil) }()            // upstream -> client
+	go func() { done <- pumpWebsocket(ctx, client, up, s.checkWSModel) }() // client -> upstream
 
 	// Whatever finishes first closes both ends so the other direction's
 	// blocked read unblocks; then collect its result for the close code.
@@ -206,13 +214,18 @@ func wsEventStatus(a, b wsResult) (int, error) {
 // connection ends. Control frames (ping/pong) are answered by the library
 // because a read is always active; the idle timeout keeps a dead
 // connection from parking forever. Any frame resets the clock.
-func pumpWebsocket(ctx context.Context, src, dst *websocket.Conn) wsResult {
+func pumpWebsocket(ctx context.Context, src, dst *websocket.Conn, check func([]byte) error) wsResult {
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, wsIdleTimeout)
 		typ, data, err := src.Read(readCtx)
 		cancel()
 		if err != nil {
 			return classifyWsErr(err)
+		}
+		if check != nil {
+			if err := check(data); err != nil {
+				return wsResult{closeCode: websocket.StatusPolicyViolation, reason: err.Error(), err: err}
+			}
 		}
 		writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		err = dst.Write(writeCtx, typ, data)
@@ -221,6 +234,19 @@ func pumpWebsocket(ctx context.Context, src, dst *websocket.Conn) wsResult {
 			return classifyWsErr(err)
 		}
 	}
+}
+
+// checkWSModel applies the same provider-qualified visibility as the HTTP
+// responses face without changing allowed frame bytes.
+func (s *Server) checkWSModel(data []byte) error {
+	var frame struct {
+		Type  string `json:"type"`
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(data, &frame) == nil && frame.Type == "response.create" && frame.Model != "" && s.modelVisibility().rowHidden("codex", frame.Model) {
+		return fmt.Errorf("model is hidden; choose a visible model")
+	}
+	return nil
 }
 
 // classifyWsErr normalizes a websocket error into a close code + reason.
