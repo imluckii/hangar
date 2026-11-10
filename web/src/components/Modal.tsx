@@ -31,9 +31,26 @@ export function Modal({
     return () => {
       el.close();
       document.body.style.overflow = overflow;
-      previous?.focus();
+      if (previous?.isConnected) previous.focus();
+      else {
+        const heading = document.querySelector<HTMLElement>(
+          "main h1, #page-content h1",
+        );
+        heading?.setAttribute("tabindex", "-1");
+        heading?.focus({ preventScroll: true });
+      }
     };
   }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const content = ref.current?.querySelector("[data-modal-content]");
+    const target =
+      content?.querySelector<HTMLElement>(
+        "input:not(:disabled),select:not(:disabled),textarea:not(:disabled),button:not(:disabled),a[href]",
+      ) ??
+      ref.current?.querySelector<HTMLElement>("footer button:not(:disabled)");
+    target?.focus();
+  }, [open, title]);
   if (!open) return null;
   return (
     <dialog
@@ -83,7 +100,9 @@ export function Modal({
             <X size={18} />
           </IconButton>
         </header>
-        <div className="px-4 pb-4 md:px-5 md:pb-5">{children}</div>
+        <div data-modal-content className="px-4 pb-4 md:px-5 md:pb-5">
+          {children}
+        </div>
         {footer && (
           <footer className="flex flex-wrap justify-end gap-2 border-t border-line p-4 md:p-5">
             {footer}

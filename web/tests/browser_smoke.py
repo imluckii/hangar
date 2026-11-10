@@ -124,11 +124,11 @@ async def extra_checks(p, results):
     await asyncio.wait_for(reading.wait(), timeout=5)
     await expect(pause).to_be_disabled()
     await expect(
-        p.get_by_text(re.compile("paused, requests route elsewhere"))
+        p.get_by_text(re.compile(" paused$"))
     ).to_be_visible()
     release.set()
     await expect(p.get_by_role("alert")).to_contain_text(
-        "Account readings may be stale"
+        "Couldn’t refresh account usage"
     )
     await expect(pause).to_be_enabled()
     await layout("stale-accounts")
@@ -292,51 +292,33 @@ async def main():
             assert model in [m["id"] for m in before["data"]]
             try:
                 await p.goto(BASE + "/catalog")
-                await p.get_by_role("textbox", name="Search models by id").fill(model)
+                await p.get_by_role("textbox", name="Search models by id or name").fill(model)
                 switch = p.get_by_role("switch").first
-                await switch.click()
-                save = p.get_by_role("button", name="Save changes", exact=True)
-                await expect(save).to_be_visible()
-                box = await save.bounding_box()
-                assert box["y"] + box["height"] <= 844 - 64
                 async with p.expect_response(
-                    lambda response: response.url.endswith(
-                        "/api/admin/models/visibility"
-                    )
-                    and response.request.method == "PUT"
+                    lambda response: response.url.endswith("/api/admin/models/visibility") and response.request.method == "PUT"
                 ) as response:
-                    await save.click()
-                saved = await response.value
-                assert saved.status == 200
-                await saved.body()
-                await expect(save).not_to_be_visible()
+                    await switch.click()
+                assert (await response.value).status == 200
+                await expect(switch).to_be_enabled()
+                await expect(switch).to_have_attribute("aria-checked", "false")
                 hidden = await (
                     await p.request.get(BASE + "/v1/models", headers=headers)
                 ).json()
                 assert model not in [m["id"] for m in hidden["data"]]
                 await p.screenshot(path=str(OUT / "model-hidden-390.png"))
-                await switch.click()
                 async with p.expect_response(
-                    lambda response: response.url.endswith(
-                        "/api/admin/models/visibility"
-                    )
-                    and response.request.method == "PUT"
+                    lambda response: response.url.endswith("/api/admin/models/visibility") and response.request.method == "PUT"
                 ) as response:
-                    await p.get_by_role(
-                        "button", name="Save changes", exact=True
-                    ).click()
-                saved = await response.value
-                assert saved.status == 200
-                await saved.body()
-                await expect(
-                    p.get_by_role("button", name="Save changes", exact=True)
-                ).not_to_be_visible()
+                    await switch.click()
+                assert (await response.value).status == 200
+                await expect(switch).to_be_enabled()
+                await expect(switch).to_have_attribute("aria-checked", "true")
                 visible = await (
                     await p.request.get(BASE + "/v1/models", headers=headers)
                 ).json()
                 assert model in [m["id"] for m in visible["data"]]
                 results.append(
-                    "model visibility changes reflected in /v1/models and save dock clears tabs"
+                    "immediate model visibility changes reflected in /v1/models"
                 )
             finally:
                 await p.request.put(

@@ -108,8 +108,8 @@ async def main():
             await expect(
                 page.get_by_role("heading", name="Models", exact=True)
             ).to_be_visible()
-            groups = page.locator("section:has(> ul)")
-            search = page.get_by_role("textbox", name="Search models by id")
+            groups = page.locator("section[aria-label$=" models"]")
+            search = page.get_by_role("textbox", name="Search models by id or name")
             assert await search.evaluate(
                 "el => parseFloat(getComputedStyle(el).paddingLeft) >= 36 && parseFloat(getComputedStyle(el).paddingRight) >= 44"
             )
@@ -120,7 +120,7 @@ async def main():
                 ).to_be_visible()
                 await expect(group.get_by_text("Model", exact=True)).to_be_visible()
                 await expect(
-                    group.get_by_text(re.compile(r"^\d+ allowed · \d+ hidden$"))
+                    group.get_by_text(re.compile(r"^[\d,]+ allowed of [\d,]+$"))
                 ).to_be_visible()
             await expect(
                 page.get_by_text(re.compile("hidden models aren’t listed now"))

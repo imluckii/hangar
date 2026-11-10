@@ -55,16 +55,28 @@ export function AddAccountWizard({
   const startingRef = useRef(false);
   const runId = useRef(0);
   const onAddedRef = useRef(onAdded);
+  const activeCode = useRef<string | null>(null);
+  const cancelLogin = useCallback(() => {
+    const code = activeCode.current;
+    activeCode.current = null;
+    if (code) void api.accounts.loginCancel(code).catch(() => {});
+  }, []);
   useEffect(() => {
     onAddedRef.current = onAdded;
   }, [onAdded]);
   useEffect(() => {
     if (open) cancelled.current = false;
-    return () => {
+    const leave = () => {
       cancelled.current = true;
       runId.current++;
+      cancelLogin();
     };
-  }, [open]);
+    window.addEventListener("pagehide", leave);
+    return () => {
+      window.removeEventListener("pagehide", leave);
+      leave();
+    };
+  }, [open, cancelLogin]);
 
   const reset = useCallback(() => {
     setStep("pick");
@@ -78,11 +90,10 @@ export function AddAccountWizard({
   const close = useCallback(() => {
     cancelled.current = true;
     runId.current++;
-    if (device)
-      void api.accounts.loginCancel(device.deviceCode).catch(() => {});
+    cancelLogin();
     reset();
     onClose();
-  }, [device, onClose, reset]);
+  }, [cancelLogin, onClose, reset]);
 
   const start = async (p: Provider) => {
     if (startingRef.current) return;
@@ -97,6 +108,7 @@ export function AddAccountWizard({
         void api.accounts.loginCancel(d.deviceCode).catch(() => {});
         return;
       }
+      activeCode.current = d.deviceCode;
       setDevice(d);
       setElapsed(0);
       setStep("authorize");
@@ -123,12 +135,14 @@ export function AddAccountWizard({
         const res = await api.accounts.loginPoll(device.deviceCode);
         if (!alive || cancelled.current) return;
         if (res.status === "complete") {
+          activeCode.current = null;
           setDone(res.account);
           setStep("done");
           onAddedRef.current(res.account.label);
           return;
         }
         if (res.status === "expired") {
+          activeCode.current = null;
           setError(res.error ?? "The code expired. Start again.");
           setStep("pick");
           return;
@@ -142,6 +156,7 @@ export function AddAccountWizard({
             ? e.message
             : "Could not check the login status. Start again.",
         );
+        cancelLogin();
         setStep("pick");
       }
     };
@@ -152,7 +167,7 @@ export function AddAccountWizard({
       clearTimeout(timer);
       clearInterval(clock);
     };
-  }, [step, device, open]);
+  }, [step, device, open, cancelLogin]);
 
   return (
     <Modal
@@ -188,6 +203,11 @@ export function AddAccountWizard({
               </div>
             </button>
           ))}
+          {starting && (
+            <p className="text-small text-mid" role="status">
+              Starting sign-in… You can cancel while you wait.
+            </p>
+          )}
           {error && (
             <p className="text-small text-err" role="alert">
               {error}
@@ -227,7 +247,10 @@ export function AddAccountWizard({
                 Open this link to authorize Hangar
               </p>
               <div className="mt-4 flex max-w-full items-center gap-2 rounded-lg border border-line2 bg-bg0 px-5 py-3">
-                <span className="min-w-0 truncate font-mono text-small text-hi">
+                <span
+                  title={device.verificationUrl}
+                  className="min-w-0 truncate font-mono text-small text-hi"
+                >
                   {device.verificationUrl}
                 </span>
                 <CopyButton text={device.verificationUrl} label="Copy link" />
@@ -249,7 +272,7 @@ export function AddAccountWizard({
             <span className="tnum text-fine text-low">{elapsed}s</span>
           </div>
           <p className="mt-2 text-caption text-low">
-            Closing this dialog cancels the login.
+            Closing this dialog or leaving this page cancels the login.
           </p>
         </div>
       )}

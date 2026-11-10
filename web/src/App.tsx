@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   BrowserRouter,
+  Link,
   Navigate,
   Route,
   Routes,
@@ -25,6 +26,7 @@ function ScrollReset() {
   const { pathname } = useLocation();
   useEffect(() => {
     window.scrollTo(0, 0);
+    document.querySelector(".app-scroll")?.scrollTo(0, 0);
   }, [pathname]);
   return null;
 }
@@ -42,8 +44,8 @@ function AnimatedRoutes() {
   // The panel's first call: are we set up, and do we already hold a session?
   useEffect(() => {
     let alive = true;
-    api
-      .auth.status()
+    api.auth
+      .status()
       .then((s) => {
         if (!alive) return;
         setAuthed(s.authed);
@@ -83,7 +85,17 @@ function AnimatedRoutes() {
           path="/login"
           element={
             authed ? (
-              <Navigate to="/" replace />
+              <Navigate
+                to={
+                  typeof location.state?.from === "string" &&
+                  location.state.from.startsWith("/") &&
+                  !location.state.from.startsWith("//") &&
+                  location.state.from !== "/login"
+                    ? location.state.from
+                    : "/"
+                }
+                replace
+              />
             ) : (
               <LoginPage
                 bootstrap={!passwordSet}
@@ -96,9 +108,17 @@ function AnimatedRoutes() {
         <Route
           element={
             authed ? (
-              <Shell version={version} gatewayMode={authMode === "gateway"} onSignOut={() => setAuthed(false)} />
+              <Shell
+                version={version}
+                gatewayMode={authMode === "gateway"}
+                onSignOut={() => setAuthed(false)}
+              />
             ) : (
-              <Navigate to="/login" replace state={{ from: location.pathname }} />
+              <Navigate
+                to="/login"
+                replace
+                state={{ from: location.pathname }}
+              />
             )
           }
         >
@@ -114,7 +134,23 @@ function AnimatedRoutes() {
           <Route path="/keys" element={<KeysPage />} />
           <Route path="/environments" element={<EnvironmentsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route
+            path="*"
+            element={
+              <main>
+                <h1 className="text-title font-medium">Page not found</h1>
+                <p className="mt-3 text-small text-mid">
+                  Check the address or open Dashboard.
+                </p>
+                <Link
+                  to="/"
+                  className="quiet-link mt-3 inline-flex min-h-11 items-center"
+                >
+                  Open Dashboard
+                </Link>
+              </main>
+            }
+          />
         </Route>
       </Routes>
     </>

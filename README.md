@@ -38,7 +38,7 @@ The script says so and builds from source when `go`, `git`, `make` and
    deliberate, see [security](docs/security.md)).
 2. **Add an AI account**: panel → Accounts → Add account
    (or `hangar login codex` — approve in any browser).
-3. **Make an API key**: panel → API keys → Add key (`sk-hangar-…`).
+3. **Make an API key**: panel → API keys → Create key (`sk-hangar-…`).
 
 Point anything OpenAI-compatible at it:
 

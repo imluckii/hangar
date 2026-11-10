@@ -68,7 +68,7 @@ export default function AccountsPage() {
         toast(`${a.label} resumed, requests route to it again`);
       } else {
         await api.accounts.pause(a.id);
-        toast(`${a.label} paused, requests route elsewhere`);
+        toast(`${a.label} paused`);
       }
     } catch (e) {
       toast(
@@ -100,16 +100,17 @@ export default function AccountsPage() {
         title="Accounts"
         description="Add accounts and choose which can serve requests."
         actions={
-          accounts.length > 0 &&
-          <Button variant="primary" onClick={() => setWizardOpen(true)}>
-            Add account
-          </Button>
+          accounts.length > 0 && (
+            <Button variant="primary" onClick={() => setWizardOpen(true)}>
+              Add account
+            </Button>
+          )
         }
       />
 
       {loadError && (
         <LoadError
-          message={`Account readings may be stale: ${loadError}`}
+          message={`Couldn’t refresh account usage. Showing the last readings. ${loadError}`}
           onRetry={() => void load()}
         />
       )}

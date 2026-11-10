@@ -13,11 +13,12 @@ import { DangerConfirm } from "../components/DangerConfirm";
 import { EmptyState } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
 import { relTime } from "../lib/format";
-import { useNow } from "../lib/hooks";
+import { useNow, useLeaveWarning } from "../lib/hooks";
 export default function KeysPage() {
   const [keys, setKeys] = useState<ApiKey[] | null>(null),
     [error, setError] = useState<string | null>(null),
     [open, setOpen] = useState(false),
+    [createError, setCreateError] = useState<string | null>(null),
     [created, setCreated] = useState<{ raw: string } | null>(null),
     [name, setName] = useState(""),
     [rpm, setRpm] = useState(0),
@@ -25,6 +26,7 @@ export default function KeysPage() {
     [pending, setPending] = useState<string | null>(null);
   const toast = useToast();
   const now = useNow();
+  useLeaveWarning(busy || created !== null);
   const load = useCallback(async () => {
     try {
       setKeys(await api.keys.list());
@@ -47,19 +49,22 @@ export default function KeysPage() {
   const close = () => {
     setOpen(false);
     setCreated(null);
+    setCreateError(null);
     setName("");
     setRpm(0);
   };
   const create = async () => {
     if (busy) return;
     setBusy(true);
+    setCreateError(null);
     try {
       setCreated(await api.keys.create({ name: name.trim(), rpm }));
       await load();
     } catch (e) {
-      toast(
-        e instanceof Error ? e.message : "Couldn’t create the key. Try again.",
-        "err",
+      setCreateError(
+        e instanceof Error && /duplicate name/i.test(e.message)
+          ? "That key name is already in use. Choose another name."
+          : "Couldn’t create the key. Check the connection and try again.",
       );
     } finally {
       setBusy(false);
@@ -86,15 +91,20 @@ export default function KeysPage() {
         title="API keys"
         description="Give each client a key and set its access limits."
         actions={
-          keys.length > 0 &&
-          <Button variant="primary" onClick={() => setOpen(true)}>
-            Create key
-          </Button>
+          keys.length > 0 && (
+            <Button variant="primary" onClick={() => setOpen(true)}>
+              Create key
+            </Button>
+          )
         }
       />
       {error && <LoadError message={error} onRetry={() => void load()} />}
       <Panel
-        title={keys.length ? `${keys.filter((k) => !k.disabled).length} enabled ${keys.filter((k) => !k.disabled).length === 1 ? "key" : "keys"}` : undefined}
+        title={
+          keys.length
+            ? `${keys.filter((k) => !k.disabled).length} of ${keys.length} keys enabled`
+            : undefined
+        }
         bodyClassName="!p-0"
       >
         <div className="work-list">
@@ -134,6 +144,7 @@ export default function KeysPage() {
                   Last used {relTime(k.lastUsedAt, now)}
                 </p>
                 <DangerConfirm
+                  target={k.name}
                   label="Revoke"
                   confirmLabel="Revoke key?"
                   onConfirm={() => mutate(k, () => api.keys.delete(k.name))}
@@ -146,7 +157,11 @@ export default function KeysPage() {
           <EmptyState
             title="No API keys yet"
             body="The API accepts requests without a key until you create one. Create a key to restrict access."
-            action={<Button variant="primary" onClick={() => setOpen(true)}>Create key</Button>}
+            action={
+              <Button variant="primary" onClick={() => setOpen(true)}>
+                Create key
+              </Button>
+            }
           />
         )}
       </Panel>
@@ -159,7 +174,8 @@ export default function KeysPage() {
         {created ? (
           <>
             <p className="text-small leading-6 text-mid">
-              This key is shown once. Copy it before closing.
+              This key is shown once. Copy it before closing, reloading or
+              leaving this page.
             </p>
             <div className="mt-4 flex items-center gap-2 rounded-md bg-bg0 px-3">
               <code className="min-w-0 flex-1 truncate select-all font-mono text-small">
@@ -189,12 +205,18 @@ export default function KeysPage() {
               <Input
                 autoFocus
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setCreateError(null);
+                }}
                 placeholder="laptop"
                 disabled={busy}
               />
             </Field>
-            <Field label="Requests per minute" hint="0 means unlimited.">
+            <Field
+              label="Requests per minute"
+              hint="0 means unlimited; the maximum is 1,000,000 requests/min."
+            >
               <NumField
                 min={0}
                 max={1000000}
@@ -204,6 +226,11 @@ export default function KeysPage() {
                 disabled={busy}
               />
             </Field>
+            {createError && (
+              <p className="text-small text-err" role="alert">
+                {createError}
+              </p>
+            )}
             <Button
               type="submit"
               variant="primary"

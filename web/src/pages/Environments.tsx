@@ -12,15 +12,17 @@ import { EmptyState } from "../components/EmptyState";
 import { ControlRow } from "../components/ControlRow";
 import { useToast } from "../components/Toast";
 import { fmtInt, relTime } from "../lib/format";
-import { useInterval, useNow } from "../lib/hooks";
+import { useInterval, useNow, useLeaveWarning } from "../lib/hooks";
 export default function EnvironmentsPage() {
   const [envs, setEnvs] = useState<Environment[] | null>(null),
     [error, setError] = useState<string | null>(null),
     [open, setOpen] = useState(false),
+    [createError, setCreateError] = useState<string | null>(null),
     [minted, setMinted] = useState<MintedEnrollToken | null>(null),
     [name, setName] = useState(""),
     [busy, setBusy] = useState(false);
   const now = useNow();
+  useLeaveWarning(busy || minted !== null);
   const toast = useToast();
   const load = useCallback(async () => {
     try {
@@ -52,18 +54,17 @@ export default function EnvironmentsPage() {
     setOpen(false);
     setMinted(null);
     setName("");
+    setCreateError(null);
   };
   const create = async () => {
     if (busy) return;
     setBusy(true);
+    setCreateError(null);
     try {
       setMinted(await api.environments.createToken(name.trim().toLowerCase()));
     } catch (e) {
-      toast(
-        e instanceof Error
-          ? e.message
-          : "Couldn’t create the connect token. Try again.",
-        "err",
+      setCreateError(
+        "Couldn’t create the connect command. Check the machine name and try again.",
       );
     } finally {
       setBusy(false);
@@ -93,15 +94,20 @@ export default function EnvironmentsPage() {
         title="Environments"
         description="Connect a machine or revoke its proxy access."
         actions={
-          envs.length > 0 &&
-          <Button variant="primary" onClick={() => setOpen(true)}>
-            Add environment
-          </Button>
+          envs.length > 0 && (
+            <Button variant="primary" onClick={() => setOpen(true)}>
+              Add environment
+            </Button>
+          )
         }
       />
       {error && <LoadError message={error} onRetry={() => void load()} />}
       <Panel
-        title={envs.length ? `${envs.length} registered ${envs.length === 1 ? "machine" : "machines"}` : undefined}
+        title={
+          envs.length
+            ? `${envs.length} registered ${envs.length === 1 ? "machine" : "machines"}`
+            : undefined
+        }
         bodyClassName="!p-0"
       >
         <div className="work-list">
@@ -131,7 +137,11 @@ export default function EnvironmentsPage() {
                   <p className="text-small text-mid">
                     {fmtInt(env.requests)} requests{" "}
                     <span className="mx-2">/</span>
-                    {env.mode}
+                    {env.mode === "direct"
+                      ? "Direct connection"
+                      : env.mode === "relay"
+                        ? "Relayed connection"
+                        : env.mode}
                   </p>
                   <p
                     className="mt-2 truncate text-caption text-low"
@@ -142,6 +152,7 @@ export default function EnvironmentsPage() {
                   </p>
                 </div>
                 <DangerConfirm
+                  target={env.name}
                   label="Revoke"
                   confirmLabel="Revoke access?"
                   onConfirm={() => revoke(env)}
@@ -155,7 +166,9 @@ export default function EnvironmentsPage() {
             title="No machines connected"
             body="Add an environment to get a command you can run on the machine."
             action={
-              <Button variant="primary" onClick={() => setOpen(true)}>Add environment</Button>
+              <Button variant="primary" onClick={() => setOpen(true)}>
+                Add environment
+              </Button>
             }
           />
         )}
@@ -174,14 +187,14 @@ export default function EnvironmentsPage() {
               single-use token expires {relTime(minted.expiresAt, now)}.
             </p>
             <div className="mt-4 flex items-center gap-2 rounded-md bg-bg0 px-3">
-              <code className="min-w-0 flex-1 truncate select-all font-mono text-caption">
+              <code className="min-w-0 flex-1 break-all whitespace-pre-wrap select-all font-mono text-caption">
                 {command}
               </code>
               <CopyButton text={command} label="Copy connect command" />
             </div>
             <p className="mt-3 text-caption leading-5 text-low">
-              This installs the client config. The machine appears here after
-              it connects.
+              This installs the client config. The machine appears here after it
+              connects. Copy the command before reloading or leaving this page.
             </p>
             <Button variant="primary" className="mt-5 w-full" onClick={close}>
               Done
@@ -197,16 +210,24 @@ export default function EnvironmentsPage() {
           >
             <Field
               label="Machine name"
-              hint="Use a short name, like laptop or office."
+              hint="Use up to 40 lowercase letters, digits or dashes. Other characters become dashes; longer names are shortened."
             >
               <Input
                 autoFocus
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setCreateError(null);
+                }}
                 disabled={busy}
                 placeholder="laptop"
               />
             </Field>
+            {createError && (
+              <p role="alert" className="text-small text-err">
+                {createError}
+              </p>
+            )}
             <Button
               variant="primary"
               type="submit"

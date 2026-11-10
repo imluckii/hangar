@@ -152,7 +152,7 @@ export function Shell({
               }
             >
               <item.icon size={20} />
-              {item.label}
+              <span className="max-w-full truncate">{item.label}</span>
             </NavLink>
           ))}
           <button

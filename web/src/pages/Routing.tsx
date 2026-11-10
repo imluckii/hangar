@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Routing } from "../api/types";
 import { Page, PageError, PageLoading } from "../components/Page";
@@ -18,6 +18,29 @@ export default function RoutingPage() {
   const [model, setModel] = useState(""),
     [owner, setOwner] = useState("codex");
   const toast = useToast();
+  const savingRef = useRef(false);
+  const [restored, setRestored] = useState(false);
+  const draftKey = "hangar:routing-draft";
+  const dirty =
+    !!loaded && !!draft && JSON.stringify(loaded) !== JSON.stringify(draft);
+  useEffect(() => {
+    if (!loaded || !draft) return;
+    try {
+      if (dirty) sessionStorage.setItem(draftKey, JSON.stringify(draft));
+      else sessionStorage.removeItem(draftKey);
+    } catch {
+      /* A blocked browser store must not prevent editing. */
+    }
+  }, [loaded, draft, dirty]);
+  useEffect(() => {
+    if (!dirty) return;
+    const guard = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [dirty]);
   useEffect(() => {
     let alive = true;
     api.routing
@@ -25,7 +48,25 @@ export default function RoutingPage() {
       .then((r) => {
         if (alive) {
           setLoaded(r);
-          setDraft(structuredClone(r));
+          let saved: Routing | null = null;
+          try {
+            saved = JSON.parse(sessionStorage.getItem(draftKey) ?? "null");
+          } catch {
+            /* Start from the server. */
+          }
+          if (
+            saved &&
+            typeof saved.strategy === "string" &&
+            typeof saved.sessionAffinity === "boolean" &&
+            saved.failover &&
+            Array.isArray(saved.failover.transientStatuses) &&
+            Number.isFinite(saved.failover.maxAttempts) &&
+            Number.isFinite(saved.failover.cooldownMin) &&
+            Number.isFinite(saved.affinityTtlMin)
+          ) {
+            setDraft(saved);
+            setRestored(true);
+          } else setDraft(structuredClone(r));
           setError(null);
         }
       })
@@ -55,14 +96,15 @@ export default function RoutingPage() {
       fn(next);
       return next;
     });
-  const dirty = JSON.stringify(loaded) !== JSON.stringify(draft);
   const save = async () => {
-    if (saving) return;
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const saved = await api.routing.save(draft);
       setLoaded(saved);
       setDraft(structuredClone(saved));
+      setRestored(false);
       toast("Routing saved");
     } catch (e) {
       toast(
@@ -70,6 +112,7 @@ export default function RoutingPage() {
         "err",
       );
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -82,6 +125,12 @@ export default function RoutingPage() {
         title="Routing"
         description="Set account selection and retry rules."
       />
+      {restored && dirty && (
+        <p className="mb-3 text-small text-mid" role="status">
+          Your unsaved routing edits were restored. Review them, then save or
+          discard.
+        </p>
+      )}
       <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3">
         <Panel title="Account selection">
           <Segmented
@@ -213,13 +262,12 @@ export default function RoutingPage() {
                   key={id}
                   className="flex min-w-0 items-center justify-between gap-3"
                 >
-                  <p
-                    className="min-w-0 truncate font-mono text-caption"
-                    title={id}
-                  >
-                    {id}
-                    <span className="ml-3 text-low">{provider}</span>
-                  </p>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-mono text-caption" title={id}>
+                      {id}
+                    </p>
+                    <p className="mt-2 text-caption text-mid">{provider}</p>
+                  </div>
                   <Button
                     size="sm"
                     variant="ghost"
@@ -254,6 +302,13 @@ export default function RoutingPage() {
                 ))}
               </select>
             </Field>
+            {model.trim() in (draft.modelProviders ?? {}) && (
+              <p className="text-caption text-mid sm:col-span-3">
+                Saving this override replaces{" "}
+                {draft.modelProviders?.[model.trim()]} with {owner} for this
+                model.
+              </p>
+            )}
             <Button
               disabled={!model.trim()}
               onClick={() => {
@@ -266,13 +321,15 @@ export default function RoutingPage() {
                 setModel("");
               }}
             >
-              Add override
+              {model.trim() in (draft.modelProviders ?? {})
+                ? "Replace override"
+                : "Add override"}
             </Button>
           </div>
         </Panel>
       </fieldset>
       {dirty && (
-        <div className="save-dock z-20 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line2 bg-bg2 p-4">
+        <div className="routing-save-dock z-20 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line2 bg-bg2 p-4">
           <p className="text-small text-mid">Unsaved routing changes</p>
           <div className="flex gap-2">
             <Button

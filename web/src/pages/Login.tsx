@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import { Button } from "../components/Button";
 import { Input } from "../components/Field";
 import { Mark } from "../components/Mark";
@@ -51,7 +51,11 @@ export default function LoginPage({
       onLogin();
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Sign-in failed. Try again",
+        err instanceof ApiError && err.status === 401
+          ? "Wrong password. Try again."
+          : err instanceof Error
+            ? err.message
+            : "Couldn’t sign in. Try again.",
       );
       setBusy(false);
     }

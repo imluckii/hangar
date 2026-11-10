@@ -78,6 +78,7 @@ export function AccountCard({
             {a.state === "paused" ? "Resume" : "Pause"}
           </Button>
           <DangerConfirm
+            target={a.label}
             label="Remove"
             confirmLabel="Remove account?"
             onConfirm={() => run(() => onRemove(a))}

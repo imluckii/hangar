@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type { Settings } from "../api/types";
 import { Page, PageError, PageLoading } from "../components/Page";
 import { PageHeader } from "../components/Panel";
@@ -21,7 +21,9 @@ export default function SettingsPage() {
   const [yaml, setYaml] = useState("");
   const [bind, setBind] = useState({ host: "", port: 8080 });
   const [pw, setPw] = useState({ current: "", next: "", confirm: "" });
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [pwError, setPwError] = useState<string | null>(null);
+  const [confirmDisable, setConfirmDisable] = useState(false);
   const [confirmGateway, setConfirmGateway] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -68,6 +70,7 @@ export default function SettingsPage() {
     bind.host !== settings.bind.host || bind.port !== settings.bind.port;
 
   const saveBind = async () => {
+    setSaveError(null);
     setBusy("bind");
     try {
       const saved = await api.settings.save({
@@ -77,13 +80,14 @@ export default function SettingsPage() {
       setSettings(saved);
       setBind(saved.bind);
       setYaml(saved.configYaml);
-      toast("Bind address saved. Restart hangar to apply");
-    } catch (e) {
       toast(
-        e instanceof Error
-          ? e.message
-          : "Could not save the bind address. Try again",
-        "err",
+        yamlDirty
+          ? "Config and server address saved. Restart Hangar to apply the address."
+          : "Server address saved. Restart Hangar to apply it.",
+      );
+    } catch (e) {
+      setSaveError(
+        `Couldn’t save the server address. Check the host and port, then try again.${e instanceof ApiError ? ` ${e.message}` : ""}`,
       );
     } finally {
       setBusy(null);
@@ -91,6 +95,7 @@ export default function SettingsPage() {
   };
 
   const saveYaml = async () => {
+    setSaveError(null);
     setBusy("yaml");
     try {
       const saved = await api.settings.save({
@@ -100,13 +105,14 @@ export default function SettingsPage() {
       setSettings(saved);
       setYaml(saved.configYaml);
       setBind(saved.bind);
-      toast("Config saved. Bind changes apply after a restart.");
-    } catch (e) {
       toast(
-        e instanceof Error
-          ? e.message
-          : "Could not write config.yaml. Try again",
-        "err",
+        bindDirty
+          ? "Config and server address saved. Restart Hangar to apply the address."
+          : "Config saved. Routing and model access apply now.",
+      );
+    } catch (e) {
+      setSaveError(
+        `Couldn’t save config.yaml. Check the indicated line or field, then try again.${e instanceof ApiError ? ` ${e.message}` : ""}`,
       );
     } finally {
       setBusy(null);
@@ -114,6 +120,10 @@ export default function SettingsPage() {
   };
 
   const changePassword = async () => {
+    if (pw.next.length < 8) {
+      setPwError("Use at least 8 characters for the new password.");
+      return;
+    }
     if (pw.next !== pw.confirm) {
       setPwError("The new passwords don't match. Re-enter the confirmation.");
       return;
@@ -126,9 +136,9 @@ export default function SettingsPage() {
       toast("Admin password updated. Other sessions were signed out");
     } catch (e) {
       setPwError(
-        e instanceof Error
-          ? e.message
-          : "Could not change the password. Try again.",
+        e instanceof ApiError && e.status === 401
+          ? "The current password is wrong. Re-enter it and try again."
+          : "Couldn’t change the password. Check the connection and try again.",
       );
     } finally {
       setBusy(null);
@@ -174,6 +184,7 @@ export default function SettingsPage() {
     try {
       const saved = await api.settings.setAuthMode("password");
       applyAuthSave(saved);
+      setConfirmDisable(false);
       toast("Password login is back, the trust secret was cleared");
     } catch (e) {
       toast(
@@ -284,7 +295,7 @@ export default function SettingsPage() {
                     checked={gatewayOn}
                     disabled={busy !== null || yamlDirty || bindDirty}
                     onChange={(next) =>
-                      next ? setConfirmGateway(true) : void disableGateway()
+                      next ? setConfirmGateway(true) : setConfirmDisable(true)
                     }
                     label="Proxy sign-in (disable admin login)"
                   />
@@ -328,6 +339,7 @@ export default function SettingsPage() {
                       secret in your proxy config.
                     </p>
                     <DangerConfirm
+                      target={"Gateway secret"}
                       label="Regenerate secret"
                       confirmLabel="Regenerate?"
                       onConfirm={regenerateSecret}
@@ -344,7 +356,14 @@ export default function SettingsPage() {
                 Sessions last 24 hours. Changing it signs out every other
                 session.
               </p>
-              <div className="mt-4 flex flex-col gap-4">
+              <form
+                className="mt-4 flex flex-col gap-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (pw.current && pw.next && pw.confirm && !busy)
+                    void changePassword();
+                }}
+              >
                 <Field label="Current password">
                   <Input
                     type="password"
@@ -377,19 +396,23 @@ export default function SettingsPage() {
                     />
                   </Field>
                 </div>
-                {pwError && <p className="text-small text-err">{pwError}</p>}
+                {pwError && (
+                  <p className="text-small text-err" role="alert">
+                    {pwError}
+                  </p>
+                )}
                 <div>
                   <Button
                     variant="primary"
                     disabled={
                       !pw.current || !pw.next || !pw.confirm || busy !== null
                     }
-                    onClick={changePassword}
+                    type="submit"
                   >
                     {busy === "pw" ? "Updating" : "Update password"}
                   </Button>
                 </div>
-              </div>
+              </form>
             </div>
           </div>
         </Disclosure>
@@ -427,6 +450,11 @@ export default function SettingsPage() {
             Restart Hangar after saving to apply the address. Before a password
             is set, Hangar only accepts connections from this machine.
           </p>
+          {saveError && (
+            <p role="alert" className="mt-3 text-small text-err">
+              {saveError}
+            </p>
+          )}
           <div className="mt-4">
             <Button
               disabled={!bindDirty || busy !== null || !bind.port}
@@ -466,6 +494,11 @@ export default function SettingsPage() {
             className="h-64 w-full resize-y rounded-md border border-line2 bg-bg0 p-3 font-mono text-base leading-6 text-hi focus:border-accent/70 sm:h-80 sm:p-4 lg:text-caption lg:leading-5"
             aria-label="config.yaml contents"
           />
+          {saveError && (
+            <p role="alert" className="mt-3 text-small text-err">
+              {saveError}
+            </p>
+          )}
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <Button
               variant="primary"
@@ -533,6 +566,33 @@ export default function SettingsPage() {
         </Disclosure>
       </div>
 
+      <Modal
+        open={confirmDisable}
+        onClose={() => setConfirmDisable(false)}
+        dismissible={busy !== "auth"}
+        title="Disable proxy sign-in?"
+      >
+        <p className="text-small leading-6 text-mid">
+          Password sign-in will return and the X-Hangar-Trust secret will be
+          cleared. Update your proxy before using it again.
+        </p>
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <Button
+            variant="ghost"
+            disabled={busy === "auth"}
+            onClick={() => setConfirmDisable(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            disabled={busy === "auth"}
+            onClick={() => void disableGateway()}
+          >
+            {busy === "auth" ? "Disabling" : "Disable proxy sign-in"}
+          </Button>
+        </div>
+      </Modal>
       <Modal
         open={confirmGateway}
         dismissible={busy !== "auth"}

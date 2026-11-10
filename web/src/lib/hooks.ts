@@ -43,3 +43,16 @@ export function useMeasure<T extends HTMLElement>() {
   }, []);
   return { ref, width, height };
 }
+
+/** Warn before losing a pending or one-time result on a document navigation. */
+export function useLeaveWarning(active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    const guard = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [active]);
+}

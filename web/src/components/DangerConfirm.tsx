@@ -1,52 +1,61 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Button } from "./Button";
+import { Modal } from "./Modal";
 
-/**
- * Two-click destructive action: first click arms ("Remove?"), second fires.
- * Disarms itself after 2.5s of inaction.
- */
+/** Keep destructive confirmation explicit, with its target in full. */
 export function DangerConfirm({
   label,
   confirmLabel,
+  target,
   onConfirm,
 }: {
   label: string;
   confirmLabel: string;
+  target: string;
   onConfirm: () => void | Promise<void>;
 }) {
-  const [armed, setArmed] = useState(false);
+  const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>(null);
-
-  useEffect(() => {
-    if (armed) {
-      timer.current = setTimeout(() => setArmed(false), 2500);
-    }
-    return () => {
-      if (timer.current) clearTimeout(timer.current);
-    };
-  }, [armed]);
-
   return (
-    <Button
-      variant={armed ? "danger" : "ghost"}
-      size="sm"
-      disabled={pending}
-      onClick={async () => {
-        if (armed) {
-          setArmed(false);
-          setPending(true);
-          try {
-            await onConfirm();
-          } finally {
-            setPending(false);
-          }
-        } else {
-          setArmed(true);
-        }
-      }}
-    >
-      {armed ? confirmLabel : label}
-    </Button>
+    <>
+      <Button variant="ghost" size="sm" onClick={() => setOpen(true)}>
+        {label}
+      </Button>
+      <Modal
+        open={open}
+        title={confirmLabel}
+        dismissible={!pending}
+        onClose={() => setOpen(false)}
+      >
+        <p className="break-words text-small text-mid [overflow-wrap:anywhere]">
+          {target}
+        </p>
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <Button
+            variant="ghost"
+            disabled={pending}
+            onClick={() => setOpen(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            disabled={pending}
+            onClick={async () => {
+              if (pending) return;
+              setPending(true);
+              try {
+                await onConfirm();
+                setOpen(false);
+              } finally {
+                setPending(false);
+              }
+            }}
+          >
+            {pending ? "Applying" : confirmLabel}
+          </Button>
+        </div>
+      </Modal>
+    </>
   );
 }

@@ -1,5 +1,5 @@
-import type { InputHTMLAttributes, ReactNode } from "react";
-import { useState } from "react";
+import type { InputHTMLAttributes, ReactNode, ReactElement } from "react";
+import { useState, useId, cloneElement, isValidElement } from "react";
 import { cn } from "../lib/cn";
 
 export function Field({
@@ -13,14 +13,32 @@ export function Field({
   children: ReactNode;
   className?: string;
 }) {
+  const generatedId = useId();
+  const control = isValidElement(children)
+    ? (children as ReactElement<{ id?: string; "aria-describedby"?: string }>)
+    : null;
+  const id = control?.props.id ?? generatedId;
+  const hintId = `${id}-hint`;
   return (
-    <label className={cn("block", className)}>
-      <span className="mb-1.5 block text-caption text-mid">{label}</span>
-      {children}
+    <div className={cn("block", className)}>
+      <label htmlFor={id} className="mb-1.5 block text-caption text-mid">
+        {label}
+      </label>
+      {control
+        ? cloneElement(control, {
+            id,
+            "aria-describedby":
+              [control.props["aria-describedby"], hint ? hintId : undefined]
+                .filter(Boolean)
+                .join(" ") || undefined,
+          })
+        : children}
       {hint && (
-        <span className="mt-1.5 block text-caption text-low">{hint}</span>
+        <span id={hintId} className="mt-1.5 block text-caption text-low">
+          {hint}
+        </span>
       )}
-    </label>
+    </div>
   );
 }
 
@@ -62,32 +80,52 @@ export function NumField({
   "value" | "onChange" | "type"
 >) {
   const [raw, setRaw] = useState<string | null>(null);
+  const [rangeMessage, setRangeMessage] = useState("");
   const commit = () => {
     if (raw === null) return;
     setRaw(null);
+    if (raw.trim() === "") {
+      setRangeMessage("Kept the previous value. Enter a number to change it.");
+      return;
+    }
     const parsed = Math.round(Number(raw));
     const n = Math.min(
       max ?? Infinity,
       Math.max(min, Number.isFinite(parsed) ? parsed : min),
     );
+    setRangeMessage(
+      n !== parsed
+        ? `Use ${min.toLocaleString()}${max === undefined ? " or more" : `–${max.toLocaleString()}`}. Kept ${n.toLocaleString()}.`
+        : "",
+    );
     if (n !== value) onCommit(n);
   };
   return (
-    <Input
-      {...rest}
-      type="number"
-      min={min}
-      max={max}
-      value={raw ?? String(value)}
-      onChange={(e) => setRaw(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          (e.target as HTMLInputElement).blur();
-        }
-      }}
-      className={className}
-    />
+    <>
+      <Input
+        {...rest}
+        type="number"
+        min={min}
+        max={max}
+        value={raw ?? String(value)}
+        onChange={(e) => {
+          setRaw(e.target.value);
+          setRangeMessage("");
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+        className={className}
+      />
+      {rangeMessage && (
+        <span className="mt-1.5 block text-caption text-warn" role="status">
+          {rangeMessage}
+        </span>
+      )}
+    </>
   );
 }

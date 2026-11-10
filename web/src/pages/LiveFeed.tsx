@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Provider, RequestEvent } from "../api/types";
-import { Page, LoadError } from "../components/Page";
+import { Page, LoadError, RowsSkeleton } from "../components/Page";
 import { PageHeader } from "../components/Panel";
 import { Button } from "../components/Button";
 import { Segmented } from "../components/Segmented";
@@ -31,18 +31,22 @@ export default function LiveFeedPage() {
     [connection, setConnection] = useState<Connection>("connecting"),
     [attempt, setAttempt] = useState(0),
     [filters, setFilters] = useState(false),
+    [loading, setLoading] = useState(true),
     [labels, setLabels] = useState<Record<string, string>>({}),
     [error, setError] = useState<string | null>(null);
   const held = useRef(false);
   const now = useNow(15000);
-  const backlog = () =>
-    api.events
-      .recent(60)
+  const backlog = () => {
+    setLoading(true);
+    return api.events
+      .recent(cap)
       .then((e) => {
         setEvents((list) => merge(list, e));
         setError(null);
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
+  };
   useEffect(() => {
     void backlog();
     api.accounts
@@ -83,6 +87,15 @@ export default function LiveFeedPage() {
       (account === "all" || e.accountId === account) &&
       (model === "all" || e.model === model),
   );
+  const filterCount = [status, provider, account, model].filter(
+    (value) => value !== "all",
+  ).length;
+  const clearFilters = () => {
+    setStatus("all");
+    setProvider("all");
+    setAccount("all");
+    setModel("all");
+  };
   const togglePause = () => {
     if (paused) {
       setEvents((list) => merge(pending, list));
@@ -139,7 +152,7 @@ export default function LiveFeedPage() {
               aria-expanded={filters}
               onClick={() => setFilters(!filters)}
             >
-              Filters
+              Filters{filterCount ? ` (${filterCount})` : ""}
             </Button>
             <Button size="sm" onClick={togglePause}>
               {paused
@@ -160,7 +173,9 @@ export default function LiveFeedPage() {
                 label: "Provider",
                 value: provider,
                 change: (v: string) => setProvider(v as Provider | "all"),
-                options: ["codex", "claude", "opencode-go"].map((v) => [v, v]),
+                options: [...new Set(events.map((e) => e.provider))]
+                  .sort()
+                  .map((v) => [v, v]),
               },
               {
                 label: "Account",
@@ -185,6 +200,7 @@ export default function LiveFeedPage() {
               <label key={f.label} className="min-w-0 text-caption text-mid">
                 {f.label}
                 <select
+                  aria-label={f.label}
                   value={f.value}
                   onChange={(e) => f.change(e.target.value)}
                   className="mt-1.5 h-11 w-full rounded-md border border-line2 bg-bg0 px-3 text-base"
@@ -198,15 +214,7 @@ export default function LiveFeedPage() {
                 </select>
               </label>
             ))}
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setProvider("all");
-                setAccount("all");
-                setModel("all");
-              }}
-            >
+            <Button size="sm" variant="ghost" onClick={clearFilters}>
               Clear filters
             </Button>
           </div>
@@ -257,23 +265,38 @@ export default function LiveFeedPage() {
               </p>
             </article>
           ))}
-          {shown.length === 0 && (
+          {loading && events.length === 0 && (
+            <div
+              className="p-4 md:p-5"
+              role="status"
+              aria-label="Loading requests"
+            >
+              <RowsSkeleton rows={4} />
+            </div>
+          )}
+          {!loading && !error && shown.length === 0 && (
             <div className="p-5">
               <p className="text-body">
-                {events.length ? "No matching requests" : "No requests yet"}
+                {filterCount ? "No matching requests" : "No requests yet"}
               </p>
               <p className="mt-2 text-small leading-6 text-mid">
-                {events.length
+                {filterCount
                   ? "Clear the filters to see recent requests."
                   : "Send a request through the proxy. Completed requests will appear here."}
               </p>
+              {filterCount > 0 && (
+                <Button className="mt-3" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              )}
             </div>
           )}
         </div>
       </section>
       <p className="mt-3 text-caption text-low">
-        Showing {shown.length} {shown.length === 1 ? "request" : "requests"}.
-        The feed keeps the last {cap}; pausing holds up to {cap} new requests.
+        {loading ? "Loading recent requests… " : ""}Showing {shown.length}{" "}
+        {shown.length === 1 ? "request" : "requests"}. The feed keeps the last{" "}
+        {cap}; pausing holds up to {cap} new requests.
       </p>
     </Page>
   );
