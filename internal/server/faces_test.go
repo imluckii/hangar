@@ -306,7 +306,7 @@ func TestMessagesFaceNoClaudeAccount(t *testing.T) {
 	if doc.Type != "error" || doc.Error.Type != "overloaded_error" {
 		t.Errorf("error doc = %+v", doc)
 	}
-	if !strings.Contains(doc.Error.Message, "hangar login claude") {
+	if !strings.Contains(doc.Error.Message, "add or resume an account in the panel") {
 		t.Errorf("message not actionable: %q", doc.Error.Message)
 	}
 }

@@ -7,6 +7,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,27 +83,26 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	// Same visibility rule as the OpenAI faces: hidden models never reach
 	// the pool (checked after scope resolution, before account pick).
-	if s.modelVisibility().idHidden(model) {
+	var hidden bool
+	scope, hidden = s.visibleScope(model, scope)
+	if hidden {
 		writeMessagesError(w, http.StatusNotFound, anthropicErrorType(http.StatusNotFound),
 			fmt.Sprintf("model '%s' is hidden", model))
 		return
 	}
-	pick, err := s.pool.Pick(model, sessionKey, scope)
-	if err != nil {
-		if errors.Is(err, pool.ErrNoAccounts) && len(scope) == 0 {
-			writeMessagesError(w, http.StatusServiceUnavailable, "overloaded_error",
-				"no claude account logged in; run `hangar login claude` to add one (requests may also ride codex accounts once logged in)")
-			return
-		}
-		writeMessagesError(w, http.StatusServiceUnavailable, "overloaded_error", "no accounts configured; run `hangar login claude` first")
-		return
-	}
-
-	resp, err := pick.Provider.Execute(r.Context(), pick.Account, req)
+	res, err := pool.Do(s.pool, r.Context(), model, sessionKey, scope,
+		func(ctx context.Context, prov provider.Provider, acct provider.Account) (*provider.Response, error) {
+			resp, err := prov.Execute(ctx, acct, req)
+			if err != nil {
+				return nil, err
+			}
+			return ensureNonEmpty(resp)
+		})
 	ev := usage.Event{
 		Time:      started,
-		AccountID: pick.Account.ID,
-		Provider:  pick.Provider.Name(),
+		AccountID: res.Account.ID,
+		Provider:  res.ProviderName,
+		KeyName:   auth.KeyName(r),
 		Model:     model,
 		Face:      string(provider.FaceMessages),
 		Stream:    stream,
@@ -110,16 +110,24 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		LatencyMS: time.Since(started).Milliseconds(),
 	}
 	if err != nil {
-		s.pool.Report(pick.Account.ID, err)
 		ev.Status = errorStatus(err)
+		ev.ErrorKind = provider.Classify(err).String()
 		ev.Error = err.Error()
 		s.usage.Record(ev)
 		s.writeMessagesUpstreamError(w, err)
 		return
 	}
-	defer resp.Body.Close()
-
-	s.copyMessagesResponse(w, resp, pick.Provider.Name())
+	if res.Value.RateLimits != nil {
+		s.recordLimits(res.Account.ID, res.Value.RateLimits)
+	}
+	w.Header().Set("X-Hangar-Upstream", res.ProviderName)
+	stats := s.copyResponse(w, r, res.Value)
+	ev.Status, ev.LatencyMS, ev.TTFTMS = stats.status, time.Since(started).Milliseconds(), stats.ttftMS
+	ev.InputTok, ev.OutputTok, ev.CachedTok = stats.tokens.Input, stats.tokens.Output, stats.tokens.Cached
+	if stats.err != nil {
+		ev.Error, ev.ErrorKind = stats.err.Error(), "stream"
+		s.pool.Report(res.Account.ID, stats.err)
+	}
 	s.usage.Record(ev)
 }
 
@@ -185,37 +193,20 @@ func messagesSessionKey(r *http.Request, body []byte) string {
 	return ""
 }
 
-// copyMessagesResponse streams provider bytes to the client with the
-// upstream provider named, flushing SSE chunks as they arrive.
-func (s *Server) copyMessagesResponse(w http.ResponseWriter, resp *provider.Response, upstream string) {
-	header := w.Header()
-	header.Set("Content-Type", resp.ContentType)
-	header.Set("X-Hangar-Upstream", upstream)
-	w.WriteHeader(resp.StatusCode)
-
-	flusher, _ := w.(http.Flusher)
-	buf := make([]byte, 32<<10)
-	for {
-		n, err := resp.Body.Read(buf)
-		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				return
-			}
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
 // writeMessagesUpstreamError shapes provider failures as anthropic errors.
 func (s *Server) writeMessagesUpstreamError(w http.ResponseWriter, err error) {
 	var se *provider.StatusError
 	if errors.As(err, &se) {
+		if se.Body != "" {
+			s.writeUpstreamError(w, err)
+			return
+		}
+		forwardRateLimitHeaders(w.Header(), se.Headers)
 		writeMessagesError(w, se.Code, anthropicErrorType(se.Code), se.Error())
+		return
+	}
+	if errors.Is(err, pool.ErrNoAccounts) {
+		writeMessagesError(w, http.StatusServiceUnavailable, "overloaded_error", "no accounts available; add or resume an account in the panel")
 		return
 	}
 	writeMessagesError(w, http.StatusBadGateway, "api_error", err.Error())

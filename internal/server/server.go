@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -285,9 +286,8 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		s.writeUpstreamError(w, err)
 		return
 	}
-	// Hidden entries drop out after the merge+dedupe: the owner that won
-	// the collision decides, and a hidden winner removes the id from the
-	// listing entirely.
+	// Visibility was applied before dedupe so another visible provider can
+	// still contribute a colliding id.
 	hidden := s.modelVisibility()
 	data := make([]any, 0, len(merged))
 	for _, m := range merged {
@@ -328,8 +328,10 @@ func modelsRank(provider string) int {
 // therefore which providers — contribute.
 func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedModel, error) {
 	listings := s.fetchProviderModels(ctx, keyScope)
+	vis := s.modelVisibility()
 
 	var firstErr error
+	succeeded := false
 	seen := map[string]bool{}
 	out := make([]mergedModel, 0, 64)
 	for _, l := range listings {
@@ -339,15 +341,16 @@ func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedM
 			}
 			continue
 		}
+		succeeded = true
 		for _, m := range l.models {
-			if m.ID == "" || seen[m.ID] {
+			if m.ID == "" || seen[m.ID] || vis.rowHidden(l.provider, m.ID) {
 				continue
 			}
 			seen[m.ID] = true
 			out = append(out, mergedModel{ID: m.ID, Provider: l.provider})
 		}
 	}
-	if len(out) == 0 {
+	if len(out) == 0 && !succeeded {
 		if firstErr != nil {
 			return nil, firstErr
 		}
@@ -384,7 +387,7 @@ func (s *Server) providerCatalog(ctx context.Context) ([]mergedModel, error) {
 		if firstErr != nil {
 			return nil, firstErr
 		}
-		return nil, pool.ErrNoAccounts
+		return out, nil // no accounts is an empty admin catalog
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Provider != out[j].Provider {
@@ -458,13 +461,11 @@ func (s *Server) fetchProviderModels(ctx context.Context, keyScope []string) []p
 // modelVisibility is the request-time view of models.hidden from the live
 // config snapshot (rebuilt per request; hot reload applies with no
 // restart). Bare entries hide the id on every provider serving it;
-// qualified "provider/id" entries hide one owner's row. Request gating is
-// id-based — an id hidden on any provider is never served, which matches
-// the merged listing where that provider may own the deduped row.
+// qualified "provider/id" entries hide one owner's row. Request gating
+// excludes only that provider, preserving other owners of a colliding id.
 type modelVisibility struct {
 	bare      map[string]bool
 	qualified map[string]bool // "provider/id"
-	anyID     map[string]bool // every id named by any entry
 }
 
 // newModelVisibility indexes one hidden-entries list.
@@ -472,15 +473,12 @@ func newModelVisibility(entries []string) modelVisibility {
 	v := modelVisibility{
 		bare:      make(map[string]bool, len(entries)),
 		qualified: make(map[string]bool, len(entries)),
-		anyID:     make(map[string]bool, len(entries)),
 	}
 	for _, entry := range entries {
 		if prov, id, ok := strings.Cut(entry, "/"); ok && prov != "" && id != "" {
 			v.qualified[prov+"/"+id] = true
-			v.anyID[id] = true
 		} else {
 			v.bare[entry] = true
-			v.anyID[entry] = true
 		}
 	}
 	return v
@@ -500,12 +498,6 @@ func (s *Server) modelVisibility() modelVisibility {
 // rowHidden reports whether one catalog row (provider, id) is hidden.
 func (v modelVisibility) rowHidden(provider, id string) bool {
 	return v.bare[id] || v.qualified[provider+"/"+id]
-}
-
-// idHidden reports whether a requested model id is hidden anywhere: bare
-// or on any provider. Hidden models never reach the pool.
-func (v modelVisibility) idHidden(id string) bool {
-	return v.anyID[id]
 }
 
 // intersectIDs returns the ids of the second list that appear in the
@@ -568,19 +560,9 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		writeError(w, http.StatusServiceUnavailable, scopeErr, "server_error")
 		return
 	}
-	// Visibility is checked after scope resolution and before the pool:
-	// hidden models answer 404 even when a healthy account could serve
-	// them, mirroring their absence from the listing. The responses face
-	// pins the codex provider, so the check is provider-qualified there:
-	// a hidden row on one provider must not block a visible id on another
-	// (catalog ids collide across providers, e.g. codex/gpt-6-luna vs a
-	// hidden opencode-go/gpt-6-luna).
-	if face == provider.FaceResponses {
-		if s.modelVisibility().rowHidden("codex", model) {
-			writeError(w, http.StatusNotFound, fmt.Sprintf("model '%s' is hidden", model), "invalid_request_error")
-			return
-		}
-	} else if s.modelVisibility().idHidden(model) {
+	var hidden bool
+	scope, hidden = s.visibleScope(model, scope)
+	if hidden {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("model '%s' is hidden", model), "invalid_request_error")
 		return
 	}
@@ -627,6 +609,10 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	ev.InputTok = stats.tokens.Input
 	ev.OutputTok = stats.tokens.Output
 	ev.CachedTok = stats.tokens.Cached
+	if stats.err != nil {
+		ev.Error, ev.ErrorKind = stats.err.Error(), "stream"
+		s.pool.Report(res.Account.ID, stats.err)
+	}
 	s.usage.Record(ev)
 }
 
@@ -651,6 +637,32 @@ func (s *Server) completionScope(r *http.Request, face provider.Face, model stri
 		}
 	}
 	return keyScope, ""
+}
+
+// visibleScope excludes only accounts whose own provider row is hidden.
+// Preserve an empty (unrestricted) scope unless filtering is necessary:
+// the pool uses nil/empty to mean all accounts, never none.
+func (s *Server) visibleScope(model string, scope []string) ([]string, bool) {
+	vis := s.modelVisibility()
+	if vis.bare[model] {
+		return nil, true
+	}
+	var visible []string
+	filtered := false
+	for _, a := range s.cfg.Current().EnabledAccounts() {
+		if len(scope) > 0 && !slices.Contains(scope, a.ID) {
+			continue
+		}
+		if vis.rowHidden(a.Provider, model) {
+			filtered = true
+			continue
+		}
+		visible = append(visible, a.ID)
+	}
+	if filtered {
+		return visible, len(visible) == 0
+	}
+	return scope, false
 }
 
 // providerScope narrows routing to one provider's enabled accounts,
@@ -699,12 +711,15 @@ func (s *Server) preferredChatProvider(ctx context.Context, model string) string
 	if s.goServes == nil || s.codexServes == nil {
 		return "" // catalog inference needs both sides wired
 	}
+	if s.codexServes(model) && !s.modelVisibility().rowHidden("codex", model) {
+		return "codex"
+	}
 	owned, err := s.goServes(ctx, model)
 	if err != nil || !owned {
+		if s.codexServes(model) {
+			return "codex"
+		}
 		return ""
-	}
-	if s.codexServes(model) {
-		return "" // both serve it: keep today's behavior (the codex pool)
 	}
 	return "opencode-go"
 }
@@ -718,6 +733,10 @@ func ensureNonEmpty(resp *provider.Response) (*provider.Response, error) {
 		resp.Body.Close()
 		if errors.Is(err, io.EOF) {
 			return nil, provider.ErrEmptyStream
+		}
+		var status *provider.StatusError
+		if errors.As(err, &status) {
+			return nil, err
 		}
 		return nil, &provider.TransientError{Err: fmt.Errorf("await first stream byte: %w", err)}
 	}
@@ -738,6 +757,7 @@ type copyStats struct {
 	status int
 	ttftMS int64
 	tokens usage.Tokens
+	err    error
 }
 
 // copyResponse streams provider bytes to the client, flushing SSE chunks as
@@ -751,13 +771,20 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 	// these headers on every 200 head and reads that cache when a 429
 	// later hits, to schedule the auto-resume after reset.
 	forwardRateLimitHeaders(header, resp.Header)
-	w.WriteHeader(resp.StatusCode)
-
 	if !strings.Contains(resp.ContentType, "text/event-stream") {
 		// Complete JSON document: read once, sniff usage, write once.
 		started := time.Now()
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<20)+1))
 		resp.Body.Close()
+		if len(body) > 64<<20 {
+			err = fmt.Errorf("upstream response exceeds 64 MB limit")
+		}
+		if err != nil {
+			stats.status, stats.err = http.StatusBadGateway, err
+			s.writeUpstreamError(w, fmt.Errorf("read upstream response: %w", err))
+			return stats
+		}
+		w.WriteHeader(resp.StatusCode)
 		if err == nil {
 			if tokens, ok := usage.ParseUsage(body); ok {
 				stats.tokens = tokens
@@ -769,6 +796,7 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 		}
 		return stats
 	}
+	w.WriteHeader(resp.StatusCode)
 
 	sniffer := &sseSniffer{inner: resp.Body}
 	defer resp.Body.Close()
@@ -782,6 +810,8 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 				stats.ttftMS = time.Since(started).Milliseconds()
 			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
+				stats.status, stats.err = 499, werr
+				stats.tokens = sniffer.tokens
 				return stats // client gone; usage so far still counts
 			}
 			if flusher != nil {
@@ -789,6 +819,21 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 			}
 		}
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				stats.status, stats.err = errorStatus(err), err
+				s.logger.Warn("upstream stream interrupted", "path", r.URL.Path, "error", err)
+				// The HTTP head is committed; terminate in the client's SSE
+				// dialect instead of silently claiming a successful stream.
+				typ := "upstream_error"
+				if r.URL.Path == "/v1/messages" {
+					typ = "api_error"
+				}
+				payload, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]any{"type": typ, "code": "upstream_error", "message": "The upstream stream ended early. Retry the request."}})
+				_, _ = fmt.Fprintf(w, "\n\nevent: error\ndata: %s\n\n", payload)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
 			break
 		}
 	}
@@ -841,7 +886,11 @@ func (s *sseSniffer) process(line []byte) {
 		return
 	}
 	if tokens, ok := usage.ParseUsage(bytes.TrimSpace(line[5:])); ok {
-		s.tokens = tokens
+		// Native message streams split input and output totals across
+		// message_start/message_delta rather than repeating both fields.
+		s.tokens.Input = max(s.tokens.Input, tokens.Input)
+		s.tokens.Output = max(s.tokens.Output, tokens.Output)
+		s.tokens.Cached = max(s.tokens.Cached, tokens.Cached)
 	}
 }
 
@@ -962,7 +1011,7 @@ func errorStatus(err error) int {
 func forwardRateLimitHeaders(dst, src http.Header) {
 	for name, vals := range src {
 		ln := strings.ToLower(name)
-		if ln == "retry-after" || strings.HasPrefix(ln, "x-codex-") || strings.HasPrefix(ln, "x-ratelimit-") {
+		if ln == "retry-after" || strings.HasPrefix(ln, "x-codex-") || strings.HasPrefix(ln, "x-ratelimit-") || strings.HasPrefix(ln, "anthropic-ratelimit-") {
 			for _, v := range vals {
 				dst.Add(name, v)
 			}
@@ -1010,9 +1059,9 @@ func (s *Server) writeUpstreamError(w http.ResponseWriter, err error) {
 	}
 	var se *provider.StatusError
 	if errors.As(err, &se) {
+		stripEmptyActiveLimitHint(se.Headers)
+		forwardRateLimitHeaders(w.Header(), se.Headers)
 		if strings.TrimSpace(se.Body) != "" {
-			stripEmptyActiveLimitHint(se.Headers)
-			forwardRateLimitHeaders(w.Header(), se.Headers)
 			ctype := "application/json"
 			if se.Headers != nil {
 				if ct := se.Headers.Get("Content-Type"); ct != "" {

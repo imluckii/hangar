@@ -232,7 +232,7 @@ func (c *Client) liveModelIDs(ctx context.Context, accessToken string) ([]string
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body)}
+		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body), Headers: resp.Header}
 	}
 	var payload struct {
 		Data []struct {
@@ -290,7 +290,7 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
-		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body)}
+		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body), Headers: resp.Header}
 	}
 
 	switch {
@@ -308,6 +308,7 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 			StatusCode:  http.StatusOK,
 			ContentType: contentType,
 			Body:        resp.Body,
+			Header:      resp.Header,
 		}, nil
 
 	case req.Stream:
@@ -321,6 +322,7 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 			StatusCode:  http.StatusOK,
 			ContentType: "text/event-stream",
 			Body:        pr,
+			Header:      resp.Header,
 		}, nil
 
 	default:
@@ -337,6 +339,7 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 			StatusCode:  http.StatusOK,
 			ContentType: "application/json",
 			Body:        io.NopCloser(bytes.NewReader(out)),
+			Header:      resp.Header,
 		}, nil
 	}
 }

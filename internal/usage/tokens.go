@@ -17,11 +17,13 @@ type Tokens struct {
 // prompt_tokens_details.cached_tokens) and the responses dialect
 // (input_tokens/output_tokens, input_tokens_details.cached_tokens).
 type rawUsage struct {
-	PromptTokens     int64 `json:"prompt_tokens"`
-	CompletionTokens int64 `json:"completion_tokens"`
-	InputTokens      int64 `json:"input_tokens"`
-	OutputTokens     int64 `json:"output_tokens"`
-	PromptDetails    *struct {
+	PromptTokens        int64 `json:"prompt_tokens"`
+	CompletionTokens    int64 `json:"completion_tokens"`
+	InputTokens         int64 `json:"input_tokens"`
+	OutputTokens        int64 `json:"output_tokens"`
+	CacheReadTokens     int64 `json:"cache_read_input_tokens"`
+	CacheCreationTokens int64 `json:"cache_creation_input_tokens"`
+	PromptDetails       *struct {
 		CachedTokens int64 `json:"cached_tokens"`
 	} `json:"prompt_tokens_details"`
 	InputDetails *struct {
@@ -44,6 +46,10 @@ func (u *rawUsage) tokens() (Tokens, bool) {
 	if cached == 0 && u.InputDetails != nil {
 		cached = u.InputDetails.CachedTokens
 	}
+	if u.CacheReadTokens > 0 || u.CacheCreationTokens > 0 {
+		in += u.CacheReadTokens + u.CacheCreationTokens
+		cached = u.CacheReadTokens
+	}
 	return Tokens{Input: in, Output: out, Cached: cached}, true
 }
 
@@ -59,6 +65,9 @@ func ParseUsage(raw []byte) (Tokens, bool) {
 		Response *struct {
 			Usage *rawUsage `json:"usage"`
 		} `json:"response"`
+		Message *struct {
+			Usage *rawUsage `json:"usage"`
+		} `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &shapes); err != nil {
 		return Tokens{}, false
@@ -68,6 +77,9 @@ func ParseUsage(raw []byte) (Tokens, bool) {
 	}
 	if shapes.Response != nil {
 		return shapes.Response.Usage.tokens()
+	}
+	if shapes.Message != nil {
+		return shapes.Message.Usage.tokens()
 	}
 	return Tokens{}, false
 }

@@ -197,10 +197,10 @@ func TestHiddenRowDoesNotBlockOtherProviderSameID(t *testing.T) {
 		t.Fatalf("responses for codex-visible id blocked by another provider's hidden row")
 	}
 
-	// Chat face keeps the bare-id gate: the hidden row is the provider chat serves.
+	// Chat also serves the visible codex account; a different provider's row cannot block it.
 	code, body := h.postChat(t, "", "", `{"model":"gpt-6-luna","messages":[{"role":"user","content":"hi"}]}`)
-	if code != http.StatusNotFound {
-		t.Fatalf("chat for hidden go id = %d %s, want 404", code, body)
+	if code != http.StatusOK {
+		t.Fatalf("chat for visible codex id = %d %s, want 200", code, body)
 	}
 }
 
@@ -371,5 +371,52 @@ func TestModelsVisibilityHotReload(t *testing.T) {
 			t.Fatalf("hot reload never hid the model: %s", body)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestVisibilityCollisionsFollowServingProvider(t *testing.T) {
+	for _, tc := range []struct{ hidden, wantProvider string }{
+		{"opencode-go/gpt-5.5", "codex"},
+		{"codex/gpt-5.5", "opencode-go"},
+	} {
+		t.Run(tc.hidden, func(t *testing.T) {
+			h := newRoutingHarness(t, func(c *config.Config) { c.Models = &config.Models{Hidden: []string{tc.hidden}} })
+			// This fake's old model id enters the ownership cache via Models.
+			getModels(t, h.srv.URL)
+			resp, err := http.Post(h.srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"gpt-5.5","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != 200 || resp.Header.Get("X-Hangar-Upstream") != tc.wantProvider {
+				t.Fatalf("chat status %d, upstream %q", resp.StatusCode, resp.Header.Get("X-Hangar-Upstream"))
+			}
+			code, body := getModels(t, h.srv.URL)
+			if code != 200 || !strings.Contains(body, `"id":"gpt-5.5"`) || !strings.Contains(body, `"owned_by":"hangar/`+tc.wantProvider+`"`) {
+				t.Fatalf("visible duplicate missing: %d %s", code, body)
+			}
+		})
+	}
+	h := newFacesHarness(t, func(c *config.Config) { c.Models = &config.Models{Hidden: []string{"opencode-go/claude-sonnet-5-5"}} })
+	resp, err := http.Post(h.srv.URL+"/v1/messages", "application/json", strings.NewReader(`{"model":"claude-sonnet-5-5","max_tokens":8,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("visible native messages model = %d", resp.StatusCode)
+	}
+}
+
+func TestAdminModelsEmptyPoolIsEmptyCatalog(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) { c.Accounts = nil })
+	resp, err := http.Get(h.srv.URL + "/api/admin/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body := readAll(t, resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"models":[]`) {
+		t.Fatalf("empty admin catalog = %d %s", resp.StatusCode, body)
 	}
 }
