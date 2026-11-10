@@ -137,7 +137,7 @@ export default function ModelsPage() {
       const next = await api.models.save(staged);
       setState(next);
       setStaged(stagedFromState(next));
-      toast("Visibility saved. The model list updates right away");
+      toast("Model access saved");
     } catch (e) {
       toast(
         e instanceof Error ? e.message : "Could not save visibility. Try again",
@@ -152,7 +152,7 @@ export default function ModelsPage() {
     <Page>
       <PageHeader
         title="Models"
-        description="Choose which provider models clients can see and request."
+        description="Choose which models clients can request."
       />
 
       <Panel bodyClassName="!p-0">
@@ -225,7 +225,7 @@ export default function ModelsPage() {
                 No models yet. Add an account to see its model list.
               </p>
             ) : (
-              <p className="text-small text-mid">No models match the search.</p>
+              <p className="text-small text-mid">No models match. Clear the search or try another name.</p>
             )}
           </div>
         ) : (
@@ -270,8 +270,8 @@ export default function ModelsPage() {
                           <Toggle
                             label={
                               hidden
-                                ? `Show ${row.id}: it returns to the model list and requests work again`
-                                : `Hide ${row.id}: it leaves the model list and requests for it are rejected`
+                                ? `Allow ${row.id}`
+                                : `Hide ${row.id}`
                             }
                             disabled={saving}
                             checked={!hidden}

@@ -84,8 +84,9 @@ export default function KeysPage() {
     <Page>
       <PageHeader
         title="API keys"
-        description="Control which clients can use the proxy."
+        description="Give each client a key and set its access limits."
         actions={
+          keys.length > 0 &&
           <Button variant="primary" onClick={() => setOpen(true)}>
             Create key
           </Button>
@@ -93,7 +94,7 @@ export default function KeysPage() {
       />
       {error && <LoadError message={error} onRetry={() => void load()} />}
       <Panel
-        title={`${keys.filter((k) => !k.disabled).length} enabled ${keys.filter((k) => !k.disabled).length === 1 ? "key" : "keys"}`}
+        title={keys.length ? `${keys.filter((k) => !k.disabled).length} enabled ${keys.filter((k) => !k.disabled).length === 1 ? "key" : "keys"}` : undefined}
         bodyClassName="!p-0"
       >
         <div className="work-list">
@@ -122,9 +123,9 @@ export default function KeysPage() {
                     ? "Disabled"
                     : k.rpm
                       ? `${k.rpm} requests/min`
-                      : "Unlimited requests"}
+                      : "No rate limit"}
                   {k.accounts.length
-                    ? ` / ${k.accounts.length} scoped accounts`
+                    ? ` / ${k.accounts.length} ${k.accounts.length === 1 ? "account" : "accounts"}`
                     : " / all accounts"}
                 </p>
               </ControlRow>
@@ -145,7 +146,7 @@ export default function KeysPage() {
           <EmptyState
             title="No API keys yet"
             body="The API accepts requests without a key until you create one. Create a key to restrict access."
-            action={<Button onClick={() => setOpen(true)}>Create key</Button>}
+            action={<Button variant="primary" onClick={() => setOpen(true)}>Create key</Button>}
           />
         )}
       </Panel>

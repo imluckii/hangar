@@ -39,12 +39,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={t.id}
             role="status"
-            className="flex items-center gap-3 rounded-lg border border-line2 bg-bg2 px-3 py-3 text-small text-hi"
+            className="flex w-full max-w-md items-center gap-3 break-words rounded-lg border border-line2 bg-bg2 p-4 text-small text-hi"
           >
             {t.kind === "ok" ? (
-              <Check size={14} className="shrink-0 text-ok" />
+              <Check size={16} strokeWidth={1.5} className="shrink-0 text-ok" />
             ) : (
-              <TriangleAlert size={14} className="shrink-0 text-err" />
+              <TriangleAlert size={16} strokeWidth={1.5} className="shrink-0 text-err" />
             )}
             {t.msg}
           </div>

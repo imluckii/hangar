@@ -64,7 +64,7 @@ export function AccountCard({
         <p className="text-caption text-low">
           {fmtInt(a.requests24h)} requests in 24h{" "}
           <span className="mx-2">/</span>
-          {fmtTok(a.tokensIn24h)} in, {fmtTok(a.tokensOut24h)} out
+          {fmtTok(a.tokensIn24h)} tokens in, {fmtTok(a.tokensOut24h)} out
           {a.lastRefreshAt
             ? ` / refreshed ${relTime(a.lastRefreshAt, now)}`
             : ""}

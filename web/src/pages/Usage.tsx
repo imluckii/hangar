@@ -62,7 +62,7 @@ export default function UsagePage() {
     <Page>
       <PageHeader
         title="Usage"
-        description="Understand traffic, token use and errors across the pool."
+        description="Check request volume, token use and errors."
       />
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <Segmented
@@ -143,16 +143,8 @@ export default function UsagePage() {
                     <span className="text-low">requests</span>
                   </p>
                 </div>
-                <div className="mt-3 h-1 overflow-hidden rounded-full bg-bg3">
-                  <div
-                    className="h-full bg-accent/70"
-                    style={{
-                      width: `${Math.max(1, (m.requests / Math.max(t.requests, 1)) * 100)}%`,
-                    }}
-                  />
-                </div>
                 <p className="mt-3 text-caption text-low">
-                  {fmtTok(m.tokensIn)} in / {fmtTok(m.tokensOut)} out
+                  {fmtTok(m.tokensIn)} tokens in / {fmtTok(m.tokensOut)} out
                   {m.errors ? ` / ${fmtInt(m.errors)} errors` : ""}
                 </p>
               </article>

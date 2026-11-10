@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from "react";
-import { Plus } from "lucide-react";
 import { api } from "../api/client";
 import type { Account } from "../api/types";
 import { Page, PageError, CardSkeleton, LoadError } from "../components/Page";
@@ -99,10 +98,11 @@ export default function AccountsPage() {
     <Page>
       <PageHeader
         title="Accounts"
-        description="Manage the credentials and availability of each account."
+        description="Add accounts and choose which can serve requests."
         actions={
+          accounts.length > 0 &&
           <Button variant="primary" onClick={() => setWizardOpen(true)}>
-            <Plus size={14} /> Add account
+            Add account
           </Button>
         }
       />
@@ -116,10 +116,10 @@ export default function AccountsPage() {
       {accounts.length === 0 ? (
         <EmptyState
           title="No accounts yet"
-          body="Add an account to start serving requests. You’ll authorize it with the provider."
+          body="Add an account and authorize it in your browser to start serving requests."
           action={
             <Button variant="primary" onClick={() => setWizardOpen(true)}>
-              <Plus size={14} /> Add account
+              Add account
             </Button>
           }
         />

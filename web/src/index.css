@@ -220,7 +220,6 @@
   .save-dock {
     position: sticky;
     bottom: 16px;
-    box-shadow: 0 8px 32px #0005;
   }
   table {
     table-layout: fixed;

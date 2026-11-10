@@ -91,8 +91,9 @@ export default function EnvironmentsPage() {
     <Page>
       <PageHeader
         title="Environments"
-        description="Connect machines to the proxy and revoke their access."
+        description="Connect a machine or revoke its proxy access."
         actions={
+          envs.length > 0 &&
           <Button variant="primary" onClick={() => setOpen(true)}>
             Add environment
           </Button>
@@ -100,7 +101,7 @@ export default function EnvironmentsPage() {
       />
       {error && <LoadError message={error} onRetry={() => void load()} />}
       <Panel
-        title={`${envs.length} connected ${envs.length === 1 ? "machine" : "machines"}`}
+        title={envs.length ? `${envs.length} registered ${envs.length === 1 ? "machine" : "machines"}` : undefined}
         bodyClassName="!p-0"
       >
         <div className="work-list">
@@ -110,7 +111,7 @@ export default function EnvironmentsPage() {
                 control={
                   <span className="text-caption text-mid">
                     {env.keyDisabled
-                      ? "Key off"
+                      ? "Access off"
                       : env.lastSeenAt &&
                           now - new Date(env.lastSeenAt).getTime() < 600000
                         ? "Online"
@@ -154,7 +155,7 @@ export default function EnvironmentsPage() {
             title="No machines connected"
             body="Add an environment to get a command you can run on the machine."
             action={
-              <Button onClick={() => setOpen(true)}>Add environment</Button>
+              <Button variant="primary" onClick={() => setOpen(true)}>Add environment</Button>
             }
           />
         )}
@@ -179,8 +180,8 @@ export default function EnvironmentsPage() {
               <CopyButton text={command} label="Copy connect command" />
             </div>
             <p className="mt-3 text-caption leading-5 text-low">
-              The command enrolls the machine, writes the client config and
-              prints the next step. It appears here after connecting.
+              This installs the client config. The machine appears here after
+              it connects.
             </p>
             <Button variant="primary" className="mt-5 w-full" onClick={close}>
               Done

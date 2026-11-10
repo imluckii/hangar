@@ -295,8 +295,8 @@ export default function DashboardPage() {
                     <LimitBars limits={limits} now={now} />
                     <p className="mt-2 text-caption text-low">
                       {capture
-                        ? `Captured ${relTime(capture, now)}`
-                        : "Updates when an upstream reports quota"}
+                        ? `Recorded ${relTime(capture, now)}`
+                        : null}
                     </p>
                     {a.reason && a.state !== "active" && (
                       <p className="mt-2 break-words text-small text-warn">

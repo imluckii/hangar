@@ -80,7 +80,7 @@ export default function RoutingPage() {
     <Page>
       <PageHeader
         title="Routing"
-        description="Choose how requests select accounts and recover from failures."
+        description="Set account selection and retry rules."
       />
       <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3">
         <Panel title="Account selection">
@@ -99,8 +99,8 @@ export default function RoutingPage() {
           />
           <p className="mt-4 max-w-prose text-small leading-6 text-mid">
             {draft.strategy === "fill-first"
-              ? "Use the first healthy account, sorted by label, credential path, then id. Keep the others available for failover."
-              : "Spread new selections across healthy accounts. Session affinity can keep later requests on the same account."}
+              ? "Use the first healthy account, ordered by label, credential path, then id. Try the next account if it fails."
+              : "Take turns across healthy accounts. Session affinity keeps an existing conversation on its account."}
           </p>
         </Panel>
         <Panel title="Session affinity">
@@ -119,7 +119,7 @@ export default function RoutingPage() {
             }
           >
             <p className="mt-2 text-small leading-6 text-mid">
-              Reuse the account’s prompt cache until the affinity expires or the
+              Keep using that account until the lifetime below expires or the
               account becomes unavailable.
             </p>
           </ControlRow>

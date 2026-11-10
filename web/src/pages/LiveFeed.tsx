@@ -101,7 +101,7 @@ export default function LiveFeedPage() {
             ariaLabel="Filter by status"
             options={[
               { value: "all", label: "All" },
-              { value: "ok", label: "OK" },
+              { value: "ok", label: "Successful" },
               { value: "err", label: "Errors" },
             ]}
             value={status}
@@ -247,7 +247,7 @@ export default function LiveFeedPage() {
                   {labels[e.accountId] ?? e.accountId}
                 </p>
                 <p className="shrink-0 tnum">
-                  {fmtTok(e.tokensIn)} in / {fmtTok(e.tokensOut)} out
+                  {fmtTok(e.tokensIn)} tokens in / {fmtTok(e.tokensOut)} out
                 </p>
               </div>
               <p className="mt-2 truncate font-mono text-fine text-low">
@@ -272,8 +272,8 @@ export default function LiveFeedPage() {
         </div>
       </section>
       <p className="mt-3 text-caption text-low">
-        Showing {shown.length} of the most recent {cap} requests. Pausing holds
-        up to {cap} new requests.
+        Showing {shown.length} {shown.length === 1 ? "request" : "requests"}.
+        The feed keeps the last {cap}; pausing holds up to {cap} new requests.
       </p>
     </Page>
   );

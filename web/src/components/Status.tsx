@@ -63,13 +63,7 @@ export function ProviderDot({ provider }: { provider: Provider }) {
 
 export function ProviderTag({ provider }: { provider: Provider }) {
   return (
-    <span className="inline-flex items-center gap-2 text-caption text-mid">
-      <span
-        className={cn(
-          "inline-block size-1.5 rounded-full",
-          PROVIDER_COLOR[provider],
-        )}
-      />
+    <span className="text-caption text-mid">
       {provider === "codex"
         ? "Codex"
         : provider === "claude"
