@@ -20,6 +20,9 @@ const debounce = 150 * time.Millisecond
 // file. It is safe for concurrent use.
 type Manager struct {
 	path string
+	// Serialize the complete read/modify/write transaction with file reloads.
+	// The snapshot mutex alone cannot prevent two writers losing an edit.
+	writeMu sync.Mutex
 
 	mu      sync.RWMutex
 	current *Config
@@ -155,6 +158,8 @@ func (m *Manager) Watch(ctx context.Context) error {
 // swaps the live snapshot (subscribers are notified; the file watcher then
 // sees a no-op reload). Returns the new live snapshot.
 func (m *Manager) Edit(fn func(*Config)) (*Config, error) {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
 	draft := m.Current().Clone()
 	fn(draft)
 	draft.ApplyDefaults()
@@ -170,7 +175,11 @@ func (m *Manager) Edit(fn func(*Config)) (*Config, error) {
 
 // reload reads the file and swaps the snapshot when valid.
 func (m *Manager) reload() {
-	cfg, err := LoadOrDefault(m.path)
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	// A temporarily missing file is not a request to erase credentials and
+	// reopen bootstrap/lab mode. Defaults are only appropriate at startup.
+	cfg, err := Load(m.path)
 	if err != nil {
 		m.logger.Error("config reload failed; keeping previous config", "error", err)
 		return

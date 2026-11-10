@@ -257,33 +257,40 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 	if err := decodeJSON(w, r, io.LimitReader(r.Body, 1<<20), &in); err != nil {
 		return
 	}
+	var parsed *config.Config
+	if in.ConfigYaml != nil {
+		var err error
+		parsed, err = config.Parse([]byte(*in.ConfigYaml))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
+			return
+		}
+	}
+	var bind string
 	if in.Bind != nil {
 		host := strings.TrimSpace(in.Bind.Host)
 		if in.Bind.Port <= 0 || in.Bind.Port > 65535 {
 			writeError(w, http.StatusBadRequest, "bind.port: must be 1-65535", "invalid_request_error")
 			return
 		}
-		bind := net.JoinHostPort(host, strconv.Itoa(in.Bind.Port))
+		bind = net.JoinHostPort(host, strconv.Itoa(in.Bind.Port))
 		if _, err := net.ResolveTCPAddr("tcp", bind); err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("bind: %v", err), "invalid_request_error")
 			return
 		}
-		if _, err := s.cfg.Edit(func(c *config.Config) { c.Server.Bind = bind }); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
-			return
-		}
 	}
-	if in.ConfigYaml != nil {
-		parsed, err := config.Parse([]byte(*in.ConfigYaml))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
-			return
-		}
-		if err := config.Save(s.cfg.Path(), parsed); err != nil {
+	if parsed != nil || in.Bind != nil {
+		if _, err := s.cfg.Edit(func(c *config.Config) {
+			if parsed != nil {
+				*c = *parsed
+			}
+			if in.Bind != nil {
+				c.Server.Bind = bind
+			}
+		}); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 			return
 		}
-		s.cfg.Update(parsed)
 	}
 	writeJSON(w, http.StatusOK, s.settingsSnapshot())
 }

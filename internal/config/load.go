@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -47,6 +48,10 @@ func Parse(raw []byte) (*Config, error) {
 	decoder.KnownFields(true) // typo protection: the file is the truth, so it must be exact
 	if err := decoder.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("decode yaml: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return nil, fmt.Errorf("decode yaml: expected one document")
 	}
 	cfg.ApplyDefaults()
 	if err := cfg.Validate(); err != nil {
