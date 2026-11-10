@@ -102,11 +102,16 @@ async def extra_checks(p, results):
             json={"error": {"message": "The request failed (503). Try again."}},
         )
 
-    await p.route("**/api/admin/accounts/*/pause", lambda r: r.fulfill(json={}))
+    await p.route(
+        "**/api/admin/accounts/*/pause", lambda r: r.fulfill(json={"ok": True})
+    )
     await p.route("**/api/admin/accounts", delayed_read)
     await pause.click()
     await asyncio.wait_for(reading.wait(), timeout=5)
     await expect(pause).to_be_disabled()
+    await expect(
+        p.get_by_text(re.compile("paused, requests route elsewhere"))
+    ).to_be_visible()
     release.set()
     await expect(p.get_by_role("alert")).to_contain_text(
         "Account readings may be stale"
@@ -142,7 +147,7 @@ async def extra_checks(p, results):
     async def cancel_login(route):
         assert route.request.post_data_json["device_code"] == "smoke-late"
         cancelled.set()
-        await route.fulfill(json={})
+        await route.fulfill(json={"ok": True})
 
     async def poll_login(route):
         polls.append(route.request.url)
@@ -280,7 +285,16 @@ async def main():
                 await expect(save).to_be_visible()
                 box = await save.bounding_box()
                 assert box["y"] + box["height"] <= 844 - 64
-                await save.click()
+                async with p.expect_response(
+                    lambda response: response.url.endswith(
+                        "/api/admin/models/visibility"
+                    )
+                    and response.request.method == "PUT"
+                ) as response:
+                    await save.click()
+                saved = await response.value
+                assert saved.status == 200
+                await saved.finished()
                 await expect(save).not_to_be_visible()
                 hidden = await (
                     await p.request.get(BASE + "/v1/models", headers=headers)
@@ -288,7 +302,18 @@ async def main():
                 assert model not in [m["id"] for m in hidden["data"]]
                 await p.screenshot(path=str(OUT / "model-hidden-390.png"))
                 await switch.click()
-                await p.get_by_role("button", name="Save changes", exact=True).click()
+                async with p.expect_response(
+                    lambda response: response.url.endswith(
+                        "/api/admin/models/visibility"
+                    )
+                    and response.request.method == "PUT"
+                ) as response:
+                    await p.get_by_role(
+                        "button", name="Save changes", exact=True
+                    ).click()
+                saved = await response.value
+                assert saved.status == 200
+                await saved.finished()
                 await expect(
                     p.get_by_role("button", name="Save changes", exact=True)
                 ).not_to_be_visible()
