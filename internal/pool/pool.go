@@ -225,7 +225,7 @@ func (p *Pool) pickFrom(cfg *config.Config, reg *registry, sessionKey string, al
 			!exclude[b.accountID] && !p.coolingLocked(b.accountID, now) {
 			for _, acct := range candidates {
 				if acct.ID == b.accountID {
-					return p.result(acct.ID)
+					return p.result(reg, acct.ID)
 				}
 			}
 		}
@@ -257,13 +257,10 @@ func (p *Pool) pickFrom(cfg *config.Config, reg *registry, sessionKey string, al
 	default: // fill-first: primary until it degrades, then backups
 		chosen = healthy[0]
 	}
-	return p.result(chosen.ID)
+	return p.result(reg, chosen.ID)
 }
 
-func (p *Pool) result(accountID string) (Pick, error) {
-	p.regMu.Lock()
-	reg := p.reg
-	p.regMu.Unlock()
+func (p *Pool) result(reg *registry, accountID string) (Pick, error) {
 	for _, e := range reg.entries {
 		if e.account.ID == accountID {
 			prov, ok := p.providers[e.account.Provider]
