@@ -121,7 +121,7 @@ export default function ModelsPage() {
     <Page>
       <PageHeader
         title="Models"
-        description="Choose which models clients can request."
+        description="Choose which models clients can request. Changes apply immediately."
       />
       {!state ? (
         <RowsSkeleton rows={8} />
@@ -158,17 +158,17 @@ export default function ModelsPage() {
                 </button>
               )}
             </div>
-            <p className="mt-2 text-caption text-low" role="status">
-              {saving
-                ? "Saving model access…"
-                : query.trim()
-                  ? `${plural(
+            {(saving || query.trim()) && (
+              <p className="mt-2 text-caption text-mid" role="status">
+                {saving
+                  ? "Saving model access…"
+                  : `${plural(
                       groups.reduce((sum, group) => sum + group.rows.length, 0),
                       "match",
                       "matches",
-                    )} · provider counts include every model`
-                  : "Changes apply immediately"}
-            </p>
+                    )} · provider counts include every model`}
+              </p>
+            )}
           </div>
 
           {mutationError && !bulk && (
@@ -203,9 +203,9 @@ export default function ModelsPage() {
                     {([true, false] as const).map((allowed) => (
                       <Button
                         key={String(allowed)}
-                        variant="ghost"
+                        variant="default"
                         size="sm"
-                        className="px-2"
+                        className="px-3"
                         disabled={
                           saving ||
                           (allowed
@@ -226,35 +226,32 @@ export default function ModelsPage() {
                           });
                         }}
                       >
-                        {allowed ? "Allow all" : "Hide all"}
+                        {allowed ? "Allow all" : "Deny all"}
                       </Button>
                     ))}
                   </div>
                 </div>
                 {query.trim() && (
-                  <p className="mt-2 text-caption text-low">
+                  <p className="mt-2 text-caption text-mid">
                     Showing {fmtInt(group.rows.length)} of{" "}
                     {fmtInt(group.allRows.length)} models
                   </p>
                 )}
                 <div
-                  className="model-columns mt-3 text-caption text-low"
+                  className="model-columns mt-3 text-caption text-mid"
                   aria-hidden="true"
                 >
                   <span>Model</span>
-                  <span className="model-detail-heading">Name and limits</span>
-                  <span />
-                  <span className="text-center leading-4 text-mid">
-                    Allow requests
+                  <span className="hidden text-center leading-4 md:block">
+                    Allowed
                   </span>
                 </div>
               </header>
               <div role="table" aria-label={`${group.provider} model access`}>
                 <div role="row" className="sr-only">
                   <span role="columnheader">Model id</span>
-                  <span role="columnheader">Name and limits</span>
                   <span role="columnheader">Copy model id</span>
-                  <span role="columnheader">Allow requests</span>
+                  <span role="columnheader">Allowed</span>
                 </div>
                 {group.rows.map((row) => {
                   const key = modelKey(row);
@@ -278,39 +275,43 @@ export default function ModelsPage() {
                     <div
                       key={key}
                       role="row"
-                      className="model-row border-t border-line px-4 py-2 md:px-5"
+                      onClick={() => {
+                        if (!saving)
+                          void persist(
+                            allowModelRows(hidden, [row], hiddenSet.has(key)),
+                          );
+                      }}
+                      className="model-row cursor-pointer border-t border-line px-4 py-1.5 md:px-5 md:py-2"
                     >
-                      <div
-                        role="cell"
-                        className="model-identity min-w-0 self-center"
-                      >
-                        <p
-                          className="truncate font-mono text-small text-hi"
-                          title={row.id}
-                        >
-                          {row.id}
-                        </p>
-                      </div>
-                      <div
-                        role="cell"
-                        className="model-details min-w-0 self-center text-caption text-mid"
-                        title={details || undefined}
-                      >
-                        {details ? (
-                          <p className="truncate">{details}</p>
-                        ) : (
-                          <span
-                            className="hidden md:inline text-low"
-                            aria-label="No model details supplied"
+                      <div role="cell" className="min-w-0 self-center">
+                        <div className="flex min-w-0 items-center">
+                          <p
+                            className="min-w-0 truncate font-mono text-small text-hi"
+                            title={row.id}
                           >
-                            —
+                            {row.id}
+                          </p>
+                          <span
+                            className="shrink-0"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <CopyButton text={row.id} label={`Copy ${row.id}`} />
                           </span>
+                        </div>
+                        {details && (
+                          <p
+                            className="mt-0.5 truncate text-caption text-mid"
+                            title={details}
+                          >
+                            {details}
+                          </p>
                         )}
                       </div>
-                      <div role="cell" className="model-copy self-center">
-                        <CopyButton text={row.id} label={`Copy ${row.id}`} />
-                      </div>
-                      <div role="cell" className="model-access self-center">
+                      <div
+                        role="cell"
+                        className="self-center"
+                        onClick={(event) => event.stopPropagation()}
+                      >
                         <Toggle
                           checked={!hiddenSet.has(key)}
                           disabled={saving}
@@ -360,7 +361,7 @@ export default function ModelsPage() {
                 {plural(unknown.length, "hidden model")}{" "}
                 {unknown.length === 1 ? "isn’t" : "aren’t"} listed now
               </summary>
-              <p className="mt-2 text-caption text-low">
+              <p className="mt-2 text-caption text-mid">
                 They’ll stay hidden if they return. Remove a name to allow it
                 again.
               </p>
@@ -398,7 +399,7 @@ export default function ModelsPage() {
             open={bulk !== null}
             title={
               bulk
-                ? `${bulk.allowed ? "Allow" : "Hide"} ${plural(bulk.changed, "model")}?`
+                ? `${bulk.allowed ? "Allow" : "Deny"} ${plural(bulk.changed, "model")}?`
                 : "Change model access"
             }
             dismissible={!saving}
@@ -431,7 +432,7 @@ export default function ModelsPage() {
                     ) {
                       setBulk(null);
                       toast(
-                        `${plural(change.changed, "model")} ${change.allowed ? "allowed" : "hidden"} on ${change.provider}`,
+                        `${plural(change.changed, "model")} ${change.allowed ? "allowed" : "denied"} on ${change.provider}`,
                       );
                     }
                   }}
@@ -439,7 +440,7 @@ export default function ModelsPage() {
                   {saving
                     ? "Saving"
                     : bulk
-                      ? `${bulk.allowed ? "Allow" : "Hide"} ${plural(bulk.changed, "model")}`
+                      ? `${bulk.allowed ? "Allow" : "Deny"} ${plural(bulk.changed, "model")}`
                       : "Apply change"}
                 </Button>
               </>

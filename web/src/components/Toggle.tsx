@@ -28,7 +28,7 @@ export function Toggle({
         aria-hidden
         className={cn(
           "absolute h-6 w-11 rounded-full",
-          checked ? "bg-accent" : "bg-bg3 border border-line2",
+          checked ? "bg-accent" : "bg-bg0 border border-mid/70",
         )}
       />
       <span

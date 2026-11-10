@@ -115,15 +115,23 @@ async def main():
             )
             assert await groups.count() > 0
             for group in await groups.all():
-                await expect(
-                    group.locator(".model-columns").get_by_text(
-                        "Allow requests", exact=True
-                    )
-                ).to_be_visible()
+                heading = group.locator(".model-columns").get_by_text(
+                    "Allowed", exact=True
+                )
+                if width >= 768:
+                    await expect(heading).to_be_visible()
+                else:
+                    await expect(heading).not_to_be_visible()
                 await expect(group.get_by_text("Model", exact=True)).to_be_visible()
                 await expect(
                     group.get_by_text(re.compile(r"^[\d,]+ allowed of [\d,]+$"))
                 ).to_be_visible()
+            # On phones the column header is gone (the toggle column is
+            # self-evident) and rows stay compact enough to scan.
+            await page.set_viewport_size({"width": 390, "height": 844})
+            row = groups.first.locator('[role="row"]').nth(1)
+            row_box = await row.bounding_box()
+            assert row_box and row_box["height"] <= 60, row_box
             await expect(
                 page.get_by_text(re.compile("hidden models aren’t listed now"))
             ).to_be_visible()
