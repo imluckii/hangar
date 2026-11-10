@@ -28,6 +28,7 @@ import (
 type quotaPoint struct {
 	TS           time.Time
 	Remaining    float64
+	Total        float64
 	DrainPerHour *float64
 }
 
@@ -129,6 +130,7 @@ func quotaFold(rows []usage.QuotaSnapshot, accounts map[string]bool, maxPoints i
 	latest := make(map[string]usage.QuotaSnapshot)
 	var pts []quotaPoint
 	remaining := 0.0
+	reporters := 0
 	for _, r := range rows {
 		if accounts != nil && !accounts[r.AccountID] {
 			continue
@@ -136,12 +138,14 @@ func quotaFold(rows []usage.QuotaSnapshot, accounts map[string]bool, maxPoints i
 		prev, had := latest[r.AccountID]
 		if had && prev.PrimaryUsed >= 0 {
 			remaining -= 100 - prev.PrimaryUsed
+			reporters--
 		}
 		latest[r.AccountID] = r
 		if r.PrimaryUsed >= 0 {
 			remaining += 100 - r.PrimaryUsed
+			reporters++
 		}
-		pts = append(pts, quotaPoint{TS: r.TS, Remaining: remaining})
+		pts = append(pts, quotaPoint{TS: r.TS, Remaining: remaining, Total: float64(reporters) * 100})
 	}
 	// Stride downsample: keep the first and last point, even steps between.
 	if len(pts) > maxPoints {
@@ -282,6 +286,7 @@ func (s *Server) handleAdminQuotaHistory(w http.ResponseWriter, r *http.Request)
 		pt := map[string]any{
 			"ts":            p.TS.UTC().Format(time.RFC3339),
 			"remaining_pct": roundPct(p.Remaining),
+			"total_pct":     p.Total,
 		}
 		if p.DrainPerHour != nil {
 			pt["drain_per_hour"] = roundPct(*p.DrainPerHour)

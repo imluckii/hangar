@@ -140,3 +140,13 @@ func TestQuotaSlope(t *testing.T) {
 		t.Errorf("slope on one point = %v, want 0", got)
 	}
 }
+
+func TestQuotaSeriesTracksReportingCapacity(t *testing.T) {
+	rows := []usage.QuotaSnapshot{{AccountID: "a", PrimaryUsed: 20}, {AccountID: "b", PrimaryUsed: 40}, {AccountID: "a", PrimaryUsed: -1}}
+	points, _ := quotaFold(rows, nil, 100)
+	for i, want := range []float64{100, 200, 100} {
+		if points[i].Total != want {
+			t.Errorf("point %d capacity %v, want %v", i, points[i].Total, want)
+		}
+	}
+}
