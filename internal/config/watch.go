@@ -111,6 +111,9 @@ func (m *Manager) Watch(ctx context.Context) error {
 	if err := watcher.Add(dir); err != nil {
 		return fmt.Errorf("config: watch %s: %w", dir, err)
 	}
+	// Catch edits between NewManager's initial read and watcher registration.
+	// Later edits are queued by fsnotify while this read completes.
+	m.reload()
 
 	// The debounce timer runs reload directly: an AfterFunc Reset racing a
 	// fire can only make a reload happen sooner, never lose one, and reload
