@@ -16,6 +16,7 @@ import (
 // modelVisibilityRow is one catalog row: the owning provider, the model
 // id and whether hangar currently lists and serves it.
 type modelVisibilityRow struct {
+	modelDetails
 	Provider string `json:"provider"`
 	ID       string `json:"id"`
 	Visible  bool   `json:"visible"`
@@ -101,9 +102,10 @@ func (s *Server) modelsState(rows []mergedModel) modelsState {
 	known := make(map[string]bool, len(rows)*2)
 	for _, row := range rows {
 		state.Models = append(state.Models, modelVisibilityRow{
-			Provider: row.Provider,
-			ID:       row.ID,
-			Visible:  !vis.rowHidden(row.Provider, row.ID),
+			modelDetails: detailsFromCatalog(row.Raw),
+			Provider:     row.Provider,
+			ID:           row.ID,
+			Visible:      !vis.rowHidden(row.Provider, row.ID),
 		})
 		known[row.Provider+"/"+row.ID] = true
 		known[row.ID] = true // bare entries match any provider's row

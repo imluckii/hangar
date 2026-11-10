@@ -54,9 +54,6 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
         ...init?.headers,
       },
     });
-    if (res.status === 401) {
-      window.dispatchEvent(new Event(unauthedEvent));
-    }
     if (!res.ok) {
       let message = `The request failed (${res.status}). Try again.`;
       try {
@@ -64,6 +61,16 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
         if (body?.error?.message) message = body.error.message;
       } catch {
         /* non-JSON error body: keep the status */
+      }
+      // Password verification is a form error; the admin session is still valid.
+      if (
+        res.status === 401 &&
+        !(
+          path === "/api/admin/password" &&
+          message === "current password is wrong"
+        )
+      ) {
+        window.dispatchEvent(new Event(unauthedEvent));
       }
       throw new ApiError(res.status, message);
     }
@@ -102,7 +109,7 @@ const del = <T>(path: string): Promise<T> => req<T>(path, { method: "DELETE" });
 
 /** True for the zero timestamps Go's omitempty cannot hide. */
 const isZeroTs = (ts: string | undefined | null): boolean =>
-  !ts || ts.startsWith("0001-");
+  typeof ts !== "string" || !ts || ts.startsWith("0001-");
 
 // ---------------------------------------------------------------------------
 // raw backend shapes (snake_case) + mappers to ./types.ts
@@ -313,7 +320,14 @@ function mapAuthSettings(a: RawAuthSettings): Settings["auth"] {
 }
 
 interface RawModelsState {
-  models: Array<{ provider: string; id: string; visible: boolean }>;
+  models: Array<{
+    provider: string;
+    id: string;
+    visible: boolean;
+    display_name?: string;
+    context_window?: number;
+    reasoning_levels?: string[];
+  }>;
   unknown_hidden?: string[];
 }
 
@@ -323,6 +337,9 @@ function mapModels(r: RawModelsState): ModelsState {
       provider: m.provider,
       id: m.id,
       visible: m.visible,
+      displayName: m.display_name,
+      contextWindow: m.context_window,
+      reasoningLevels: m.reasoning_levels,
     })),
     unknownHidden: r.unknown_hidden ?? [],
   };
@@ -455,7 +472,11 @@ export const api = {
       }),
     /** POST /api/admin/accounts/login/cancel {device_code}. */
     loginCancel: (deviceCode: string): Promise<void> =>
-      post("/api/admin/accounts/login/cancel", { device_code: deviceCode }),
+      req("/api/admin/accounts/login/cancel", {
+        method: "POST",
+        body: JSON.stringify({ device_code: deviceCode }),
+        keepalive: true,
+      }),
   },
 
   /**

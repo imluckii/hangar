@@ -240,3 +240,79 @@
     }
   }
 }
+
+.model-columns,
+.model-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px 64px;
+  column-gap: 8px;
+}
+.model-columns {
+  align-items: center;
+  padding-bottom: 12px;
+}
+.model-columns > :first-child {
+  grid-column: 1;
+}
+.model-columns > :last-child {
+  grid-column: 3;
+}
+.model-columns > :nth-child(3),
+.model-detail-heading {
+  display: none;
+}
+.model-row {
+  grid-template-areas: "identity copy access" "details copy access";
+  grid-template-rows: minmax(20px, auto) minmax(20px, auto);
+}
+.model-identity {
+  grid-area: identity;
+}
+.model-details {
+  grid-area: details;
+}
+.model-copy {
+  grid-area: copy;
+}
+.model-access {
+  grid-area: access;
+}
+@media (min-width: 768px) {
+  .model-columns,
+  .model-row {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) 44px 64px;
+    column-gap: 12px;
+  }
+  .model-columns > :nth-child(3),
+  .model-detail-heading {
+    display: block;
+  }
+  .model-columns > :last-child {
+    grid-column: 4;
+  }
+  .model-row {
+    grid-template-areas: "identity details copy access";
+    grid-template-rows: minmax(44px, auto);
+  }
+}
+
+@media (max-width: 239px) {
+  nav[aria-label="Primary"] a {
+    min-width: 0;
+  }
+  nav[aria-label="Primary"] a span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+.routing-save-dock {
+  position: relative;
+}
+@media (min-width: 1024px) {
+  .routing-save-dock {
+    position: sticky;
+    bottom: 16px;
+  }
+}

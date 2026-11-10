@@ -102,7 +102,9 @@ non-loopback bind.
 
 ## `models`
 
-Managed from the panel (Models page); edits hot-reload like the rest of
+Managed from the panel (Models page): row toggles apply immediately;
+provider-wide actions confirm how many models will change. Search keeps
+provider counts across the full catalog. Edits hot-reload like the rest of
 the file.
 
 | Key | Type | Default | Meaning |

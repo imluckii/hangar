@@ -69,3 +69,69 @@ test("usage chart includes the partial first bucket included in totals", async (
   assert.equal(usage.totals.requests, 5);
   assert.equal(usage.series[0].requests, 5);
 });
+
+test("device login cancellation survives document unload", async () => {
+  let sent: RequestInit | undefined;
+  globalThis.fetch = async (_url, init) => {
+    sent = init;
+    return reply({ ok: true });
+  };
+  await api.accounts.loginCancel("own-disposable-code");
+  assert.equal(sent?.keepalive, true);
+  assert.deepEqual(JSON.parse(String(sent?.body)), {
+    device_code: "own-disposable-code",
+  });
+});
+
+test("admin model rows retain supplied decision facts", async () => {
+  globalThis.fetch = async () =>
+    reply({
+      models: [
+        {
+          provider: "codex",
+          id: "shared",
+          visible: false,
+          display_name: "Coding model",
+          context_window: 500000,
+          reasoning_levels: ["low", "max"],
+        },
+      ],
+      unknown_hidden: ["claude/absent"],
+    });
+  const state = await api.models.list();
+  assert.deepEqual(state.models[0], {
+    provider: "codex",
+    id: "shared",
+    visible: false,
+    displayName: "Coding model",
+    contextWindow: 500000,
+    reasoningLevels: ["low", "max"],
+  });
+  assert.deepEqual(state.unknownHidden, ["claude/absent"]);
+});
+
+test("wrong current password is a form error; an expired admin session still signs out", async () => {
+  const previousWindow = globalThis.window;
+  const events = new EventTarget();
+  let unauthenticated = 0;
+  events.addEventListener("hangar:unauthed", () => unauthenticated++);
+  globalThis.window = events as unknown as Window & typeof globalThis;
+  try {
+    globalThis.fetch = async () =>
+      reply({ error: { message: "current password is wrong" } }, 401);
+    await assert.rejects(
+      api.auth.changePassword("wrong", "new-password"),
+      /current password is wrong/,
+    );
+    assert.equal(unauthenticated, 0);
+    globalThis.fetch = async () =>
+      reply({ error: { message: "admin authentication required" } }, 401);
+    await assert.rejects(
+      api.auth.changePassword("wrong", "new-password"),
+      /admin authentication required/,
+    );
+    assert.equal(unauthenticated, 1);
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});

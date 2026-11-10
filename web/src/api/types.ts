@@ -215,6 +215,9 @@ export interface Routing {
 
 /** GET /api/admin/models — one catalog row per serving provider. */
 export interface ModelRow {
+  displayName?: string;
+  contextWindow?: number;
+  reasoningLevels?: string[];
   /** Owning provider; an id served twice appears once per provider. */
   provider: string;
   id: string;

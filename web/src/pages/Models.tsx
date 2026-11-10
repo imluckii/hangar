@@ -1,152 +1,121 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { Search, X } from "lucide-react";
 import { api } from "../api/client";
 import type { ModelRow, ModelsState } from "../api/types";
-import { Page, PageError, RowsSkeleton } from "../components/Page";
-import { PageHeader, Panel } from "../components/Panel";
+import { Page, PageError, RowsSkeleton, LoadError } from "../components/Page";
+import { PageHeader } from "../components/Panel";
 import { Button } from "../components/Button";
+import { CopyButton } from "../components/CopyButton";
 import { Input } from "../components/Field";
-import { ControlRow } from "../components/ControlRow";
+import { Modal } from "../components/Modal";
 import { Toggle } from "../components/Toggle";
 import { useToast } from "../components/Toast";
-import { cn } from "../lib/cn";
+import { fmtInt, fmtTok, plural } from "../lib/format";
+import {
+  allowModelRows,
+  groupModels,
+  hiddenFromState,
+  modelKey,
+} from "../lib/models";
 
-/** The staged hidden set derives from server state: hidden rows become
- * qualified provider/id entries, unknown entries ride along untouched. */
-const stagedFromState = (s: ModelsState): string[] => [
-  ...s.models.filter((m) => !m.visible).map((m) => `${m.provider}/${m.id}`),
-  ...s.unknownHidden,
-];
-
-interface Group {
+interface BulkChange {
   provider: string;
   rows: ModelRow[];
-  visible: number;
+  allowed: boolean;
+  changed: number;
+  outsideSearch: number;
 }
 
 export default function ModelsPage() {
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<ModelsState | null>(null);
-  const [staged, setStaged] = useState<string[]>([]);
+  const [hidden, setHidden] = useState<string[]>([]);
   const [query, setQuery] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [bulk, setBulk] = useState<BulkChange | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const savingRef = useRef(false);
+  const alive = useRef(true);
   const toast = useToast();
+  const searchRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    let alive = true;
+    alive.current = true;
+    let current = true;
     api.models
       .list()
-      .then((s) => {
-        if (!alive) return;
-        setState(s);
-        setStaged(stagedFromState(s));
+      .then((next) => {
+        if (!current) return;
+        setState(next);
+        setHidden(hiddenFromState(next));
+        setLoadError(null);
+        setMutationError(null);
       })
-      .catch((e) => {
-        if (alive)
+      .catch((error) => {
+        if (current)
           setLoadError(
-            e instanceof Error ? e.message : "Couldn’t load models. Try again.",
+            error instanceof Error
+              ? error.message
+              : "Couldn’t load models. Try again.",
           );
       });
     return () => {
-      alive = false;
+      current = false;
+      alive.current = false;
     };
-  }, [toast, attempt]);
+  }, [attempt]);
 
-  // ids served by more than one provider get an "also on" note: the rows
-  // are separate visibilities even though the merged list shows one.
-  const providersOf = useMemo(() => {
-    const byId = new Map<string, Set<string>>();
-    for (const m of state?.models ?? []) {
-      const set = byId.get(m.id) ?? new Set<string>();
-      set.add(m.provider);
-      byId.set(m.id, set);
-    }
-    return byId;
-  }, [state]);
-
-  const hiddenSet = useMemo(() => new Set(staged), [staged]);
-
-  // Grouping mirrors the engine's merge order (codex, claude, opencode-go);
-  // the server already sends rows in that order.
-  const groups = useMemo<Group[]>(() => {
-    if (!state) return [];
-    const q = query.trim().toLowerCase();
-    const order: string[] = [];
-    const byProvider = new Map<string, ModelRow[]>();
-    for (const m of state.models) {
-      if (q && !m.id.toLowerCase().includes(q)) continue;
-      if (!byProvider.has(m.provider)) {
-        byProvider.set(m.provider, []);
-        order.push(m.provider);
-      }
-      byProvider.get(m.provider)!.push(m);
-    }
-    return order.map((provider) => {
-      const rows = byProvider.get(provider)!;
-      return {
-        provider,
-        rows,
-        visible: rows.filter((r) => !hiddenSet.has(`${r.provider}/${r.id}`))
-          .length,
-      };
-    });
-  }, [state, query, hiddenSet]);
-
-  const unknown = useMemo(
-    () =>
-      staged.filter(
-        (e) => !state?.models.some((m) => e === `${m.provider}/${m.id}`),
-      ),
-    [staged, state],
+  const groups = useMemo(
+    () => groupModels(state?.models ?? [], hidden, query),
+    [state, hidden, query],
   );
-  const hiddenRowCount = staged.length - unknown.length;
-  const codexStaged = staged.some((e) => e.startsWith("codex/"));
-  const dirty = useMemo(() => {
-    if (!state) return false;
-    const a = [...staged].sort();
-    const b = [...stagedFromState(state)].sort();
-    return a.join("\n") !== b.join("\n");
-  }, [staged, state]);
+  const hiddenSet = useMemo(() => new Set(hidden), [hidden]);
+  const unknown =
+    state?.unknownHidden.filter((entry) => hiddenSet.has(entry)) ?? [];
 
-  if (loadError && !state)
-    return (
-      <PageError
-        title="Models"
-        message={loadError}
-        onRetry={() => {
-          setLoadError(null);
-          setAttempt((n) => n + 1);
-        }}
-      />
-    );
-  if (!state) return <RowsSkeleton rows={8} />;
-
-  const toggle = (row: ModelRow) => {
-    const qualified = `${row.provider}/${row.id}`;
-    setStaged((prev) =>
-      prev.includes(qualified)
-        ? prev.filter((e) => e !== qualified)
-        : [...prev, qualified],
-    );
+  const reload = () => {
+    setLoadError(null);
+    setAttempt((n) => n + 1);
+  };
+  const clearSearch = () => {
+    setQuery("");
+    searchRef.current?.querySelector("input")?.focus();
   };
 
-  const save = async () => {
+  const persist = async (next: string[]): Promise<boolean> => {
+    if (savingRef.current || !state) return false;
+    savingRef.current = true;
+    const previous = hidden;
+    setHidden(next);
     setSaving(true);
+    setMutationError(null);
     try {
-      const next = await api.models.save(staged);
-      setState(next);
-      setStaged(stagedFromState(next));
-      toast("Model access saved");
-    } catch (e) {
-      toast(
-        e instanceof Error ? e.message : "Could not save visibility. Try again",
-        "err",
-      );
+      const saved = await api.models.save(next);
+      if (alive.current) {
+        setState(saved);
+        setHidden(hiddenFromState(saved));
+      }
+      return true;
+    } catch (error) {
+      if (alive.current) {
+        setHidden(previous);
+        setMutationError(
+          error instanceof Error
+            ? error.message
+            : "Couldn’t save model access. Try again.",
+        );
+      }
+      return false;
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (alive.current) setSaving(false);
     }
   };
+
+  if (!state && loadError)
+    return <PageError title="Models" message={loadError} onRetry={reload} />;
 
   return (
     <Page>
@@ -154,130 +123,166 @@ export default function ModelsPage() {
         title="Models"
         description="Choose which models clients can request."
       />
-
-      <Panel bodyClassName="!p-0">
-        <div className="border-b border-line px-4 py-3 md:px-5">
-          <div className="relative">
-            <Search
-              size={14}
-              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-low"
-            />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search models"
-              aria-label="Search models by id"
-              className="pl-9 pr-11 lg:pl-9 lg:pr-11"
-            />
-            {query && (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => setQuery("")}
-                className="absolute top-1/2 right-0 flex size-11 items-center justify-center -translate-y-1/2 cursor-pointer text-low hover:text-hi"
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {unknown.length > 0 && (
-          <details className="border-b border-line px-4 py-3 md:px-5">
-            <summary className="min-h-11 cursor-pointer content-center text-caption text-mid">
-              {unknown.length} hidden{" "}
-              {unknown.length === 1 ? "model isn’t" : "models aren’t"} listed
-              now
-            </summary>
-            <p className="mt-2 text-caption text-low">
-              If they appear again, they’ll still be hidden. Remove a name to
-              allow it again.
-            </p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {unknown.map((entry) => (
-                <span
-                  key={entry}
-                  className="inline-flex items-center gap-2 max-w-full rounded-md bg-bg2 py-1 pr-1 pl-2 font-mono text-caption text-mid"
-                >
-                  <span className="min-w-0 truncate" title={entry}>
-                    {entry}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={`Stop hiding ${entry}`}
-                    onClick={() =>
-                      setStaged((prev) => prev.filter((e) => e !== entry))
-                    }
-                    className="hit flex size-11 cursor-pointer items-center justify-center rounded text-low hover:text-hi"
-                  >
-                    <X size={11} />
-                  </button>
-                </span>
-              ))}
-            </div>
-          </details>
-        )}
-
-        {groups.length === 0 ? (
-          <div className="px-4 py-6 text-center md:px-5">
-            {state.models.length === 0 ? (
-              <p className="text-small text-mid">
-                No models yet. Add an account to see its model list.
-              </p>
-            ) : (
-              <p className="text-small text-mid">No models match. Clear the search or try another name.</p>
-            )}
-          </div>
-        ) : (
-          groups.map((g) => (
-            <section key={g.provider}>
-              <div className="sticky top-0 z-10 border-b border-line bg-bg1 px-4 py-3 md:px-5">
-                <div className="flex flex-wrap items-baseline justify-between gap-3">
-                  <h2 className="text-small text-mid">{g.provider}</h2>
-                  <p className="tnum text-caption text-low">
-                    {g.visible} allowed · {g.rows.length - g.visible} hidden
-                  </p>
-                </div>
-                <ControlRow
-                  className="mt-3"
-                  control={
-                    <span className="w-16 text-center text-caption leading-4 text-mid">
-                      Allow requests
-                    </span>
+      {!state ? (
+        <RowsSkeleton rows={8} />
+      ) : (
+        <>
+          <div className="mb-3">
+            <div className="relative" ref={searchRef}>
+              <Search
+                size={16}
+                strokeWidth={1.5}
+                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-low"
+              />
+              <Input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && query) {
+                    event.preventDefault();
+                    clearSearch();
                   }
+                }}
+                placeholder="Search models"
+                aria-label="Search models by id or name"
+                className="pl-9 pr-11 lg:pl-9 lg:pr-11"
+              />
+              {query && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={clearSearch}
+                  className="absolute top-1/2 right-0 flex size-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-mid hover:text-hi"
                 >
-                  <p className="text-caption text-low">Model</p>
-                </ControlRow>
-              </div>
-              <ul className="divide-y divide-line">
-                {g.rows.map((row) => {
-                  const qualified = `${row.provider}/${row.id}`;
-                  const hidden = hiddenSet.has(qualified);
-                  const notes: string[] = [];
+                  <X size={16} strokeWidth={1.5} />
+                </button>
+              )}
+            </div>
+            <p className="mt-2 text-caption text-low" role="status">
+              {saving
+                ? "Saving model access…"
+                : query.trim()
+                  ? `${plural(
+                      groups.reduce((sum, group) => sum + group.rows.length, 0),
+                      "match",
+                      "matches",
+                    )} · provider counts include every model`
+                  : "Changes apply immediately"}
+            </p>
+          </div>
 
-                  const others = [...(providersOf.get(row.id) ?? [])].filter(
-                    (p) => p !== row.provider,
-                  );
-                  if (others.length > 0)
-                    notes.push(`also on ${others.join(", ")}`);
-                  return (
-                    <li
-                      key={qualified}
-                      className={cn("px-4 py-3 md:px-5", hidden && "text-mid")}
-                    >
-                      <ControlRow
-                        control={
-                          <Toggle
-                            label={
-                              hidden
-                                ? `Allow ${row.id}`
-                                : `Hide ${row.id}`
-                            }
-                            disabled={saving}
-                            checked={!hidden}
-                            onChange={() => toggle(row)}
-                          />
+          {mutationError && !bulk && (
+            <div className="mb-3">
+              <LoadError message={mutationError} onRetry={reload} />
+              <p className="mt-2 text-caption text-mid">
+                Showing the last saved model access. Reload models before trying
+                the change again.
+              </p>
+            </div>
+          )}
+          {loadError && <LoadError message={loadError} onRetry={reload} />}
+
+          {groups.map((group) => (
+            <section
+              key={group.provider}
+              className="card mb-3"
+              aria-label={`${group.provider} models`}
+            >
+              <header className="models-group-header sticky top-0 z-10 rounded-t-lg bg-bg1 px-4 pt-3 md:px-5">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                  <div className="min-w-0">
+                    <h2 className="text-body font-medium text-hi">
+                      {group.provider}
+                    </h2>
+                    <p className="mt-2 text-caption text-mid">
+                      {fmtInt(group.allowed)} allowed of{" "}
+                      {fmtInt(group.allRows.length)}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 gap-2">
+                    {([true, false] as const).map((allowed) => (
+                      <Button
+                        key={String(allowed)}
+                        variant="ghost"
+                        size="sm"
+                        className="px-2"
+                        disabled={
+                          saving ||
+                          (allowed
+                            ? group.allowed === group.allRows.length
+                            : group.allowed === 0)
                         }
+                        onClick={() => {
+                          setMutationError(null);
+                          setBulk({
+                            provider: group.provider,
+                            rows: group.allRows,
+                            allowed,
+                            changed: allowed
+                              ? group.allRows.length - group.allowed
+                              : group.allowed,
+                            outsideSearch:
+                              group.allRows.length - group.rows.length,
+                          });
+                        }}
+                      >
+                        {allowed ? "Allow all" : "Hide all"}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+                {query.trim() && (
+                  <p className="mt-2 text-caption text-low">
+                    Showing {fmtInt(group.rows.length)} of{" "}
+                    {fmtInt(group.allRows.length)} models
+                  </p>
+                )}
+                <div
+                  className="model-columns mt-3 text-caption text-low"
+                  aria-hidden="true"
+                >
+                  <span>Model</span>
+                  <span className="model-detail-heading">Name and limits</span>
+                  <span />
+                  <span className="text-center leading-4 text-mid">
+                    Allow requests
+                  </span>
+                </div>
+              </header>
+              <div role="table" aria-label={`${group.provider} model access`}>
+                <div role="row" className="sr-only">
+                  <span role="columnheader">Model id</span>
+                  <span role="columnheader">Name and limits</span>
+                  <span role="columnheader">Copy model id</span>
+                  <span role="columnheader">Allow requests</span>
+                </div>
+                {group.rows.map((row) => {
+                  const key = modelKey(row);
+                  const facts = [
+                    row.contextWindow && row.contextWindow > 0
+                      ? `${fmtTok(row.contextWindow)} token context`
+                      : "",
+                    row.reasoningLevels?.length
+                      ? `Reasoning: ${row.reasoningLevels.join(", ")}`
+                      : "",
+                  ].filter(Boolean);
+                  const details = [
+                    row.displayName && row.displayName !== row.id
+                      ? row.displayName
+                      : "",
+                    ...facts,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <div
+                      key={key}
+                      role="row"
+                      className="model-row border-t border-line px-4 py-2 md:px-5"
+                    >
+                      <div
+                        role="cell"
+                        className="model-identity min-w-0 self-center"
                       >
                         <p
                           className="truncate font-mono text-small text-hi"
@@ -285,53 +290,185 @@ export default function ModelsPage() {
                         >
                           {row.id}
                         </p>
-                        {notes.length > 0 && (
-                          <p className="mt-0.5 truncate text-caption text-low">
-                            {notes.join(" · ")}
-                          </p>
+                      </div>
+                      <div
+                        role="cell"
+                        className="model-details min-w-0 self-center text-caption text-mid"
+                        title={details || undefined}
+                      >
+                        {details ? (
+                          <p className="truncate">{details}</p>
+                        ) : (
+                          <span
+                            className="hidden md:inline text-low"
+                            aria-label="No model details supplied"
+                          >
+                            —
+                          </span>
                         )}
-                      </ControlRow>
-                    </li>
+                      </div>
+                      <div role="cell" className="model-copy self-center">
+                        <CopyButton text={row.id} label={`Copy ${row.id}`} />
+                      </div>
+                      <div role="cell" className="model-access self-center">
+                        <Toggle
+                          checked={!hiddenSet.has(key)}
+                          disabled={saving}
+                          label={`Allow ${row.id} on ${row.provider}`}
+                          onChange={(allowed) => {
+                            void persist(
+                              allowModelRows(hidden, [row], allowed),
+                            );
+                          }}
+                        />
+                      </div>
+                    </div>
                   );
                 })}
-              </ul>
+              </div>
             </section>
-          ))
-        )}
-      </Panel>
+          ))}
 
-      {dirty && (
-        <div className="save-dock z-20 mt-3 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between md:px-5">
-          <div>
-            <p className="text-small text-mid">
-              {hiddenRowCount} hidden
-              {unknown.length > 0 && ` · ${unknown.length} not listed now`}
-            </p>
-            {codexStaged && (
-              <p className="mt-1 text-caption text-warn">
-                Hiding codex models affects the codex driver.
+          {groups.length === 0 && (
+            <div className="rounded-lg bg-bg1 p-4 md:p-5">
+              <p className="text-small text-hi">
+                {state.models.length ? "No models match" : "No models yet"}
               </p>
+              <p className="mt-2 text-small text-mid">
+                {state.models.length
+                  ? "Try another name or clear the search."
+                  : "Add an account to load its model list."}
+              </p>
+              {state.models.length ? (
+                <Button className="mt-3" onClick={clearSearch}>
+                  Clear search
+                </Button>
+              ) : (
+                <Link
+                  to="/accounts"
+                  className="quiet-link mt-3 inline-flex min-h-11 items-center"
+                >
+                  Add an account
+                </Link>
+              )}
+            </div>
+          )}
+
+          {unknown.length > 0 && (
+            <details className="mt-3 rounded-lg bg-bg1 p-4 md:p-5">
+              <summary className="min-h-11 cursor-pointer content-center text-small text-mid">
+                {plural(unknown.length, "hidden model")}{" "}
+                {unknown.length === 1 ? "isn’t" : "aren’t"} listed now
+              </summary>
+              <p className="mt-2 text-caption text-low">
+                They’ll stay hidden if they return. Remove a name to allow it
+                again.
+              </p>
+              <ul className="mt-3 divide-y divide-line">
+                {unknown.map((entry) => (
+                  <li
+                    key={entry}
+                    className="flex min-w-0 items-center gap-3 py-2"
+                  >
+                    <code
+                      className="min-w-0 flex-1 truncate font-mono text-caption text-mid"
+                      title={entry}
+                    >
+                      {entry}
+                    </code>
+                    <CopyButton text={entry} label={`Copy ${entry}`} />
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={saving}
+                      aria-label={`Stop hiding ${entry}`}
+                      onClick={() => {
+                        void persist(hidden.filter((name) => name !== entry));
+                      }}
+                    >
+                      Remove
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+
+          <Modal
+            open={bulk !== null}
+            title={
+              bulk
+                ? `${bulk.allowed ? "Allow" : "Hide"} ${plural(bulk.changed, "model")}?`
+                : "Change model access"
+            }
+            dismissible={!saving}
+            onClose={() => {
+              setBulk(null);
+              setMutationError(null);
+            }}
+            footer={
+              <>
+                <Button
+                  variant="ghost"
+                  disabled={saving}
+                  onClick={() => {
+                    setBulk(null);
+                    setMutationError(null);
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant={bulk?.allowed ? "primary" : "danger"}
+                  disabled={saving}
+                  onClick={async () => {
+                    if (!bulk) return;
+                    const change = bulk;
+                    if (
+                      await persist(
+                        allowModelRows(hidden, change.rows, change.allowed),
+                      )
+                    ) {
+                      setBulk(null);
+                      toast(
+                        `${plural(change.changed, "model")} ${change.allowed ? "allowed" : "hidden"} on ${change.provider}`,
+                      );
+                    }
+                  }}
+                >
+                  {saving
+                    ? "Saving"
+                    : bulk
+                      ? `${bulk.allowed ? "Allow" : "Hide"} ${plural(bulk.changed, "model")}`
+                      : "Apply change"}
+                </Button>
+              </>
+            }
+          >
+            {bulk && (
+              <>
+                <p className="text-small leading-6 text-mid">
+                  {bulk.allowed
+                    ? "Clients will be able to request"
+                    : "Clients won’t be able to request"}{" "}
+                  these models on {bulk.provider}.
+                </p>
+                {bulk.outsideSearch > 0 && (
+                  <p className="mt-3 text-small text-mid">
+                    This applies to all {fmtInt(bulk.rows.length)} models from
+                    this provider, including {fmtInt(bulk.outsideSearch)}{" "}
+                    outside your search.
+                  </p>
+                )}
+                {mutationError && (
+                  <p className="mt-3 text-small text-err" role="alert">
+                    {mutationError} The change wasn’t saved; try again.
+                  </p>
+                )}
+              </>
             )}
-          </div>
-          <div className="flex gap-2">
-            <Button
-              variant="ghost"
-              className="flex-1 sm:flex-none"
-              disabled={saving}
-              onClick={() => setStaged(stagedFromState(state))}
-            >
-              Discard
-            </Button>
-            <Button
-              variant="primary"
-              className="flex-1 sm:flex-none"
-              onClick={save}
-              disabled={saving}
-            >
-              {saving ? "Saving" : "Save changes"}
-            </Button>
-          </div>
-        </div>
+          </Modal>
+        </>
       )}
     </Page>
   );

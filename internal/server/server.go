@@ -305,6 +305,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 
 // mergedModel is one entry of the merged /v1/models listing.
 type mergedModel struct {
+	Raw      json.RawMessage // admin catalog facts only; wire listings retain their existing shape
 	ID       string
 	Provider string
 }
@@ -380,7 +381,7 @@ func (s *Server) providerCatalog(ctx context.Context) ([]mergedModel, error) {
 			if m.ID == "" {
 				continue
 			}
-			out = append(out, mergedModel{ID: m.ID, Provider: l.provider})
+			out = append(out, mergedModel{ID: m.ID, Provider: l.provider, Raw: m.Raw})
 		}
 	}
 	if len(out) == 0 {
