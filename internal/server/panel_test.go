@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -248,6 +249,25 @@ func TestAdminSettingsRoundTrip(t *testing.T) {
 	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings",
 		`{"config_yaml":"routing:\n  strategy: nonsense\n"}`, nil); code != 400 {
 		t.Errorf("invalid yaml accepted: %d", code)
+	}
+}
+
+func TestSettingsRejectsCombinedEditAtomically(t *testing.T) {
+	h := newHarness(t, nil)
+	before, err := os.ReadFile(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"config_yaml":"routing:\n  strategy: round-robin\n","bind":{"host":"127.0.0.1","port":70000}}`
+	if code, out := doJSON(t, http.DefaultClient, "PUT", h.srv.URL+"/api/admin/settings", body, nil); code != 400 {
+		t.Fatalf("invalid combined save: %d %s", code, out)
+	}
+	after, err := os.ReadFile(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) || h.cfgMgr.Current().Routing.Strategy != config.StrategyFillFirst {
+		t.Fatal("invalid combined save changed config")
 	}
 }
 

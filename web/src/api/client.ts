@@ -58,7 +58,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
       window.dispatchEvent(new Event(unauthedEvent));
     }
     if (!res.ok) {
-      let message = `request failed (${res.status})`;
+      let message = `The request failed (${res.status}). Try again.`;
       try {
         const body = (await res.json()) as { error?: { message?: string } };
         if (body?.error?.message) message = body.error.message;

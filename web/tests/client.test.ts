@@ -26,9 +26,10 @@ test("unrelated routing saves preserve subminute durations and model overrides",
   const routing = await api.routing.get();
   routing.strategy = "round-robin";
   await api.routing.save(routing);
-  assert.equal(sent?.affinity_ttl, "30s");
-  assert.deepEqual(sent?.model_providers, { sample: "codex" });
-  assert.equal((sent?.failover as { cooldown: string }).cooldown, "1m30s");
+  assert.ok(sent);
+  assert.equal(sent.affinity_ttl, "30s");
+  assert.deepEqual(sent.model_providers, { sample: "codex" });
+  assert.equal((sent.failover as { cooldown: string }).cooldown, "1m30s");
 });
 test("transport failures and invalid response bodies provide a next step", async () => {
   globalThis.fetch = async () => {
@@ -43,6 +44,9 @@ test("transport failures and invalid response bodies provide a next step", async
       headers: { "Content-Type": "text/html" },
     });
   await assert.rejects(api.accounts.list(), /Retry the request/);
+  globalThis.fetch = async () =>
+    new Response("Service unavailable", { status: 503 });
+  await assert.rejects(api.accounts.list(), /failed \(503\)\. Try again/);
 });
 test("usage chart includes the partial first bucket included in totals", async () => {
   globalThis.fetch = async (url) =>

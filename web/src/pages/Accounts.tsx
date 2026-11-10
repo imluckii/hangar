@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 import { api } from "../api/client";
 import type { Account } from "../api/types";
-import { Page, PageError, CardSkeleton } from "../components/Page";
+import { Page, PageError, CardSkeleton, LoadError } from "../components/Page";
 import { PageHeader } from "../components/Panel";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
@@ -33,24 +33,15 @@ export default function AccountsPage() {
           ),
         ),
 
-    [toast],
+    [],
   );
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  // Quiet refresh so newly captured usage windows and limit bars show up
-  // without a manual reload; background failures stay silent.
-  useInterval(() => {
-    api.accounts
-      .list()
-      .then((value) => {
-        setAccounts(value);
-        setLoadError(null);
-      })
-      .catch(() => {});
-  }, 15_000);
+  // Keep quota readings fresh and make failed refreshes visible.
+  useInterval(() => void load(), 15_000);
 
   if (loadError && !accounts)
     return (
@@ -86,7 +77,7 @@ export default function AccountsPage() {
         "err",
       );
     }
-    void load();
+    await load();
   };
 
   const remove = async (a: Account) => {
@@ -101,7 +92,7 @@ export default function AccountsPage() {
         "err",
       );
     }
-    void load();
+    await load();
   };
 
   return (
@@ -116,6 +107,12 @@ export default function AccountsPage() {
         }
       />
 
+      {loadError && (
+        <LoadError
+          message={`Account readings may be stale: ${loadError}`}
+          onRetry={() => void load()}
+        />
+      )}
       {accounts.length === 0 ? (
         <EmptyState
           title="No accounts yet"

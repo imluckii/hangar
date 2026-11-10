@@ -71,7 +71,10 @@ export default function SettingsPage() {
   const saveBind = async () => {
     setBusy("bind");
     try {
-      const saved = await api.settings.save({ bind });
+      const saved = await api.settings.save({
+        bind,
+        ...(yamlDirty ? { configYaml: yaml } : {}),
+      });
       setSettings(saved);
       setBind(saved.bind);
       setYaml(saved.configYaml);
@@ -91,7 +94,10 @@ export default function SettingsPage() {
   const saveYaml = async () => {
     setBusy("yaml");
     try {
-      const saved = await api.settings.save({ configYaml: yaml });
+      const saved = await api.settings.save({
+        configYaml: yaml,
+        ...(bindDirty ? { bind } : {}),
+      });
       setSettings(saved);
       setYaml(saved.configYaml);
       setBind(saved.bind);
@@ -242,16 +248,19 @@ export default function SettingsPage() {
         description="Manage panel access, server setup and configuration."
       />
 
+      {bindDirty && yamlDirty && (
+        <p className="mb-3 text-small text-warn">
+          Server address and config edits will be saved together.
+        </p>
+      )}
       <div className="flex max-w-3xl flex-col gap-3">
         <Disclosure
           title="Access & login"
           summary={
             gatewayOn ? (
-              <span className="text-warn">
-                Proxy sign-in · password login off
-              </span>
+              <span className="text-warn">Proxy sign-in</span>
             ) : (
-              "Password login · single admin"
+              "Password login"
             )
           }
         >
@@ -280,7 +289,7 @@ export default function SettingsPage() {
               {yamlDirty && (
                 <p className="mt-2 text-caption text-warn">
                   Save or revert the config editor below before changing the
-                  sign-in mode. The engine rewrites config.yaml on the flip.
+                  sign-in mode. The sign-in mode updates the saved config.
                 </p>
               )}
               {gatewayOn && settings.auth.gatewaySecret && (
@@ -292,7 +301,7 @@ export default function SettingsPage() {
                         (your proxy sends it in the X-Hangar-Trust header)
                       </span>
                     </p>
-                    <div className="flex items-center gap-1.5 rounded-md border border-line2 bg-bg0 px-3 py-2">
+                    <div className="flex items-center gap-2 rounded-md border border-line2 bg-bg0 px-3 py-2">
                       <code
                         className="min-w-0 flex-1 truncate font-mono text-caption text-hi"
                         title="First and last 6 characters shown; Copy carries the full secret"
@@ -414,10 +423,14 @@ export default function SettingsPage() {
           </p>
           <div className="mt-4">
             <Button
-              disabled={!bindDirty || busy !== null || yamlDirty || !bind.port}
+              disabled={!bindDirty || busy !== null || !bind.port}
               onClick={saveBind}
             >
-              {busy === "bind" ? "Saving" : "Save bind address"}
+              {busy === "bind"
+                ? "Saving"
+                : yamlDirty
+                  ? "Save changes"
+                  : "Save bind address"}
             </Button>
           </div>
         </Disclosure>
@@ -451,12 +464,14 @@ export default function SettingsPage() {
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <Button
               variant="primary"
-              disabled={
-                !yamlDirty || busy !== null || bindDirty || !yaml.trim()
-              }
+              disabled={!yamlDirty || busy !== null || !yaml.trim()}
               onClick={saveYaml}
             >
-              {busy === "yaml" ? "Writing" : "Save config"}
+              {busy === "yaml"
+                ? "Saving"
+                : bindDirty
+                  ? "Save changes"
+                  : "Save config"}
             </Button>
             <Button
               variant="ghost"
@@ -472,10 +487,7 @@ export default function SettingsPage() {
           </div>
         </Disclosure>
 
-        <Disclosure
-          title="Export & import"
-          summary="download config · usage CSV · load a file into the editor"
-        >
+        <Disclosure title="Export & import" summary="Config and usage files">
           <div className="flex flex-wrap gap-2">
             <Button
               onClick={() =>
