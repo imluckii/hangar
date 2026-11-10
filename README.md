@@ -112,7 +112,8 @@ Details: [docs/security.md](docs/security.md).
 |---|---|---|---|
 | **Codex** (ChatGPT plan) | ✅ device-code flow (CLI + panel) | ✅ live — `/v1/chat/completions`, `/v1/responses`, `/v1/models` | production-tested |
 | **Claude** (Pro/Max) | ✅ OAuth (CLI + panel) | ⚠️ implemented (`/v1/messages` native face + openai-face translation), live testing pending a subscription | see [docs/providers.md](docs/providers.md) |
-| Gemini, zai, opencode-go | — | — | phase 2, see [roadmap](#roadmap) |
+| **OpenCode Go** | Static API key (CLI) | `/v1/chat/completions`, merged `/v1/models` | Go subscription models and configured pay-per-token Zen models |
+| Gemini, zai | — | — | planned, see [roadmap](#roadmap) |
 
 ## Configuration
 
@@ -122,6 +123,10 @@ endpoints. The panel edits the same file; every change hot-reloads
 defaults: [docs/configuration.md](docs/configuration.md).
 
 ## Build & release
+
+The panel requires Node.js 22.12+ (or 20.19+); Go requirements are in
+`go.mod`. Build the web bundle before the Go binary so embedded assets
+match the source. Run `npm --prefix web test` for panel API regressions.
 
 ```sh
 make build          # panel (npm) + binary with it embedded
@@ -137,7 +142,7 @@ to a source build.
 
 Layout: `cmd/hangar` (CLI: serve, login, service, update, status, logs,
 uninstall), `internal/config`, `internal/server` (API faces + admin API +
-embedded SPA), `internal/pool`, `internal/provider/{codex,claude}`,
+embedded SPA), `internal/pool`, `internal/provider/{codex,claude,opencodego}`,
 `internal/usage` (sqlite), `internal/auth`, `web/` (React+Vite panel).
 
 Docs: [configuration](docs/configuration.md) · [security](docs/security.md)
@@ -146,7 +151,7 @@ Docs: [configuration](docs/configuration.md) · [security](docs/security.md)
 ## Roadmap
 
 Phase 2, in no particular order: a Gemini provider (key + OAuth doors),
-zai (coding plan), opencode-go (reverse opencode's backend auth), a claude
+zai (coding plan), a Claude
 API-key account mode (console keys via `/v1/messages`, for users without a
 subscription), a Discord OAuth gate as a built-in panel auth option, and
 multi-node/cluster mode.

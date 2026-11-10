@@ -68,7 +68,7 @@ One entry per logged-in account. You normally never hand-write these —
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `routing.strategy` | string | `fill-first` | `fill-first` = primary/backup in config order; `round-robin` = spread load |
+| `routing.strategy` | string | `fill-first` | `fill-first` = primary/backup sorted by label, credential path, then id; `round-robin` = spread load |
 | `routing.session_affinity` | bool | `true` | pin a conversation to one account (survives failover rebinding) |
 | `routing.affinity_ttl` | duration | `24h` | how long an affinity anchor is remembered (`30m`, `1h30m`, …) |
 | `routing.failover.max_attempts` | int | `2` | total attempts per client request (≥1) |
@@ -107,13 +107,13 @@ the file.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `models.hidden` | list | `[]` | models excluded from `/v1/models` and rejected with a clear 404 on request. Entries are `provider/model` (one owner's row) or a bare model id (hidden on every provider serving it); the list is normalized on load (trim, dedupe, sort). Entries that no longer match any catalog row are kept — the upstream catalogs rotate |
+| `models.hidden` | list | `[]` | models excluded from `/v1/models` and unavailable through the hidden provider. A colliding id can still be listed and served by a visible provider; a bare hidden id blocks every provider. Entries are `provider/model` (one owner's row) or a bare model id (hidden on every provider serving it); the list is normalized on load (trim, dedupe, sort). Entries that no longer match any catalog row are kept — the upstream catalogs rotate |
 
 ## `usage`
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `usage.retention` | duration | `720h` (30d) | usage rows older than this are dropped on boot and daily; `0` keeps everything |
+| `usage.retention` | duration | `720h` (30d) | usage rows older than this are dropped on boot and daily; omitted or `0` uses the 30-day default |
 
 ## `providers`
 
@@ -138,6 +138,14 @@ the real services. All keys optional.
 | `token_url` | `https://platform.claude.com/v1/oauth/token` |
 | `client_id` | `9d1c250a-e61b-44d9-88ed-5944d1962f5e` (claude CLI public id) |
 | `redirect_uri` | `http://localhost:54545/callback` (local callback served during login) |
+
+### `providers.opencode-go`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `base_url` | `https://opencode.ai/zen/v1` | Go-plan endpoint; subscription model gate applies |
+| `zen_base_url` | `https://opencode.ai/inference/openai/v1` | Pay-per-token endpoint, defaulted when `zen_models` is non-empty |
+| `zen_models` | `[]` | Exact ids listed in `/v1/models` and routed to `zen_base_url`; Go-plan ids retain their existing gate |
 
 ## Example
 

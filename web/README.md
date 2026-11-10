@@ -1,6 +1,6 @@
 # Hangar panel
 
-The admin panel for Hangar — a React + Vite SPA, dark instrument-panel look,
+The admin panel for Hangar — a React + Vite SPA, calm dark interface,
 served by the engine itself. `make` at the repo root builds it and embeds it
 into the single hangar binary; there is no separate deploy.
 
@@ -8,13 +8,24 @@ into the single hangar binary; there is no separate deploy.
 
 ```sh
 npm ci
-npm run dev      # http://localhost:5173, proxies /api + /v1 to :8080
+npm run dev      # http://localhost:5173, proxies /api + /v1 to :8099
 npm run build    # type-checks (tsc -b) then bundles to dist/
 npm run lint     # oxlint
+npm test         # API mapping and failure regressions (Node 22+)
 ```
 
-Run `go run ./cmd/hangar serve` (or a locally built binary) next to it; the
-dev server proxies engine paths so the session cookie just works.
+Run a separate engine with a copied config bound to `127.0.0.1:8099` and an
+isolated data directory. Both dev and preview proxy there, keeping panel
+experiments off a production engine on `:8080`. The proxy carries session cookies.
+
+`tests/browser_smoke.py` checks the real login, key mint/revoke and model
+visibility flows on `127.0.0.1:8099`, plus keyboard navigation, failed loads,
+closed SSE, pending mutations, empty data and long identifiers. It requires
+Python with `playwright` and the T3 headless Chrome shell. Set
+`HANGAR_TEST_PASSWORD_FILE` to a file containing the dev admin password, then
+run `python3 web/tests/browser_smoke.py` from the repo root. It uses a temporary
+key and restores model visibility; output goes to `/tmp/hangar-ui-smoke` (or
+`HANGAR_TEST_OUTPUT`). Use an isolated dev config and data copy.
 
 First run: the engine has no admin password. The panel boots into
 **set-the-password** mode (loopback only until that's done), then the normal
@@ -41,7 +52,8 @@ field-for-field:
 | `keys.*` | `GET`/`POST`/`PATCH`/`DELETE /api/admin/keys…` |
 | `settings.get` / `save` | `GET` / `PUT /api/admin/settings` |
 
-Errors come back as `{"error":{"message":…}}` and surface as toasts; any 401
+Errors come back as `{"error":{"message":…}}`. Loads show a persistent retry
+state; mutations show error feedback. Requests time out after 20 seconds. Any 401
 routes the app back to the login screen.
 
 ## Embedding
@@ -61,7 +73,16 @@ directory (`go:embed`) and `internal/server/static.go` serves it:
 ## Stack
 
 Vite 8 · React 19 · TypeScript · Tailwind CSS 4 (CSS-first tokens in
-`src/index.css`) · react-router 7 · framer-motion 14 (crossfades, tickers,
-layout animations; reduced-motion respected) · lucide-react icons ·
+`src/index.css`) · react-router 7 · lucide-react icons ·
 hand-rolled SVG charts (no chart lib). Fonts self-hosted via Fontsource
 (Archivo + IBM Plex Mono) so the embedded build makes zero external requests.
+
+## Design
+
+The panel uses Archivo for the interface and IBM Plex Mono for identifiers.
+Surfaces share a slate palette, spacing follows 8/12/16/20/24px, and mobile
+navigation stays docked below the page. Error states offer a retry; closed
+live feeds offer reconnect. Numeric fields keep typed text until blur or Enter.
+
+The tightening pass used [unslop](https://heydamir.design/unslop) by
+Damir Sokolovsky ([@heydamir](https://x.com/heydamir)), CC BY 4.0.

@@ -8,7 +8,7 @@ checkmarks.
 |---|---|---|---|
 | codex (ChatGPT plan) | device-code flow | `/v1/chat/completions`, `/v1/responses`, `/v1/models` | **live** — dogfooded on the fleet |
 | claude (Pro/Max) | OAuth + local callback | `/v1/messages` (native) + openai-face translation | implemented; live testing deferred until a subscription exists |
-| opencode-go (zen gateway) | static API key (`oc_sk_...`) | `/v1/chat/completions` + merged `/v1/models` | implemented (M17); account placeholder deployed disabled — live smoke pending |
+| opencode-go | static API key (`oc_sk_...`) | `/v1/chat/completions` + merged `/v1/models` | Go subscription gate; explicit Zen ids use the pay-per-token endpoint |
 
 ## Codex (ChatGPT plan) — walkthrough
 
@@ -89,10 +89,10 @@ claude subscription exists. Treat it as ready-but-unverified; endpoint
 overrides live under `providers.claude` in config.yaml if Anthropic moves
 anything.
 
-## opencode-go (zen gateway) — implemented (M17)
+## OpenCode Go and Zen
 
 The opencode-go provider relays opencode's Go gateway
-(`https://opencode.ai/zen/v1`, OpenAI-compatible) with a static API key:
+(`https://opencode.ai/zen/v1` by default, OpenAI-compatible) with a static API key:
 
 ```
 $ hangar login opencode-go [--label N] [--api-key oc_sk_...]
@@ -115,20 +115,25 @@ Serving, once an account exists and is enabled:
   gateway's listing is fetched live with a 3-minute cache and a seed
   fallback for gateway blips.
 - Routing: models the gateway serves but codex does not (e.g. `glm-5.3`)
-  scope to opencode-go accounts automatically; models both serve (e.g.
-  `gpt-6.1-sol`) stay on codex; unknown models stay unscoped. The
+  scope to opencode-go accounts automatically; models both serve stay on Codex when its row is visible; unknown models stay unscoped. The
   `/v1/responses` face is codex-only, always. A `routing.model_providers`
   map in config.yaml pins any model to a provider and wins over the
   inference.
 
-The gateway URL lives under `providers.opencode-go.base_url`. The
-account is a plain key file (`data/opencode-go-<label>.json`), so
+The Go gateway URL lives under `providers.opencode-go.base_url`.
+`providers.opencode-go.zen_base_url` defaults to `https://opencode.ai/inference/openai/v1`
+when `zen_models` is non-empty;
+only exact ids in `providers.opencode-go.zen_models` route there. They are
+included in `/v1/models` and use pay-per-token billing. Go-plan ids retain
+the subscription gate and use the Go base URL.
+
+The account is a plain key file (`data/opencode-go-<label>.json`), so
 `Refresh` is a no-op and there is no token source — the gateway has no
 per-account usage endpoints.
 
 ## Adding a provider
 
-The pattern both providers follow: implement `provider.Provider` —
+The pattern providers follow: implement `provider.Provider` —
 `Login` (flow + auth file), `Refresh` (token lifetime), `Models`,
 `Execute` (translate wire dialect in/out) — then register it in
 `cmd/hangar/serve.go`'s provider map; the pool, panel and usage store pick
