@@ -19,7 +19,9 @@ export default function UsagePage() {
     [error, setError] = useState<string | null>(null),
     [busy, setBusy] = useState(false);
   const current = useRef(range);
-  current.current = range;
+  useEffect(() => {
+    current.current = range;
+  }, [range]);
   const sequence = useRef(0);
   const load = async () => {
     const r = current.current,

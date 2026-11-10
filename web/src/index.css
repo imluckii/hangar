@@ -24,7 +24,7 @@
 
   /* status (err lightened to clear AA on bg3 too) */
   --color-ok: #82c4a4;
-  --color-warn: #a8c7da;
+  --color-warn: #e7c17e;
   --color-err: #ed9296;
 
   /* provider identity */
@@ -37,15 +37,15 @@
     size; pick the nearest step. (Inputs stay 16px on phones via text-base:
     that one is an iOS rule, not a scale choice.)
   */
-  --text-micro: 0.625rem; /* 10px — axis ticks, tab labels */
-  --text-fine: 0.75rem; /* 11px — mono data, table heads, meta */
-  --text-caption: 0.8125rem; /* 12px — hints, labels, secondary info */
-  --text-small: 0.875rem; /* 13px — dense body, descriptions */
-  --text-body: 0.9375rem; /* 14px — default body, buttons */
+  --text-micro: 0.75rem; /* 12px — compact labels */
+  --text-fine: 0.75rem; /* 12px — table heads and meta */
+  --text-caption: 0.8125rem; /* 13px — hints, labels, secondary info */
+  --text-small: 0.875rem; /* 14px — descriptions */
+  --text-body: 0.9375rem; /* 15px — default body */
   --text-lead: 0.9375rem; /* 15px — brand, emphasized rows */
   --text-stat: 1.1875rem; /* 19px — stat tiles */
-  --text-title: 2rem; /* 24px — page titles */
-  --text-display: 2.5rem; /* 30px — the dashboard hero numbers */
+  --text-title: 2rem; /* 32px — page titles */
+  --text-display: 2.5rem; /* 40px — display measures */
 
   /* radii: controls < cards < overlays. One ladder, no one-offs. */
   --radius-sm: 0.25rem;
@@ -58,9 +58,7 @@
   html {
     color-scheme: dark;
     -webkit-text-size-adjust: 100%;
-    /* anchored and focus scrolls stop below the 56px sticky header
-       instead of half-hiding the first card under it */
-    scroll-padding-top: 3.5rem;
+    scroll-padding-top: 16px;
   }
   body {
     @apply bg-bg0 text-hi font-sans text-sm antialiased;
@@ -69,7 +67,7 @@
     -webkit-tap-highlight-color: transparent;
   }
   ::selection {
-    background: rgb(232 163 61 / 0.28);
+    background: rgb(168 199 218 / 0.28);
   }
   *:focus-visible {
     outline: 2px solid var(--color-accent);
@@ -112,7 +110,7 @@
 
 @layer components {
   /*
-    Spacing scale — 4px base: 6 (label→input) / 8 / 12 / 16 / 20 / 24.
+    Spacing: 8 / 12 / 16 / 20 / 24; labels sit 6px above inputs.
     Card walls are 16px on phones, 20px from md (768px). Gaps between
     cards are 12px; a card's title block sits 12px above its content.
     Off-scale steps (10px, 14px) are smells — snap to a neighbor.
@@ -134,16 +132,6 @@
   @media (min-width: 64rem) {
     .nav-clearance {
       padding-bottom: 2.5rem;
-    }
-  }
-
-  /* sticky action docks sit above the tab bar on mobile, 24px on desktop */
-  .save-dock {
-    bottom: calc(env(safe-area-inset-bottom) + 96px);
-  }
-  @media (min-width: 64rem) {
-    .save-dock {
-      bottom: 1rem;
     }
   }
 

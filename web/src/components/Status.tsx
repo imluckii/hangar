@@ -36,7 +36,7 @@ function StatusDot({
 
 export function StatusPill({ status }: { status: AccountState }) {
   return (
-    <span className="inline-flex items-center gap-1.5 text-caption text-mid">
+    <span className="inline-flex items-center gap-2 text-caption text-mid">
       <StatusDot status={status} />
       {STATE_LABEL[status]}
     </span>
@@ -63,7 +63,7 @@ export function ProviderDot({ provider }: { provider: Provider }) {
 
 export function ProviderTag({ provider }: { provider: Provider }) {
   return (
-    <span className="inline-flex items-center gap-1.5 text-caption text-mid">
+    <span className="inline-flex items-center gap-2 text-caption text-mid">
       <span
         className={cn(
           "inline-block size-1.5 rounded-full",

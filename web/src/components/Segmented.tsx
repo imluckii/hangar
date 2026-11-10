@@ -26,7 +26,7 @@ export function Segmented<T extends string>({
       role="group"
       aria-label={ariaLabel}
       className={cn(
-        "inline-flex items-center gap-0.5 rounded-md border border-line bg-bg0 p-0.5",
+        "inline-flex max-w-full flex-wrap items-center gap-2",
         className,
       )}
     >
@@ -43,9 +43,9 @@ export function Segmented<T extends string>({
               // 44px targets on touch; compact from sm
               size === "sm"
                 ? "min-h-11 px-3 text-small sm:min-h-11 sm:px-2 sm:py-1 sm:text-caption"
-                : "min-h-11 px-3 text-small sm:min-h-11 sm:px-3 sm:py-1.5",
-              active && "border border-line2 bg-bg2 text-hi",
-              !active && "border border-transparent hover:text-hi",
+                : "min-h-11 px-3 text-small sm:min-h-11 sm:px-3 sm:py-2",
+              active && "bg-bg2 text-hi",
+              !active && "hover:text-hi",
             )}
           >
             {opt.label}

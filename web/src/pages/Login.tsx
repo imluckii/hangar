@@ -60,7 +60,7 @@ export default function LoginPage({
 
   return (
     <div
-      className="relative flex min-h-dvh items-center justify-center px-5 py-8 sm:p-6"
+      className="relative flex min-h-dvh items-center justify-center px-5 py-6 sm:p-6"
       style={{
         paddingTop: "max(2rem, env(safe-area-inset-top))",
         paddingBottom: "max(2rem, env(safe-area-inset-bottom))",

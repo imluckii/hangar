@@ -18,7 +18,8 @@ function windowLen(seconds: number): string {
  * absent we still say the conventional name instead of a bare "window".
  */
 function windowName(w: LimitWindow, kind: "primary" | "secondary"): string {
-  if (w.windowSeconds >= 6 * 86400 && w.windowSeconds <= 8 * 86400) return "Weekly window";
+  if (w.windowSeconds >= 6 * 86400 && w.windowSeconds <= 8 * 86400)
+    return "Weekly window";
   if (w.windowSeconds > 0) return `${windowLen(w.windowSeconds)} window`;
   return kind === "primary" ? "5h window" : "Weekly window";
 }
@@ -68,9 +69,9 @@ function LimitBar({
     <div title={title}>
       <div className="flex items-baseline justify-between gap-3">
         <span className="text-fine text-low">{name}</span>
-        <span className="tnum font-mono text-fine text-mid">{fmtPct(pct, 0)}</span>
+        <span className="tnum text-fine text-mid">{fmtPct(pct, 0)}</span>
       </div>
-      <div className="mt-1.5 flex items-center gap-2">
+      <div className="mt-2 flex items-center gap-2">
         <div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-bg3">
           <div
             className="h-full rounded-full"
@@ -78,8 +79,10 @@ function LimitBar({
           />
         </div>
         {reset && (
-          <span className="tnum shrink-0 text-micro text-low">
-            resets {relTime(reset, now)}
+          <span className="tnum max-w-[65%] text-right text-caption text-low">
+            {Date.parse(reset) <= now
+              ? "Reset passed; awaiting a request"
+              : `Resets ${relTime(reset, now)}`}
           </span>
         )}
       </div>
@@ -102,17 +105,27 @@ export function LimitBars({
   if (!limits || (!limits.primary && !limits.secondary)) {
     return (
       <p className="text-fine text-low">
-        No window data yet. The next request this account serves captures it.
+        No quota reading yet. Updates when a served request reports it.
       </p>
     );
   }
   return (
     <div className="flex flex-col gap-3">
       {limits.primary && (
-        <LimitBar w={limits.primary} kind="primary" capturedAt={limits.capturedAt} now={now} />
+        <LimitBar
+          w={limits.primary}
+          kind="primary"
+          capturedAt={limits.capturedAt}
+          now={now}
+        />
       )}
       {limits.secondary && (
-        <LimitBar w={limits.secondary} kind="secondary" capturedAt={limits.capturedAt} now={now} />
+        <LimitBar
+          w={limits.secondary}
+          kind="secondary"
+          capturedAt={limits.capturedAt}
+          now={now}
+        />
       )}
     </div>
   );
@@ -159,7 +172,9 @@ export function SegmentedBar({
         <span
           key={i}
           className="h-full min-w-0 flex-1 rounded-xs"
-          style={{ background: i < filled ? usedTone(pct) : "var(--color-bg3)" }}
+          style={{
+            background: i < filled ? usedTone(pct) : "var(--color-bg3)",
+          }}
         />
       ))}
     </div>

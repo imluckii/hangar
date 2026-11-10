@@ -29,7 +29,7 @@ export function Button({
     <button
       {...rest}
       className={cn(
-        "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md select-none",
+        "inline-flex cursor-pointer items-center justify-center gap-2 rounded-md select-none",
         "transition-colors duration-100",
         "disabled:pointer-events-none disabled:opacity-45",
         // 44px targets on touch; the compact desktop size returns at sm

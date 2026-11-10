@@ -7,6 +7,7 @@ import { PageHeader, Panel } from "../components/Panel";
 import { Button } from "../components/Button";
 import { Segmented } from "../components/Segmented";
 import { AreaChart } from "../components/charts/AreaChart";
+import { LimitBars } from "../components/LimitBars";
 import { StatusPill } from "../components/Status";
 import { useToast } from "../components/Toast";
 import { useInterval, useNow } from "../lib/hooks";
@@ -22,7 +23,9 @@ export default function DashboardPage() {
     [busy, setBusy] = useState(false),
     [busyId, setBusyId] = useState<string | null>(null);
   const rangeRef = useRef(range);
-  rangeRef.current = range;
+  useEffect(() => {
+    rangeRef.current = range;
+  }, [range]);
   const generation = useRef(0);
   const toast = useToast();
   const now = useNow();
@@ -211,6 +214,7 @@ export default function DashboardPage() {
               t: p.t,
               v: p.totalPct > 0 ? (p.remainingPct / p.totalPct) * 100 : 0,
             }))}
+            maxValue={100}
             label="Average quota remaining across reporting accounts"
             height={224}
             formatValue={(n) => `${Math.round(n)}%`}
@@ -254,10 +258,30 @@ export default function DashboardPage() {
         <div className="work-list">
           {shown.map((a) => {
             const hist = quota?.accounts.find((q) => q.accountId === a.id);
-            const used =
-              a.limits?.primary?.percentUsed ??
-              (hist && hist.primaryUsed >= 0 ? hist.primaryUsed : null);
-            const capture = a.limits?.capturedAt ?? hist?.t;
+            const limits =
+              a.limits ??
+              (hist
+                ? {
+                    capturedAt: hist.t,
+                    primary:
+                      hist.primaryUsed < 0
+                        ? null
+                        : {
+                            percentUsed: hist.primaryUsed,
+                            windowSeconds: 0,
+                            resetsInSeconds: hist.primaryResetsS,
+                          },
+                    secondary:
+                      hist.secondaryUsed < 0
+                        ? null
+                        : {
+                            percentUsed: hist.secondaryUsed,
+                            windowSeconds: 0,
+                            resetsInSeconds: hist.secondaryResetsS,
+                          },
+                  }
+                : null);
+            const capture = limits?.capturedAt;
             return (
               <article key={a.id} className="p-4 md:p-5">
                 <div className="flex items-start justify-between gap-3">
@@ -273,12 +297,8 @@ export default function DashboardPage() {
                   <StatusPill status={a.state} />
                 </div>
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-small text-mid">
-                      {used === null
-                        ? "Quota isn’t reported yet"
-                        : `${Math.round(Math.max(0, 100 - used))}% short-window quota left`}
-                    </p>
+                  <div className="min-w-0 flex-1 max-w-xl">
+                    <LimitBars limits={limits} now={now} />
                     <p className="mt-2 text-caption text-low">
                       {capture
                         ? `Captured ${relTime(capture, now)}`

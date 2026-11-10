@@ -5,7 +5,6 @@ import { api } from "../api/client";
 import { Button } from "./Button";
 import { CopyButton } from "./CopyButton";
 import { Modal } from "./Modal";
-import { ProviderTag } from "./Status";
 import { cn } from "../lib/cn";
 
 type Step = "pick" | "authorize" | "done";
@@ -23,14 +22,14 @@ const PROVIDERS: Array<{
     id: "codex",
     name: "Codex",
     flow: "Device flow",
-    note: "ChatGPT Plus, Max and Pro accounts. Hangar shows a code, you approve it at chatgpt.com.",
+    note: "Approve a device code with your subscription account.",
     enabled: true,
   },
   {
     id: "claude",
     name: "Claude",
     flow: "OAuth",
-    note: "Claude Pro and Max accounts. Opens claude.ai, you approve, Hangar finishes the rest.",
+    note: "Authorize your subscription in the provider’s browser flow.",
     enabled: true,
   },
 ];
@@ -59,7 +58,9 @@ export function AddAccountWizard({
   const startingRef = useRef(false);
   const runId = useRef(0);
   const onAddedRef = useRef(onAdded);
-  onAddedRef.current = onAdded;
+  useEffect(() => {
+    onAddedRef.current = onAdded;
+  }, [onAdded]);
   useEffect(() => {
     if (open) cancelled.current = false;
     return () => {
@@ -178,13 +179,12 @@ export function AddAccountWizard({
                 void start(p.id);
               }}
               className={cn(
-                "flex cursor-pointer items-start gap-3 rounded-lg border p-4 text-left transition-colors duration-150",
+                "flex cursor-pointer items-start gap-3 rounded-lg border p-4 text-left transition-colors duration-100",
                 p.enabled
                   ? "border-line2 hover:border-accent/50 hover:bg-bg2"
                   : "cursor-not-allowed border-line opacity-45",
               )}
             >
-              <ProviderTag provider={p.id} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="text-small font-medium text-hi">
@@ -213,7 +213,7 @@ export function AddAccountWizard({
                 href={device.verificationUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex max-w-full items-center gap-1.5 break-all text-small text-accent hover:text-accent-hi"
+                className="inline-flex max-w-full items-center gap-2 break-all text-small text-accent hover:text-accent-hi"
               >
                 {device.verificationUrl}
                 <ExternalLink size={12} className="shrink-0" />
@@ -250,9 +250,7 @@ export function AddAccountWizard({
               aria-hidden
             />
             {pollMsg}
-            <span className="tnum font-mono text-fine text-low">
-              {elapsed}s
-            </span>
+            <span className="tnum text-fine text-low">{elapsed}s</span>
           </div>
           <p className="mt-2 text-caption text-low">
             Closing this dialog cancels the login.

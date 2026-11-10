@@ -174,7 +174,7 @@ export default function ModelsPage() {
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setQuery("")}
-                className="hit absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-low hover:text-hi"
+                className="absolute top-1/2 right-0 flex size-11 items-center justify-center -translate-y-1/2 cursor-pointer text-low hover:text-hi"
               >
                 <X size={14} />
               </button>
@@ -183,16 +183,18 @@ export default function ModelsPage() {
         </div>
 
         {unknown.length > 0 && (
-          <div className="border-b border-line px-4 py-3 md:px-5">
-            <p className="text-caption text-mid">
-              Hidden but not in the current catalog. They stay hidden until
-              removed.
+          <details className="border-b border-line px-4 py-3 md:px-5">
+            <summary className="min-h-11 cursor-pointer content-center text-caption text-mid">
+              {unknown.length} hidden entries outside the current catalog
+            </summary>
+            <p className="mt-2 text-caption text-low">
+              These entries stay hidden until you remove them.
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
               {unknown.map((entry) => (
                 <span
                   key={entry}
-                  className="inline-flex items-center gap-1.5 max-w-full rounded-md bg-bg2 py-1 pr-1 pl-2 font-mono text-caption text-mid"
+                  className="inline-flex items-center gap-2 max-w-full rounded-md bg-bg2 py-1 pr-1 pl-2 font-mono text-caption text-mid"
                 >
                   <span className="min-w-0 truncate" title={entry}>
                     {entry}
@@ -203,18 +205,18 @@ export default function ModelsPage() {
                     onClick={() =>
                       setStaged((prev) => prev.filter((e) => e !== entry))
                     }
-                    className="hit flex size-5 cursor-pointer items-center justify-center rounded text-low hover:text-hi"
+                    className="hit flex size-11 cursor-pointer items-center justify-center rounded text-low hover:text-hi"
                   >
                     <X size={11} />
                   </button>
                 </span>
               ))}
             </div>
-          </div>
+          </details>
         )}
 
         {groups.length === 0 ? (
-          <div className="px-4 py-8 text-center md:px-5">
+          <div className="px-4 py-6 text-center md:px-5">
             {state.models.length === 0 ? (
               <p className="text-small text-mid">
                 No models yet. Log in to an account and its catalog appears
@@ -238,7 +240,7 @@ export default function ModelsPage() {
                   const qualified = `${row.provider}/${row.id}`;
                   const hidden = hiddenSet.has(qualified);
                   const notes: string[] = [];
-                  if (row.provider === "codex") notes.push("serves codex");
+
                   const others = [...(providersOf.get(row.id) ?? [])].filter(
                     (p) => p !== row.provider,
                   );
@@ -247,10 +249,7 @@ export default function ModelsPage() {
                   return (
                     <li
                       key={qualified}
-                      className={cn(
-                        "px-4 py-2.5 md:px-5",
-                        hidden && "opacity-45",
-                      )}
+                      className={cn("px-4 py-3 md:px-5", hidden && "text-mid")}
                     >
                       <ControlRow
                         control={
@@ -288,7 +287,7 @@ export default function ModelsPage() {
       </Panel>
 
       {dirty && (
-        <div className="save-dock sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-20 mt-3 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between md:px-5 lg:bottom-4">
+        <div className="save-dock z-20 mt-3 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between md:px-5">
           <div>
             <p className="text-small text-mid">
               {hiddenRowCount} hidden
@@ -305,6 +304,7 @@ export default function ModelsPage() {
             <Button
               variant="ghost"
               className="flex-1 sm:flex-none"
+              disabled={saving}
               onClick={() => setStaged(stagedFromState(state))}
             >
               Discard
