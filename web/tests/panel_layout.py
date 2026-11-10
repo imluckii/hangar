@@ -160,12 +160,12 @@ async def main():
                 page.get_by_role("button", name="Refresh", exact=True)
             ).to_have_count(0)
             expected = (
-                "These averages use quota readings from 1 of 2 accounts."
+                "These averages use quota data from 1 of 2 accounts."
                 if short == weekly == 1
                 else (
-                    "No accounts have sent quota readings yet."
+                    "No accounts have reported quota yet."
                     if short == weekly == 0
-                    else "Short-window readings: 1 account; weekly readings: 0 accounts."
+                    else "Short window: 1 account; weekly window: 0 accounts."
                 )
             )
             await expect(page.get_by_text(expected, exact=False)).to_be_visible()

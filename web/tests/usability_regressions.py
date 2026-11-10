@@ -151,7 +151,9 @@ async def main():
    anchor=nav.get_by_role('link',name=link,exact=True) if link!='More pages' else nav.get_by_role('button',name=link,exact=True)
    await expect(anchor).to_be_visible()
   labels=await nav.locator('a > span').all()
-  assert labels and all(await l.evaluate('el => getComputedStyle(el).display')=='none' for l in labels),labels
+  hidden=[]
+  for l in labels:hidden.append(await l.evaluate('el => getComputedStyle(el).display')=='none')
+  assert labels and all(hidden),hidden
   await shot('nav-icon-only-160');await page.set_viewport_size({'width':320,'height':568})
   await page.goto(BASE+'/routing')
   await page.get_by_label('Affinity lifetime, minutes',exact=True).fill('999999')
