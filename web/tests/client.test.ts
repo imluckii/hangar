@@ -1,0 +1,67 @@
+import { afterEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { api, ApiError } from "../src/api/client.ts";
+const original = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = original;
+});
+const reply = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+test("unrelated routing saves preserve subminute durations and model overrides", async () => {
+  const raw = {
+    strategy: "fill-first",
+    session_affinity: true,
+    affinity_ttl: "30s",
+    model_providers: { sample: "codex" },
+    failover: { max_attempts: 2, cooldown: "1m30s", transient_statuses: [] },
+  };
+  let sent: Record<string, unknown> | undefined;
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method === "PUT") sent = JSON.parse(String(init.body));
+    return reply(raw);
+  };
+  const routing = await api.routing.get();
+  routing.strategy = "round-robin";
+  await api.routing.save(routing);
+  assert.equal(sent?.affinity_ttl, "30s");
+  assert.deepEqual(sent?.model_providers, { sample: "codex" });
+  assert.equal((sent?.failover as { cooldown: string }).cooldown, "1m30s");
+});
+test("transport failures and invalid response bodies provide a next step", async () => {
+  globalThis.fetch = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+  await assert.rejects(
+    api.accounts.list(),
+    (e) => e instanceof ApiError && e.message.includes("try again"),
+  );
+  globalThis.fetch = async () =>
+    new Response("<html>failure</html>", {
+      headers: { "Content-Type": "text/html" },
+    });
+  await assert.rejects(api.accounts.list(), /Retry the request/);
+});
+test("usage chart includes the partial first bucket included in totals", async () => {
+  globalThis.fetch = async (url) =>
+    String(url).includes("/accounts")
+      ? reply({ accounts: [] })
+      : reply({
+          rows: [
+            {
+              bucket: new Date(Date.now() - 24 * 3600000 - 30000).toISOString(),
+              requests: 5,
+              errors: 1,
+              input_tokens: 7,
+              output_tokens: 3,
+              cached_tokens: 0,
+              group: "sample",
+            },
+          ],
+        });
+  const usage = await api.usage("24h");
+  assert.equal(usage.totals.requests, 5);
+  assert.equal(usage.series[0].requests, 5);
+});

@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
+import { useToast } from "./Toast";
 import { cn } from "../lib/cn";
-
 export function CopyButton({
   text,
   label = "Copy",
@@ -12,27 +12,30 @@ export function CopyButton({
   className?: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const toast = useToast();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   return (
     <button
       type="button"
-      aria-label={label}
+      aria-label={copied ? "Copied" : label}
       title={label}
       onClick={async () => {
         try {
           await navigator.clipboard.writeText(text);
+          setCopied(true);
+          clearTimeout(timer.current);
+          timer.current = setTimeout(() => setCopied(false), 1200);
         } catch {
-          /* clipboard unavailable — still confirm, this is mock mode */
+          toast("Couldn’t copy. Select the value and copy it manually.", "err");
         }
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1200);
       }}
       className={cn(
-        "hit inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-low",
-        "transition-colors duration-150 hover:bg-bg2 hover:text-hi active:bg-bg3",
+        "inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-mid hover:bg-bg2 hover:text-hi",
         className,
       )}
     >
-      {copied ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
+      {copied ? <Check size={16} className="text-ok" /> : <Copy size={16} />}
     </button>
   );
 }

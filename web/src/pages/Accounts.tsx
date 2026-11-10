@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 import { api } from "../api/client";
 import type { Account } from "../api/types";
-import { Page, CardSkeleton } from "../components/Page";
+import { Page, PageError, CardSkeleton } from "../components/Page";
 import { PageHeader } from "../components/Panel";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
@@ -12,6 +12,7 @@ import { useToast } from "../components/Toast";
 import { useInterval } from "../lib/hooks";
 
 export default function AccountsPage() {
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
   const toast = useToast();
@@ -20,8 +21,18 @@ export default function AccountsPage() {
     () =>
       api.accounts
         .list()
-        .then(setAccounts)
-        .catch((e) => toast(e instanceof Error ? e.message : "Could not load accounts", "err")),
+        .then((value) => {
+          setAccounts(value);
+          setLoadError(null);
+        })
+        .catch((e) =>
+          setLoadError(
+            e instanceof Error
+              ? e.message
+              : "Couldn’t load accounts. Try again.",
+          ),
+        ),
+
     [toast],
   );
 
@@ -32,12 +43,29 @@ export default function AccountsPage() {
   // Quiet refresh so newly captured usage windows and limit bars show up
   // without a manual reload; background failures stay silent.
   useInterval(() => {
-    api.accounts.list().then(setAccounts).catch(() => {});
+    api.accounts
+      .list()
+      .then((value) => {
+        setAccounts(value);
+        setLoadError(null);
+      })
+      .catch(() => {});
   }, 15_000);
 
+  if (loadError && !accounts)
+    return (
+      <PageError
+        title="Accounts"
+        message={loadError}
+        onRetry={() => {
+          setLoadError(null);
+          void load();
+        }}
+      />
+    );
   if (!accounts)
     return (
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2" aria-busy="true" aria-label="Loading">
+      <div className="work-list" aria-busy="true" aria-label="Loading">
         <CardSkeleton />
         <CardSkeleton />
       </div>
@@ -53,7 +81,10 @@ export default function AccountsPage() {
         toast(`${a.label} paused, requests route elsewhere`);
       }
     } catch (e) {
-      toast(e instanceof Error ? e.message : "That didn't work. Try again", "err");
+      toast(
+        e instanceof Error ? e.message : "That didn't work. Try again",
+        "err",
+      );
     }
     void load();
   };
@@ -63,7 +94,12 @@ export default function AccountsPage() {
       await api.accounts.remove(a.id);
       toast(`${a.label} removed, its credentials stay on disk`);
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Could not remove the account. Try again", "err");
+      toast(
+        e instanceof Error
+          ? e.message
+          : "Could not remove the account. Try again",
+        "err",
+      );
     }
     void load();
   };
@@ -72,7 +108,7 @@ export default function AccountsPage() {
     <Page>
       <PageHeader
         title="Accounts"
-        description="The fleet: every account that can serve requests, and its state right now."
+        description="Manage the credentials and availability of each account."
         actions={
           <Button variant="primary" onClick={() => setWizardOpen(true)}>
             <Plus size={14} /> Add account
@@ -82,8 +118,8 @@ export default function AccountsPage() {
 
       {accounts.length === 0 ? (
         <EmptyState
-          title="No accounts parked yet"
-          body="Add your first Codex or Claude account. Logins run through the provider's own device flow."
+          title="No accounts yet"
+          body="Add an account to start serving requests. You’ll authorize it with the provider."
           action={
             <Button variant="primary" onClick={() => setWizardOpen(true)}>
               <Plus size={14} /> Add account
@@ -91,7 +127,7 @@ export default function AccountsPage() {
           }
         />
       ) : (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div className="work-list">
           {accounts.map((a) => (
             <AccountCard
               key={a.id}
@@ -107,7 +143,7 @@ export default function AccountsPage() {
         open={wizardOpen}
         onClose={() => setWizardOpen(false)}
         onAdded={(label) => {
-          toast(`${label} parked`);
+          toast(`${label} added`);
           void load();
         }}
       />

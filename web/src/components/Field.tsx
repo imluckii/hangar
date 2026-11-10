@@ -17,21 +17,26 @@ export function Field({
     <label className={cn("block", className)}>
       <span className="mb-1.5 block text-caption text-mid">{label}</span>
       {children}
-      {hint && <span className="mt-1.5 block text-caption text-low">{hint}</span>}
+      {hint && (
+        <span className="mt-1.5 block text-caption text-low">{hint}</span>
+      )}
     </label>
   );
 }
 
-export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
+export function Input({
+  className,
+  ...rest
+}: InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
       {...rest}
       className={cn(
         // 16px under lg so iOS never zooms on focus; desktop keeps the compact size
-        "h-11 w-full rounded-md border border-line2 bg-bg0 px-3.5 text-base text-hi",
-        "sm:h-10 lg:h-9 lg:px-3 lg:text-small",
+        "h-11 w-full rounded-md border border-line2 bg-bg0 px-3 text-base text-hi",
+        "lg:h-11 lg:px-3 lg:text-small",
         // border shift on any focus, ring on keyboard focus (global rule)
-        "placeholder:text-low transition-colors duration-150 focus:border-accent/70",
+        "placeholder:text-low transition-colors duration-100 focus:border-accent/70",
         className,
       )}
     />
@@ -52,13 +57,19 @@ export function NumField({
   onCommit: (n: number) => void;
   min?: number;
   max?: number;
-} & Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "type">) {
+} & Omit<
+  InputHTMLAttributes<HTMLInputElement>,
+  "value" | "onChange" | "type"
+>) {
   const [raw, setRaw] = useState<string | null>(null);
   const commit = () => {
     if (raw === null) return;
     setRaw(null);
     const parsed = Math.round(Number(raw));
-    const n = Math.min(max ?? Infinity, Math.max(min, Number.isFinite(parsed) ? parsed : min));
+    const n = Math.min(
+      max ?? Infinity,
+      Math.max(min, Number.isFinite(parsed) ? parsed : min),
+    );
     if (n !== value) onCommit(n);
   };
   return (

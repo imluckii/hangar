@@ -1,267 +1,216 @@
 import { useCallback, useEffect, useState } from "react";
-import { Plus } from "lucide-react";
 import { api } from "../api/client";
 import type { ApiKey } from "../api/types";
-import { Page, RowsSkeleton } from "../components/Page";
+import { Page, PageError, PageLoading, LoadError } from "../components/Page";
 import { PageHeader, Panel } from "../components/Panel";
 import { Button } from "../components/Button";
 import { Modal } from "../components/Modal";
-import { Field, Input } from "../components/Field";
+import { Field, Input, NumField } from "../components/Field";
 import { CopyButton } from "../components/CopyButton";
+import { Toggle } from "../components/Toggle";
+import { ControlRow } from "../components/ControlRow";
 import { DangerConfirm } from "../components/DangerConfirm";
 import { EmptyState } from "../components/EmptyState";
-import { ControlRow } from "../components/ControlRow";
-import { Toggle } from "../components/Toggle";
 import { useToast } from "../components/Toast";
 import { relTime } from "../lib/format";
-import { cn } from "../lib/cn";
-
+import { useNow } from "../lib/hooks";
 export default function KeysPage() {
-  const [keys, setKeys] = useState<ApiKey[] | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
-  const [created, setCreated] = useState<{ key: ApiKey; raw: string } | null>(null);
-  const [name, setName] = useState("");
-  const [rpm, setRpm] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [keys, setKeys] = useState<ApiKey[] | null>(null),
+    [error, setError] = useState<string | null>(null),
+    [open, setOpen] = useState(false),
+    [created, setCreated] = useState<{ raw: string } | null>(null),
+    [name, setName] = useState(""),
+    [rpm, setRpm] = useState(0),
+    [busy, setBusy] = useState(false),
+    [pending, setPending] = useState<string | null>(null);
   const toast = useToast();
-
-  const load = useCallback(
-    () =>
-      api.keys
-        .list()
-        .then(setKeys)
-        .catch((e) => toast(e instanceof Error ? e.message : "Could not load keys", "err")),
-    [toast],
-  );
+  const now = useNow();
+  const load = useCallback(async () => {
+    try {
+      setKeys(await api.keys.list());
+      setError(null);
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Couldn’t load keys. Try again.",
+      );
+    }
+  }, []);
   useEffect(() => {
     void load();
   }, [load]);
-
-  if (!keys) return <RowsSkeleton rows={2} />;
-
+  if (!keys)
+    return error ? (
+      <PageError title="API keys" message={error} onRetry={() => void load()} />
+    ) : (
+      <PageLoading />
+    );
+  const close = () => {
+    setOpen(false);
+    setCreated(null);
+    setName("");
+    setRpm(0);
+  };
   const create = async () => {
+    if (busy) return;
     setBusy(true);
     try {
-      const out = await api.keys.create({
-        name,
-        rpm: rpm ? Number(rpm) : null,
-      });
-      setCreated(out);
-      void load();
+      setCreated(await api.keys.create({ name: name.trim(), rpm }));
+      await load();
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Could not create the key. Try again", "err");
+      toast(
+        e instanceof Error ? e.message : "Couldn’t create the key. Try again.",
+        "err",
+      );
     } finally {
       setBusy(false);
     }
   };
-
-  const closeCreate = () => {
-    setCreateOpen(false);
-    setCreated(null);
-    setName("");
-    setRpm("");
-  };
-
-  const setDisabled = async (k: ApiKey, disabled: boolean) => {
+  const mutate = async (k: ApiKey, fn: () => Promise<void>) => {
+    if (pending) return;
+    setPending(k.name);
     try {
-      await api.keys.setDisabled(k.name, disabled);
-      toast(disabled ? `${k.name} disabled` : `${k.name} enabled`);
+      await fn();
+      await load();
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Could not update the key. Try again", "err");
+      toast(
+        e instanceof Error ? e.message : "Couldn’t update this key. Try again.",
+        "err",
+      );
+    } finally {
+      setPending(null);
     }
-    void load();
   };
-
-  const remove = async (k: ApiKey) => {
-    try {
-      await api.keys.delete(k.name);
-      toast(`${k.name} deleted`);
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Could not delete the key. Try again", "err");
-    }
-    void load();
-  };
-
   return (
     <Page>
       <PageHeader
         title="API keys"
-        description="Keys your tools use to reach the proxy. One per tool or machine, revocable any time."
+        description="Control which clients can use the proxy."
         actions={
-          <Button variant="primary" onClick={() => setCreateOpen(true)}>
-            <Plus size={14} /> Create key
+          <Button variant="primary" onClick={() => setOpen(true)}>
+            Create key
           </Button>
         }
       />
-
-      <Panel bodyClassName="p-0">
-        {keys.length === 0 ? (
-          <div className="p-6">
-            <EmptyState
-              title="No keys yet"
-              body="Until a key exists, /v1 accepts every request. Create one so only your tools get through."
-              action={
-                <Button variant="primary" onClick={() => setCreateOpen(true)}>
-                  <Plus size={14} /> Create key
-                </Button>
-              }
-            />
-          </div>
-        ) : (
-          <>
-            {/* phones: one card per key */}
-            <ul className="divide-y divide-line sm:hidden">
-              {keys.map((k) => (
-                <li key={k.name} className={cn("px-4 py-3", k.disabled && "opacity-45")}>
-                  <ControlRow
-                    control={
-                      <span className="flex items-center gap-2">
-                        <span className="text-caption text-low">{k.disabled ? "Off" : "On"}</span>
-                        <Toggle
-                          label={
-                            k.disabled
-                              ? `Enable ${k.name}: requests with it are accepted again`
-                              : `Disable ${k.name}: requests with it are rejected`
-                          }
-                          checked={!k.disabled}
-                          onChange={(v) => void setDisabled(k, !v)}
-                        />
-                      </span>
+      {error && <LoadError message={error} onRetry={() => void load()} />}
+      <Panel
+        title={`${keys.filter((k) => !k.disabled).length} enabled ${keys.filter((k) => !k.disabled).length === 1 ? "key" : "keys"}`}
+        bodyClassName="!p-0"
+      >
+        <div className="work-list">
+          {keys.map((k) => (
+            <article key={k.name} className="p-4 md:p-5">
+              <ControlRow
+                control={
+                  <Toggle
+                    label={`Enable ${k.name}`}
+                    checked={!k.disabled}
+                    disabled={pending !== null}
+                    onChange={(v) =>
+                      void mutate(k, () => api.keys.setDisabled(k.name, !v))
                     }
-                  >
-                    <p className="truncate text-body font-medium text-hi">{k.name}</p>
-                    <p className="tnum mt-0.5 truncate text-caption text-low">
-                      {k.rpm > 0 ? `${k.rpm} rpm` : "No limits"}
-                    </p>
-                  </ControlRow>
-                  <div className="mt-3 flex items-center justify-between">
-                    <p className="text-caption text-low">last used {relTime(k.lastUsedAt)}</p>
-                    <DangerConfirm
-                      label="Delete"
-                      confirmLabel="Delete key?"
-                      onConfirm={() => remove(k)}
-                    />
-                  </div>
-                </li>
-              ))}
-            </ul>
-
-            {/* sm and up: the table */}
-            <div className="hidden overflow-x-auto sm:block">
-              <table className="w-full text-small">
-                <thead>
-                  <tr className="border-b border-line text-left text-fine text-low">
-                    <th className="px-5 py-3 font-normal">Name</th>
-                    <th className="px-5 py-3 font-normal">Limits</th>
-                    <th className="px-5 py-3 font-normal">Last used</th>
-                    <th className="px-5 py-3 font-normal">Enabled</th>
-                    <th className="px-5 py-3" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {keys.map((k) => (
-                    <tr
-                      key={k.name}
-                      className={cn(
-                        "transition-colors hover:bg-bg2/40",
-                        k.disabled && "opacity-45 hover:opacity-45",
-                      )}
-                    >
-                      <td className="max-w-52 truncate px-5 py-3 font-medium text-hi" title={k.name}>
-                        {k.name}
-                      </td>
-                      <td className="px-5 py-3">
-                        {k.rpm > 0 ? (
-                          <span className="tnum text-caption text-mid">{k.rpm} rpm</span>
-                        ) : (
-                          <span className="text-caption text-low">No limits</span>
-                        )}
-                      </td>
-                      <td className="px-5 py-3 text-caption text-mid">{relTime(k.lastUsedAt)}</td>
-                      <td className="px-5 py-3">
-                        <span className="flex items-center gap-2">
-                          <span className="text-caption text-low">
-                            {k.disabled ? "Off" : "On"}
-                          </span>
-                          <Toggle
-                            label={
-                              k.disabled
-                                ? `Enable ${k.name}: requests with it are accepted again`
-                                : `Disable ${k.name}: requests with it are rejected`
-                            }
-                            checked={!k.disabled}
-                            onChange={(v) => void setDisabled(k, !v)}
-                          />
-                        </span>
-                      </td>
-                      <td className="px-5 py-3 text-right">
-                        <DangerConfirm
-                          label="Delete"
-                          confirmLabel="Delete key?"
-                          onConfirm={() => remove(k)}
-                        />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
+                  />
+                }
+              >
+                <h2
+                  className="truncate font-mono text-body font-medium"
+                  title={k.name}
+                >
+                  {k.name}
+                </h2>
+                <p className="mt-2 text-caption text-mid">
+                  {k.disabled
+                    ? "Disabled"
+                    : k.rpm
+                      ? `${k.rpm} requests/min`
+                      : "Unlimited requests"}
+                  {k.accounts.length
+                    ? ` / ${k.accounts.length} scoped accounts`
+                    : " / all accounts"}
+                </p>
+              </ControlRow>
+              <div className="mt-3 flex items-center justify-between gap-3">
+                <p className="text-caption text-low">
+                  Last used {relTime(k.lastUsedAt, now)}
+                </p>
+                <DangerConfirm
+                  label="Revoke"
+                  confirmLabel="Revoke key?"
+                  onConfirm={() => mutate(k, () => api.keys.delete(k.name))}
+                />
+              </div>
+            </article>
+          ))}
+        </div>
+        {keys.length === 0 && (
+          <EmptyState
+            title="No API keys yet"
+            body="The API accepts requests without a key until you create one. Create a key to restrict access."
+            action={<Button onClick={() => setOpen(true)}>Create key</Button>}
+          />
         )}
       </Panel>
-
       <Modal
-        open={createOpen}
-        onClose={closeCreate}
-        title={created ? "Key created" : "Create API key"}
+        open={open}
+        onClose={close}
+        dismissible={!busy && !created}
+        title={created ? "Copy your API key" : "Create API key"}
       >
         {created ? (
-          <div>
-            <p className="text-small text-mid">
-              This is the only time the full key is shown. Copy it into your client now.
+          <>
+            <p className="text-small leading-6 text-mid">
+              This key is shown once. Copy it before closing.
             </p>
-            <div className="mt-3 flex items-start gap-1.5 rounded-lg border border-line2 bg-bg0 p-3">
-              <code className="min-w-0 flex-1 break-all font-mono text-caption leading-5 text-hi">
+            <div className="mt-4 flex items-center gap-2 rounded-md bg-bg0 px-3">
+              <code className="min-w-0 flex-1 truncate select-all font-mono text-small">
                 {created.raw}
               </code>
               <CopyButton text={created.raw} label="Copy key" />
             </div>
-            <p className="mt-3 text-caption text-low">
-              In your client, set the <span className="font-mono text-mid">Authorization: Bearer</span> header
-              to this value and point the base URL at the proxy.
+            <p className="mt-3 text-caption leading-5 text-low">
+              Use this value in your client’s Authorization: Bearer header.
             </p>
-            <Button variant="primary" className="mt-5 w-full" onClick={closeCreate}>
+            <Button variant="primary" className="mt-5 w-full" onClick={close}>
               Done
             </Button>
-          </div>
+          </>
         ) : (
-          <div className="flex flex-col gap-4">
-            <Field label="Name" hint="Who or what uses this key, e.g. opencode on my laptop.">
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (name.trim()) void create();
+            }}
+          >
+            <Field
+              label="Key name"
+              hint="Choose a name that identifies the client."
+            >
               <Input
+                autoFocus
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="opencode-fleet"
-                autoFocus
+                placeholder="laptop"
+                disabled={busy}
               />
             </Field>
-            <Field label="Requests / minute" hint="Blank or 0 for unlimited">
-              <Input
-                type="number"
-                min={1}
+            <Field label="Requests per minute" hint="0 means unlimited.">
+              <NumField
+                min={0}
+                max={1000000}
+                aria-label="Requests per minute"
                 value={rpm}
-                onChange={(e) => setRpm(e.target.value)}
-                placeholder="unlimited"
+                onCommit={setRpm}
+                disabled={busy}
               />
             </Field>
             <Button
+              type="submit"
               variant="primary"
-              className="mt-1"
-              disabled={!name.trim() || busy}
-              onClick={create}
+              disabled={busy || !name.trim()}
             >
               {busy ? "Creating" : "Create key"}
             </Button>
-          </div>
+          </form>
         )}
       </Modal>
     </Page>

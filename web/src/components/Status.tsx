@@ -24,7 +24,11 @@ function StatusDot({
 }) {
   return (
     <span
-      className={cn("inline-block size-1.5 shrink-0 rounded-full", STATE_COLOR[status], className)}
+      className={cn(
+        "inline-block size-1.5 shrink-0 rounded-full",
+        STATE_COLOR[status],
+        className,
+      )}
       title={STATE_LABEL[status]}
     />
   );
@@ -42,12 +46,16 @@ export function StatusPill({ status }: { status: AccountState }) {
 const PROVIDER_COLOR: Record<Provider, string> = {
   codex: "bg-codex",
   claude: "bg-claude",
+  "opencode-go": "bg-accent",
 };
 
 export function ProviderDot({ provider }: { provider: Provider }) {
   return (
     <span
-      className={cn("inline-block size-1.5 shrink-0 rounded-full", PROVIDER_COLOR[provider])}
+      className={cn(
+        "inline-block size-1.5 shrink-0 rounded-full",
+        PROVIDER_COLOR[provider],
+      )}
       aria-hidden
     />
   );
@@ -56,8 +64,17 @@ export function ProviderDot({ provider }: { provider: Provider }) {
 export function ProviderTag({ provider }: { provider: Provider }) {
   return (
     <span className="inline-flex items-center gap-1.5 text-caption text-mid">
-      <span className={cn("inline-block size-1.5 rounded-full", PROVIDER_COLOR[provider])} />
-      {provider === "codex" ? "Codex" : "Claude"}
+      <span
+        className={cn(
+          "inline-block size-1.5 rounded-full",
+          PROVIDER_COLOR[provider],
+        )}
+      />
+      {provider === "codex"
+        ? "Codex"
+        : provider === "claude"
+          ? "Claude"
+          : "OpenCode Go"}
     </span>
   );
 }

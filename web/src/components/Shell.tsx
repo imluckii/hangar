@@ -1,297 +1,193 @@
-import { useState, type ComponentType } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState } from "react";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   Activity,
   BarChart3,
-  ChevronRight,
   Ellipsis,
-  KeyRound,
-  Layers,
   LayoutDashboard,
   LogOut,
-  Plane,
-  Route,
-  Server,
-  Settings2,
+  Users,
 } from "lucide-react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
-import type { LucideProps } from "lucide-react";
 import { Mark } from "./Mark";
 import { PoolPill } from "./PoolPill";
 import { IconButton } from "./Button";
+import { Modal } from "./Modal";
 import { api } from "../api/client";
+import { useToast } from "./Toast";
 import { cn } from "../lib/cn";
-
-interface NavItem {
-  to: string;
-  label: string;
-  icon: ComponentType<LucideProps>;
-  end?: boolean;
-}
-
-const NAV: Array<{ group: string; items: NavItem[] }> = [
-  {
-    group: "Monitor",
-    items: [
-      { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
-      { to: "/feed", label: "Live feed", icon: Activity },
-    ],
-  },
-  {
-    group: "Fleet",
-    items: [
-      { to: "/accounts", label: "Accounts", icon: Plane },
-      { to: "/environments", label: "Environments", icon: Server },
-      { to: "/usage", label: "Usage", icon: BarChart3 },
-    ],
-  },
-  {
-    group: "Control",
-    items: [
-      { to: "/routing", label: "Routing", icon: Route },
-      { to: "/catalog", label: "Models", icon: Layers },
-      { to: "/keys", label: "API keys", icon: KeyRound },
-      { to: "/settings", label: "Settings", icon: Settings2 },
-    ],
-  },
+const groups = [
+  [
+    { to: "/", label: "Dashboard" },
+    { to: "/feed", label: "Live feed" },
+    { to: "/usage", label: "Usage" },
+  ],
+  [
+    { to: "/accounts", label: "Accounts" },
+    { to: "/catalog", label: "Models" },
+    { to: "/routing", label: "Routing" },
+  ],
+  [
+    { to: "/keys", label: "API keys" },
+    { to: "/environments", label: "Environments" },
+    { to: "/settings", label: "Settings" },
+  ],
 ];
-
-/** The four primary surfaces ride the bottom tab bar; the rest live in More. */
-const TABS: NavItem[] = [
-  { to: "/", label: "Home", icon: LayoutDashboard, end: true },
-  { to: "/accounts", label: "Accounts", icon: Plane },
+const tabs = [
+  { to: "/", label: "Home", icon: LayoutDashboard },
+  { to: "/accounts", label: "Accounts", icon: Users },
   { to: "/feed", label: "Feed", icon: Activity },
   { to: "/usage", label: "Usage", icon: BarChart3 },
 ];
-
-// Every page not on the tab bar must appear here — the More sheet is the
-// only other mobile entry point.
-const MORE_ITEMS: NavItem[] = [
-  { to: "/environments", label: "Environments", icon: Server },
-  ...NAV[2].items,
-];
-const MORE_PATHS = MORE_ITEMS.map((i) => i.to);
-
-function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreActive: boolean }) {
-  return (
-    <nav
-      aria-label="Primary"
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg0 lg:hidden"
-      style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
-    >
-      <div className="mx-auto grid max-w-md grid-cols-5">
-        {TABS.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            end={item.end}
-            className="hit relative flex h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 active:opacity-70"
-          >
-            {({ isActive }) => (
-              <>
-                {isActive && (
-                  <span className="absolute inset-x-2 inset-y-1.5 rounded-lg bg-bg2" />
-                )}
-                <item.icon
-                  size={20}
-                  strokeWidth={1.75}
-                  className={cn(
-                    "relative transition-colors duration-150",
-                    isActive ? "text-accent" : "text-mid",
-                  )}
-                />
-                <span
-                  className={cn(
-                    "relative text-micro leading-none transition-colors duration-150",
-                    isActive ? "text-hi" : "text-mid",
-                  )}
-                >
-                  {item.label}
-                </span>
-              </>
-            )}
-          </NavLink>
-        ))}
-        <button
-          type="button"
-          onClick={onMore}
-          aria-label="More pages"
-          aria-expanded={moreActive}
-          className="hit relative flex h-14 min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 active:opacity-70"
-        >
-          {moreActive && (
-            <span className="absolute inset-x-2 inset-y-1.5 rounded-lg bg-bg2" />
-          )}
-          <Ellipsis
-            size={20}
-            strokeWidth={1.75}
-            className={cn(
-              "relative transition-colors duration-150",
-              moreActive ? "text-accent" : "text-mid",
-            )}
-          />
-          <span
-            className={cn(
-              "relative text-micro leading-none transition-colors duration-150",
-              moreActive ? "text-hi" : "text-mid",
-            )}
-          >
-            More
-          </span>
-        </button>
-      </div>
-    </nav>
-  );
-}
-
-function MoreSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
-  if (!open) return null;
-  return (
-    <div className="fixed inset-0 z-50 lg:hidden">
-      <div className="absolute inset-0 bg-black/55" onClick={onClose} aria-hidden />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="More pages"
-        className="absolute inset-x-0 bottom-0 rounded-t-xl border-t border-line2 bg-bg1"
-      >
-        <div
-          className="px-3 pt-3"
-          style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
-        >
-          {MORE_ITEMS.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              onClick={onClose}
-              className={({ isActive }) =>
-                cn(
-                  "flex h-12 items-center gap-3 rounded-lg px-3 text-body transition-colors duration-150 active:bg-bg3",
-                  isActive ? "bg-bg2 text-hi" : "text-mid",
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <item.icon
-                    size={17}
-                    strokeWidth={1.75}
-                    className={isActive ? "text-accent" : "text-mid"}
-                  />
-                  <span className="flex-1">{item.label}</span>
-                  <ChevronRight size={15} className="text-low" />
-                </>
-              )}
-            </NavLink>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
+const more = groups.flat().filter((i) => !tabs.some((t) => t.to === i.to));
 export function Shell({
   version,
   gatewayMode,
   onSignOut,
 }: {
   version: string;
-  /** Gateway-fronted mode: login is disabled, so no logout button exists. */
   gatewayMode: boolean;
   onSignOut: () => void;
 }) {
+  const [moreOpen, setMoreOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreActive = MORE_PATHS.some((p) => location.pathname.startsWith(p));
-
+  const toast = useToast();
   const signOut = async () => {
     try {
       await api.auth.logout();
-    } finally {
       onSignOut();
       navigate("/login");
+    } catch (e) {
+      toast(
+        e instanceof Error ? e.message : "Couldn’t sign out. Try again.",
+        "err",
+      );
     }
   };
-
+  const moreActive = more.some((i) => i.to === location.pathname);
   return (
     <div className="min-h-dvh">
-      {/* desktop sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-52 flex-col border-r border-line bg-bg0 lg:flex">
-        <div className="flex h-14 items-center gap-2.5 border-b border-line px-5">
-          <Mark size={22} />
-          <span className="text-lead font-semibold tracking-tight text-hi">Hangar</span>
-        </div>
-
-        <nav className="flex-1 overflow-y-auto px-3 py-5">
-          {NAV.map((section) => (
-            <div key={section.group} className="mb-6 last:mb-0">
-              <p className="mb-1.5 px-2 text-fine text-low">{section.group}</p>
-              <ul className="flex flex-col gap-0.5">
-                {section.items.map((item) => (
-                  <li key={item.to}>
-                    <NavLink
-                      to={item.to}
-                      end={item.end}
-                      className={({ isActive }) =>
-                        cn(
-                          "relative flex h-8 items-center gap-2.5 rounded-md px-2 text-small transition-colors duration-150",
-                          isActive
-                            ? "bg-bg2 text-hi"
-                            : "text-mid hover:bg-bg2/60 hover:text-hi",
-                        )
-                      }
-                    >
-                      {({ isActive }) => (
-                        <>
-                          {isActive && (
-                            <span className="absolute top-1.5 bottom-1.5 -left-3 w-[2px] rounded-full bg-accent" />
-                          )}
-                          <item.icon size={15} strokeWidth={1.75} />
-                          {item.label}
-                        </>
-                      )}
-                    </NavLink>
-                  </li>
-                ))}
-              </ul>
+      <a
+        href="#page-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:bg-bg2 focus:p-3"
+      >
+        Skip to content
+      </a>
+      <aside className="fixed inset-y-0 left-0 hidden w-56 flex-col bg-bg0 px-5 lg:flex">
+        <NavLink
+          to="/"
+          className="flex h-20 items-center gap-3 text-lead font-semibold"
+        >
+          <Mark size={24} />
+          Hangar
+        </NavLink>
+        <nav aria-label="Pages" className="flex-1 pt-4">
+          {groups.map((group, i) => (
+            <div key={i} className="mb-6 flex flex-col gap-2">
+              {group.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.to === "/"}
+                  className={({ isActive }) =>
+                    cn(
+                      "flex min-h-11 items-center rounded-lg px-3 text-small",
+                      isActive
+                        ? "bg-bg2 text-hi font-medium"
+                        : "text-mid hover:text-hi",
+                    )
+                  }
+                >
+                  {item.label}
+                </NavLink>
+              ))}
             </div>
           ))}
         </nav>
-
-        <div className="border-t border-line px-5 py-3">
-          <p className="font-mono text-micro text-low">
-            {version ? (version === "dev" ? "dev build" : `v${version}`) : "engine"}
-          </p>
-        </div>
+        <p className="py-5 text-caption text-low">
+          {version === "dev" ? "Development build" : `Version ${version}`}
+        </p>
       </aside>
-
-      <div className="lg:pl-52">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-bg0 px-4 sm:px-6 lg:px-10">
-          {/* mobile: wordmark + pool pulse share the bar */}
-          <div className="flex min-w-0 flex-1 items-center gap-3">
-            <div className="flex shrink-0 items-center gap-2 lg:hidden">
-              <Mark size={20} />
-              <span className="text-body font-semibold tracking-tight text-hi">Hangar</span>
-            </div>
-            <PoolPill className="min-w-0" />
+      <div className="lg:pl-56">
+        <header className="flex h-20 items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-4">
+            <NavLink
+              to="/"
+              className="flex shrink-0 items-center gap-2 text-body font-semibold lg:hidden"
+            >
+              <Mark size={22} />
+              Hangar
+            </NavLink>
+            <PoolPill />
           </div>
-          <div className="flex shrink-0 items-center gap-3 sm:gap-4">
-            {!gatewayMode && (
-              <IconButton label="Sign out" className="hit" onClick={() => void signOut()}>
-                <LogOut size={15} />
-              </IconButton>
-            )}
-          </div>
+          {!gatewayMode && (
+            <IconButton label="Sign out" onClick={() => void signOut()}>
+              <LogOut size={18} />
+            </IconButton>
+          )}
         </header>
-
-        <main className="nav-clearance mx-auto w-full max-w-[1180px] px-4 pt-5 sm:px-6 sm:pt-8 lg:px-10">
+        <div
+          id="page-content"
+          className="nav-clearance page-width px-4 pt-4 sm:px-6 lg:pt-6"
+        >
           <Outlet />
-        </main>
+        </div>
       </div>
-
-      <BottomTabs onMore={() => setMoreOpen((v) => !v)} moreActive={moreActive} />
-      <MoreSheet open={moreOpen} onClose={() => setMoreOpen(false)} />
+      <nav
+        aria-label="Primary"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg0 lg:hidden"
+        style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+      >
+        <div className="mx-auto grid max-w-lg grid-cols-5">
+          {tabs.map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.to === "/"}
+              className={({ isActive }) =>
+                cn(
+                  "flex h-16 flex-col items-center justify-center gap-2 text-fine",
+                  isActive ? "text-accent" : "text-mid",
+                )
+              }
+            >
+              <item.icon size={20} />
+              {item.label}
+            </NavLink>
+          ))}
+          <button
+            type="button"
+            aria-label="More pages"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen(true)}
+            className={cn(
+              "flex h-16 cursor-pointer flex-col items-center justify-center gap-2 text-fine",
+              moreActive ? "text-accent" : "text-mid",
+            )}
+          >
+            <Ellipsis size={20} />
+            More
+          </button>
+        </div>
+      </nav>
+      <Modal
+        open={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        title="More pages"
+      >
+        <nav className="flex flex-col gap-2">
+          {more.map((i) => (
+            <NavLink
+              key={i.to}
+              to={i.to}
+              onClick={() => setMoreOpen(false)}
+              className="flex min-h-12 items-center rounded-lg bg-bg2 px-4 text-body"
+            >
+              {i.label}
+            </NavLink>
+          ))}
+        </nav>
+      </Modal>
     </div>
   );
 }

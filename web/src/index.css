@@ -1,38 +1,31 @@
 @import "tailwindcss";
 
-/*
-  Hangar panel design tokens.
-
-  One accent hue (signal amber, avionics backlight). Graphite layer stack
-  carries structure with 1px borders, not shadows. Provider colors are
-  semantic identity (codex / claude / gemini), never decoration.
-*/
 @theme {
   --font-sans: "Archivo", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
   /* graphite stack */
-  --color-bg0: #0a0c10; /* page */
-  --color-bg1: #10141b; /* panels */
-  --color-bg2: #151b25; /* raised */
-  --color-bg3: #1c2430; /* highest */
-  --color-line: #1e2530;
-  --color-line2: #2a3444;
+  --color-bg0: #101214; /* page */
+  --color-bg1: #191d20; /* panels */
+  --color-bg2: #23292e; /* raised */
+  --color-bg3: #2b3339; /* highest */
+  --color-line: #30373d;
+  --color-line2: #43515b;
 
   /* ink — mid and low both clear WCAG AA on every surface they sit on
-     (checked programmatically; low is #7e8aa4, not a darker gray) */
-  --color-hi: #e9edf5;
-  --color-mid: #97a1b4;
-  --color-low: #7e8aa4;
+     (checked programmatically; low is #98a5af, not a darker gray) */
+  --color-hi: #edf1f3;
+  --color-mid: #b0bac2;
+  --color-low: #98a5af;
 
   /* the one accent */
-  --color-accent: #e8a33d;
-  --color-accent-hi: #f6b955;
+  --color-accent: #a8c7da;
+  --color-accent-hi: #c4dbe8;
 
   /* status (err lightened to clear AA on bg3 too) */
-  --color-ok: #46b586;
-  --color-warn: #e8a33d;
-  --color-err: #e46369;
+  --color-ok: #82c4a4;
+  --color-warn: #a8c7da;
+  --color-err: #ed9296;
 
   /* provider identity */
   --color-codex: #35b489;
@@ -45,14 +38,14 @@
     that one is an iOS rule, not a scale choice.)
   */
   --text-micro: 0.625rem; /* 10px — axis ticks, tab labels */
-  --text-fine: 0.6875rem; /* 11px — mono data, table heads, meta */
-  --text-caption: 0.75rem; /* 12px — hints, labels, secondary info */
-  --text-small: 0.8125rem; /* 13px — dense body, descriptions */
-  --text-body: 0.875rem; /* 14px — default body, buttons */
+  --text-fine: 0.75rem; /* 11px — mono data, table heads, meta */
+  --text-caption: 0.8125rem; /* 12px — hints, labels, secondary info */
+  --text-small: 0.875rem; /* 13px — dense body, descriptions */
+  --text-body: 0.9375rem; /* 14px — default body, buttons */
   --text-lead: 0.9375rem; /* 15px — brand, emphasized rows */
   --text-stat: 1.1875rem; /* 19px — stat tiles */
-  --text-title: 1.5rem; /* 24px — page titles */
-  --text-display: 1.875rem; /* 30px — the dashboard hero numbers */
+  --text-title: 2rem; /* 24px — page titles */
+  --text-display: 2.5rem; /* 30px — the dashboard hero numbers */
 
   /* radii: controls < cards < overlays. One ladder, no one-offs. */
   --radius-sm: 0.25rem;
@@ -102,7 +95,7 @@
   ::-webkit-scrollbar-thumb {
     background: #232b38;
     border-radius: 5px;
-    border: 2px solid #0a0c10;
+    border: 2px solid #101214;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
@@ -126,7 +119,7 @@
   */
   .card {
     border-radius: var(--radius-lg);
-    border: 1px solid var(--color-line);
+    border: 1px solid transparent;
     background: var(--color-bg1);
   }
 
@@ -150,7 +143,7 @@
   }
   @media (min-width: 64rem) {
     .save-dock {
-      bottom: 1.5rem;
+      bottom: 1rem;
     }
   }
 
@@ -178,4 +171,69 @@
 /* tabular numerals for anything that ticks or aligns in columns */
 @utility tnum {
   font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+  .work-list {
+    border-radius: 12px;
+    background: var(--color-bg1);
+    overflow: hidden;
+  }
+  .work-list > article + article {
+    border-top: 1px solid var(--color-line);
+  }
+  .error-note {
+    margin-bottom: 12px;
+    border-radius: 8px;
+    padding: 16px;
+    background: var(--color-bg2);
+    color: var(--color-hi);
+  }
+  .page-width {
+    width: 100%;
+    max-width: 1120px;
+    margin-inline: auto;
+  }
+  .metric {
+    font-size: clamp(36px, 5vw, 52px);
+    line-height: 1.12;
+    font-weight: 550;
+    letter-spacing: -0.045em;
+    font-variant-numeric: tabular-nums;
+  }
+  .quiet-link {
+    color: var(--color-accent);
+    text-underline-offset: 4px;
+  }
+  .quiet-link:hover {
+    text-decoration: underline;
+  }
+  .save-dock {
+    position: sticky;
+    bottom: calc(env(safe-area-inset-bottom) + 72px);
+    box-shadow: 0 8px 32px #0005;
+  }
+  @media (min-width: 1024px) {
+    .save-dock {
+      bottom: 16px;
+    }
+  }
+  table {
+    table-layout: fixed;
+  }
+  td {
+    overflow-wrap: anywhere;
+  }
+  input,
+  select,
+  textarea {
+    min-width: 0;
+  }
+  @media (max-width: 1023px) {
+    input,
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
 }

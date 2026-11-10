@@ -42,43 +42,67 @@ export class ApiError extends Error {
 const unauthedEvent = "hangar:unauthed";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    credentials: "include",
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...init?.headers,
-    },
-  });
-  if (res.status === 401) {
-    window.dispatchEvent(new Event(unauthedEvent));
-  }
-  if (!res.ok) {
-    let message = `request failed (${res.status})`;
-    try {
-      const body = (await res.json()) as { error?: { message?: string } };
-      if (body?.error?.message) message = body.error.message;
-    } catch {
-      /* non-JSON error body: keep the status */
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const res = await fetch(path, {
+      signal: controller.signal,
+      ...init,
+      credentials: "include",
+      headers: {
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...init?.headers,
+      },
+    });
+    if (res.status === 401) {
+      window.dispatchEvent(new Event(unauthedEvent));
     }
-    throw new ApiError(res.status, message);
+    if (!res.ok) {
+      let message = `request failed (${res.status})`;
+      try {
+        const body = (await res.json()) as { error?: { message?: string } };
+        if (body?.error?.message) message = body.error.message;
+      } catch {
+        /* non-JSON error body: keep the status */
+      }
+      throw new ApiError(res.status, message);
+    }
+    if (res.status === 204) return undefined as T;
+    const ct = res.headers.get("Content-Type") ?? "";
+    if (!ct.includes("application/json"))
+      throw new ApiError(
+        res.status,
+        "The server returned an unexpected response. Retry the request.",
+      );
+    return (await res.json()) as T;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(
+      0,
+      controller.signal.aborted
+        ? "The request timed out. Check the connection and try again."
+        : "Couldn’t reach the panel API. Check the connection and try again.",
+    );
+  } finally {
+    clearTimeout(timer);
   }
-  if (res.status === 204) return undefined as T;
-  const ct = res.headers.get("Content-Type") ?? "";
-  return (ct.includes("application/json") ? res.json() : undefined) as Promise<T>;
 }
 
-const get = <T,>(path: string): Promise<T> => req<T>(path);
-const post = <T,>(path: string, body?: unknown): Promise<T> =>
-  req<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
-const put = <T,>(path: string, body: unknown): Promise<T> =>
+const get = <T>(path: string): Promise<T> => req<T>(path);
+const post = <T>(path: string, body?: unknown): Promise<T> =>
+  req<T>(path, {
+    method: "POST",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+const put = <T>(path: string, body: unknown): Promise<T> =>
   req<T>(path, { method: "PUT", body: JSON.stringify(body) });
-const patch = <T,>(path: string, body: unknown): Promise<T> =>
+const patch = <T>(path: string, body: unknown): Promise<T> =>
   req<T>(path, { method: "PATCH", body: JSON.stringify(body) });
-const del = <T,>(path: string): Promise<T> => req<T>(path, { method: "DELETE" });
+const del = <T>(path: string): Promise<T> => req<T>(path, { method: "DELETE" });
 
 /** True for the zero timestamps Go's omitempty cannot hide. */
-const isZeroTs = (ts: string | undefined | null): boolean => !ts || ts.startsWith("0001-");
+const isZeroTs = (ts: string | undefined | null): boolean =>
+  !ts || ts.startsWith("0001-");
 
 // ---------------------------------------------------------------------------
 // raw backend shapes (snake_case) + mappers to ./types.ts
@@ -165,10 +189,9 @@ interface RawEvent {
   error_kind?: string;
 }
 
-let eventSeq = 0;
 function mapEvent(e: RawEvent): RequestEvent {
   return {
-    id: `${new Date(e.time).getTime()}-${eventSeq++}`,
+    id: JSON.stringify(e),
     ts: e.time,
     accountId: e.account_id,
     provider: e.provider,
@@ -190,7 +213,9 @@ function durToMin(d: string): number {
   const m = /(\d+)m/.exec(d);
   const s = /(\d+)s/.exec(d);
   return (
-    (h ? Number(h[1]) * 60 : 0) + (m ? Number(m[1]) : 0) + (s ? Math.round(Number(s[1]) / 60) : 0)
+    (h ? Number(h[1]) * 60 : 0) +
+    (m ? Number(m[1]) : 0) +
+    (s ? Number(s[1]) / 60 : 0)
   );
 }
 
@@ -206,17 +231,25 @@ interface RawRouting {
   strategy: string;
   session_affinity: boolean;
   affinity_ttl: string;
-  failover: { max_attempts: number; cooldown: string; transient_statuses: number[] };
+  model_providers?: Record<string, string>;
+  failover: {
+    max_attempts: number;
+    cooldown: string;
+    transient_statuses: number[];
+  };
 }
 
 function mapRouting(r: RawRouting): Routing {
   return {
     strategy: r.strategy === "round-robin" ? "round-robin" : "fill-first",
     sessionAffinity: r.session_affinity,
-    affinityTtlMin: Math.max(1, durToMin(r.affinity_ttl)),
+    affinityTtlMin: durToMin(r.affinity_ttl),
+    affinityTtlRaw: r.affinity_ttl,
+    modelProviders: r.model_providers ?? {},
     failover: {
       maxAttempts: Math.max(1, r.failover.max_attempts),
-      cooldownMin: Math.max(1, durToMin(r.failover.cooldown)),
+      cooldownMin: durToMin(r.failover.cooldown),
+      cooldownRaw: r.failover.cooldown,
       transientStatuses: r.failover.transient_statuses ?? [],
     },
   };
@@ -260,12 +293,6 @@ const RANGE_CFG: Record<UsageRange, { window: string; bucket: string }> = {
   "30d": { window: "720h", bucket: "day" },
 };
 
-const RANGE_MS: Record<UsageRange, number> = {
-  "24h": 24 * 3600_000,
-  "7d": 7 * 24 * 3600_000,
-  "30d": 30 * 24 * 3600_000,
-};
-
 // ---------------------------------------------------------------------------
 // the client
 // ---------------------------------------------------------------------------
@@ -292,7 +319,11 @@ interface RawModelsState {
 
 function mapModels(r: RawModelsState): ModelsState {
   return {
-    models: (r.models ?? []).map((m) => ({ provider: m.provider, id: m.id, visible: m.visible })),
+    models: (r.models ?? []).map((m) => ({
+      provider: m.provider,
+      id: m.id,
+      visible: m.visible,
+    })),
     unknownHidden: r.unknown_hidden ?? [],
   };
 }
@@ -313,11 +344,13 @@ export const api = {
         version: s.version,
       })),
     /** POST /api/admin/login {password} — sets the session cookie. */
-    login: (password: string): Promise<void> => post("/api/admin/login", { password }),
+    login: (password: string): Promise<void> =>
+      post("/api/admin/login", { password }),
     /** POST /api/admin/logout. */
     logout: (): Promise<void> => post("/api/admin/logout"),
     /** POST /api/admin/password {password} — first-run bootstrap only. */
-    setPassword: (password: string): Promise<void> => post("/api/admin/password", { password }),
+    setPassword: (password: string): Promise<void> =>
+      post("/api/admin/password", { password }),
     /** POST /api/admin/password {current, next} — rotation (authed). */
     changePassword: (current: string, next: string): Promise<void> =>
       post("/api/admin/password", { current, next }),
@@ -337,7 +370,11 @@ export const api = {
       };
       keys: { total: number; enabled: number };
       requests_per_minute: number;
-      window_5m: { requests: number; errors: number; error_rate: number } | null;
+      window_5m: {
+        requests: number;
+        errors: number;
+        error_rate: number;
+      } | null;
       rpm_series?: Array<{ t: string; requests: number; errors: number }>;
       today?: {
         requests: number;
@@ -388,11 +425,14 @@ export const api = {
         (r.accounts ?? []).map(mapAccount),
       ),
     /** POST /api/admin/accounts/{id}/pause */
-    pause: (id: string): Promise<void> => post(`/api/admin/accounts/${id}/pause`),
+    pause: (id: string): Promise<void> =>
+      post(`/api/admin/accounts/${encodeURIComponent(id)}/pause`),
     /** POST /api/admin/accounts/{id}/resume */
-    resume: (id: string): Promise<void> => post(`/api/admin/accounts/${id}/resume`),
+    resume: (id: string): Promise<void> =>
+      post(`/api/admin/accounts/${encodeURIComponent(id)}/resume`),
     /** DELETE /api/admin/accounts/{id} — the auth file stays on disk. */
-    remove: (id: string): Promise<void> => del(`/api/admin/accounts/${id}`),
+    remove: (id: string): Promise<void> =>
+      del(`/api/admin/accounts/${encodeURIComponent(id)}`),
     /** POST /api/admin/accounts/login/start {provider}. */
     loginStart: (provider: Provider, label?: string): Promise<DeviceLogin> =>
       post<{
@@ -410,7 +450,9 @@ export const api = {
       })),
     /** POST /api/admin/accounts/login/poll {device_code}. */
     loginPoll: (deviceCode: string): Promise<LoginPoll> =>
-      post<LoginPoll>("/api/admin/accounts/login/poll", { device_code: deviceCode }),
+      post<LoginPoll>("/api/admin/accounts/login/poll", {
+        device_code: deviceCode,
+      }),
     /** POST /api/admin/accounts/login/cancel {device_code}. */
     loginCancel: (deviceCode: string): Promise<void> =>
       post("/api/admin/accounts/login/cancel", { device_code: deviceCode }),
@@ -424,8 +466,10 @@ export const api = {
   usage: (range: UsageRange): Promise<Usage> => {
     const cfg = RANGE_CFG[range];
     const agg = (params: string): Promise<RawAggRow[]> =>
-      get<{ rows: RawAggRow[] }>(`/api/admin/usage?${params}`).then((r) => r.rows ?? []);
-    const since = Date.now() - RANGE_MS[range];
+      get<{ rows: RawAggRow[] }>(`/api/admin/usage?${params}`).then(
+        (r) => r.rows ?? [],
+      );
+
     return Promise.all([
       agg(`window=${cfg.window}&bucket=${cfg.bucket}&group_by=none`),
       agg(`window=${cfg.window}&bucket=day&group_by=model`),
@@ -445,18 +489,24 @@ export const api = {
         },
         { requests: 0, tokensIn: 0, tokensOut: 0, errors: 0, cached: 0 },
       );
-      const series = seriesRows
-        .filter((r) => new Date(r.bucket).getTime() >= since - 60_000)
-        .map((r) => ({
-          t: r.bucket,
-          requests: r.requests,
-          errors: r.errors,
-          tokens: r.input_tokens + r.output_tokens,
-        }));
+      const series = seriesRows.map((r) => ({
+        t: r.bucket,
+        requests: r.requests,
+        errors: r.errors,
+        tokens: r.input_tokens + r.output_tokens,
+      }));
       const sumBy = (rows: RawAggRow[]) => {
-        const out = new Map<string, { requests: number; errors: number; in: number; out: number }>();
+        const out = new Map<
+          string,
+          { requests: number; errors: number; in: number; out: number }
+        >();
         for (const r of rows) {
-          const cur = out.get(r.group ?? "") ?? { requests: 0, errors: 0, in: 0, out: 0 };
+          const cur = out.get(r.group ?? "") ?? {
+            requests: 0,
+            errors: 0,
+            in: 0,
+            out: 0,
+          };
           cur.requests += r.requests;
           cur.errors += r.errors;
           cur.in += r.input_tokens;
@@ -475,7 +525,10 @@ export const api = {
         }))
         .sort((a, b) => b.requests - a.requests);
       const accountsById = new Map(
-        (accounts.accounts ?? []).map((a) => [a.id, { label: a.label, provider: a.provider }]),
+        (accounts.accounts ?? []).map((a) => [
+          a.id,
+          { label: a.label, provider: a.provider },
+        ]),
       );
       const byAccount = [...sumBy(accountRows).entries()]
         .map(([id, v]) => ({
@@ -494,7 +547,12 @@ export const api = {
   quotaHistory: (range: QuotaRange): Promise<QuotaHistory> =>
     get<{
       window: string;
-      series?: Array<{ ts: string; remaining_pct: number; drain_per_hour?: number }>;
+      series?: Array<{
+        ts: string;
+        remaining_pct: number;
+        total_pct: number;
+        drain_per_hour?: number;
+      }>;
       accounts?: Array<{
         account_id: string;
         ts: string;
@@ -520,6 +578,7 @@ export const api = {
       series: (r.series ?? []).map((p) => ({
         t: p.ts,
         remainingPct: p.remaining_pct,
+        totalPct: p.total_pct,
         drainPerHour: p.drain_per_hour ?? null,
       })),
       accounts: (r.accounts ?? []).map((a) => ({
@@ -547,8 +606,8 @@ export const api = {
   events: {
     /** GET /api/admin/events/recent?limit=n — backlog for the live feed. */
     recent: (n: number): Promise<RequestEvent[]> =>
-      get<{ events: RawEvent[] }>(`/api/admin/events/recent?limit=${n}`).then((r) =>
-        (r.events ?? []).map(mapEvent),
+      get<{ events: RawEvent[] }>(`/api/admin/events/recent?limit=${n}`).then(
+        (r) => (r.events ?? []).map(mapEvent),
       ),
     /**
      * SSE /api/admin/events/stream — one JSON usage event per message.
@@ -557,11 +616,19 @@ export const api = {
      */
     stream: (
       handler: (e: RequestEvent) => void,
-      opts?: { onOpen?: () => void; onError?: () => void },
+      opts?: { onOpen?: () => void; onError?: (closed: boolean) => void },
     ): (() => void) => {
       const es = new EventSource("/api/admin/events/stream");
       es.onopen = () => opts?.onOpen?.();
-      es.onerror = () => opts?.onError?.();
+      es.onerror = () => {
+        opts?.onError?.(es.readyState === EventSource.CLOSED);
+        void api.auth
+          .status()
+          .then((s) => {
+            if (!s.authed) window.dispatchEvent(new Event(unauthedEvent));
+          })
+          .catch(() => {});
+      };
       es.onmessage = (msg) => {
         try {
           handler(mapEvent(JSON.parse(msg.data) as RawEvent));
@@ -575,16 +642,19 @@ export const api = {
 
   routing: {
     /** GET /api/admin/routing */
-    get: (): Promise<Routing> => get<RawRouting>("/api/admin/routing").then(mapRouting),
+    get: (): Promise<Routing> =>
+      get<RawRouting>("/api/admin/routing").then(mapRouting),
     /** PUT /api/admin/routing — writes config.yaml (hot reload). */
     save: (next: Routing): Promise<Routing> =>
       put<RawRouting>("/api/admin/routing", {
         strategy: next.strategy,
         session_affinity: next.sessionAffinity,
-        affinity_ttl: minToDur(next.affinityTtlMin),
+        affinity_ttl: next.affinityTtlRaw ?? minToDur(next.affinityTtlMin),
+        model_providers: next.modelProviders,
         failover: {
           max_attempts: next.failover.maxAttempts,
-          cooldown: minToDur(next.failover.cooldownMin),
+          cooldown:
+            next.failover.cooldownRaw ?? minToDur(next.failover.cooldownMin),
           transient_statuses: next.failover.transientStatuses,
         },
       }).then(mapRouting),
@@ -600,15 +670,22 @@ export const api = {
      * it sends). Writes config.yaml, applies right away.
      */
     save: (hidden: string[]): Promise<ModelsState> =>
-      put<RawModelsState>("/api/admin/models/visibility", { hidden }).then(mapModels),
+      put<RawModelsState>("/api/admin/models/visibility", { hidden }).then(
+        mapModels,
+      ),
   },
 
   keys: {
     /** GET /api/admin/keys */
     list: (): Promise<ApiKey[]> =>
-      get<{ keys: RawKey[] }>("/api/admin/keys").then((r) => (r.keys ?? []).map(mapKey)),
+      get<{ keys: RawKey[] }>("/api/admin/keys").then((r) =>
+        (r.keys ?? []).map(mapKey),
+      ),
     /** POST /api/admin/keys {name, rpm} — the raw key is shown exactly once. */
-    create: (input: { name: string; rpm: number | null }): Promise<{ key: ApiKey; raw: string }> =>
+    create: (input: {
+      name: string;
+      rpm: number | null;
+    }): Promise<{ key: ApiKey; raw: string }> =>
       post<{ key: RawKey; raw: string }>("/api/admin/keys", {
         name: input.name,
         rpm: input.rpm ?? 0,
@@ -617,7 +694,8 @@ export const api = {
     setDisabled: (name: string, disabled: boolean): Promise<void> =>
       patch(`/api/admin/keys/${encodeURIComponent(name)}`, { disabled }),
     /** DELETE /api/admin/keys/{name}. */
-    delete: (name: string): Promise<void> => del(`/api/admin/keys/${encodeURIComponent(name)}`),
+    delete: (name: string): Promise<void> =>
+      del(`/api/admin/keys/${encodeURIComponent(name)}`),
   },
 
   environments: {
@@ -648,7 +726,9 @@ export const api = {
           platform: e.platform,
           createdAt: e.created_at,
           requests: e.requests,
-          lastRequestAt: isZeroTs(e.last_request_at ?? undefined) ? null : e.last_request_at!,
+          lastRequestAt: isZeroTs(e.last_request_at ?? undefined)
+            ? null
+            : e.last_request_at!,
           keyDisabled: e.key_disabled,
         })),
       ),
@@ -682,7 +762,10 @@ export const api = {
         firstRun: s.first_run,
       })),
     /** PUT /api/admin/settings — bind and/or raw config.yaml (validated). */
-    save: (next: { bind?: Settings["bind"]; configYaml?: string }): Promise<Settings> =>
+    save: (next: {
+      bind?: Settings["bind"];
+      configYaml?: string;
+    }): Promise<Settings> =>
       put<{
         bind: { host: string; port: number };
         auth?: RawAuthSettings;
@@ -703,7 +786,10 @@ export const api = {
      * to password clears it. The reply carries the settings snapshot with
      * the new secret in auth.gatewaySecret.
      */
-    setAuthMode: (mode: "password" | "gateway", regenerate = false): Promise<Settings> =>
+    setAuthMode: (
+      mode: "password" | "gateway",
+      regenerate = false,
+    ): Promise<Settings> =>
       post<{
         bind: { host: string; port: number };
         auth?: RawAuthSettings;

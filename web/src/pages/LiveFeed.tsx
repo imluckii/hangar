@@ -1,391 +1,280 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Pause, Play } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Provider, RequestEvent } from "../api/types";
-import { Page } from "../components/Page";
+import { Page, LoadError } from "../components/Page";
 import { PageHeader } from "../components/Panel";
 import { Button } from "../components/Button";
 import { Segmented } from "../components/Segmented";
-import { EmptyState } from "../components/EmptyState";
-import { ProviderDot } from "../components/Status";
-import { fmtClock, fmtLatency, fmtTok, plural } from "../lib/format";
-import { cn } from "../lib/cn";
-
-const ROW_H = 36;
-const ROW_H_MOBILE = 52;
-const MAX_ROWS = 200;
-/** LLM streams legitimately run for seconds; only flag real outliers. */
-const SLOW_MS = 10_000;
-
-type StatusFilter = "all" | "ok" | "err";
-type ProviderFilter = "all" | Provider;
-
-/** Status chip: tinted background + the number itself, readable at a glance. */
-function StatusChip({ status }: { status: number }) {
-  return (
-    <span
-      className={cn(
-        "tnum inline-flex h-[18px] w-9 shrink-0 items-center justify-center rounded-sm text-micro font-medium",
-        status < 300
-          ? "bg-ok/10 text-ok"
-          : status === 429
-            ? "bg-warn/10 text-warn"
-            : "bg-err/10 text-err",
-      )}
-    >
-      {status}
-    </span>
-  );
-}
-
-/** One feed row. Phones get a compact two-line layout, sm+ the full grid. */
-function FeedRow({ e, label }: { e: RequestEvent; label: string | undefined }) {
-  return (
-    <div className="border-b border-line font-mono text-fine last:border-b-0 hover:bg-bg2/40">
-      {/* phone: two compact lines */}
-      <div className="flex min-h-[44px] flex-col justify-center gap-0.5 px-4 py-1.5 sm:hidden">
-        <div className="flex items-center gap-2">
-          <StatusChip status={e.status} />
-          <span className="min-w-0 flex-1 truncate text-hi" title={e.errorKind ?? e.model}>
-            {e.model}
-          </span>
-          <span className={cn("tnum shrink-0", e.latencyMs > SLOW_MS ? "text-warn" : "text-mid")}>
-            {fmtLatency(e.latencyMs)}
-          </span>
-        </div>
-        <div className="flex min-w-0 items-center gap-2 text-micro text-low">
-          <span className="tnum shrink-0">{fmtClock(e.ts)}</span>
-          <span className="flex min-w-0 shrink items-center gap-1.5">
-            <ProviderDot provider={e.provider} />
-            <span className="truncate" title={e.accountId}>
-              {label ?? e.accountId}
-            </span>
-          </span>
-          <span className="tnum ml-auto shrink-0">
-            {e.status < 400 ? `${fmtTok(e.tokensIn)} / ${fmtTok(e.tokensOut)}` : "-"}
-          </span>
-        </div>
-      </div>
-
-      {/* sm and up: single line */}
-      <div className="hidden items-center gap-3 px-5 sm:flex" style={{ height: ROW_H }}>
-        <span className="tnum w-[58px] shrink-0 text-low">{fmtClock(e.ts)}</span>
-        <StatusChip status={e.status} />
-        <span className="flex w-[130px] shrink-0 items-center gap-1.5 text-mid">
-          <ProviderDot provider={e.provider} />
-          <span className="truncate" title={e.accountId}>
-            {label ?? e.accountId}
-          </span>
-        </span>
-        <span className="min-w-0 flex-1 truncate text-hi" title={e.errorKind ?? undefined}>
-          {e.model}
-        </span>
-        <span
-          className="hidden w-[150px] shrink-0 truncate text-low lg:block"
-          title={e.keyName ? `key: ${e.keyName}` : undefined}
-        >
-          {e.endpoint}
-          {e.keyName ? ` · ${e.keyName}` : ""}
-        </span>
-        <span className="tnum hidden w-[112px] shrink-0 text-right text-mid sm:block">
-          {e.status < 400 ? `${fmtTok(e.tokensIn)} / ${fmtTok(e.tokensOut)}` : "-"}
-        </span>
-        <span
-          className={cn(
-            "tnum w-[60px] shrink-0 text-right",
-            e.latencyMs > SLOW_MS ? "text-warn" : "text-mid",
-          )}
-        >
-          {fmtLatency(e.latencyMs)}
-        </span>
-      </div>
-    </div>
-  );
-}
-
-function FilterSelect({
-  label,
-  value,
-  onChange,
-  options,
-}: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  options: Array<{ value: string; label: string }>;
-}) {
-  return (
-    <select
-      aria-label={label}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      // 16px on phones: iOS zooms any smaller focused form control
-      className="hit h-11 max-w-56 cursor-pointer rounded-md border border-line bg-bg0 px-2 text-base text-mid sm:h-8 sm:max-w-none sm:text-caption"
-    >
-      {options.map((o) => (
-        <option key={o.value} value={o.value}>
-          {o.label}
-        </option>
-      ))}
-    </select>
-  );
-}
-
+import { fmtLatency, fmtTok, relTime } from "../lib/format";
+import { useNow } from "../lib/hooks";
+type Connection = "connecting" | "live" | "reconnecting" | "disconnected";
+const cap = 200;
+const merge = (a: RequestEvent[], b: RequestEvent[]) => {
+  const seen = new Set<string>();
+  return [...a, ...b]
+    .filter((e) => {
+      if (seen.has(e.id)) return false;
+      seen.add(e.id);
+      return true;
+    })
+    .sort((x, y) => +new Date(y.ts) - +new Date(x.ts))
+    .slice(0, cap);
+};
 export default function LiveFeedPage() {
-  const [events, setEvents] = useState<RequestEvent[]>([]);
-  const [paused, setPaused] = useState(false);
-  const [pending, setPending] = useState<RequestEvent[]>([]);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [providerFilter, setProviderFilter] = useState<ProviderFilter>("all");
-  const [accountFilter, setAccountFilter] = useState("all");
-  const [modelFilter, setModelFilter] = useState("all");
-  const [connected, setConnected] = useState(false);
-  const [labels, setLabels] = useState<Record<string, string>>({});
-  const [filtersOpen, setFiltersOpen] = useState(false);
-
-  const pausedRef = useRef(paused);
-  useEffect(() => {
-    pausedRef.current = paused;
-  }, [paused]);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const prevLen = useRef(events.length);
-
-  // Backlog for instant history + account labels. The backlog order is not
-  // guaranteed; sort so the newest request is always the first row.
-  useEffect(() => {
-    let alive = true;
+  const [events, setEvents] = useState<RequestEvent[]>([]),
+    [pending, setPending] = useState<RequestEvent[]>([]),
+    [paused, setPaused] = useState(false),
+    [status, setStatus] = useState("all"),
+    [provider, setProvider] = useState<Provider | "all">("all"),
+    [account, setAccount] = useState("all"),
+    [model, setModel] = useState("all"),
+    [connection, setConnection] = useState<Connection>("connecting"),
+    [attempt, setAttempt] = useState(0),
+    [filters, setFilters] = useState(false),
+    [labels, setLabels] = useState<Record<string, string>>({}),
+    [error, setError] = useState<string | null>(null);
+  const held = useRef(false);
+  const now = useNow(15000);
+  const backlog = () =>
     api.events
       .recent(60)
-      .then((evts) =>
-        alive &&
-        setEvents((list) => {
-          const asc = [...evts].sort((a, b) => +new Date(a.ts) - +new Date(b.ts));
-          return [...asc.reverse().slice(0, 60), ...list].slice(0, MAX_ROWS);
-        }),
-      )
-      .catch(() => {});
+      .then((e) => {
+        setEvents((list) => merge(list, e));
+        setError(null);
+      })
+      .catch((e) => setError(e.message));
+  useEffect(() => {
+    void backlog();
     api.accounts
       .list()
-      .then((accs) => {
-        if (!alive) return;
-        const map: Record<string, string> = {};
-        for (const a of accs) map[a.id] = a.label;
-        setLabels(map);
-      })
+      .then((a) => setLabels(Object.fromEntries(a.map((v) => [v.id, v.label]))))
       .catch(() => {});
-    return () => {
-      alive = false;
-    };
   }, []);
-
-  // Live stream (SSE; EventSource reconnects on its own).
   useEffect(() => {
-    return api.events.stream(
+    let timer: ReturnType<typeof setTimeout>;
+    setConnection("connecting");
+    const stop = api.events.stream(
       (e) => {
-        if (pausedRef.current) {
-          setPending((p) => [e, ...p].slice(0, MAX_ROWS));
-        } else {
-          setEvents((list) => [e, ...list].slice(0, MAX_ROWS));
-        }
+        if (held.current) setPending((p) => merge([e], p));
+        else setEvents((list) => merge([e], list));
       },
       {
-        onOpen: () => setConnected(true),
-        onError: () => setConnected(false),
+        onOpen: () => {
+          clearTimeout(timer);
+          setConnection("live");
+        },
+        onError: (closed) => {
+          setConnection(closed ? "disconnected" : "reconnecting");
+          clearTimeout(timer);
+          timer = setTimeout(() => setConnection("disconnected"), 15000);
+        },
       },
     );
-  }, []);
-
-  // keep reading position stable while new rows land on top
-  useLayoutEffect(() => {
-    const el = listRef.current;
-    if (!el) return;
-    const delta = events.length - prevLen.current;
-    prevLen.current = events.length;
-    const rowH = window.matchMedia("(min-width: 640px)").matches ? ROW_H : ROW_H_MOBILE;
-    if (delta > 0 && el.scrollTop > 8) {
-      el.scrollTop += delta * rowH;
+    return () => {
+      clearTimeout(timer);
+      stop();
+    };
+  }, [attempt]);
+  const shown = events.filter(
+    (e) =>
+      (status === "all" ||
+        (status === "ok" ? e.status < 400 : e.status >= 400)) &&
+      (provider === "all" || e.provider === provider) &&
+      (account === "all" || e.accountId === account) &&
+      (model === "all" || e.model === model),
+  );
+  const togglePause = () => {
+    if (paused) {
+      setEvents((list) => merge(pending, list));
+      setPending([]);
     }
-  }, [events.length]);
-
-  const resume = () => {
-    setEvents((list) => [...pending, ...list].slice(0, MAX_ROWS));
-    setPending([]);
-    setPaused(false);
-    requestAnimationFrame(() => listRef.current?.scrollTo({ top: 0 }));
+    held.current = !paused;
+    setPaused(!paused);
   };
-
-  const models = [...new Set(events.map((e) => e.model))].sort();
-  const accountOptions = [
-    { value: "all", label: "Account: all" },
-    ...Object.entries(labels).map(([id, name]) => ({ value: id, label: `Account: ${name}` })),
-  ];
-  const modelOptions = [
-    { value: "all", label: "Model: all" },
-    ...models.map((m) => ({ value: m, label: `Model: ${m}` })),
-  ];
-
-  const shown = events.filter((e) => {
-    if (statusFilter === "ok" && e.status >= 400) return false;
-    if (statusFilter === "err" && e.status < 400) return false;
-    if (providerFilter !== "all" && e.provider !== providerFilter) return false;
-    if (accountFilter !== "all" && e.accountId !== accountFilter) return false;
-    if (modelFilter !== "all" && e.model !== modelFilter) return false;
-    return true;
-  });
-
-  const extraFilters =
-    (providerFilter !== "all" ? 1 : 0) +
-    (accountFilter !== "all" ? 1 : 0) +
-    (modelFilter !== "all" ? 1 : 0);
-
   return (
     <Page>
       <PageHeader
         title="Live feed"
-        description="Every request as it lands, newest first."
+        description="Inspect completed requests as they arrive."
         actions={
           <Segmented
-            size="sm"
             ariaLabel="Filter by status"
             options={[
               { value: "all", label: "All" },
               { value: "ok", label: "OK" },
               { value: "err", label: "Errors" },
             ]}
-            value={statusFilter}
-            onChange={setStatusFilter}
+            value={status}
+            onChange={setStatus}
           />
         }
       />
-
-      {/* Status line + the feed's one control (pause), then filters collapsed. */}
-      <div className="card overflow-hidden">
-        <div className="flex h-11 items-center justify-between gap-3 border-b border-line px-4 md:px-5">
-          <span className="flex items-center gap-2 text-caption text-mid">
+      {error && <LoadError message={error} onRetry={() => void backlog()} />}
+      <section className="card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4 md:p-5">
+          <div className="flex items-center gap-2 text-small">
             <span
-              className={cn(
-                "size-1.5 rounded-full",
-                paused ? "bg-low" : connected ? "bg-ok" : "bg-warn",
-              )}
+              className={`size-2 rounded-full ${connection === "live" ? "bg-ok" : "bg-warn"}`}
             />
-            {paused ? "Paused" : connected ? "Live" : "Reconnecting"}
-          </span>
-          <span className="flex items-center gap-3">
-            <span className="tnum text-fine text-low">{plural(shown.length, "event")}</span>
-            <button
-              type="button"
-              onClick={() => setFiltersOpen((v) => !v)}
-              aria-expanded={filtersOpen}
-              className="hit inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md px-2 text-caption text-mid transition-colors duration-150 hover:bg-bg2 hover:text-hi sm:min-h-0 sm:py-1"
+            <span role="status">
+              {connection === "live"
+                ? "Connected"
+                : connection === "connecting"
+                  ? "Connecting"
+                  : connection === "reconnecting"
+                    ? "Reconnecting"
+                    : "Disconnected"}
+            </span>
+            {paused && <span className="text-low">Display paused</span>}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {connection === "disconnected" && (
+              <Button size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                Reconnect
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-expanded={filters}
+              onClick={() => setFilters(!filters)}
             >
               Filters
-              {extraFilters > 0 && (
-                <span className="tnum rounded-full bg-accent/15 px-1.5 py-px font-mono text-fine text-accent">
-                  {extraFilters}
-                </span>
-              )}
-              <ChevronDown
-                size={13}
-                className={cn("transition-transform duration-150", filtersOpen ? "" : "-rotate-90")}
-              />
-            </button>
-            {paused ? (
-              <Button
-                variant="default"
-                size="sm"
-                title="Resume: flush the held events into the feed and keep streaming"
-                onClick={resume}
-              >
-                <Play size={12} />
-                Resume
-                {pending.length > 0 && (
-                  <span className="tnum ml-1 rounded-full bg-accent/15 px-1.5 py-px font-mono text-fine text-accent">
-                    {pending.length} new
-                  </span>
-                )}
-              </Button>
-            ) : (
-              <Button
-                variant="ghost"
-                size="sm"
-                title="Pause: holds new events so the list stops moving; nothing is lost"
-                onClick={() => setPaused(true)}
-              >
-                <Pause size={12} />
-                Pause
-              </Button>
-            )}
-          </span>
+            </Button>
+            <Button size="sm" onClick={togglePause}>
+              {paused
+                ? `Resume${pending.length ? ` (${pending.length} new)` : ""}`
+                : "Pause"}
+            </Button>
+          </div>
         </div>
-
-        {filtersOpen && (
-          <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 md:px-5">
-            <Segmented
+        {connection === "disconnected" && (
+          <p className="px-4 pb-4 text-small text-warn md:px-5">
+            The live connection is down. Reconnect to receive new requests.
+          </p>
+        )}
+        {filters && (
+          <div className="grid grid-cols-1 gap-3 border-t border-line p-4 sm:grid-cols-3 md:p-5">
+            {[
+              {
+                label: "Provider",
+                value: provider,
+                change: (v: string) => setProvider(v as Provider | "all"),
+                options: ["codex", "claude", "opencode-go"].map((v) => [v, v]),
+              },
+              {
+                label: "Account",
+                value: account,
+                change: setAccount,
+                options: [
+                  ...new Set([
+                    ...Object.keys(labels),
+                    ...events.map((e) => e.accountId),
+                  ]),
+                ].map((id) => [id, labels[id] ?? id]),
+              },
+              {
+                label: "Model",
+                value: model,
+                change: setModel,
+                options: [...new Set(events.map((e) => e.model))]
+                  .sort()
+                  .map((id) => [id, id]),
+              },
+            ].map((f) => (
+              <label key={f.label} className="min-w-0 text-caption text-mid">
+                {f.label}
+                <select
+                  value={f.value}
+                  onChange={(e) => f.change(e.target.value)}
+                  className="mt-1.5 h-11 w-full rounded-md border border-line2 bg-bg0 px-3 text-base"
+                >
+                  <option value="all">All</option>
+                  {f.options.map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+            <Button
               size="sm"
-              ariaLabel="Filter by provider"
-              options={[
-                { value: "all", label: "All" },
-                { value: "codex", label: "Codex" },
-                { value: "claude", label: "Claude" },
-              ]}
-              value={providerFilter}
-              onChange={setProviderFilter}
-            />
-            <FilterSelect
-              label="Filter by account"
-              value={accountFilter}
-              onChange={setAccountFilter}
-              options={accountOptions}
-            />
-            <FilterSelect
-              label="Filter by model"
-              value={modelFilter}
-              onChange={setModelFilter}
-              options={modelOptions}
-            />
-            {extraFilters > 0 && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setProviderFilter("all");
-                  setAccountFilter("all");
-                  setModelFilter("all");
-                }}
-              >
-                Clear
-              </Button>
-            )}
+              variant="ghost"
+              onClick={() => {
+                setProvider("all");
+                setAccount("all");
+                setModel("all");
+              }}
+            >
+              Clear filters
+            </Button>
           </div>
         )}
-
         <div
-          ref={listRef}
-          className="h-[calc(100dvh-400px)] min-h-[320px] overflow-y-auto overscroll-contain sm:h-[calc(100dvh-340px)] sm:min-h-[420px] lg:h-[calc(100vh-300px)]"
           role="log"
-          aria-live="off"
           aria-label="Request stream"
+          aria-live="off"
+          className="max-h-[650px] min-h-64 overflow-y-auto border-t border-line"
         >
-          {shown.length === 0 ? (
-            <div className="p-6 sm:p-8">
-              <EmptyState
-                title={
-                  events.length === 0
-                    ? "Waiting for the first request"
-                    : "No events match this filter"
-                }
-                body={
-                  events.length === 0
-                    ? "Point a client at /v1/chat/completions or /v1/messages. Every served request lands here in real time."
-                    : "Loosen the filters above, or wait for the next request."
-                }
-              />
+          {shown.map((e) => (
+            <article
+              key={e.id}
+              className="border-b border-line px-4 py-3 last:border-0 md:px-5"
+            >
+              <div className="flex items-center gap-3">
+                <span
+                  className={`w-9 shrink-0 text-small tnum ${e.status < 400 ? "text-ok" : e.status === 429 ? "text-warn" : "text-err"}`}
+                >
+                  {e.status}
+                </span>
+                <p
+                  className="min-w-0 flex-1 truncate font-mono text-caption"
+                  title={e.model}
+                >
+                  {e.model}
+                </p>
+                <span className="shrink-0 text-caption text-mid tnum">
+                  {fmtLatency(e.latencyMs)}
+                </span>
+              </div>
+              <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 text-caption text-low">
+                <p
+                  className="min-w-0 truncate"
+                  title={`${e.accountId} / ${e.endpoint}${e.keyName ? ` / ${e.keyName}` : ""}`}
+                >
+                  {relTime(e.ts, now)} <span className="mx-2">/</span>
+                  {labels[e.accountId] ?? e.accountId}
+                </p>
+                <p className="shrink-0 tnum">
+                  {fmtTok(e.tokensIn)} in / {fmtTok(e.tokensOut)} out
+                </p>
+              </div>
+              <p className="mt-2 truncate font-mono text-fine text-low">
+                {e.endpoint}
+                {e.keyName ? ` / ${e.keyName}` : ""}
+                {e.errorKind ? ` / ${e.errorKind}` : ""}
+              </p>
+            </article>
+          ))}
+          {shown.length === 0 && (
+            <div className="p-5">
+              <p className="text-body">
+                {events.length ? "No matching requests" : "No requests yet"}
+              </p>
+              <p className="mt-2 text-small leading-6 text-mid">
+                {events.length
+                  ? "Clear the filters to see recent requests."
+                  : "Send a request through the proxy. Completed requests will appear here."}
+              </p>
             </div>
-          ) : (
-            shown.map((e) => <FeedRow key={e.id} e={e} label={labels[e.accountId]} />)
           )}
         </div>
-      </div>
+      </section>
+      <p className="mt-3 text-caption text-low">
+        Showing {shown.length} of the most recent {cap} requests. Pausing holds
+        up to {cap} new requests.
+      </p>
     </Page>
   );
 }

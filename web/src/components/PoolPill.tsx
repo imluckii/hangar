@@ -3,46 +3,46 @@ import { api } from "../api/client";
 import type { Summary } from "../api/types";
 import { useInterval } from "../lib/hooks";
 import { cn } from "../lib/cn";
-
-/** Global pool pulse for the topbar: dot + "N active" + exceptions, as words. */
 export function PoolPill({ className }: { className?: string }) {
-  const [s, setS] = useState<Summary | null>(null);
-
+  const [data, setData] = useState<Summary | null>(null);
+  const [failed, setFailed] = useState(false);
+  const load = () =>
+    api
+      .summary()
+      .then((d) => {
+        setData(d);
+        setFailed(false);
+      })
+      .catch(() => setFailed(true));
   useEffect(() => {
-    let alive = true;
-    api.summary().then((d) => alive && setS(d));
-    return () => {
-      alive = false;
-    };
+    void load();
   }, []);
-  useInterval(() => {
-    api.summary().then(setS).catch(() => {});
-  }, 12_000);
-
-  if (!s) return null;
-  const p = s.pool;
-  const tone = p.errorAccounts > 0 ? "bg-err" : p.cooldownAccounts > 0 ? "bg-warn" : "bg-ok";
-  const exceptions: string[] = [];
-  if (p.cooldownAccounts) exceptions.push(`${p.cooldownAccounts} cooldown`);
-  if (p.pausedAccounts) exceptions.push(`${p.pausedAccounts} paused`);
-  if (p.errorAccounts) exceptions.push(`${p.errorAccounts} error`);
-
+  useInterval(() => void load(), 12000);
   return (
-    <div className={cn("flex min-w-0 items-center gap-4", className)}>
-      <div className="flex h-7 min-w-0 items-center gap-2 overflow-hidden rounded-full border border-line bg-bg1 px-3">
-        <span className={`size-1.5 shrink-0 rounded-full ${tone}`} />
-        <span className="tnum shrink-0 text-caption text-hi">
-          {p.activeAccounts} active
-        </span>
-        {exceptions.length > 0 && (
-          <span
-            className="truncate text-caption text-low"
-            title={exceptions.join(" · ")}
-          >
-            {exceptions.join(" · ")}
-          </span>
+    <span
+      className={cn(
+        "flex min-w-0 items-center gap-2 text-caption text-mid",
+        className,
+      )}
+      title={
+        failed
+          ? "Couldn’t refresh pool status. Open Dashboard and retry."
+          : undefined
+      }
+    >
+      <span
+        className={cn(
+          "size-2 shrink-0 rounded-full",
+          failed ? "bg-warn" : data?.pool.activeAccounts ? "bg-ok" : "bg-low",
         )}
-      </div>
-    </div>
+      />
+      <span className="truncate">
+        {failed
+          ? "Status unavailable"
+          : data
+            ? `${data.pool.activeAccounts} serving`
+            : "Checking pool"}
+      </span>
+    </span>
   );
 }

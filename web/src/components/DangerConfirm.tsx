@@ -12,9 +12,10 @@ export function DangerConfirm({
 }: {
   label: string;
   confirmLabel: string;
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<void>;
 }) {
   const [armed, setArmed] = useState(false);
+  const [pending, setPending] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(null);
 
   useEffect(() => {
@@ -30,10 +31,16 @@ export function DangerConfirm({
     <Button
       variant={armed ? "danger" : "ghost"}
       size="sm"
-      onClick={() => {
+      disabled={pending}
+      onClick={async () => {
         if (armed) {
           setArmed(false);
-          onConfirm();
+          setPending(true);
+          try {
+            await onConfirm();
+          } finally {
+            setPending(false);
+          }
         } else {
           setArmed(true);
         }

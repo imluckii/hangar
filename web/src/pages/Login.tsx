@@ -27,20 +27,23 @@ export default function LoginPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const mismatch = bootstrap && confirm !== "" && password !== confirm;
+  const [setupComplete, setSetupComplete] = useState(false);
+  const needsSetup = bootstrap && !setupComplete;
+  const mismatch = needsSetup && confirm !== "" && password !== confirm;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!password || busy || mismatch) return;
-    if (bootstrap && password.length < 8) {
+    if (needsSetup && password.length < 8) {
       setError("Pick at least 8 characters.");
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      if (bootstrap) {
+      if (needsSetup) {
         await api.auth.setPassword(password);
+        setSetupComplete(true);
         // The engine set the hash; mint the session with the same password.
         await api.auth.login(password);
       } else {
@@ -48,7 +51,9 @@ export default function LoginPage({
       }
       onLogin();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Sign-in failed. Try again");
+      setError(
+        err instanceof Error ? err.message : "Sign-in failed. Try again",
+      );
       setBusy(false);
     }
   };
@@ -62,11 +67,24 @@ export default function LoginPage({
       }}
     >
       <div className="w-full max-w-[340px]">
-        <div className="mb-8 flex flex-col items-center">
-          <Mark size={38} />
-          <h1 className="mt-4 text-stat font-semibold tracking-tight text-hi">Hangar</h1>
+        <div className="mb-6 flex flex-col items-start">
+          <div className="mb-6 flex items-center gap-3 text-lead font-semibold">
+            <Mark size={26} />
+            Hangar
+          </div>
+          <h1 className="mt-4 text-title font-medium tracking-tight text-hi">
+            {gateway
+              ? "Open through your proxy"
+              : needsSetup
+                ? "Set your password"
+                : "Sign in"}
+          </h1>
           <p className="mt-1 text-small text-mid">
-            {gateway ? "Admin login is disabled" : bootstrap ? "Set the admin password" : "Sign in to the admin panel"}
+            {gateway
+              ? "Admin login is disabled"
+              : needsSetup
+                ? "Set the admin password"
+                : "Manage accounts, routing and client access."}
           </p>
         </div>
 
@@ -80,67 +98,76 @@ export default function LoginPage({
                 <ShieldCheck size={16} />
               </span>
               <div>
-                <p className="text-small text-hi">This panel uses proxy sign-in</p>
+                <p className="text-small text-hi">
+                  This panel uses proxy sign-in
+                </p>
                 <p className="mt-1.5 text-caption leading-5 text-mid">
-                  Your reverse proxy signs you in. Open hangar through its public URL and
-                  you'll be signed in automatically. There is no password to enter here.
+                  Your reverse proxy signs you in. Open hangar through its
+                  public URL and you'll be signed in automatically. There is no
+                  password to enter here.
                 </p>
               </div>
             </div>
           </div>
         ) : (
-        <form
-          onSubmit={submit}
-          className="rounded-xl border border-line bg-bg1 p-5"
-        >
-          <label className="block">
-            <span className="mb-1.5 block text-caption text-mid">
-              {bootstrap ? "New admin password" : "Admin password"}
-            </span>
-            <Input
-              type="password"
-              value={password}
-              autoFocus
-              autoComplete={bootstrap ? "new-password" : "current-password"}
-              placeholder="••••••••"
-              onChange={(e) => {
-                setPassword(e.target.value);
-                setError(null);
-              }}
-            />
-          </label>
-
-          {bootstrap && (
-            <label className="mt-3 block">
-              <span className="mb-1.5 block text-caption text-mid">Confirm password</span>
+          <form
+            onSubmit={submit}
+            className="rounded-xl border border-line bg-bg1 p-5"
+          >
+            <label className="block">
+              <span className="mb-1.5 block text-caption text-mid">
+                {needsSetup ? "New admin password" : "Admin password"}
+              </span>
               <Input
                 type="password"
-                value={confirm}
-                autoComplete="new-password"
+                value={password}
+                autoFocus
+                autoComplete={needsSetup ? "new-password" : "current-password"}
                 placeholder="••••••••"
                 onChange={(e) => {
-                  setConfirm(e.target.value);
+                  setPassword(e.target.value);
                   setError(null);
                 }}
               />
             </label>
-          )}
 
-          {(error || mismatch) && (
-            <p className="mt-2 text-small text-err" role="alert">
-              {mismatch ? "The passwords don't match." : error}
-            </p>
-          )}
+            {needsSetup && (
+              <label className="mt-3 block">
+                <span className="mb-1.5 block text-caption text-mid">
+                  Confirm password
+                </span>
+                <Input
+                  type="password"
+                  value={confirm}
+                  autoComplete="new-password"
+                  placeholder="••••••••"
+                  onChange={(e) => {
+                    setConfirm(e.target.value);
+                    setError(null);
+                  }}
+                />
+              </label>
+            )}
 
-          <Button
-            type="submit"
-            variant="primary"
-            className="mt-4 h-12 w-full sm:h-10"
-            disabled={!password || busy || mismatch}
-          >
-            {busy ? "Checking" : bootstrap ? "Set password & unlock" : "Unlock panel"}
-          </Button>
-        </form>
+            {(error || mismatch) && (
+              <p className="mt-2 text-small text-err" role="alert">
+                {mismatch ? "The passwords don't match." : error}
+              </p>
+            )}
+
+            <Button
+              type="submit"
+              variant="primary"
+              className="mt-4 h-12 w-full sm:h-10"
+              disabled={!password || busy || mismatch}
+            >
+              {busy
+                ? "Checking"
+                : needsSetup
+                  ? "Set password and sign in"
+                  : "Sign in"}
+            </Button>
+          </form>
         )}
 
         <p className="mt-4 text-center text-fine text-low">

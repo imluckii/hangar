@@ -48,16 +48,60 @@ export function CardSkeleton() {
 /** Row-list skeleton (tables, live feed backlog). */
 export function RowsSkeleton({ rows = 5 }: { rows?: number }) {
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-bg1" aria-busy="true" aria-label="Loading">
+    <div
+      className="overflow-hidden rounded-lg border border-line bg-bg1"
+      aria-busy="true"
+      aria-label="Loading"
+    >
       {Array.from({ length: rows }).map((_, i) => (
         <div
           key={i}
           className="flex items-center gap-4 border-b border-line px-4 py-3 last:border-0 md:px-5"
         >
-          <div className="h-3 rounded bg-bg2/60" style={{ width: `${34 + ((i * 13) % 22)}%` }} />
+          <div
+            className="h-3 rounded bg-bg2/60"
+            style={{ width: `${34 + ((i * 13) % 22)}%` }}
+          />
           <div className="ml-auto h-3 w-14 rounded bg-bg2/40" />
         </div>
       ))}
+    </div>
+  );
+}
+
+export function PageError({
+  title,
+  message,
+  onRetry,
+}: {
+  title: string;
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div>
+      <h1 className="mb-4 text-title font-medium">{title}</h1>
+      <LoadError message={message} onRetry={onRetry} />
+    </div>
+  );
+}
+export function LoadError({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="error-note" role="alert">
+      <p className="text-small break-words">{message}</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="mt-2 min-h-11 cursor-pointer text-small font-medium text-accent"
+      >
+        Try again
+      </button>
     </div>
   );
 }

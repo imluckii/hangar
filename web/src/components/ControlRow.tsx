@@ -20,12 +20,14 @@ export function ControlRow({
   className?: string;
 }) {
   return (
-    <div className={cn("flex items-start justify-between gap-x-3", className)}>
+    <div className={cn("flex items-center justify-between gap-x-3", className)}>
       <div className="min-w-0 flex-1">
         {title && <p className="text-small text-hi">{title}</p>}
         {children}
       </div>
-      <div className="flex w-16 shrink-0 items-start justify-end pt-0.5">{control}</div>
+      <div className="flex w-16 shrink-0 items-center justify-end">
+        {control}
+      </div>
     </div>
   );
 }

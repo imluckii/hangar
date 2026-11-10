@@ -20,16 +20,23 @@ export function Toggle({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "hit-lg relative h-[18px] w-8 shrink-0 cursor-pointer rounded-full border",
-        checked ? "border-accent/60 bg-accent" : "border-line2 bg-bg3",
+        "relative flex h-11 w-16 shrink-0 cursor-pointer items-center justify-center rounded-md",
         disabled && "pointer-events-none opacity-40",
       )}
     >
       <span
+        aria-hidden
         className={cn(
-          "absolute top-1/2 size-3 -translate-y-1/2 rounded-full bg-hi",
+          "absolute h-6 w-11 rounded-full",
+          checked ? "bg-accent" : "bg-bg3 border border-line2",
+        )}
+      />
+      <span
+        className={cn(
+          "absolute top-1/2 size-4 -translate-y-1/2 rounded-full",
+          checked ? "bg-bg0" : "bg-mid",
           "transition-[left] duration-100",
-          checked ? "left-[18px]" : "left-[3px]",
+          checked ? "left-[34px]" : "left-[14px]",
         )}
       />
     </button>

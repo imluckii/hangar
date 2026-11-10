@@ -55,6 +55,18 @@ export function AddAccountWizard({
   const [done, setDone] = useState<ParkedAccount | null>(null);
   const [error, setError] = useState<string | null>(null);
   const cancelled = useRef(false);
+  const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);
+  const runId = useRef(0);
+  const onAddedRef = useRef(onAdded);
+  onAddedRef.current = onAdded;
+  useEffect(() => {
+    if (open) cancelled.current = false;
+    return () => {
+      cancelled.current = true;
+      runId.current++;
+    };
+  }, [open]);
 
   const reset = useCallback(() => {
     setStep("pick");
@@ -67,36 +79,55 @@ export function AddAccountWizard({
 
   const close = useCallback(() => {
     cancelled.current = true;
-    if (device) void api.accounts.loginCancel(device.deviceCode).catch(() => {});
+    runId.current++;
+    if (device)
+      void api.accounts.loginCancel(device.deviceCode).catch(() => {});
     reset();
     onClose();
   }, [device, onClose, reset]);
 
   const start = async (p: Provider) => {
+    if (startingRef.current) return;
+    startingRef.current = true;
+    setStarting(true);
+    const run = ++runId.current;
     cancelled.current = false;
     setError(null);
     try {
       const d = await api.accounts.loginStart(p);
+      if (cancelled.current || run !== runId.current) {
+        void api.accounts.loginCancel(d.deviceCode).catch(() => {});
+        return;
+      }
       setDevice(d);
       setElapsed(0);
       setStep("authorize");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not start the login flow. Try again.");
+      if (!cancelled.current && run === runId.current)
+        setError(
+          e instanceof Error
+            ? e.message
+            : "Could not start the login flow. Try again.",
+        );
+    } finally {
+      startingRef.current = false;
+      setStarting(false);
     }
   };
 
   // poll while authorizing
   useEffect(() => {
-    if (step !== "authorize" || !device) return;
+    if (!open || step !== "authorize" || !device) return;
+    let alive = true;
     const tick = async () => {
-      if (cancelled.current) return;
+      if (!alive || cancelled.current) return;
       try {
         const res = await api.accounts.loginPoll(device.deviceCode);
-        if (cancelled.current) return;
+        if (!alive || cancelled.current) return;
         if (res.status === "complete") {
           setDone(res.account);
           setStep("done");
-          onAdded(res.account.label);
+          onAddedRef.current(res.account.label);
           return;
         }
         if (res.status === "expired") {
@@ -107,31 +138,42 @@ export function AddAccountWizard({
         setPollMsg(res.message ?? "Waiting for authorization");
         timer = setTimeout(tick, device.intervalSec * 1000);
       } catch (e) {
-        if (cancelled.current) return;
-        setError(e instanceof Error ? e.message : "Could not check the login status. Start again.");
+        if (!alive || cancelled.current) return;
+        setError(
+          e instanceof Error
+            ? e.message
+            : "Could not check the login status. Start again.",
+        );
         setStep("pick");
       }
     };
     let timer = setTimeout(tick, device.intervalSec * 1000);
     const clock = setInterval(() => setElapsed((e) => e + 1), 1000);
     return () => {
+      alive = false;
       clearTimeout(timer);
       clearInterval(clock);
     };
-  }, [step, device, onAdded]);
+  }, [step, device, open]);
 
   return (
     <Modal
       open={open}
       onClose={close}
-      title={step === "pick" ? "Add account" : step === "authorize" ? "Authorize Hangar" : "Account parked"}
+      title={
+        step === "pick"
+          ? "Add account"
+          : step === "authorize"
+            ? "Authorize Hangar"
+            : "Account added"
+      }
     >
       {step === "pick" && (
-        <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col gap-3">
           {PROVIDERS.map((p) => (
             <button
               key={p.id}
-              disabled={!p.enabled}
+              disabled={!p.enabled || starting}
               onClick={() => {
                 void start(p.id);
               }}
@@ -145,7 +187,9 @@ export function AddAccountWizard({
               <ProviderTag provider={p.id} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-small font-medium text-hi">{p.name}</span>
+                  <span className="text-small font-medium text-hi">
+                    {p.name}
+                  </span>
                   <span className="text-fine text-low">{p.flow}</span>
                 </div>
                 <p className="mt-1 text-small leading-5 text-mid">{p.note}</p>
@@ -154,7 +198,8 @@ export function AddAccountWizard({
           ))}
           {error && <p className="text-small text-err">{error}</p>}
           <p className="mt-1 text-caption text-low">
-            Logins run through the provider's own device flow. Hangar never sees your password.
+            Logins run through the provider's own device flow. Hangar never sees
+            your password.
           </p>
         </div>
       )}
@@ -182,7 +227,9 @@ export function AddAccountWizard({
             </>
           ) : (
             <>
-              <p className="text-small text-mid">Open this link to authorize Hangar</p>
+              <p className="text-small text-mid">
+                Open this link to authorize Hangar
+              </p>
               <div className="mt-4 flex max-w-full items-center gap-2 rounded-lg border border-line2 bg-bg0 px-5 py-3">
                 <span className="min-w-0 truncate font-mono text-small text-hi">
                   {device.verificationUrl}
@@ -190,18 +237,26 @@ export function AddAccountWizard({
                 <CopyButton text={device.verificationUrl} label="Copy link" />
               </div>
               <p className="mt-3 max-w-[380px] text-caption text-low">
-                The browser must land on the local callback. When working over SSH, forward
-                the port first (ssh -L 54545:localhost:54545 this-host).
+                The browser must land on the local callback. When working over
+                SSH, forward the port first (ssh -L 54545:localhost:54545
+                this-host).
               </p>
             </>
           )}
 
-          <div className="mt-6 flex items-center gap-2.5 text-small text-mid">
-            <span className="size-1.5 shrink-0 rounded-full bg-accent" aria-hidden />
+          <div className="mt-6 flex items-center gap-3 text-small text-mid">
+            <span
+              className="size-1.5 shrink-0 rounded-full bg-accent"
+              aria-hidden
+            />
             {pollMsg}
-            <span className="tnum font-mono text-fine text-low">{elapsed}s</span>
+            <span className="tnum font-mono text-fine text-low">
+              {elapsed}s
+            </span>
           </div>
-          <p className="mt-2 text-caption text-low">Closing this dialog cancels the login.</p>
+          <p className="mt-2 text-caption text-low">
+            Closing this dialog cancels the login.
+          </p>
         </div>
       )}
 
@@ -210,7 +265,9 @@ export function AddAccountWizard({
           <span className="flex size-10 items-center justify-center rounded-full border border-ok/30 bg-ok/10">
             <Check size={18} className="text-ok" />
           </span>
-          <p className="mt-4 text-lead font-medium text-hi">{done.label} parked</p>
+          <p className="mt-4 text-lead font-medium text-hi">
+            {done.label} added
+          </p>
           <p className="mt-1 text-small text-mid">
             {done.provider === "codex" ? "Codex" : "Claude"}
             {done.plan ? ` · ${done.plan}` : ""} · routing enabled

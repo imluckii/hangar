@@ -4,7 +4,7 @@
  * internal/server/panel.go.
  */
 
-export type Provider = "codex" | "claude";
+export type Provider = "codex" | "claude" | "opencode-go";
 
 export type AccountState = "active" | "paused" | "cooldown" | "error";
 
@@ -100,6 +100,7 @@ export interface QuotaPoint {
   t: string;
   /** Σ(100 − used) over reporting accounts at t, in percent. */
   remainingPct: number;
+  totalPct: number;
   /** Drop between consecutive points, % per hour; null on the first. */
   drainPerHour: number | null;
 }
@@ -199,11 +200,14 @@ export interface Routing {
   sessionAffinity: boolean;
   /** Whole minutes; serialized as a Go duration on save. */
   affinityTtlMin: number;
+  affinityTtlRaw?: string;
+  modelProviders?: Record<string, string>;
   failover: {
     /** Total attempts per request, >= 1. */
     maxAttempts: number;
     /** Cooldown after quota/auth errors, in whole minutes. */
     cooldownMin: number;
+    cooldownRaw?: string;
     /** Upstream statuses that fail over per request without cooldown. */
     transientStatuses: number[];
   };
@@ -266,7 +270,11 @@ export interface MintedEnrollToken {
 export interface Settings {
   bind: { host: string; port: number };
   /** Admin auth: gateway mode disables login (X-Hangar-Trust instead). */
-  auth: { authMode: "password" | "gateway"; gatewaySecret: string; hasSecret: boolean };
+  auth: {
+    authMode: "password" | "gateway";
+    gatewaySecret: string;
+    hasSecret: boolean;
+  };
   configYaml: string;
   /** config.yaml does not exist on disk yet (true first run). */
   firstRun: boolean;

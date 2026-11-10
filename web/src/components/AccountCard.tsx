@@ -6,9 +6,8 @@ import { LimitBars } from "./LimitBars";
 import { ProviderTag, StatusPill } from "./Status";
 import { fmtInt, fmtTok, relTime } from "../lib/format";
 import { useNow } from "../lib/hooks";
-
 export function AccountCard({
-  account,
+  account: a,
   onPauseToggle,
   onRemove,
 }: {
@@ -17,10 +16,9 @@ export function AccountCard({
   onRemove: (a: Account) => void | Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
-  const now = useNow(15_000);
-  const a = account;
-
-  const run = async (fn: () => Promise<unknown>) => {
+  const now = useNow();
+  const run = async (fn: () => void | Promise<void>) => {
+    if (busy) return;
     setBusy(true);
     try {
       await fn();
@@ -28,76 +26,63 @@ export function AccountCard({
       setBusy(false);
     }
   };
-
   return (
-    <article className="card flex flex-col gap-3 p-4 md:p-5">
+    <article className="p-4 md:p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <h3 className="text-body font-medium text-hi">{a.label}</h3>
-            <ProviderTag provider={a.provider} />
-            {a.plan && (
-              <span className="rounded-md border border-line px-1.5 py-px text-caption text-mid">
-                {a.plan}
-              </span>
-            )}
-          </div>
+          <h2 className="truncate text-lead font-medium" title={a.label}>
+            {a.label}
+          </h2>
           <p
-            className="mt-1 truncate font-mono text-fine text-low"
-            title={a.email ? `${a.email} · ${a.authFile}` : a.authFile}
+            className="mt-2 truncate font-mono text-caption text-low"
+            title={a.email || a.id}
           >
             {a.email || a.id}
           </p>
         </div>
         <StatusPill status={a.state} />
       </div>
-
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <ProviderTag provider={a.provider} />
+        {a.plan && <span className="text-caption text-low">{a.plan}</span>}
+        <span className="text-caption text-low">
+          Last request {relTime(a.lastSeenAt, now)}
+        </span>
+      </div>
       {(a.state === "cooldown" || a.state === "error") && (
-        <p
-          className={
-            "rounded-md border px-3 py-2 text-small break-words " +
-            (a.state === "cooldown"
-              ? "border-warn/30 bg-warn/5 text-warn"
-              : "border-err/30 bg-err/5 text-err")
-          }
-        >
-          {a.state === "cooldown" && a.cooldownUntil
-            ? `Cooling down, back ${relTime(a.cooldownUntil, now)}`
-            : "Needs attention"}
-          {a.reason ? ` · ${a.reason}` : ""}
+        <p className="mt-3 break-words text-small text-warn">
+          {a.cooldownUntil
+            ? `Back ${relTime(a.cooldownUntil, now)}. `
+            : "Check the credentials. "}
+          {a.reason}
         </p>
       )}
-
-      {/* Live usage windows, straight from the upstream's response headers. */}
-      <LimitBars limits={a.limits} now={now} />
-
-      {/* One quiet line instead of a stat grid; token refresh included. */}
-      <p className="tnum truncate text-fine text-low" title="Last 24 hours">
-        {fmtInt(a.requests24h)} requests
-        {" · "}
-        {fmtTok(a.tokensIn24h)} in / {fmtTok(a.tokensOut24h)} out
-        {a.lastRefreshAt ? ` · refreshed ${relTime(a.lastRefreshAt, now)}` : ""}
-      </p>
-
-      <footer className="flex items-center justify-between border-t border-line pt-3">
-        <Button
-          variant="ghost"
-          size="sm"
-          title={
-            a.state === "paused"
-              ? "Resume: routes requests to this account again"
-              : "Pause: stops routing to this account until you resume"
-          }
-          disabled={busy}
-          onClick={() => run(async () => onPauseToggle(a))}
-        >
-          {a.state === "paused" ? "Resume" : "Pause"}
-        </Button>
-        <DangerConfirm
-          label="Remove"
-          confirmLabel="Remove account?"
-          onConfirm={() => run(async () => onRemove(a))}
-        />
+      <div className="mt-4 max-w-xl">
+        <LimitBars limits={a.limits} now={now} />
+      </div>
+      <footer className="mt-3 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-caption text-low">
+          {fmtInt(a.requests24h)} requests in 24h{" "}
+          <span className="mx-2">/</span>
+          {fmtTok(a.tokensIn24h)} in, {fmtTok(a.tokensOut24h)} out
+          {a.lastRefreshAt
+            ? ` / refreshed ${relTime(a.lastRefreshAt, now)}`
+            : ""}
+        </p>
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => void run(() => onPauseToggle(a))}
+          >
+            {a.state === "paused" ? "Resume" : "Pause"}
+          </Button>
+          <DangerConfirm
+            label="Remove"
+            confirmLabel="Remove account?"
+            onConfirm={() => run(() => onRemove(a))}
+          />
+        </div>
       </footer>
     </article>
   );

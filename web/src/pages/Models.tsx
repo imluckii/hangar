@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import { api } from "../api/client";
 import type { ModelRow, ModelsState } from "../api/types";
-import { Page, RowsSkeleton } from "../components/Page";
+import { Page, PageError, RowsSkeleton } from "../components/Page";
 import { PageHeader, Panel } from "../components/Panel";
 import { Button } from "../components/Button";
 import { Input } from "../components/Field";
@@ -25,6 +25,8 @@ interface Group {
 }
 
 export default function ModelsPage() {
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<ModelsState | null>(null);
   const [staged, setStaged] = useState<string[]>([]);
   const [query, setQuery] = useState("");
@@ -40,11 +42,16 @@ export default function ModelsPage() {
         setState(s);
         setStaged(stagedFromState(s));
       })
-      .catch((e) => toast(e instanceof Error ? e.message : "Could not load models", "err"));
+      .catch((e) => {
+        if (alive)
+          setLoadError(
+            e instanceof Error ? e.message : "Couldn’t load models. Try again.",
+          );
+      });
     return () => {
       alive = false;
     };
-  }, [toast]);
+  }, [toast, attempt]);
 
   // ids served by more than one provider get an "also on" note: the rows
   // are separate visibilities even though the merged list shows one.
@@ -80,13 +87,17 @@ export default function ModelsPage() {
       return {
         provider,
         rows,
-        visible: rows.filter((r) => !hiddenSet.has(`${r.provider}/${r.id}`)).length,
+        visible: rows.filter((r) => !hiddenSet.has(`${r.provider}/${r.id}`))
+          .length,
       };
     });
   }, [state, query, hiddenSet]);
 
   const unknown = useMemo(
-    () => staged.filter((e) => !state?.models.some((m) => e === `${m.provider}/${m.id}`)),
+    () =>
+      staged.filter(
+        (e) => !state?.models.some((m) => e === `${m.provider}/${m.id}`),
+      ),
     [staged, state],
   );
   const hiddenRowCount = staged.length - unknown.length;
@@ -98,12 +109,25 @@ export default function ModelsPage() {
     return a.join("\n") !== b.join("\n");
   }, [staged, state]);
 
+  if (loadError && !state)
+    return (
+      <PageError
+        title="Models"
+        message={loadError}
+        onRetry={() => {
+          setLoadError(null);
+          setAttempt((n) => n + 1);
+        }}
+      />
+    );
   if (!state) return <RowsSkeleton rows={8} />;
 
   const toggle = (row: ModelRow) => {
     const qualified = `${row.provider}/${row.id}`;
     setStaged((prev) =>
-      prev.includes(qualified) ? prev.filter((e) => e !== qualified) : [...prev, qualified],
+      prev.includes(qualified)
+        ? prev.filter((e) => e !== qualified)
+        : [...prev, qualified],
     );
   };
 
@@ -115,7 +139,10 @@ export default function ModelsPage() {
       setStaged(stagedFromState(next));
       toast("Visibility saved. The model list updates right away");
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Could not save visibility. Try again", "err");
+      toast(
+        e instanceof Error ? e.message : "Could not save visibility. Try again",
+        "err",
+      );
     } finally {
       setSaving(false);
     }
@@ -125,10 +152,10 @@ export default function ModelsPage() {
     <Page>
       <PageHeader
         title="Models"
-        description="Which models appear in the model list and accept requests. Hidden models are unlisted and rejected."
+        description="Choose which provider models clients can see and request."
       />
 
-      <Panel bodyClassName="p-0">
+      <Panel bodyClassName="!p-0">
         <div className="border-b border-line px-4 py-3 md:px-5">
           <div className="relative">
             <Search
@@ -158,19 +185,24 @@ export default function ModelsPage() {
         {unknown.length > 0 && (
           <div className="border-b border-line px-4 py-3 md:px-5">
             <p className="text-caption text-mid">
-              Hidden but not in the current catalog. They stay hidden until removed.
+              Hidden but not in the current catalog. They stay hidden until
+              removed.
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
               {unknown.map((entry) => (
                 <span
                   key={entry}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-line2 py-1 pr-1 pl-2 font-mono text-caption text-mid"
+                  className="inline-flex items-center gap-1.5 max-w-full rounded-md bg-bg2 py-1 pr-1 pl-2 font-mono text-caption text-mid"
                 >
-                  {entry}
+                  <span className="min-w-0 truncate" title={entry}>
+                    {entry}
+                  </span>
                   <button
                     type="button"
                     aria-label={`Stop hiding ${entry}`}
-                    onClick={() => setStaged((prev) => prev.filter((e) => e !== entry))}
+                    onClick={() =>
+                      setStaged((prev) => prev.filter((e) => e !== entry))
+                    }
                     className="hit flex size-5 cursor-pointer items-center justify-center rounded text-low hover:text-hi"
                   >
                     <X size={11} />
@@ -185,7 +217,8 @@ export default function ModelsPage() {
           <div className="px-4 py-8 text-center md:px-5">
             {state.models.length === 0 ? (
               <p className="text-small text-mid">
-                No models yet. Log in to an account and its catalog appears here.
+                No models yet. Log in to an account and its catalog appears
+                here.
               </p>
             ) : (
               <p className="text-small text-mid">No models match the search.</p>
@@ -194,7 +227,7 @@ export default function ModelsPage() {
         ) : (
           groups.map((g) => (
             <section key={g.provider}>
-              <div className="sticky top-14 z-10 flex items-baseline justify-between gap-3 border-b border-line bg-bg1 px-4 py-2 md:px-5">
+              <div className="sticky top-0 z-10 flex items-baseline justify-between gap-3 border-b border-line bg-bg1 px-4 py-2 md:px-5">
                 <p className="text-fine text-low">{g.provider}</p>
                 <p className="tnum text-fine text-low">
                   {g.visible}/{g.rows.length} visible
@@ -209,9 +242,16 @@ export default function ModelsPage() {
                   const others = [...(providersOf.get(row.id) ?? [])].filter(
                     (p) => p !== row.provider,
                   );
-                  if (others.length > 0) notes.push(`also on ${others.join(", ")}`);
+                  if (others.length > 0)
+                    notes.push(`also on ${others.join(", ")}`);
                   return (
-                    <li key={qualified} className={cn("px-4 py-2.5 md:px-5", hidden && "opacity-45")}>
+                    <li
+                      key={qualified}
+                      className={cn(
+                        "px-4 py-2.5 md:px-5",
+                        hidden && "opacity-45",
+                      )}
+                    >
                       <ControlRow
                         control={
                           <Toggle
@@ -220,16 +260,22 @@ export default function ModelsPage() {
                                 ? `Show ${row.id}: it returns to the model list and requests work again`
                                 : `Hide ${row.id}: it leaves the model list and requests for it are rejected`
                             }
+                            disabled={saving}
                             checked={!hidden}
                             onChange={() => toggle(row)}
                           />
                         }
                       >
-                        <p className="truncate font-mono text-small text-hi" title={row.id}>
+                        <p
+                          className="truncate font-mono text-small text-hi"
+                          title={row.id}
+                        >
                           {row.id}
                         </p>
                         {notes.length > 0 && (
-                          <p className="mt-0.5 truncate text-caption text-low">{notes.join(" · ")}</p>
+                          <p className="mt-0.5 truncate text-caption text-low">
+                            {notes.join(" · ")}
+                          </p>
                         )}
                       </ControlRow>
                     </li>
@@ -246,7 +292,8 @@ export default function ModelsPage() {
           <div>
             <p className="text-small text-mid">
               {hiddenRowCount} hidden
-              {unknown.length > 0 && ` · ${unknown.length} not in the current catalog`}
+              {unknown.length > 0 &&
+                ` · ${unknown.length} not in the current catalog`}
             </p>
             {codexStaged && (
               <p className="mt-1 text-caption text-warn">
@@ -262,7 +309,12 @@ export default function ModelsPage() {
             >
               Discard
             </Button>
-            <Button variant="primary" className="flex-1 sm:flex-none" onClick={save} disabled={saving}>
+            <Button
+              variant="primary"
+              className="flex-1 sm:flex-none"
+              onClick={save}
+              disabled={saving}
+            >
               {saving ? "Saving" : "Save changes"}
             </Button>
           </div>

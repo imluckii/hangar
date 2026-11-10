@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { IconButton } from "./Button";
 
@@ -9,6 +9,7 @@ export function Modal({
   children,
   footer,
   width = "max-w-md",
+  dismissible = true,
 }: {
   open: boolean;
   onClose: () => void;
@@ -16,46 +17,79 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   width?: string;
+  dismissible?: boolean;
 }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const id = useId();
   useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
+    const el = ref.current;
+    if (!open || !el) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    el.showModal();
     return () => {
-      window.removeEventListener("keydown", onKey);
+      el.close();
+      document.body.style.overflow = overflow;
+      previous?.focus();
     };
-  }, [open, onClose]);
-
+  }, [open]);
   if (!open) return null;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:items-center sm:p-4">
-      <div
-        className="absolute inset-0 bg-black/60"
-        onClick={onClose}
-        aria-hidden
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        className={`relative flex max-h-[calc(100dvh-1.5rem)] w-full flex-col overflow-hidden rounded-xl border border-line2 bg-bg1 sm:max-h-[calc(100dvh-4rem)] ${width}`}
-      >
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-line px-5">
-          <h2 className="text-small font-medium text-hi">{title}</h2>
-          <IconButton label="Close" className="hit" onClick={onClose}>
-            <X size={15} />
+    <dialog
+      ref={ref}
+      aria-labelledby={id}
+      onKeyDown={(e) => {
+        if (e.key !== "Tab") return;
+        const elements = [
+          ...e.currentTarget.querySelectorAll<HTMLElement>(
+            'a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]',
+          ),
+        ].filter((el) => el.getClientRects().length > 0);
+        const first = elements[0],
+          last = elements[elements.length - 1];
+        if (!first) {
+          e.preventDefault();
+          return;
+        }
+        if (
+          e.shiftKey &&
+          (document.activeElement === first ||
+            document.activeElement === e.currentTarget)
+        ) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (dismissible) onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && dismissible) onClose();
+      }}
+      style={{ width: "calc(100% - 32px)" }}
+      className={`fixed inset-0 m-auto max-h-[calc(100dvh-32px)] overflow-y-auto rounded-xl border border-line2 bg-bg1 p-0 text-hi backdrop:bg-black/70 ${width}`}
+    >
+      <div className={`mx-auto w-full ${width}`}>
+        <header className="flex min-h-16 items-center justify-between gap-3 px-4 md:px-5">
+          <h2 id={id} className="text-lead font-medium">
+            {title}
+          </h2>
+          <IconButton label="Close" disabled={!dismissible} onClick={onClose}>
+            <X size={18} />
           </IconButton>
         </header>
-        <div className="overflow-y-auto px-5 py-5">{children}</div>
+        <div className="px-4 pb-4 md:px-5 md:pb-5">{children}</div>
         {footer && (
-          <footer className="flex justify-end gap-2 border-t border-line px-5 py-4">
+          <footer className="flex flex-wrap justify-end gap-2 border-t border-line p-4 md:p-5">
             {footer}
           </footer>
         )}
       </div>
-    </div>
+    </dialog>
   );
 }

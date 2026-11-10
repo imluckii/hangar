@@ -1,226 +1,292 @@
-import { useEffect, useMemo, useState } from "react";
-import { Minus, Plus } from "lucide-react";
+import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Routing } from "../api/types";
-import { Page, PageLoading } from "../components/Page";
+import { Page, PageError, PageLoading } from "../components/Page";
 import { PageHeader, Panel } from "../components/Panel";
-import { Button, IconButton } from "../components/Button";
+import { Button } from "../components/Button";
 import { ControlRow } from "../components/ControlRow";
-import { NumField } from "../components/Field";
+import { Field, Input, NumField } from "../components/Field";
 import { Segmented } from "../components/Segmented";
 import { Toggle } from "../components/Toggle";
 import { useToast } from "../components/Toast";
-import { cn } from "../lib/cn";
-
-const STRATEGY_COPY: Record<Routing["strategy"], string> = {
-  "fill-first":
-    "Requests go to the first healthy account in config order. The rest stay warm as backups and take over on failure or quota.",
-  "round-robin": "Requests spread evenly across every healthy account, one after another.",
-};
-
-/** Upstream statuses that can fail over per request (no cooldown). */
-const TRANSIENT_CODES = [408, 500, 502, 503, 504];
-
 export default function RoutingPage() {
-  const [loaded, setLoaded] = useState<Routing | null>(null);
-  const [draft, setDraft] = useState<Routing | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [loaded, setLoaded] = useState<Routing | null>(null),
+    [draft, setDraft] = useState<Routing | null>(null),
+    [error, setError] = useState<string | null>(null),
+    [saving, setSaving] = useState(false),
+    [attempt, setAttempt] = useState(0);
+  const [model, setModel] = useState(""),
+    [owner, setOwner] = useState("codex");
   const toast = useToast();
-
   useEffect(() => {
     let alive = true;
     api.routing
       .get()
       .then((r) => {
-        if (!alive) return;
-        setLoaded(r);
-        setDraft(structuredClone(r));
+        if (alive) {
+          setLoaded(r);
+          setDraft(structuredClone(r));
+          setError(null);
+        }
       })
-      .catch((e) => toast(e instanceof Error ? e.message : "Could not load routing", "err"));
+      .catch((e) => {
+        if (alive) setError(e.message);
+      });
     return () => {
       alive = false;
     };
-  }, [toast]);
-
-  const dirty = useMemo(
-    () => loaded != null && draft != null && JSON.stringify(loaded) !== JSON.stringify(draft),
-    [loaded, draft],
-  );
-
-  if (!draft || !loaded) return <PageLoading rows={3} />;
-
+  }, [attempt]);
+  if (!loaded || !draft)
+    return error ? (
+      <PageError
+        title="Routing"
+        message={error}
+        onRetry={() => {
+          setError(null);
+          setAttempt((n) => n + 1);
+        }}
+      />
+    ) : (
+      <PageLoading />
+    );
   const patch = (fn: (d: Routing) => void) =>
     setDraft((prev) => {
       const next = structuredClone(prev!);
       fn(next);
       return next;
     });
-
+  const dirty = JSON.stringify(loaded) !== JSON.stringify(draft);
   const save = async () => {
+    if (saving) return;
     setSaving(true);
     try {
       const saved = await api.routing.save(draft);
       setLoaded(saved);
       setDraft(structuredClone(saved));
-      toast("Routing saved. config.yaml was written and applies right away");
+      toast("Routing saved");
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Could not save routing. Try again", "err");
+      toast(
+        e instanceof Error ? e.message : "Couldn’t save routing. Try again.",
+        "err",
+      );
     } finally {
       setSaving(false);
     }
   };
-
+  const codes = [
+    ...new Set([408, 500, 502, 503, 504, ...draft.failover.transientStatuses]),
+  ].sort((a, b) => a - b);
   return (
     <Page>
       <PageHeader
         title="Routing"
-        description="How requests pick an account, and what happens on failure."
+        description="Choose how requests select accounts and recover from failures."
       />
-
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-        <Panel title="Strategy">
-          <Segmented<Routing["strategy"]>
+      <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3">
+        <Panel title="Account selection">
+          <Segmented
             ariaLabel="Routing strategy"
+            value={draft.strategy}
+            onChange={(v) =>
+              patch((d) => {
+                d.strategy = v;
+              })
+            }
             options={[
               { value: "fill-first", label: "Fill first" },
               { value: "round-robin", label: "Round robin" },
             ]}
-            value={draft.strategy}
-            onChange={(v) => patch((d) => void (d.strategy = v))}
           />
-          <p className="mt-3 min-h-10 text-small leading-5 text-mid">
-            {STRATEGY_COPY[draft.strategy]}
+          <p className="mt-4 max-w-prose text-small leading-6 text-mid">
+            {draft.strategy === "fill-first"
+              ? "Use the first healthy account, sorted by label, credential path, then id. Keep the others available for failover."
+              : "Spread new selections across healthy accounts. Session affinity can keep later requests on the same account."}
           </p>
         </Panel>
-
         <Panel title="Session affinity">
           <ControlRow
+            title="Keep conversations on one account"
             control={
               <Toggle
-                label="Enable affinity: pin each conversation to one account so its prompt cache stays warm"
+                label="Enable session affinity"
                 checked={draft.sessionAffinity}
-                onChange={(v) => patch((d) => void (d.sessionAffinity = v))}
+                onChange={(v) =>
+                  patch((d) => {
+                    d.sessionAffinity = v;
+                  })
+                }
               />
             }
           >
-            <p className="text-caption leading-5 text-low">
-              {draft.sessionAffinity
-                ? `On: a conversation stays on one account for ${draft.affinityTtlMin} min, so its prompt cache stays warm.`
-                : "Off. Every request picks an account fresh."}
+            <p className="mt-2 text-small leading-6 text-mid">
+              Reuse the account’s prompt cache until the affinity expires or the
+              account becomes unavailable.
             </p>
           </ControlRow>
-          <div
-            className={cn(
-              "mt-3 transition-opacity duration-150",
-              !draft.sessionAffinity && "pointer-events-none opacity-40",
-            )}
-          >
-            <p className="mb-1.5 text-caption text-mid">Affinity TTL</p>
-            <div className="flex items-center gap-2">
-              <div className="w-24">
-                <NumField
-                  min={1}
-                  max={1440}
-                  value={draft.affinityTtlMin}
-                  onCommit={(n) => patch((d) => void (d.affinityTtlMin = n))}
-                />
-              </div>
-              <span className="text-caption text-low">minutes</span>
-            </div>
+          <div className="mt-4 max-w-xs">
+            <Field label="Affinity lifetime, minutes">
+              <NumField
+                aria-label="Affinity lifetime, minutes"
+                disabled={!draft.sessionAffinity}
+                min={1}
+                max={43200}
+                value={draft.affinityTtlMin}
+                onCommit={(n) =>
+                  patch((d) => {
+                    d.affinityTtlMin = n;
+                    delete d.affinityTtlRaw;
+                  })
+                }
+              />
+            </Field>
           </div>
         </Panel>
-
-        <Panel title="Failover" className="xl:col-span-2">
-          <p className="text-caption text-mid">
-            Retry a request on another account when the upstream returns
+        <Panel title="Failover">
+          <p className="text-small text-mid">
+            Retry these statuses on another account.
           </p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {TRANSIENT_CODES.map((code) => {
-              const on = draft.failover.transientStatuses.includes(code);
-              return (
-                <button
-                  key={code}
-                  onClick={() =>
-                    patch((d) => {
-                      d.failover.transientStatuses = on
+          <div className="mt-3 flex flex-wrap gap-2">
+            {codes.map((code) => (
+              <button
+                type="button"
+                key={code}
+                aria-pressed={draft.failover.transientStatuses.includes(code)}
+                onClick={() =>
+                  patch((d) => {
+                    d.failover.transientStatuses =
+                      d.failover.transientStatuses.includes(code)
                         ? d.failover.transientStatuses.filter((c) => c !== code)
-                        : [...d.failover.transientStatuses, code].sort((a, b) => a - b);
-                    })
-                  }
-                  className={cn(
-                    "hit tnum inline-flex cursor-pointer items-center rounded-md border px-2 py-1 font-mono text-caption leading-4 transition-colors duration-150 active:scale-[0.96]",
-                    on
-                      ? "border-accent/50 bg-accent/10 text-accent"
-                      : "border-line2 text-mid hover:border-low hover:text-hi",
-                  )}
-                >
-                  {code}
-                </button>
-              );
-            })}
+                        : [...d.failover.transientStatuses, code].sort(
+                            (a, b) => a - b,
+                          );
+                  })
+                }
+                className={`min-h-11 cursor-pointer rounded-md px-4 text-small ${draft.failover.transientStatuses.includes(code) ? "bg-accent text-bg0" : "bg-bg0 text-mid"}`}
+              >
+                {code}
+              </button>
+            ))}
           </div>
-          <p className="mt-3 text-caption text-low">
-            429s always start a cooldown instead. A 200 response that streams nothing
-            also retries on another account.
+          <p className="mt-3 max-w-prose text-caption leading-5 text-low">
+            Quota and authentication failures put the account on cooldown. An
+            empty response or transport failure can also retry before any
+            response bytes are sent.
           </p>
-
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-6">
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-caption text-mid">Total attempts per request</p>
-              <div className="flex h-11 w-40 shrink-0 items-center justify-between rounded-md border border-line2 bg-bg0 sm:h-9">
-                <IconButton
-                  label="Fewer attempts"
-                  className="hit size-11 sm:size-8"
-                  disabled={draft.failover.maxAttempts <= 1}
-                  onClick={() => patch((d) => void (d.failover.maxAttempts--))}
-                >
-                  <Minus size={13} />
-                </IconButton>
-                <span className="tnum w-8 text-center font-mono text-small text-hi">
-                  {draft.failover.maxAttempts}
-                </span>
-                <IconButton
-                  label="More attempts"
-                  className="hit size-11 sm:size-8"
-                  disabled={draft.failover.maxAttempts >= 5}
-                  onClick={() => patch((d) => void (d.failover.maxAttempts++))}
-                >
-                  <Plus size={13} />
-                </IconButton>
-              </div>
-            </div>
-            <div>
-              <p className="mb-1.5 text-caption text-mid">Cooldown after quota / auth errors</p>
-              <div className="flex items-center gap-2">
-                <div className="w-24">
-                  <NumField
-                    min={1}
-                    max={240}
-                    value={draft.failover.cooldownMin}
-                    onCommit={(n) => patch((d) => void (d.failover.cooldownMin = n))}
-                  />
-                </div>
-                <span className="text-caption text-low">minutes</span>
-              </div>
-            </div>
+          <div className="mt-5 grid max-w-xl grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Total attempts per request">
+              <NumField
+                aria-label="Total attempts per request"
+                min={1}
+                max={20}
+                value={draft.failover.maxAttempts}
+                onCommit={(n) =>
+                  patch((d) => {
+                    d.failover.maxAttempts = n;
+                  })
+                }
+              />
+            </Field>
+            <Field label="Cooldown, minutes">
+              <NumField
+                aria-label="Cooldown, minutes"
+                min={1}
+                max={1440}
+                value={draft.failover.cooldownMin}
+                onCommit={(n) =>
+                  patch((d) => {
+                    d.failover.cooldownMin = n;
+                    delete d.failover.cooldownRaw;
+                  })
+                }
+              />
+            </Field>
           </div>
         </Panel>
-      </div>
-
+        <Panel title="Model overrides">
+          <p className="mb-3 text-small leading-6 text-mid">
+            Send a specific model’s chat requests to one provider.
+          </p>
+          <div className="flex flex-col gap-3">
+            {Object.entries(draft.modelProviders ?? {}).map(
+              ([id, provider]) => (
+                <div
+                  key={id}
+                  className="flex min-w-0 items-center justify-between gap-3"
+                >
+                  <p
+                    className="min-w-0 truncate font-mono text-caption"
+                    title={id}
+                  >
+                    {id}
+                    <span className="ml-3 text-low">{provider}</span>
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      patch((d) => {
+                        delete d.modelProviders?.[id];
+                      })
+                    }
+                  >
+                    Remove
+                  </Button>
+                </div>
+              ),
+            )}
+          </div>
+          <div className="mt-3 grid grid-cols-1 items-end gap-3 sm:grid-cols-[1fr_180px_auto]">
+            <Field label="Model id">
+              <Input
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder="Exact model id"
+              />
+            </Field>
+            <Field label="Provider">
+              <select
+                value={owner}
+                onChange={(e) => setOwner(e.target.value)}
+                className="h-11 w-full rounded-md border border-line2 bg-bg0 px-3 text-small"
+              >
+                {["codex", "claude", "opencode-go"].map((p) => (
+                  <option key={p}>{p}</option>
+                ))}
+              </select>
+            </Field>
+            <Button
+              disabled={!model.trim()}
+              onClick={() => {
+                patch((d) => {
+                  d.modelProviders = {
+                    ...d.modelProviders,
+                    [model.trim()]: owner,
+                  };
+                });
+                setModel("");
+              }}
+            >
+              Add override
+            </Button>
+          </div>
+        </Panel>
+      </fieldset>
       {dirty && (
-        <div className="save-dock sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-20 mt-3 flex flex-col gap-3 rounded-lg border border-line2 bg-bg2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between md:px-5 lg:bottom-4">
+        <div className="save-dock z-20 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line2 bg-bg2 p-4">
           <p className="text-small text-mid">Unsaved routing changes</p>
           <div className="flex gap-2">
             <Button
               variant="ghost"
-              className="flex-1 sm:flex-none"
-              onClick={() => {
-                setDraft(structuredClone(loaded));
-              }}
+              disabled={saving}
+              onClick={() => setDraft(structuredClone(loaded))}
             >
               Discard
             </Button>
-            <Button variant="primary" className="flex-1 sm:flex-none" onClick={save} disabled={saving}>
+            <Button
+              variant="primary"
+              disabled={saving}
+              onClick={() => void save()}
+            >
               {saving ? "Saving" : "Save changes"}
             </Button>
           </div>
