@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 
 	"github.com/imluckii/hangar/internal/provider"
@@ -30,6 +31,9 @@ func newSSEScanner(r io.Reader) *sseScanner {
 
 // next advances to the next data event; false when the stream ends.
 func (s *sseScanner) next() bool {
+	if s.err != nil {
+		return false
+	}
 	for s.scanner.Scan() {
 		line := bytes.TrimSpace(s.scanner.Bytes())
 		if len(line) == 0 || line[0] == ':' {
@@ -54,6 +58,33 @@ func (s *sseScanner) next() bool {
 func (s *sseScanner) event() map[string]any {
 	var ev map[string]any
 	if err := json.Unmarshal(s.payload, &ev); err != nil {
+		return nil
+	}
+
+	typ, _ := ev["type"].(string)
+	if typ == "error" || typ == "response.failed" {
+		detail, _ := ev["error"].(map[string]any)
+		if response, ok := ev["response"].(map[string]any); ok {
+			detail, _ = response["error"].(map[string]any)
+		}
+		if detail == nil {
+			detail = ev
+		}
+		status := http.StatusBadGateway
+		if n, ok := ev["status_code"].(float64); ok && n >= 400 && n <= 599 {
+			status = int(n)
+		}
+		if n, ok := detail["status_code"].(float64); ok && n >= 400 && n <= 599 {
+			status = int(n)
+		}
+		code, _ := detail["code"].(string)
+		switch code {
+		case "rate_limit_exceeded", "usage_limit_reached", "rate_limit_error":
+			status = http.StatusTooManyRequests
+		case "invalid_api_key", "authentication_error":
+			status = http.StatusUnauthorized
+		}
+		s.err = &provider.StatusError{Code: status, Body: string(s.payload)}
 		return nil
 	}
 	return ev

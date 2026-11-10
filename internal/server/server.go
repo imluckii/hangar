@@ -736,6 +736,11 @@ func ensureNonEmpty(resp *provider.Response) (*provider.Response, error) {
 		}
 		var status *provider.StatusError
 		if errors.As(err, &status) {
+			if status.Headers == nil {
+				copy := *status
+				copy.Headers = resp.Header.Clone()
+				return nil, errors.Join(&copy, err)
+			}
 			return nil, err
 		}
 		return nil, &provider.TransientError{Err: fmt.Errorf("await first stream byte: %w", err)}
@@ -829,6 +834,10 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 					typ = "api_error"
 				}
 				payload, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]any{"type": typ, "code": "upstream_error", "message": "The upstream stream ended early. Retry the request."}})
+				var status *provider.StatusError
+				if errors.As(err, &status) && json.Valid([]byte(status.Body)) {
+					payload = []byte(status.Body)
+				}
 				_, _ = fmt.Fprintf(w, "\n\nevent: error\ndata: %s\n\n", payload)
 				if flusher != nil {
 					flusher.Flush()
