@@ -366,10 +366,11 @@ type failoverDTO struct {
 }
 
 type routingDTO struct {
-	Strategy        string      `json:"strategy"`
-	SessionAffinity bool        `json:"session_affinity"`
-	AffinityTTL     string      `json:"affinity_ttl"`
-	Failover        failoverDTO `json:"failover"`
+	Strategy        string            `json:"strategy"`
+	SessionAffinity bool              `json:"session_affinity"`
+	AffinityTTL     string            `json:"affinity_ttl"`
+	Failover        failoverDTO       `json:"failover"`
+	ModelProviders  map[string]string `json:"model_providers,omitempty"`
 }
 
 func routingToDTO(rt config.Routing) routingDTO {
@@ -377,6 +378,7 @@ func routingToDTO(rt config.Routing) routingDTO {
 		Strategy:        rt.Strategy,
 		SessionAffinity: rt.SessionAffinity,
 		AffinityTTL:     rt.AffinityTTL.D().String(),
+		ModelProviders:  rt.ModelProviders,
 		Failover: failoverDTO{
 			MaxAttempts:       rt.Failover.MaxAttempts,
 			Cooldown:          rt.Failover.Cooldown.D().String(),
@@ -415,7 +417,15 @@ func (s *Server) handleAdminRoutingPut(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	// Edit validates before saving: a bad strategy never reaches the file.
-	cfg, err := s.cfg.Edit(func(c *config.Config) { c.Routing = rt })
+	cfg, err := s.cfg.Edit(func(c *config.Config) {
+		// Older clients omit overrides; saving unrelated controls must not
+		// silently remove model routing pins. An explicit {} clears them.
+		rt.ModelProviders = c.Routing.ModelProviders
+		if in.ModelProviders != nil {
+			rt.ModelProviders = in.ModelProviders
+		}
+		c.Routing = rt
+	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 		return

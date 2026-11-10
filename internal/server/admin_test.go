@@ -427,3 +427,22 @@ func TestAdminEventsStream(t *testing.T) {
 		t.Fatal("live feed never delivered the event")
 	}
 }
+
+func TestRoutingSavePreservesOmittedOverrides(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) { c.Routing.ModelProviders = map[string]string{"sample": "codex"} })
+	body := `{"strategy":"fill-first","session_affinity":true,"affinity_ttl":"30s","failover":{"max_attempts":2,"cooldown":"90s","transient_statuses":[]}}`
+	if code, out := doJSON(t, http.DefaultClient, "PUT", h.srv.URL+"/api/admin/routing", body, nil); code != 200 {
+		t.Fatalf("save: %d %s", code, out)
+	}
+	saved := h.cfgMgr.Current().Routing
+	if saved.ModelProviders["sample"] != "codex" || len(saved.Failover.TransientStatuses) != 0 {
+		t.Fatalf("unrelated state lost: %+v", saved)
+	}
+	body = strings.TrimSuffix(body, "}") + `,"model_providers":{}}`
+	if code, out := doJSON(t, http.DefaultClient, "PUT", h.srv.URL+"/api/admin/routing", body, nil); code != 200 {
+		t.Fatalf("clear: %d %s", code, out)
+	}
+	if len(h.cfgMgr.Current().Routing.ModelProviders) != 0 {
+		t.Fatal("explicit override clear ignored")
+	}
+}

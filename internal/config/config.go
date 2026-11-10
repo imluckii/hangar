@@ -499,7 +499,7 @@ func (c *Config) ApplyDefaults() *Config {
 	if c.Routing.Failover.Cooldown == 0 {
 		c.Routing.Failover.Cooldown = def.Routing.Failover.Cooldown
 	}
-	if len(c.Routing.Failover.TransientStatuses) == 0 {
+	if c.Routing.Failover.TransientStatuses == nil {
 		c.Routing.Failover.TransientStatuses = def.Routing.Failover.TransientStatuses
 	}
 	if c.Usage.Retention == 0 {

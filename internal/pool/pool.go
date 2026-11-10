@@ -366,7 +366,7 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 			}, nil
 		}
 
-		class := provider.Classify(err)
+		class := classify(cfg, err)
 		attempts = append(attempts, Attempt{
 			AccountID: pick.Account.ID,
 			Provider:  pick.Provider.Name(),
@@ -392,6 +392,23 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 		lastErr = ErrNoAccounts
 	}
 	return Result[T]{Account: lastAcct, ProviderName: lastProv, Attempts: attempts}, lastErr
+}
+
+// HTTP retry policy belongs to the routing snapshot. Quota/auth always
+// rebind; non-HTTP transient failures remain retryable even with [] statuses.
+func classify(cfg *config.Config, err error) provider.ErrorClass {
+	class := provider.Classify(err)
+	var status *provider.StatusError
+	if !errors.As(err, &status) || class == provider.ClassQuota || class == provider.ClassAuth {
+		return class
+	}
+	if slices.Contains(cfg.Routing.Failover.TransientStatuses, status.Code) {
+		return provider.ClassTransient
+	}
+	if class == provider.ClassTransient {
+		return provider.ClassClient
+	}
+	return class
 }
 
 // Report folds a standalone request outcome (outside Do) into routing

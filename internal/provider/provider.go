@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -202,6 +203,10 @@ func Classify(err error) ErrorClass {
 	}
 	var se *StatusError
 	if !errors.As(err, &se) {
+		var network net.Error
+		if errors.As(err, &network) {
+			return ClassTransient
+		}
 		// OAuth failures from refresh paths arrive as plain errors; the
 		// spec puts invalid_grant in the auth class (bench + rebind).
 		if AuthFailure(err) {
