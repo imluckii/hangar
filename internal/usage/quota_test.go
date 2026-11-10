@@ -111,6 +111,9 @@ func TestQuotaRowsWindowAndOrder(t *testing.T) {
 	if err != nil || len(limited) != 1 {
 		t.Fatalf("limit 1 = %d rows, err %v", len(limited), err)
 	}
+	if !limited[0].TS.Equal(base.Add(3 * time.Minute)) {
+		t.Fatalf("bounded query discarded newest snapshot: %+v", limited)
+	}
 }
 
 func TestQuotaPrune(t *testing.T) {

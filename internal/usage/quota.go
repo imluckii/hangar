@@ -48,7 +48,7 @@ type QuotaStore interface {
 	// RecordQuota queues one snapshot write; drops (with a log line) when
 	// the buffer is full.
 	RecordQuota(snap QuotaSnapshot)
-	// QuotaRows returns rows with TS >= since, oldest first, at most
+	// QuotaRows returns the newest rows with TS >= since, oldest first, at most
 	// limit (clamped to [1, 5000]).
 	QuotaRows(ctx context.Context, since time.Time, limit int) ([]QuotaSnapshot, error)
 	// LastSeenByAccount maps account id -> time of its last recorded
@@ -146,7 +146,8 @@ func (s *Store) QuotaRows(ctx context.Context, since time.Time, limit int) ([]Qu
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT ts, account_id, primary_used, primary_resets_s, secondary_used, secondary_resets_s
-		 FROM quota_snapshots WHERE ts >= ? ORDER BY ts ASC LIMIT ?`,
+		 FROM (SELECT * FROM quota_snapshots WHERE ts >= ? ORDER BY ts DESC, rowid DESC LIMIT ?)
+         ORDER BY ts ASC`,
 		since.Unix(), limit)
 	if err != nil {
 		return nil, fmt.Errorf("usage: quota rows: %w", err)

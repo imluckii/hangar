@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/imluckii/hangar/internal/provider"
@@ -223,6 +225,11 @@ func quotaSlope(pts []quotaPoint) float64 {
 func (s *Server) handleAdminQuotaHistory(w http.ResponseWriter, r *http.Request) {
 	window := 24 * time.Hour
 	if v := r.URL.Query().Get("window"); v != "" {
+		if strings.HasSuffix(v, "d") {
+			if days, err := strconv.Atoi(strings.TrimSuffix(v, "d")); err == nil && days > 0 {
+				v = fmt.Sprintf("%dh", min(days, 30)*24)
+			}
+		}
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {
 			window = d
 		}
@@ -248,6 +255,8 @@ func (s *Server) handleAdminQuotaHistory(w http.ResponseWriter, r *http.Request)
 		rows, err = s.quota.QuotaRows(r.Context(), time.Now().Add(-window), 5000)
 		if err != nil {
 			s.logger.Warn("quota-history: rows", "error", err)
+			writeError(w, http.StatusInternalServerError, "couldn’t read quota history; retry or check the usage database", "server_error")
+			return
 		}
 	}
 	pts, latestFolded := quotaFold(rows, accounts, 480)

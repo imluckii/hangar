@@ -139,3 +139,13 @@ func TestAdminAccountsLastSeen(t *testing.T) {
 		t.Errorf("last_seen = %q: %v", *out.Accounts[0].LastSeen, err)
 	}
 }
+
+func TestQuotaHistoryAcceptsSevenDays(t *testing.T) {
+	h := newHarnessN(t, []string{"a"}, nil, true)
+	var out struct {
+		Window string `json:"window"`
+	}
+	if code, body := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/quota-history?window=7d", "", &out); code != 200 || out.Window != "7d" {
+		t.Fatalf("seven-day range: %d %s %+v", code, body, out)
+	}
+}
