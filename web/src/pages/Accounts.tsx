@@ -24,13 +24,16 @@ export default function AccountsPage() {
           setAccounts(value);
           setLoadError(null);
         })
-        .catch((e) =>
-          setLoadError(
+        .catch((e) => {
+          const message =
             e instanceof Error
               ? e.message
-              : "Couldn’t load accounts. Try again.",
-          ),
-        ),
+              : "Couldn’t load accounts. Try again.";
+          // The banner keeps operator copy clean; keep the raw cause in the
+          // console for diagnosis.
+          console.error("account refresh failed:", message);
+          setLoadError(message);
+        }),
 
     [],
   );
@@ -110,7 +113,7 @@ export default function AccountsPage() {
 
       {loadError && (
         <LoadError
-          message={`Couldn’t refresh account usage. Showing the last readings. ${loadError}`}
+          message="Couldn’t refresh account usage. Showing the last known values. Check the connection, then retry."
           onRetry={() => void load()}
         />
       )}

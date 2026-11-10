@@ -310,9 +310,3 @@
 .routing-save-dock {
   position: relative;
 }
-@media (min-width: 1024px) {
-  .routing-save-dock {
-    position: sticky;
-    bottom: 16px;
-  }
-}

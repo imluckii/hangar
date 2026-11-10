@@ -56,6 +56,8 @@ export function AddAccountWizard({
   const runId = useRef(0);
   const onAddedRef = useRef(onAdded);
   const activeCode = useRef<string | null>(null);
+  const startStatusRef = useRef<HTMLParagraphElement | null>(null);
+  const pickErrorRef = useRef<HTMLParagraphElement | null>(null);
   const cancelLogin = useCallback(() => {
     const code = activeCode.current;
     activeCode.current = null;
@@ -64,6 +66,15 @@ export function AddAccountWizard({
   useEffect(() => {
     onAddedRef.current = onAdded;
   }, [onAdded]);
+  // The tapped card disables while the start request runs, which would drop
+  // keyboard focus to <body>. Keep focus on the pending status, then on the
+  // error if the start fails.
+  useEffect(() => {
+    if (starting) startStatusRef.current?.focus();
+  }, [starting]);
+  useEffect(() => {
+    if (error && step === "pick") pickErrorRef.current?.focus();
+  }, [error, step]);
   useEffect(() => {
     if (open) cancelled.current = false;
     const leave = () => {
@@ -204,12 +215,12 @@ export function AddAccountWizard({
             </button>
           ))}
           {starting && (
-            <p className="text-small text-mid" role="status">
+            <p className="text-small text-mid" role="status" tabIndex={-1} ref={startStatusRef}>
               Starting sign-in… You can cancel while you wait.
             </p>
           )}
           {error && (
-            <p className="text-small text-err" role="alert">
+            <p className="text-small text-err" role="alert" tabIndex={-1} ref={pickErrorRef}>
               {error}
             </p>
           )}
@@ -247,10 +258,7 @@ export function AddAccountWizard({
                 Open this link to authorize Hangar
               </p>
               <div className="mt-4 flex max-w-full items-center gap-2 rounded-lg border border-line2 bg-bg0 px-5 py-3">
-                <span
-                  title={device.verificationUrl}
-                  className="min-w-0 truncate font-mono text-small text-hi"
-                >
+                <span className="min-w-0 break-all font-mono text-small text-hi">
                   {device.verificationUrl}
                 </span>
                 <CopyButton text={device.verificationUrl} label="Copy link" />

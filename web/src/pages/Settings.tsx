@@ -111,8 +111,13 @@ export default function SettingsPage() {
           : "Config saved. Routing and model access apply now.",
       );
     } catch (e) {
+      // Strip the redundant decoder prefix; the parser's line detail stays.
+      const detail =
+        e instanceof ApiError
+          ? e.message.replace(/^decode yaml: (?:yaml: )?/, "")
+          : "";
       setSaveError(
-        `Couldn’t save config.yaml. Check the indicated line or field, then try again.${e instanceof ApiError ? ` ${e.message}` : ""}`,
+        `Couldn’t save config.yaml. Check the indicated line or field, then try again.${detail ? ` ${detail}` : ""}`,
       );
     } finally {
       setBusy(null);

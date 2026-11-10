@@ -42,8 +42,8 @@ export function Segmented<T extends string>({
               "hit cursor-pointer rounded-sm text-mid transition-colors duration-100 active:opacity-75",
               // 44px targets on touch; compact from sm
               size === "sm"
-                ? "min-h-11 px-3 text-small sm:min-h-11 sm:px-2 sm:py-1 sm:text-caption"
-                : "min-h-11 px-3 text-small sm:min-h-11 sm:px-3 sm:py-2",
+                ? "min-h-11 min-w-11 px-3 text-small sm:min-h-11 sm:min-w-11 sm:px-2 sm:py-1 sm:text-caption"
+                : "min-h-11 min-w-11 px-3 text-small sm:min-h-11 sm:min-w-11 sm:px-3 sm:py-2",
               active && "bg-bg2 text-hi",
               !active && "hover:text-hi",
             )}

@@ -145,7 +145,9 @@ export default function UsagePage() {
                 </div>
                 <p className="mt-3 text-caption text-low">
                   {fmtTok(m.tokensIn)} tokens in / {fmtTok(m.tokensOut)} out
-                  {m.errors ? ` / ${fmtInt(m.errors)} errors` : ""}
+                  {m.errors
+                    ? ` / ${fmtInt(m.errors)} ${m.errors === 1 ? "error" : "errors"}`
+                    : ""}
                 </p>
               </article>
             ))}

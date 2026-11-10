@@ -113,7 +113,7 @@ export function Shell({
           <div className="flex min-w-0 items-center gap-4">
             <NavLink
               to="/"
-              className="flex shrink-0 items-center gap-2 text-body font-semibold lg:hidden"
+              className="flex min-h-11 shrink-0 items-center gap-2 text-body font-semibold lg:hidden"
             >
               <Mark size={22} />
               Hangar
@@ -144,6 +144,7 @@ export function Shell({
               key={item.to}
               to={item.to}
               end={item.to === "/"}
+              aria-label={item.label}
               className={({ isActive }) =>
                 cn(
                   "flex h-16 flex-col items-center justify-center gap-2 text-fine",
@@ -152,7 +153,9 @@ export function Shell({
               }
             >
               <item.icon size={20} />
-              <span className="max-w-full truncate">{item.label}</span>
+              <span className="max-w-full truncate max-[210px]:hidden">
+                {item.label}
+              </span>
             </NavLink>
           ))}
           <button

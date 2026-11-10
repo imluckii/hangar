@@ -105,7 +105,7 @@ export function LimitBars({
   if (!limits || (!limits.primary && !limits.secondary)) {
     return (
       <p className="text-fine text-low">
-        No quota reading yet. Updates when a served request reports it.
+        No quota data yet. It updates when a served request reports it.
       </p>
     );
   }

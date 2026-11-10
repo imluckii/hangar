@@ -294,9 +294,10 @@ export default function LiveFeedPage() {
         </div>
       </section>
       <p className="mt-3 text-caption text-low">
-        {loading ? "Loading recent requests… " : ""}Showing {shown.length}{" "}
-        {shown.length === 1 ? "request" : "requests"}. The feed keeps the last{" "}
-        {cap}; pausing holds up to {cap} new requests.
+        {loading
+          ? "Loading recent requests… "
+          : `Showing ${shown.length} ${shown.length === 1 ? "request" : "requests"}. `}
+        The feed keeps the last {cap}; pausing holds up to {cap} new requests.
       </p>
     </Page>
   );

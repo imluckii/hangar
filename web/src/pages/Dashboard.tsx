@@ -91,12 +91,12 @@ export default function DashboardPage() {
   const pooled = quota?.pooled,
     weekly = quota?.pooledWeekly;
   const quotaCoverage = !quota
-    ? "Waiting for quota readings."
+    ? "Waiting for quota data."
     : !pooled?.accounts && !weekly?.accounts
-      ? "No accounts have sent quota readings yet."
+      ? "No accounts have reported quota yet."
       : pooled?.accounts === weekly?.accounts
-        ? `These averages use quota readings from ${pooled?.accounts ?? 0} of ${accounts.length} accounts.`
-        : `Short-window readings: ${pooled?.accounts ?? 0} ${pooled?.accounts === 1 ? "account" : "accounts"}; weekly readings: ${weekly?.accounts ?? 0} ${weekly?.accounts === 1 ? "account" : "accounts"}.`;
+        ? `These averages use quota data from ${pooled?.accounts ?? 0} of ${accounts.length} accounts.`
+        : `Short window: ${pooled?.accounts ?? 0} ${pooled?.accounts === 1 ? "account" : "accounts"}; weekly window: ${weekly?.accounts ?? 0} ${weekly?.accounts === 1 ? "account" : "accounts"}.`;
   const pct = (p: typeof pooled) =>
     p && p.totalPct > 0
       ? Math.max(0, Math.min(100, (p.remainingPct / p.totalPct) * 100))
@@ -222,7 +222,7 @@ export default function DashboardPage() {
           </p>
         )}
         <p className="mt-3 max-w-prose text-caption leading-5 text-low">
-          {quotaCoverage} Readings arrive with served requests.
+          {quotaCoverage} Quota updates arrive as accounts serve requests.
         </p>
       </Panel>
       <section className="mt-6">

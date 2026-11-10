@@ -15,6 +15,11 @@ async def main():
    await page.get_by_label('Admin password',exact=True).fill(PASSWORD.read_text().strip())
    await page.get_by_role('button',name='Sign in',exact=True).click()
   await page.goto(BASE+'/login');await login();await expect(page.get_by_role('heading',name='Dashboard',exact=True)).to_be_visible()
+  # Round two: quota range chips are 44px targets on both axes at phone width.
+  for chip in ('6h','24h','7d'):
+   box=await page.get_by_role('button',name=chip,exact=True).bounding_box()
+   assert box and box['width']>=44 and box['height']>=44,(chip,box)
+  results.append('dashboard quota chips meet the 44px touch target')
   await page.goto(BASE+'/settings');await context.clear_cookies();await page.goto(BASE+'/keys')
   await expect(page.get_by_role('heading',name='Sign in',exact=True)).to_be_visible();await login()
   await expect(page).to_have_url(BASE+'/keys');results.append('expired session returns to the interrupted page')
@@ -93,7 +98,9 @@ async def main():
   await page.route('**/api/admin/events/recent?*',backlog)
   await page.set_viewport_size({'width':1024,'height':768});await page.goto(BASE+'/feed')
   await expect(page.get_by_role('status',name='Loading requests')).to_be_visible();await expect(page.get_by_text('No requests yet',exact=True)).not_to_be_visible();await shot('feed-loading-1024')
-  pending.set();await expect(page.get_by_role('status',name='Loading requests')).not_to_be_visible();await page.unroute('**/api/admin/events/recent?*')
+  foot=page.get_by_text(re.compile('The feed keeps the last'))
+  await expect(foot).to_contain_text('Loading recent requests');await expect(foot).not_to_contain_text('Showing 0')
+  pending.set();await expect(page.get_by_role('status',name='Loading requests')).not_to_be_visible();await expect(foot).to_contain_text('Showing 0 requests.');await page.unroute('**/api/admin/events/recent?*')
   await page.reload();await expect(page.locator('[role=log] article').first).to_be_visible()
   await page.get_by_role('button',name='Filters',exact=True).click();await page.get_by_label('Model',exact=True).select_option(index=1)
   await page.get_by_role('button',name=re.compile('^Filters')).click()
@@ -136,6 +143,16 @@ async def main():
   assert not await page.evaluate('document.documentElement.scrollWidth > innerWidth')
   await shot('models-large-320');await page.set_viewport_size({'width':1440,'height':900});await shot('models-large-1440')
   results.append('Models: 206 rows, zero-allowed provider, live name search, truthful counts, optimistic rollback, bulk scope/confirmation, Escape')
+  # Round two: at a 200%-zoom-equivalent width the nav labels hide and the
+  # links keep their accessible names.
+  await page.set_viewport_size({'width':160,'height':284});await page.goto(BASE+'/')
+  nav=page.locator('nav[aria-label="Primary"]')
+  for link in ('Home','Accounts','Feed','Usage','More pages'):
+   anchor=nav.get_by_role('link',name=link,exact=True) if link!='More pages' else nav.get_by_role('button',name=link,exact=True)
+   await expect(anchor).to_be_visible()
+  labels=await nav.locator('a > span').all()
+  assert labels and all(await l.evaluate('el => getComputedStyle(el).display')=='none' for l in labels),labels
+  await shot('nav-icon-only-160');await page.set_viewport_size({'width':320,'height':568})
   await page.goto(BASE+'/routing')
   await page.get_by_label('Affinity lifetime, minutes',exact=True).fill('999999')
   await page.keyboard.press('Enter')
@@ -158,8 +175,30 @@ async def main():
   await page.get_by_role('button',name='Save changes',exact=True).scroll_into_view_if_needed()
   await shot('routing-restored-320')
   assert await page.locator('.routing-save-dock').evaluate('el => getComputedStyle(el).position') == 'relative'
+  # Round two: the save bar stays in flow on desktop too, so it never covers
+  # the last form row.
+  await page.set_viewport_size({'width':1440,'height':900})
+  assert await page.locator('.routing-save-dock').evaluate('el => getComputedStyle(el).position') == 'relative'
   await page.get_by_role('button',name='Discard',exact=True).click()
-  results.append('Routing: numeric range feedback, separate provider label, mobile save bar stays in flow, restored draft after reload')
+  results.append('Routing: numeric range feedback, separate provider label, save bar stays in flow at 320 and 1440, restored draft after reload')
+
+  # Round two: a failed refresh shows clean operator copy; the raw backend
+  # message stays in the console instead of the banner.
+  console_lines=[];page.on('console',lambda m:console_lines.append(m.text) if m.type=='error' else None)
+  await page.goto(BASE+'/accounts');await expect(page.get_by_role('heading',name='Accounts',exact=True)).to_be_visible()
+  async def fail_refresh(route):
+   if route.request.method=='GET':await route.fulfill(status=503,json={'error':{'message':'upstream timeout'}})
+   else:await route.continue_()
+  await page.route('**/api/admin/accounts*',fail_refresh)
+  await page.get_by_role('button',name=re.compile(r'^Pause')).first.click()
+  banner=page.get_by_text("Couldn’t refresh account usage. Showing the last known values. Check the connection, then retry.",exact=True)
+  await expect(banner).to_be_visible();await expect(page.get_by_text('upstream timeout',exact=True)).not_to_be_visible()
+  await shot('accounts-clean-banner-320')
+  await page.unroute('**/api/admin/accounts*')
+  await page.get_by_role('button',name=re.compile(r'^Resume')).first.click()
+  await expect(banner).not_to_be_visible()
+  assert any('account refresh failed' in line for line in console_lines),console_lines
+  results.append('failed account refresh keeps the banner clean and logs the cause')
   assert not errors,errors
   (OUT/'usability-regressions.json').write_text(json.dumps({'passed':results,'browser_errors':errors},indent=2));print(json.dumps(results,indent=2))
   await browser.close()
