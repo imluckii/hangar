@@ -90,6 +90,13 @@ export default function DashboardPage() {
   const shown = accounts.filter((a) => filter === "all" || a.state === filter);
   const pooled = quota?.pooled,
     weekly = quota?.pooledWeekly;
+  const quotaCoverage = !quota
+    ? "Waiting for quota readings."
+    : !pooled?.accounts && !weekly?.accounts
+      ? "No accounts have sent quota readings yet."
+      : pooled?.accounts === weekly?.accounts
+        ? `These averages use quota readings from ${pooled?.accounts ?? 0} of ${accounts.length} accounts.`
+        : `Short-window readings: ${pooled?.accounts ?? 0} ${pooled?.accounts === 1 ? "account" : "accounts"}; weekly readings: ${weekly?.accounts ?? 0} ${weekly?.accounts === 1 ? "account" : "accounts"}.`;
   const pct = (p: typeof pooled) =>
     p && p.totalPct > 0
       ? Math.max(0, Math.min(100, (p.remainingPct / p.totalPct) * 100))
@@ -117,12 +124,7 @@ export default function DashboardPage() {
     <Page>
       <PageHeader
         title="Dashboard"
-        description="See whether requests can be served and where capacity is running low."
-        actions={
-          <Button disabled={busy} onClick={() => void refresh()}>
-            {busy ? "Refreshing" : "Refresh"}
-          </Button>
-        }
+        description="Check account availability and recorded quota."
       />
       {error && <LoadError message={error} onRetry={() => void refresh()} />}
       <section className="mb-3 py-4" aria-label="Pool readiness">
@@ -132,7 +134,7 @@ export default function DashboardPage() {
           />
           <h2 className="text-[clamp(28px,4vw,40px)] leading-tight font-medium tracking-tight">
             {active
-              ? `${active} ${active === 1 ? "account is" : "accounts are"} serving`
+              ? `${active} ${active === 1 ? "account can" : "accounts can"} serve`
               : "No accounts can serve"}
           </h2>
         </div>
@@ -178,23 +180,16 @@ export default function DashboardPage() {
             {
               name: "Short window",
               value: pct(pooled),
-              count: pooled?.accounts,
             },
             {
               name: "Weekly window",
               value: pct(weekly),
-              count: weekly?.accounts,
             },
           ].map((p) => (
             <div key={p.name}>
               <p className="text-caption text-mid">{p.name}</p>
               <p className="mt-2 text-[32px] font-medium leading-none tracking-tight tnum">
                 {p.value === null ? "—" : `${Math.round(p.value)}%`}
-              </p>
-              <p className="mt-2 text-caption text-low">
-                {p.count
-                  ? `${p.count} reporting ${p.count === 1 ? "account" : "accounts"}`
-                  : "Waiting for quota headers"}
               </p>
             </div>
           ))}
@@ -215,8 +210,9 @@ export default function DashboardPage() {
               v: p.totalPct > 0 ? (p.remainingPct / p.totalPct) * 100 : 0,
             }))}
             maxValue={100}
-            label="Average quota remaining across reporting accounts"
+            label="Average recorded quota remaining"
             height={224}
+            mobileHeight={144}
             formatValue={(n) => `${Math.round(n)}%`}
           />
         ) : (
@@ -226,9 +222,7 @@ export default function DashboardPage() {
           </p>
         )}
         <p className="mt-3 max-w-prose text-caption leading-5 text-low">
-          Each reporting account has equal weight. Readings come from served
-          requests; a reset doesn’t confirm fresh capacity until the next
-          request.
+          {quotaCoverage} Readings arrive with served requests.
         </p>
       </Panel>
       <section className="mt-6">

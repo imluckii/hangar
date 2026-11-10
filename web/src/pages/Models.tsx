@@ -167,7 +167,7 @@ export default function ModelsPage() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search models"
               aria-label="Search models by id"
-              className="pl-9"
+              className="pl-9 pr-11 lg:pl-9 lg:pr-11"
             />
             {query && (
               <button
@@ -185,10 +185,13 @@ export default function ModelsPage() {
         {unknown.length > 0 && (
           <details className="border-b border-line px-4 py-3 md:px-5">
             <summary className="min-h-11 cursor-pointer content-center text-caption text-mid">
-              {unknown.length} hidden entries outside the current catalog
+              {unknown.length} hidden{" "}
+              {unknown.length === 1 ? "model isn’t" : "models aren’t"} listed
+              now
             </summary>
             <p className="mt-2 text-caption text-low">
-              These entries stay hidden until you remove them.
+              If they appear again, they’ll still be hidden. Remove a name to
+              allow it again.
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
               {unknown.map((entry) => (
@@ -219,8 +222,7 @@ export default function ModelsPage() {
           <div className="px-4 py-6 text-center md:px-5">
             {state.models.length === 0 ? (
               <p className="text-small text-mid">
-                No models yet. Log in to an account and its catalog appears
-                here.
+                No models yet. Add an account to see its model list.
               </p>
             ) : (
               <p className="text-small text-mid">No models match the search.</p>
@@ -229,11 +231,23 @@ export default function ModelsPage() {
         ) : (
           groups.map((g) => (
             <section key={g.provider}>
-              <div className="sticky top-0 z-10 flex items-baseline justify-between gap-3 border-b border-line bg-bg1 px-4 py-2 md:px-5">
-                <p className="text-fine text-low">{g.provider}</p>
-                <p className="tnum text-fine text-low">
-                  {g.visible}/{g.rows.length} visible
-                </p>
+              <div className="sticky top-0 z-10 border-b border-line bg-bg1 px-4 py-3 md:px-5">
+                <div className="flex flex-wrap items-baseline justify-between gap-3">
+                  <h2 className="text-small text-mid">{g.provider}</h2>
+                  <p className="tnum text-caption text-low">
+                    {g.visible} allowed · {g.rows.length - g.visible} hidden
+                  </p>
+                </div>
+                <ControlRow
+                  className="mt-3"
+                  control={
+                    <span className="w-16 text-center text-caption leading-4 text-mid">
+                      Allow requests
+                    </span>
+                  }
+                >
+                  <p className="text-caption text-low">Model</p>
+                </ControlRow>
               </div>
               <ul className="divide-y divide-line">
                 {g.rows.map((row) => {
@@ -291,8 +305,7 @@ export default function ModelsPage() {
           <div>
             <p className="text-small text-mid">
               {hiddenRowCount} hidden
-              {unknown.length > 0 &&
-                ` · ${unknown.length} not in the current catalog`}
+              {unknown.length > 0 && ` · ${unknown.length} not listed now`}
             </p>
             {codexStaged && (
               <p className="mt-1 text-caption text-warn">

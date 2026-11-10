@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type CSSProperties } from "react";
 import type { PointerEvent } from "react";
 import { useMeasure } from "../../lib/hooks";
 import { timePositions } from "../../lib/chart";
@@ -22,7 +22,8 @@ const localDay = (iso: string) => new Date(iso).toDateString();
 export function AreaChart({
   points,
   secondary,
-  height = 216,
+  height: desktopHeight = 216,
+  mobileHeight,
   label,
   formatValue,
   primaryLabel = "requests",
@@ -33,6 +34,7 @@ export function AreaChart({
   points: SeriesPoint[];
   secondary?: SeriesPoint[];
   height?: number;
+  mobileHeight?: number;
   /** What the chart shows, for screen readers (the number is the alt). */
   label: string;
   formatValue: (n: number) => string;
@@ -41,8 +43,13 @@ export function AreaChart({
   renderTip?: (p: SeriesPoint) => ReactNode;
   maxValue?: number;
 }) {
-  const { ref, width } = useMeasure<HTMLDivElement>();
+  const { ref, width, height: measuredHeight } = useMeasure<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
+  const height = measuredHeight || mobileHeight || desktopHeight;
+  const chartStyle = {
+    "--chart-height": `${desktopHeight}px`,
+    "--chart-mobile-height": `${mobileHeight ?? desktopHeight}px`,
+  } as CSSProperties;
 
   const padL = 44;
   const padR = 10;
@@ -75,7 +82,7 @@ export function AreaChart({
     Math.ceil((rawHi + range * 0.05) / step) * step,
   );
   if (yHi <= yLo)
-    return <div ref={ref} className="w-full" style={{ height }} />;
+    return <div ref={ref} className="area-chart w-full" style={chartStyle} />;
   const yTicks = Array.from(
     { length: Math.round((yHi - yLo) / step) + 1 },
     (_, i) => yLo + i * step,
@@ -125,27 +132,40 @@ export function AreaChart({
     Math.round((2 * (n - 1)) / 3),
     n - 1,
   ].filter((v, i, a) => a.indexOf(v) === i);
-  // Fractional ticks step aside for midnight marks (>=44px apart).
-  const ticks = showMidnights
+  // Reserve space for weekday marks, then keep time labels apart even
+  // when irregular sampling puts adjacent indices almost on top of each other.
+  const candidates = showMidnights
     ? tickIdx.filter(
-        (i) => !midnightIdx.some((m) => Math.abs(x(m) - x(i)) < 44),
+        (i) =>
+          !midnightIdx.some(
+            (m) => Math.abs(x(m) - x(i)) < (longSpan ? 80 : 44),
+          ),
       )
     : tickIdx;
+  const ticks = [...candidates]
+    .reverse()
+    .reduce<number[]>((kept, i) => {
+      if (kept.every((next) => x(next) - x(i) >= (longSpan ? 104 : 64)))
+        kept.push(i);
+      return kept;
+    }, [])
+    .reverse();
 
   const tip = hover != null && points[hover] ? points[hover] : null;
   const tipX = hover != null ? x(hover) : 0;
   const tipLeft = Math.min(Math.max(tipX - 70, 0), Math.max(width - 156, 0));
 
   // Empty series: no axes, no division by zero — the caller adds context.
-  if (n === 0) return <div ref={ref} className="w-full" style={{ height }} />;
+  if (n === 0)
+    return <div ref={ref} className="area-chart w-full" style={chartStyle} />;
 
   return (
     <div
       ref={ref}
       role="img"
       aria-label={label}
-      className="relative w-full"
-      style={{ height }}
+      className="area-chart relative w-full"
+      style={chartStyle}
     >
       {width > 0 && (
         <svg width={width} height={height} className="block" aria-hidden>
@@ -191,7 +211,7 @@ export function AreaChart({
                 <text
                   x={x(i)}
                   y={height - 6}
-                  textAnchor="middle"
+                  textAnchor={x(i) > width - 24 ? "end" : "middle"}
                   fontSize="12"
                   fill="var(--color-mid)"
                   className="font-sans"

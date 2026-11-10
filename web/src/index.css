@@ -121,17 +121,38 @@
     background: var(--color-bg1);
   }
 
-  /*
-    Page body clears the fixed bottom tab bar (mobile only). This class owns
-    padding-bottom at every breakpoint so Tailwind py utilities can't
-    override it (utilities layer beats components).
-  */
+  /* The tabs occupy their own row. The scroll viewport ends a real 24px
+     above them, so charts and controls never paint behind navigation. */
+  .app-shell {
+    display: grid;
+    height: 100dvh;
+    grid-template-rows: minmax(0, 1fr) auto;
+    row-gap: 24px;
+  }
+  .app-scroll {
+    min-height: 0;
+    overflow-y: auto;
+  }
   .nav-clearance {
-    padding-bottom: calc(env(safe-area-inset-bottom) + 88px);
+    padding-bottom: 24px;
+  }
+  .area-chart {
+    height: var(--chart-mobile-height);
   }
   @media (min-width: 64rem) {
+    .app-shell {
+      display: block;
+      height: auto;
+      min-height: 100dvh;
+    }
+    .app-scroll {
+      overflow: visible;
+    }
     .nav-clearance {
       padding-bottom: 2.5rem;
+    }
+    .area-chart {
+      height: var(--chart-height);
     }
   }
 
@@ -198,13 +219,8 @@
   }
   .save-dock {
     position: sticky;
-    bottom: calc(env(safe-area-inset-bottom) + 72px);
+    bottom: 16px;
     box-shadow: 0 8px 32px #0005;
-  }
-  @media (min-width: 1024px) {
-    .save-dock {
-      bottom: 16px;
-    }
   }
   table {
     table-layout: fixed;

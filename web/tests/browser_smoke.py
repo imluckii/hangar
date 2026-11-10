@@ -294,7 +294,7 @@ async def main():
                     await save.click()
                 saved = await response.value
                 assert saved.status == 200
-                await saved.finished()
+                await saved.body()
                 await expect(save).not_to_be_visible()
                 hidden = await (
                     await p.request.get(BASE + "/v1/models", headers=headers)
@@ -313,7 +313,7 @@ async def main():
                     ).click()
                 saved = await response.value
                 assert saved.status == 200
-                await saved.finished()
+                await saved.body()
                 await expect(
                     p.get_by_role("button", name="Save changes", exact=True)
                 ).not_to_be_visible()
@@ -398,4 +398,5 @@ async def main():
     print(json.dumps({"passed": results, "page_errors": errors}, indent=2))
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

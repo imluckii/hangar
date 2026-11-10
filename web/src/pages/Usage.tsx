@@ -63,19 +63,17 @@ export default function UsagePage() {
       <PageHeader
         title="Usage"
         description="Understand traffic, token use and errors across the pool."
-        actions={
-          <Button disabled={busy} onClick={() => void load()}>
-            {busy ? "Refreshing" : "Refresh"}
-          </Button>
-        }
       />
-      <div className="mb-4">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <Segmented
           ariaLabel="Usage time range"
           options={ranges}
           value={range}
           onChange={setRange}
         />
+        <Button disabled={busy} onClick={() => void load()}>
+          {busy ? "Refreshing" : "Refresh"}
+        </Button>
       </div>
       {error && <LoadError message={error} onRetry={() => void load()} />}
       {pending && (
@@ -117,6 +115,7 @@ export default function UsagePage() {
               label={`Requests and errors in the last ${label}`}
               formatValue={fmtInt}
               height={248}
+              mobileHeight={192}
             />
           ) : (
             <p className="py-6 text-small text-mid">

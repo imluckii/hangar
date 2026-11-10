@@ -66,7 +66,7 @@ export function Shell({
   };
   const moreActive = more.some((i) => i.to === location.pathname);
   return (
-    <div className="min-h-dvh">
+    <div className="app-shell">
       <a
         href="#page-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:bg-bg2 focus:p-3"
@@ -108,7 +108,7 @@ export function Shell({
           {version === "dev" ? "Development build" : `Version ${version}`}
         </p>
       </aside>
-      <div className="lg:pl-56">
+      <div className="app-scroll lg:pl-56">
         <header className="flex h-20 items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-4">
             <NavLink
@@ -135,7 +135,7 @@ export function Shell({
       </div>
       <nav
         aria-label="Primary"
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg0 lg:hidden"
+        className="z-40 border-t border-line bg-bg0 lg:hidden"
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       >
         <div className="mx-auto grid max-w-lg grid-cols-5">

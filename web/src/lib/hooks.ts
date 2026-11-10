@@ -26,18 +26,20 @@ export function useNow(intervalMs = 30_000): number {
   return now;
 }
 
-/** Tracks an element's content-box width with ResizeObserver. */
+/** Tracks an element's content-box dimensions with ResizeObserver. */
 export function useMeasure<T extends HTMLElement>() {
   const ref = useRef<T | null>(null);
   const [width, setWidth] = useState(0);
+  const [height, setHeight] = useState(0);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const ro = new ResizeObserver(([entry]) => {
       setWidth(entry.contentRect.width);
+      setHeight(entry.contentRect.height);
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  return { ref, width };
+  return { ref, width, height };
 }
