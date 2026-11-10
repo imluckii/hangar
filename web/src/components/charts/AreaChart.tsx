@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { PointerEvent } from "react";
 import { useMeasure } from "../../lib/hooks";
+import { timePositions } from "../../lib/chart";
 import { fmtAxis } from "../../lib/format";
 
 export interface SeriesPoint {
@@ -27,6 +28,7 @@ export function AreaChart({
   primaryLabel = "requests",
   secondaryLabel,
   renderTip,
+  maxValue,
 }: {
   points: SeriesPoint[];
   secondary?: SeriesPoint[];
@@ -37,11 +39,12 @@ export function AreaChart({
   primaryLabel?: string;
   secondaryLabel?: string;
   renderTip?: (p: SeriesPoint) => ReactNode;
+  maxValue?: number;
 }) {
   const { ref, width } = useMeasure<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
 
-  const padL = 38;
+  const padL = 44;
   const padR = 10;
   const padT = 12;
   const padB = 22;
@@ -55,7 +58,10 @@ export function AreaChart({
     never max*1.15 / mid / 0). The floor clamps at zero — counts and
     percents have no business below it.
   */
-  const vals = [...points.map((p) => p.v), ...(secondary?.map((p) => p.v) ?? [])];
+  const vals = [
+    ...points.map((p) => p.v),
+    ...(secondary?.map((p) => p.v) ?? []),
+  ];
   const rawLo = Math.min(...vals);
   const rawHi = Math.max(...vals);
   const range = rawHi - rawLo || Math.max(Math.abs(rawHi) * 0.2, 1);
@@ -64,27 +70,43 @@ export function AreaChart({
     rawLo >= 0
       ? Math.max(0, Math.floor((rawLo - range * 0.05) / step) * step)
       : Math.floor((rawLo - range * 0.05) / step) * step;
-  const yHi = Math.ceil((rawHi + range * 0.05) / step) * step;
-  if (yHi <= yLo) return <div ref={ref} className="w-full" style={{ height }} />;
+  const yHi = Math.min(
+    maxValue ?? Infinity,
+    Math.ceil((rawHi + range * 0.05) / step) * step,
+  );
+  if (yHi <= yLo)
+    return <div ref={ref} className="w-full" style={{ height }} />;
   const yTicks = Array.from(
     { length: Math.round((yHi - yLo) / step) + 1 },
     (_, i) => yLo + i * step,
   );
-  const spanMs = n > 1 ? +new Date(points[n - 1].t) - +new Date(points[0].t) : 0;
+  const spanMs =
+    n > 1 ? +new Date(points[n - 1].t) - +new Date(points[0].t) : 0;
   const longSpan = spanMs > 36 * 3600_000;
 
-  const x = (i: number) => padL + (n > 1 ? (innerW * i) / (n - 1) : 0);
+  const positions = timePositions(points);
+  const x = (i: number) => padL + innerW * (positions[i] ?? 0);
   const y = (v: number) => padT + innerH * (1 - (v - yLo) / (yHi - yLo));
 
   const line = (data: SeriesPoint[]) =>
-    data.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
+    data
+      .map(
+        (p, i) =>
+          `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`,
+      )
+      .join(" ");
   const area = `${line(points)} L${x(n - 1).toFixed(1)},${(padT + innerH).toFixed(1)} L${x(0).toFixed(1)},${(padT + innerH).toFixed(1)} Z`;
 
   const onMove = (e: PointerEvent<SVGRectElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const px = e.clientX - rect.left;
-    const i = Math.round(((px - padL) / (rect.width - padL - padR)) * (n - 1));
-    setHover(Math.max(0, Math.min(n - 1, i)));
+    const target = (px - padL) / innerW;
+    const nearest = positions.reduce(
+      (best, pos, i) =>
+        Math.abs(pos - target) < Math.abs(positions[best] - target) ? i : best,
+      0,
+    );
+    setHover(nearest);
   };
 
   // Day boundaries: an index per local midnight the window crosses. Up to
@@ -92,16 +114,22 @@ export function AreaChart({
   // fractional weekday+time labels carry the days instead.
   const midnightIdx: number[] = [];
   for (let i = 1; i < n; i++) {
-    if (localDay(points[i - 1].t) !== localDay(points[i].t)) midnightIdx.push(i);
+    if (localDay(points[i - 1].t) !== localDay(points[i].t))
+      midnightIdx.push(i);
   }
   const showMidnights = midnightIdx.length > 0 && midnightIdx.length <= 8;
 
-  const tickIdx = [0, Math.round((n - 1) / 3), Math.round((2 * (n - 1)) / 3), n - 1].filter(
-    (v, i, a) => a.indexOf(v) === i,
-  );
+  const tickIdx = [
+    0,
+    Math.round((n - 1) / 3),
+    Math.round((2 * (n - 1)) / 3),
+    n - 1,
+  ].filter((v, i, a) => a.indexOf(v) === i);
   // Fractional ticks step aside for midnight marks (>=44px apart).
   const ticks = showMidnights
-    ? tickIdx.filter((i) => !midnightIdx.some((m) => Math.abs(x(m) - x(i)) < 44))
+    ? tickIdx.filter(
+        (i) => !midnightIdx.some((m) => Math.abs(x(m) - x(i)) < 44),
+      )
     : tickIdx;
 
   const tip = hover != null && points[hover] ? points[hover] : null;
@@ -137,9 +165,9 @@ export function AreaChart({
                   x={padL - 8}
                   y={gy + 3}
                   textAnchor="end"
-                  fontSize="10"
+                  fontSize="12"
                   fill="var(--color-low)"
-                  className="tnum font-mono"
+                  className="tnum font-sans"
                 >
                   {axisLabel(v)}
                 </text>
@@ -164,11 +192,13 @@ export function AreaChart({
                   x={x(i)}
                   y={height - 6}
                   textAnchor="middle"
-                  fontSize="10"
+                  fontSize="12"
                   fill="var(--color-mid)"
-                  className="font-mono"
+                  className="font-sans"
                 >
-                  {new Date(points[i].t).toLocaleDateString("en-US", { weekday: "short" })}
+                  {new Date(points[i].t).toLocaleDateString("en-US", {
+                    weekday: "short",
+                  })}
                 </text>
               </g>
             ))}
@@ -179,9 +209,9 @@ export function AreaChart({
               x={x(i)}
               y={height - 6}
               textAnchor={i === 0 ? "start" : i === n - 1 ? "end" : "middle"}
-              fontSize="10"
+              fontSize="12"
               fill="var(--color-low)"
-              className="font-mono"
+              className="font-sans"
             >
               {fmtAxis(points[i].t, longSpan)}
             </text>
@@ -207,6 +237,14 @@ export function AreaChart({
             strokeLinejoin="round"
           />
 
+          {n === 1 && (
+            <circle
+              cx={x(0)}
+              cy={y(points[0].v)}
+              r="3"
+              fill="var(--color-accent)"
+            />
+          )}
           {hover != null && (
             <g>
               <line
@@ -218,7 +256,12 @@ export function AreaChart({
                 strokeWidth="1"
               />
               {secondary?.[hover] && secondary[hover].v > 0 && (
-                <circle cx={x(hover)} cy={y(secondary[hover].v)} r="3" fill="var(--color-err)" />
+                <circle
+                  cx={x(hover)}
+                  cy={y(secondary[hover].v)}
+                  r="3"
+                  fill="var(--color-err)"
+                />
               )}
               <circle
                 cx={x(hover)}
@@ -246,23 +289,25 @@ export function AreaChart({
       {tip &&
         (renderTip ? (
           <div
-            className="pointer-events-none absolute top-1 whitespace-nowrap rounded-md border border-line2 bg-bg2 px-2.5 py-1.5"
+            className="pointer-events-none absolute top-1 whitespace-nowrap rounded-md border border-line2 bg-bg2 px-3 py-2"
             style={{ left: tipLeft }}
           >
             {renderTip(tip)}
           </div>
         ) : (
           <div
-            className="pointer-events-none absolute top-1 w-[148px] rounded-md border border-line2 bg-bg2 px-2.5 py-2"
+            className="pointer-events-none absolute top-1 w-[148px] rounded-md border border-line2 bg-bg2 px-3 py-2"
             style={{ left: tipLeft }}
           >
-            <div className="font-mono text-fine text-low">{fmtAxis(tip.t, longSpan)}</div>
+            <div className="text-fine text-low">{fmtAxis(tip.t, longSpan)}</div>
             <div className="mt-1 flex items-baseline justify-between gap-3">
               <span className="flex items-center gap-1.5 text-fine text-mid">
                 <span className="size-1.5 rounded-full bg-accent" />
                 {primaryLabel}
               </span>
-              <span className="tnum font-mono text-fine text-hi">{formatValue(tip.v)}</span>
+              <span className="tnum text-fine text-hi">
+                {formatValue(tip.v)}
+              </span>
             </div>
             {secondaryLabel && secondary?.[hover!] != null && (
               <div className="mt-0.5 flex items-baseline justify-between gap-3">
@@ -270,7 +315,7 @@ export function AreaChart({
                   <span className="size-1.5 rounded-full bg-err" />
                   {secondaryLabel}
                 </span>
-                <span className="tnum font-mono text-fine text-hi">
+                <span className="tnum text-fine text-hi">
                   {formatValue(secondary[hover!].v)}
                 </span>
               </div>
