@@ -44,9 +44,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             {t.kind === "ok" ? (
               <Check size={16} strokeWidth={1.5} className="shrink-0 text-ok" />
             ) : (
-              <TriangleAlert size={16} strokeWidth={1.5} className="shrink-0 text-err" />
+              <TriangleAlert
+                size={16}
+                strokeWidth={1.5}
+                className="shrink-0 text-err"
+              />
             )}
-            {t.msg}
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+              {t.msg}
+            </span>
           </div>
         ))}
       </div>

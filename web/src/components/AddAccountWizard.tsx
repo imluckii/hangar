@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, ExternalLink } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import type { DeviceLogin, LoginPoll, Provider } from "../api/types";
 import { api } from "../api/client";
 import { Button } from "./Button";
@@ -14,22 +14,19 @@ type ParkedAccount = Extract<LoginPoll, { status: "complete" }>["account"];
 const PROVIDERS: Array<{
   id: Provider;
   name: string;
-  flow: string;
   note: string;
   enabled: boolean;
 }> = [
   {
     id: "codex",
     name: "Codex",
-    flow: "Device flow",
     note: "Approve a device code with your subscription account.",
     enabled: true,
   },
   {
     id: "claude",
     name: "Claude",
-    flow: "OAuth",
-    note: "Authorize your subscription in the provider’s browser flow.",
+    note: "Sign in with your subscription account in the browser.",
     enabled: true,
   },
 ];
@@ -186,21 +183,16 @@ export function AddAccountWizard({
               )}
             >
               <div className="min-w-0 flex-1">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-small font-medium text-hi">
-                    {p.name}
-                  </span>
-                  <span className="text-fine text-low">{p.flow}</span>
-                </div>
+                <span className="text-small font-medium text-hi">{p.name}</span>
                 <p className="mt-1 text-small leading-5 text-mid">{p.note}</p>
               </div>
             </button>
           ))}
-          {error && <p className="text-small text-err">{error}</p>}
-          <p className="mt-1 text-caption text-low">
-            Logins run through the provider's own device flow. Hangar never sees
-            your password.
-          </p>
+          {error && (
+            <p className="text-small text-err" role="alert">
+              {error}
+            </p>
+          )}
         </div>
       )}
 
@@ -216,10 +208,14 @@ export function AddAccountWizard({
                 className="inline-flex max-w-full items-center gap-2 break-all text-small text-accent hover:text-accent-hi"
               >
                 {device.verificationUrl}
-                <ExternalLink size={12} className="shrink-0" />
+                <ExternalLink
+                  size={16}
+                  strokeWidth={1.5}
+                  className="shrink-0"
+                />
               </a>
-              <div className="mt-5 flex items-center gap-2 rounded-lg border border-line2 bg-bg0 px-6 py-4">
-                <span className="font-mono text-title font-medium tracking-[0.18em] text-hi">
+              <div className="mt-5 flex max-w-full items-center gap-2 rounded-lg bg-bg0 p-4">
+                <span className="min-w-0 break-all font-mono text-stat font-medium text-hi">
                   {device.userCode}
                 </span>
                 <CopyButton text={device.userCode} label="Copy code" />
@@ -260,11 +256,8 @@ export function AddAccountWizard({
 
       {step === "done" && done && (
         <div className="flex flex-col items-center py-2 text-center">
-          <span className="flex size-10 items-center justify-center rounded-full border border-ok/30 bg-ok/10">
-            <Check size={18} className="text-ok" />
-          </span>
-          <p className="mt-4 text-lead font-medium text-hi">
-            {done.label} added
+          <p className="max-w-full break-words text-lead font-medium text-hi">
+            {done.label}
           </p>
           <p className="mt-1 text-small text-mid">
             {done.provider === "codex" ? "Codex" : "Claude"}

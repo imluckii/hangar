@@ -1,5 +1,4 @@
 import { useState, type FormEvent } from "react";
-import { ShieldCheck } from "lucide-react";
 import { api } from "../api/client";
 import { Button } from "../components/Button";
 import { Input } from "../components/Field";
@@ -72,7 +71,7 @@ export default function LoginPage({
             <Mark size={26} />
             Hangar
           </div>
-          <h1 className="mt-4 text-title font-medium tracking-tight text-hi">
+          <h1 className="text-title font-medium tracking-tight text-hi">
             {gateway
               ? "Open through your proxy"
               : needsSetup
@@ -81,39 +80,22 @@ export default function LoginPage({
           </h1>
           <p className="mt-1 text-small text-mid">
             {gateway
-              ? "Admin login is disabled"
+              ? "Your reverse proxy handles sign-in."
               : needsSetup
-                ? "Set the admin password"
-                : "Manage accounts, routing and client access."}
+                ? "Use at least 8 characters."
+                : "Sign in to manage this proxy."}
           </p>
         </div>
 
         {gateway ? (
-          <div
-            className="rounded-xl border border-line bg-bg1 p-5"
-            role="status"
-          >
-            <div className="flex items-start gap-3">
-              <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
-                <ShieldCheck size={16} />
-              </span>
-              <div>
-                <p className="text-small text-hi">
-                  This panel uses proxy sign-in
-                </p>
-                <p className="mt-1.5 text-caption leading-5 text-mid">
-                  Your reverse proxy signs you in. Open hangar through its
-                  public URL and you'll be signed in automatically. There is no
-                  password to enter here.
-                </p>
-              </div>
-            </div>
+          <div className="rounded-xl bg-bg1 p-4 md:p-5" role="status">
+            <p className="text-small leading-6 text-mid">
+              Open the panel through its public URL to sign in. Password sign-in
+              is disabled here.
+            </p>
           </div>
         ) : (
-          <form
-            onSubmit={submit}
-            className="rounded-xl border border-line bg-bg1 p-5"
-          >
+          <form onSubmit={submit} className="rounded-xl bg-bg1 p-4 md:p-5">
             <label className="block">
               <span className="mb-1.5 block text-caption text-mid">
                 {needsSetup ? "New admin password" : "Admin password"}
@@ -151,7 +133,9 @@ export default function LoginPage({
 
             {(error || mismatch) && (
               <p className="mt-2 text-small text-err" role="alert">
-                {mismatch ? "The passwords don't match." : error}
+                {mismatch
+                  ? "The passwords don't match. Re-enter the confirmation."
+                  : error}
               </p>
             )}
 
@@ -170,13 +154,12 @@ export default function LoginPage({
           </form>
         )}
 
-        <p className="mt-4 text-center text-fine text-low">
-          {gateway
-            ? "Password sign-in is off. Open the panel through your reverse proxy instead."
-            : bootstrap
-              ? "First run: until this password is set, the panel only answers on this machine."
-              : "Single admin account. Sessions last 24 hours."}
-        </p>
+        {needsSetup && !gateway && (
+          <p className="mt-4 text-caption text-low">
+            Until you set a password, the panel only accepts connections from
+            this machine.
+          </p>
+        )}
       </div>
     </div>
   );
