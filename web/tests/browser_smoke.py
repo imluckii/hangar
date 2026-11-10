@@ -1,10 +1,24 @@
-"""Browser regressions for an isolated engine on 8099; never point at production."""
+"""Browser regressions for a disposable loopback engine; never production."""
 
 import asyncio, json, os, pathlib, re, time
+from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-BASE = "http://127.0.0.1:8099"
+BASE = os.environ.get("HANGAR_TEST_BASE", "http://127.0.0.1:8199").rstrip("/")
+_target = urlparse(BASE)
+if (
+    _target.scheme != "http"
+    or _target.hostname != "127.0.0.1"
+    or _target.port is None
+    or not 8100 <= _target.port <= 8199
+    or _target.path
+    or _target.username
+    or _target.password
+    or _target.query
+    or _target.fragment
+):
+    raise ValueError("Browser tests require an isolated 127.0.0.1:81xx instance")
 CHROME = next(
     pathlib.Path("/root/.t3/tools/chrome-headless-shell/linux64").glob(
         "*/chrome-headless-shell"

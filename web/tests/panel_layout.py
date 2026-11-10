@@ -1,4 +1,4 @@
-"""Check chart clearance and operator labels against the isolated 8099 engine."""
+"""Check chart clearance and operator labels against a disposable 81xx engine."""
 
 import asyncio
 import copy
