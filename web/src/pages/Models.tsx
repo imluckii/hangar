@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Search, X } from "lucide-react";
+import { ChevronDown, Search, X } from "lucide-react";
 import { api } from "../api/client";
 import type { ModelRow, ModelsState } from "../api/types";
 import { Page, PageError, RowsSkeleton, LoadError } from "../components/Page";
@@ -11,6 +11,7 @@ import { Input } from "../components/Field";
 import { Modal } from "../components/Modal";
 import { Toggle } from "../components/Toggle";
 import { useToast } from "../components/Toast";
+import { cn } from "../lib/cn";
 import { fmtInt, fmtTok, plural } from "../lib/format";
 import {
   allowModelRows,
@@ -18,6 +19,31 @@ import {
   hiddenFromState,
   modelKey,
 } from "../lib/models";
+
+const COLLAPSED_KEY = "hangar-models-collapsed-groups";
+const EXPANDED_KEY = "hangar-models-expanded-rows";
+
+/** Stored view state: tolerate garbage, keep only string lists. */
+function loadList(key: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return Array.isArray(parsed)
+      ? parsed.filter((entry): entry is string => typeof entry === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function DetailLine({ label, value }: { label: string; value?: string | null }) {
+  if (value === undefined || value === null || value === "") return null;
+  return (
+    <p className="flex min-w-0 gap-2 text-caption text-mid">
+      <span className="w-28 shrink-0 text-mid">{label}</span>
+      <span className="min-w-0 break-all">{value}</span>
+    </p>
+  );
+}
 
 interface BulkChange {
   provider: string;
@@ -36,6 +62,12 @@ export default function ModelsPage() {
   const [saving, setSaving] = useState(false);
   const [bulk, setBulk] = useState<BulkChange | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [collapsed, setCollapsed] = useState<string[]>(() =>
+    loadList(COLLAPSED_KEY),
+  );
+  const [expandedRows, setExpandedRows] = useState<string[]>(() =>
+    loadList(EXPANDED_KEY),
+  );
   const savingRef = useRef(false);
   const alive = useRef(true);
   const toast = useToast();
@@ -74,6 +106,36 @@ export default function ModelsPage() {
   const hiddenSet = useMemo(() => new Set(hidden), [hidden]);
   const unknown =
     state?.unknownHidden.filter((entry) => hiddenSet.has(entry)) ?? [];
+
+  useEffect(() => {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsed));
+  }, [collapsed]);
+  useEffect(() => {
+    localStorage.setItem(EXPANDED_KEY, JSON.stringify(expandedRows));
+  }, [expandedRows]);
+
+  // Search overrides collapse: matching rows must be visible.
+  const searching = query.trim().length > 0;
+  const isCollapsed = (provider: string) =>
+    !searching && collapsed.includes(provider);
+
+  // "/" focuses search from anywhere on the page.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey)
+        return;
+      const el = document.activeElement;
+      if (
+        el instanceof HTMLElement &&
+        ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)
+      )
+        return;
+      event.preventDefault();
+      searchRef.current?.querySelector("input")?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const reload = () => {
     setLoadError(null);
@@ -127,8 +189,11 @@ export default function ModelsPage() {
         <RowsSkeleton rows={8} />
       ) : (
         <>
-          <div className="mb-3">
-            <div className="relative" ref={searchRef}>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <div
+              className="relative min-w-0 max-w-[440px] flex-1 basis-64"
+              ref={searchRef}
+            >
               <Search
                 size={16}
                 strokeWidth={1.5}
@@ -157,6 +222,26 @@ export default function ModelsPage() {
                   <X size={16} strokeWidth={1.5} />
                 </button>
               )}
+            </div>
+            <div className="flex shrink-0 gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="px-3"
+                disabled={saving || groups.length === 0}
+                onClick={() => setCollapsed(groups.map((g) => g.provider))}
+              >
+                Collapse all
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="px-3"
+                disabled={saving || collapsed.length === 0}
+                onClick={() => setCollapsed([])}
+              >
+                Expand all
+              </Button>
             </div>
             {(saving || query.trim()) && (
               <p className="mt-2 text-caption text-mid" role="status">
@@ -190,15 +275,35 @@ export default function ModelsPage() {
             >
               <header className="models-group-header sticky top-0 z-10 rounded-t-lg bg-bg1 px-4 pt-3 md:px-5">
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-                  <div className="min-w-0">
-                    <h2 className="text-body font-medium text-hi">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsed((list) =>
+                        list.includes(group.provider)
+                          ? list.filter((p) => p !== group.provider)
+                          : [...list, group.provider],
+                      )
+                    }
+                    aria-expanded={!isCollapsed(group.provider)}
+                    aria-controls={`rows-${group.provider}`}
+                    className="flex min-h-11 min-w-0 flex-1 cursor-pointer flex-col items-start rounded-md text-left"
+                  >
+                    <span className="flex items-center gap-1.5 text-body font-medium text-hi">
+                      <ChevronDown
+                        size={16}
+                        strokeWidth={1.5}
+                        className={cn(
+                          "shrink-0 text-mid",
+                          isCollapsed(group.provider) && "-rotate-90",
+                        )}
+                      />
                       {group.provider}
-                    </h2>
-                    <p className="mt-2 text-caption text-mid">
+                    </span>
+                    <span className="mt-2 text-caption text-mid">
                       {fmtInt(group.allowed)} allowed of{" "}
                       {fmtInt(group.allRows.length)}
-                    </p>
-                  </div>
+                    </span>
+                  </button>
                   <div className="flex shrink-0 gap-2">
                     {([true, false] as const).map((allowed) => (
                       <Button
@@ -247,7 +352,12 @@ export default function ModelsPage() {
                   </span>
                 </div>
               </header>
-              <div role="table" aria-label={`${group.provider} model access`}>
+              <div
+                role="table"
+                aria-label={`${group.provider} model access`}
+                id={`rows-${group.provider}`}
+                hidden={isCollapsed(group.provider)}
+              >
                 <div role="row" className="sr-only">
                   <span role="columnheader">Model id</span>
                   <span role="columnheader">Copy model id</span>
@@ -255,6 +365,7 @@ export default function ModelsPage() {
                 </div>
                 {group.rows.map((row) => {
                   const key = modelKey(row);
+                  const expanded = expandedRows.includes(key);
                   const facts = [
                     row.contextWindow && row.contextWindow > 0
                       ? `${fmtTok(row.contextWindow)} token context`
@@ -271,6 +382,14 @@ export default function ModelsPage() {
                   ]
                     .filter(Boolean)
                     .join(" · ");
+                  // Mobile shows at most two short chips so the line can
+                  // never clip mid-word; the full list lives in the detail.
+                  const chips = [
+                    row.contextWindow && row.contextWindow > 0
+                      ? `${fmtTok(row.contextWindow)} context`
+                      : "",
+                    row.reasoningLevels?.length ? "Reasoning" : "",
+                  ].filter(Boolean);
                   return (
                     <div
                       key={key}
@@ -281,10 +400,31 @@ export default function ModelsPage() {
                             allowModelRows(hidden, [row], hiddenSet.has(key)),
                           );
                       }}
-                      className="model-row cursor-pointer border-t border-line px-4 py-1.5 md:px-5 md:py-2"
+                      className="model-row cursor-pointer border-t border-line px-2 py-1.5 md:px-5 md:py-2"
                     >
                       <div role="cell" className="min-w-0 self-center">
                         <div className="flex min-w-0 items-center">
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setExpandedRows((list) =>
+                                list.includes(key)
+                                  ? list.filter((k) => k !== key)
+                                  : [...list, key],
+                              );
+                            }}
+                            aria-expanded={expanded}
+                            aria-controls={`detail-${key}`}
+                            aria-label={`${expanded ? "Collapse" : "Expand"} details for ${row.id}`}
+                            className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-mid hover:bg-bg2 hover:text-hi"
+                          >
+                            <ChevronDown
+                              size={16}
+                              strokeWidth={1.5}
+                              className={cn(!expanded && "-rotate-90")}
+                            />
+                          </button>
                           <p
                             className="min-w-0 truncate font-mono text-small text-hi"
                             title={row.id}
@@ -298,13 +438,53 @@ export default function ModelsPage() {
                             <CopyButton text={row.id} label={`Copy ${row.id}`} />
                           </span>
                         </div>
-                        {details && (
+                        {chips.length > 0 && (
                           <p
-                            className="mt-0.5 truncate text-caption text-mid"
+                            className="mt-0.5 truncate text-caption text-mid max-md:pl-11"
                             title={details}
                           >
-                            {details}
+                            <span className="md:hidden">
+                              {chips.join(" · ")}
+                            </span>
+                            <span className="hidden md:inline">{details}</span>
                           </p>
+                        )}
+                        {expanded && (
+                          <div
+                            id={`detail-${key}`}
+                            className="mt-2 space-y-1.5 border-t border-line px-0 pt-2 max-md:ml-11"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <DetailLine label="Name" value={row.displayName} />
+                            <DetailLine
+                              label="Context window"
+                              value={
+                                row.contextWindow && row.contextWindow > 0
+                                  ? `${fmtTok(row.contextWindow)} tokens`
+                                  : undefined
+                              }
+                            />
+                            <DetailLine
+                              label="Reasoning tiers"
+                              value={row.reasoningLevels?.join(", ")}
+                            />
+                            <div className="flex min-w-0 items-center gap-1 pt-0.5">
+                              <span className="w-28 shrink-0 text-caption text-mid">
+                                Model id
+                              </span>
+                              <code className="min-w-0 flex-1 truncate font-mono text-caption text-hi">
+                                {key}
+                              </code>
+                              <span
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                <CopyButton
+                                  text={key}
+                                  label={`Copy ${key}`}
+                                />
+                              </span>
+                            </div>
+                          </div>
                         )}
                       </div>
                       <div

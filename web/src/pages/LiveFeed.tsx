@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Provider, RequestEvent } from "../api/types";
 import { Page, LoadError, RowsSkeleton } from "../components/Page";
@@ -24,18 +24,59 @@ export default function LiveFeedPage() {
   const [events, setEvents] = useState<RequestEvent[]>([]),
     [pending, setPending] = useState<RequestEvent[]>([]),
     [paused, setPaused] = useState(false),
-    [status, setStatus] = useState("all"),
-    [provider, setProvider] = useState<Provider | "all">("all"),
-    [account, setAccount] = useState("all"),
-    [model, setModel] = useState("all"),
+    [status, setStatus] = useState(
+      () => localStorage.getItem("hangar-feed-status") ?? "all",
+    ),
+    [provider, setProvider] = useState<Provider | "all">(
+      () =>
+        (localStorage.getItem("hangar-feed-provider") as Provider | "all") ??
+        "all",
+    ),
+    [account, setAccount] = useState(
+      () => localStorage.getItem("hangar-feed-account") ?? "all",
+    ),
+    [model, setModel] = useState(
+      () => localStorage.getItem("hangar-feed-model") ?? "all",
+    ),
     [connection, setConnection] = useState<Connection>("connecting"),
     [attempt, setAttempt] = useState(0),
     [filters, setFilters] = useState(false),
     [loading, setLoading] = useState(true),
     [labels, setLabels] = useState<Record<string, string>>({}),
     [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    localStorage.setItem("hangar-feed-status", status);
+    localStorage.setItem("hangar-feed-provider", provider);
+    localStorage.setItem("hangar-feed-account", account);
+    localStorage.setItem("hangar-feed-model", model);
+  }, [status, provider, account, model]);
   const held = useRef(false);
   const now = useNow(15000);
+  // New rows land at the top; keep the reader's place when scrolled away.
+  const logRef = useRef<HTMLDivElement | null>(null);
+  const scrollMemo = useRef({ height: 0, top: 0 });
+  useLayoutEffect(() => {
+    const el = logRef.current;
+    if (!el) return;
+    const prev = scrollMemo.current;
+    const grew = el.scrollHeight - prev.height;
+    if (prev.height > 0 && grew > 0 && prev.top > 0)
+      el.scrollTop = prev.top + grew;
+    scrollMemo.current = { height: el.scrollHeight, top: el.scrollTop };
+  });
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyId = async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopiedId(id);
+      setTimeout(
+        () => setCopiedId((current) => (current === id ? null : current)),
+        1200,
+      );
+    } catch {
+      /* clipboard unavailable; the id stays visible in the row */
+    }
+  };
   const backlog = () => {
     setLoading(true);
     return api.events
@@ -220,6 +261,7 @@ export default function LiveFeedPage() {
           </div>
         )}
         <div
+          ref={logRef}
           role="log"
           aria-label="Request stream"
           aria-live="off"
@@ -228,7 +270,9 @@ export default function LiveFeedPage() {
           {shown.map((e) => (
             <article
               key={e.id}
-              className="border-b border-line px-4 py-3 last:border-0 md:px-5"
+              onClick={() => void copyId(e.id)}
+              title={`Click to copy request id ${e.id}`}
+              className="cursor-pointer border-b border-line px-4 py-3 select-none last:border-0 md:px-5"
             >
               <div className="flex items-center gap-3">
                 <span
@@ -236,6 +280,11 @@ export default function LiveFeedPage() {
                 >
                   {e.status}
                 </span>
+                {copiedId === e.id && (
+                  <span className="shrink-0 text-caption font-medium text-ok">
+                    Request id copied
+                  </span>
+                )}
                 <p
                   className="min-w-0 flex-1 truncate font-mono text-caption"
                   title={e.model}

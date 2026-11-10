@@ -65,6 +65,7 @@ export function Shell({
     }
   };
   const moreActive = more.some((i) => i.to === location.pathname);
+  const pathname = location.pathname;
   return (
     <div className="app-shell">
       <a
@@ -139,37 +140,62 @@ export function Shell({
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       >
         <div className="mx-auto grid max-w-lg grid-cols-5">
-          {tabs.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.to === "/"}
-              aria-label={item.label}
-              className={({ isActive }) =>
-                cn(
-                  "flex h-16 flex-col items-center justify-center gap-2 text-fine",
-                  isActive ? "text-accent" : "text-mid",
-                )
-              }
-            >
-              <item.icon size={20} />
-              <span className="max-w-full truncate max-[210px]:hidden">
-                {item.label}
-              </span>
-            </NavLink>
-          ))}
+          {tabs.map((item) => {
+            const active =
+              item.to === "/" ? pathname === "/" : pathname.startsWith(item.to);
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.to === "/"}
+                aria-label={item.label}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "relative flex h-16 flex-col items-center justify-center gap-2 text-fine",
+                  active ? "text-accent" : "text-mid",
+                )}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "absolute top-0 h-0.5 w-8 rounded-full",
+                    active ? "bg-accent" : "bg-transparent",
+                  )}
+                />
+                <item.icon size={20} />
+                <span
+                  className={cn(
+                    "max-w-full truncate max-[210px]:hidden",
+                    active && "font-medium",
+                  )}
+                >
+                  {item.label}
+                </span>
+              </NavLink>
+            );
+          })}
           <button
             type="button"
             aria-label="More pages"
             aria-expanded={moreOpen}
+            aria-current={moreActive ? "page" : undefined}
             onClick={() => setMoreOpen(true)}
             className={cn(
-              "flex h-16 cursor-pointer flex-col items-center justify-center gap-2 text-fine",
+              "relative flex h-16 cursor-pointer flex-col items-center justify-center gap-2 text-fine",
               moreActive ? "text-accent" : "text-mid",
             )}
           >
+            <span
+              aria-hidden
+              className={cn(
+                "absolute top-0 h-0.5 w-8 rounded-full",
+                moreActive ? "bg-accent" : "bg-transparent",
+              )}
+            />
             <Ellipsis size={20} />
-            More
+            <span className={cn("max-[210px]:hidden", moreActive && "font-medium")}>
+              More
+            </span>
           </button>
         </div>
       </nav>

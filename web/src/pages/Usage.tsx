@@ -14,13 +14,19 @@ const ranges = [
   { value: "30d" as const, label: "30 days" },
 ];
 export default function UsagePage() {
-  const [range, setRange] = useState<UsageRange>("24h"),
+  const [range, setRange] = useState<UsageRange>(() => {
+    const saved = localStorage.getItem("hangar-usage-range");
+    return saved === "24h" || saved === "7d" || saved === "30d"
+      ? saved
+      : "24h";
+  }),
     [data, setData] = useState<Usage | null>(null),
     [error, setError] = useState<string | null>(null),
     [busy, setBusy] = useState(false);
   const current = useRef(range);
   useEffect(() => {
     current.current = range;
+    localStorage.setItem("hangar-usage-range", range);
   }, [range]);
   const sequence = useRef(0);
   const load = async () => {

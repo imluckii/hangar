@@ -35,7 +35,7 @@ type modelsState struct {
 func (s *Server) handleAdminModels(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.providerCatalog(r.Context())
 	if err != nil {
-		s.writeUpstreamError(w, err)
+		s.writeUpstreamError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.modelsState(rows))
@@ -72,7 +72,7 @@ func (s *Server) handleAdminModelsVisibility(w http.ResponseWriter, r *http.Requ
 
 	rows, err := s.providerCatalog(r.Context())
 	if err != nil {
-		s.writeUpstreamError(w, err)
+		s.writeUpstreamError(w, r, err)
 		return
 	}
 

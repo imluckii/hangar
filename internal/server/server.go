@@ -188,6 +188,15 @@ func (s *Server) Run(ctx context.Context, bind string) error {
 		return fmt.Errorf("server: listen %s: %w", bind, err)
 	}
 	s.logger.Info("hangar listening", "addr", ln.Addr().String(), "version", s.version)
+	cfg := s.cfg.Current()
+	s.logger.Info("ready",
+		"addr", ln.Addr().String(),
+		"version", s.version,
+		"accounts_enabled", len(cfg.EnabledAccounts()),
+		"accounts_total", len(cfg.Accounts),
+		"api_keys", len(cfg.APIKeys),
+		"hidden_models", len(cfg.HiddenModels()),
+		"admin_auth", cfg.Admin.AuthMode)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -263,7 +272,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 				return prov.Models(ctx, acct)
 			})
 		if err != nil {
-			s.writeUpstreamError(w, err)
+			s.writeUpstreamError(w, r, err)
 			return
 		}
 		// Visibility applies here too: hidden codex models vanish from
@@ -283,7 +292,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 
 	merged, err := s.mergedModels(r.Context(), auth.KeyScope(r))
 	if err != nil {
-		s.writeUpstreamError(w, err)
+		s.writeUpstreamError(w, r, err)
 		return
 	}
 	// Visibility was applied before dedupe so another visible provider can
@@ -592,7 +601,7 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		ev.Error = err.Error()
 		ev.LatencyMS = time.Since(started).Milliseconds()
 		s.usage.Record(ev)
-		s.writeUpstreamError(w, err)
+		s.writeUpstreamError(w, r, err)
 		return
 	}
 
@@ -787,7 +796,7 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 		}
 		if err != nil {
 			stats.status, stats.err = http.StatusBadGateway, err
-			s.writeUpstreamError(w, fmt.Errorf("read upstream response: %w", err))
+			s.writeUpstreamError(w, r, fmt.Errorf("read upstream response: %w", err))
 			return stats
 		}
 		w.WriteHeader(resp.StatusCode)
@@ -1062,7 +1071,8 @@ func stripEmptyActiveLimitHint(h http.Header) {
 // Rate-limit failures (429 etc.) are relayed verbatim: clients like the codex
 // driver parse the upstream body and headers for the usage-window reset time,
 // which powers their auto-resume-after-reset behaviour.
-func (s *Server) writeUpstreamError(w http.ResponseWriter, err error) {
+func (s *Server) writeUpstreamError(w http.ResponseWriter, r *http.Request, err error) {
+	s.logger.Warn("upstream request failed", "path", r.URL.Path, "error", err)
 	if errors.Is(err, pool.ErrNoAccounts) {
 		writeError(w, http.StatusServiceUnavailable, "no accounts configured; run `hangar login codex` first", "server_error")
 		return

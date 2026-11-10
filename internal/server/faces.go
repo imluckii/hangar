@@ -114,7 +114,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		ev.ErrorKind = provider.Classify(err).String()
 		ev.Error = err.Error()
 		s.usage.Record(ev)
-		s.writeMessagesUpstreamError(w, err)
+		s.writeMessagesUpstreamError(w, r, err)
 		return
 	}
 	if res.Value.RateLimits != nil {
@@ -194,11 +194,11 @@ func messagesSessionKey(r *http.Request, body []byte) string {
 }
 
 // writeMessagesUpstreamError shapes provider failures as anthropic errors.
-func (s *Server) writeMessagesUpstreamError(w http.ResponseWriter, err error) {
+func (s *Server) writeMessagesUpstreamError(w http.ResponseWriter, r *http.Request, err error) {
 	var se *provider.StatusError
 	if errors.As(err, &se) {
 		if se.Body != "" {
-			s.writeUpstreamError(w, err)
+			s.writeUpstreamError(w, r, err)
 			return
 		}
 		forwardRateLimitHeaders(w.Header(), se.Headers)

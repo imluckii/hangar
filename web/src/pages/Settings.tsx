@@ -19,6 +19,7 @@ export default function SettingsPage() {
   const [attempt, setAttempt] = useState(0);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [yaml, setYaml] = useState("");
+  const [restored, setRestored] = useState(false);
   const [bind, setBind] = useState({ host: "", port: 8080 });
   const [pw, setPw] = useState({ current: "", next: "", confirm: "" });
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -36,7 +37,14 @@ export default function SettingsPage() {
       .then((s) => {
         if (!alive) return;
         setSettings(s);
-        setYaml(s.configYaml);
+        // Restore unsaved config edits from this browser after a reload.
+        const draft = sessionStorage.getItem("hangar-settings-draft");
+        if (draft !== null && draft !== s.configYaml) {
+          setYaml(draft);
+          setRestored(true);
+        } else {
+          setYaml(s.configYaml);
+        }
         setBind(s.bind);
       })
       .catch((e) => {
@@ -51,6 +59,29 @@ export default function SettingsPage() {
       alive = false;
     };
   }, [toast, attempt]);
+
+  // Unsaved config edits survive a reload from this browser and warn on
+  // unload while dirty.
+  const settingsDirty =
+    settings !== null &&
+    (yaml !== settings.configYaml ||
+      bind.host !== settings.bind.host ||
+      bind.port !== settings.bind.port);
+  useEffect(() => {
+    if (!settings) return;
+    if (yaml === settings.configYaml)
+      sessionStorage.removeItem("hangar-settings-draft");
+    else sessionStorage.setItem("hangar-settings-draft", yaml);
+  }, [settings, yaml]);
+  useEffect(() => {
+    if (!settingsDirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [settingsDirty]);
 
   if (loadError && !settings)
     return (
@@ -273,6 +304,13 @@ export default function SettingsPage() {
         title="Settings"
         description="Set panel access and server configuration."
       />
+
+      {restored && yamlDirty && (
+        <p className="mb-3 text-small text-mid" role="status">
+          Your unsaved config edits were restored. Review them, then save or
+          discard.
+        </p>
+      )}
 
       {bindDirty && yamlDirty && (
         <p className="mb-3 text-small text-warn">

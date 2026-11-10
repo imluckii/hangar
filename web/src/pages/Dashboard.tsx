@@ -14,9 +14,15 @@ import { useInterval, useNow } from "../lib/hooks";
 import { fmtInt, relTime } from "../lib/format";
 export default function DashboardPage() {
   const [summary, setSummary] = useState<Summary | null>(null),
+    [updatedAt, setUpdatedAt] = useState<number | null>(null),
     [accounts, setAccounts] = useState<Account[] | null>(null),
     [quota, setQuota] = useState<QuotaHistory | null>(null);
-  const [range, setRange] = useState<QuotaRange>("24h"),
+  const [range, setRange] = useState<QuotaRange>(() => {
+    const saved = localStorage.getItem("hangar-quota-range");
+    return saved === "6h" || saved === "24h" || saved === "7d"
+      ? saved
+      : "24h";
+  }),
     [filter, setFilter] = useState("all"),
     [error, setError] = useState<string | null>(null),
     [quotaError, setQuotaError] = useState<string | null>(null),
@@ -25,6 +31,7 @@ export default function DashboardPage() {
   const rangeRef = useRef(range);
   useEffect(() => {
     rangeRef.current = range;
+    localStorage.setItem("hangar-quota-range", range);
   }, [range]);
   const generation = useRef(0);
   const toast = useToast();
@@ -52,6 +59,7 @@ export default function DashboardPage() {
       const [s, a] = await Promise.all([api.summary(), api.accounts.list()]);
       setSummary(s);
       setAccounts(a);
+      setUpdatedAt(Date.now());
       setError(null);
     } catch (e) {
       setError(
@@ -139,6 +147,9 @@ export default function DashboardPage() {
           </h2>
         </div>
         <p className="mt-3 text-small text-mid">
+          {updatedAt
+            ? `Updated ${relTime(new Date(updatedAt).toISOString(), now)}. `
+            : ""}
           {accounts.length === 0 ? (
             <>
               {" "}

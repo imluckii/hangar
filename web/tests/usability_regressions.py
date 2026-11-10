@@ -150,7 +150,7 @@ async def main():
   for link in ('Home','Accounts','Feed','Usage','More pages'):
    anchor=nav.get_by_role('link',name=link,exact=True) if link!='More pages' else nav.get_by_role('button',name=link,exact=True)
    await expect(anchor).to_be_visible()
-  labels=await nav.locator('a > span').all()
+  labels=await nav.locator('a > span.truncate').all()
   hidden=[]
   for l in labels:hidden.append(await l.evaluate('el => getComputedStyle(el).display')=='none')
   assert labels and all(hidden),hidden
