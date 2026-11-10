@@ -314,3 +314,86 @@ func TestLoginWithKey(t *testing.T) {
 		t.Error("failed login must not persist an auth file")
 	}
 }
+
+// TestZenModelsJoinCatalogAndRouteToPayPerTokenGate covers providers.
+// opencode-go.zen_models: ids the Go plan does not carry are listed next
+// to the gateway catalog, claimed by ServesModel, and proxied to the
+// pay-per-token base instead of the Go base.
+func TestZenModelsJoinCatalogAndRouteToPayPerTokenGate(t *testing.T) {
+	goGW := newFakeGateway(t, `{"object":"list","data":[{"id":"glm-5.3"},{"id":"muse-ember-1.0"}]}`)
+	zenGW := newFakeGateway(t, `{"object":"list","data":[{"id":"muse-ember-1.0"},{"id":"claude-opus-5"}]}`)
+
+	c := New(config.OpencodeGoSettings{
+		BaseURL:    goGW.srv.URL,
+		ZenBaseURL: zenGW.srv.URL,
+		ZenModels:  []string{" muse-ember-1.0 ", "claude-opus-5", "muse-ember-1.0"},
+	}, t.TempDir())
+
+	models, err := c.Models(context.Background(), provider.Account{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]int{}
+	for _, m := range models {
+		ids[m.ID]++
+	}
+	// The Go catalog already carries muse-ember-1.0 here, so it is listed
+	// once (Go wins) and ONLY claude-opus-5 is added from zen_models.
+	if ids["glm-5.3"] != 1 || ids["muse-ember-1.0"] != 1 || ids["claude-opus-5"] != 1 {
+		t.Fatalf("merged ids = %v", ids)
+	}
+
+	// A zen-only id is owned and routes to the pay-per-token gate.
+	ok, err := c.ServesModel(context.Background(), "claude-opus-5")
+	if err != nil || !ok {
+		t.Fatalf("zen ServesModel = %v, %v; want true, nil", ok, err)
+	}
+	authFile := filepath.Join(t.TempDir(), "opencode-go.json")
+	if err := SaveAuth(authFile, newAuth("oc_sk_live", "opencode-go")); err != nil {
+		t.Fatal(err)
+	}
+	acct := provider.Account{ID: ProviderName, Provider: ProviderName, AuthFile: authFile}
+
+	body := `{"model":"claude-opus-5","messages":[{"role":"user","content":"hi"}]}`
+	resp, err := c.Execute(context.Background(), acct, &provider.Request{
+		Face:   provider.FaceChatCompletions,
+		Model:  "claude-opus-5",
+		Body:   []byte(body),
+		Header: http.Header{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	zenGW.mu.Lock()
+	zenSaw := string(zenGW.body)
+	zenGW.mu.Unlock()
+	if zenSaw != body {
+		t.Errorf("zen gate body = %q, want the request body", zenSaw)
+	}
+	goGW.mu.Lock()
+	goSaw := string(goGW.body)
+	goGW.mu.Unlock()
+	if goSaw != "" {
+		t.Errorf("Go gate must not see pay-per-token traffic, got %q", goSaw)
+	}
+
+	// A Go-plan id keeps riding the Go gate.
+	resp, err = c.Execute(context.Background(), acct, &provider.Request{
+		Face:   provider.FaceChatCompletions,
+		Model:  "glm-5.3",
+		Body:   []byte(`{"model":"glm-5.3"}`),
+		Header: http.Header{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	goGW.mu.Lock()
+	goSaw = string(goGW.body)
+	goGW.mu.Unlock()
+	if goSaw != `{"model":"glm-5.3"}` {
+		t.Errorf("Go gate body = %q", goSaw)
+	}
+}

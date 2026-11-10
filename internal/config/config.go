@@ -34,6 +34,11 @@ const (
 	AuthModeGateway  = "gateway"
 )
 
+// defaultZenBaseURL is the pay-per-token inference gate. The Go-plan
+// gateway (zen/go/v1) only carries subscription models; the same oc_sk
+// key reaches the rest of the catalog here, billed per token.
+const defaultZenBaseURL = "https://opencode.ai/inference/openai/v1"
+
 // Config is the root of config.yaml.
 type Config struct {
 	Server   Server `yaml:"server"`
@@ -175,6 +180,15 @@ type OpencodeGoSettings struct {
 	// BaseURL overrides the opencode-go gateway base
 	// (default https://opencode.ai/zen/v1).
 	BaseURL string `yaml:"base_url"`
+	// ZenBaseURL is the pay-per-token gateway base used for the
+	// ZenModels list (default https://opencode.ai/inference/openai/v1).
+	// Empty means pay-per-token models are never served.
+	ZenBaseURL string `yaml:"zen_base_url,omitempty"`
+	// ZenModels lists model ids the Go plan does not carry but the same
+	// oc_sk key can reach on the pay-per-token gateway (e.g.
+	// muse-ember-1.0). They join /v1/models and route to ZenBaseURL;
+	// every other id keeps riding BaseURL.
+	ZenModels []string `yaml:"zen_models,omitempty"`
 }
 
 // Models controls which models hangar lists and serves. Nil (no block in
@@ -319,6 +333,11 @@ func (c *Config) Validate() error {
 		}
 		if !IsKnownProvider(prov) {
 			return fmt.Errorf("routing.model_providers[%s]: unknown provider %q (want codex, claude or opencode-go)", model, prov)
+		}
+	}
+	for i, id := range c.Providers.OpencodeGo.ZenModels {
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("providers.opencode-go.zen_models[%d]: must not be empty", i)
 		}
 	}
 	for i, entry := range c.HiddenModels() {
@@ -516,10 +535,36 @@ func (c *Config) ApplyDefaults() *Config {
 	if c.Providers.OpencodeGo.BaseURL == "" {
 		c.Providers.OpencodeGo.BaseURL = def.Providers.OpencodeGo.BaseURL
 	}
+	if len(c.Providers.OpencodeGo.ZenModels) > 0 {
+		c.Providers.OpencodeGo.ZenModels = normalizeZenModels(c.Providers.OpencodeGo.ZenModels)
+		if c.Providers.OpencodeGo.ZenBaseURL == "" {
+			c.Providers.OpencodeGo.ZenBaseURL = defaultZenBaseURL
+		}
+	}
 	if c.Models != nil {
 		c.Models.Hidden = normalizeHiddenModels(c.Models.Hidden)
 	}
 	return c
+}
+
+// normalizeZenModels trims and dedupes providers.opencode-go.zen_models,
+// keeping the operator's order (it reads as an allowlist, so order is
+// meaningful to humans even though routing does not use it).
+func normalizeZenModels(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, id := range in {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // normalizeHiddenModels trims, drops empties, dedupes and sorts the hidden

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,6 +44,9 @@ const (
 // cache (live /models listing, seed fallback).
 type Client struct {
 	baseURL    string
+	zenBaseURL string // pay-per-token gate; empty = not configured
+	zenIDs     map[string]bool
+	zenModels  []provider.Model
 	dataDir    string
 	httpClient *http.Client
 
@@ -52,16 +56,33 @@ type Client struct {
 	catErr error
 }
 
-// New builds an opencode-go client from config settings.
+// New builds an opencode-go client from config settings. zen_models are
+// configured ids the Go plan does not carry: they are listed alongside
+// the gateway catalog and proxied to zenBaseURL instead.
 func New(settings config.OpencodeGoSettings, dataDir string) *Client {
 	if settings.BaseURL == "" {
 		settings.BaseURL = defaultBaseURL
 	}
-	return &Client{
+	c := &Client{
 		baseURL:    strings.TrimSuffix(settings.BaseURL, "/"),
 		dataDir:    dataDir,
 		httpClient: &http.Client{Timeout: 0}, // streaming: no overall timeout
 	}
+	zenBase := strings.TrimSuffix(strings.TrimSpace(settings.ZenBaseURL), "/")
+	if zenBase != "" && len(settings.ZenModels) > 0 {
+		c.zenBaseURL = zenBase
+		c.zenIDs = make(map[string]bool, len(settings.ZenModels))
+		for _, id := range settings.ZenModels {
+			id = strings.TrimSpace(id)
+			if id == "" || c.zenIDs[id] {
+				continue
+			}
+			c.zenIDs[id] = true
+			raw, _ := json.Marshal(map[string]any{"id": id, "object": "model"})
+			c.zenModels = append(c.zenModels, provider.Model{ID: id, Raw: raw})
+		}
+	}
+	return c
 }
 
 // Name implements provider.Provider.
@@ -158,17 +179,39 @@ func readStdinLine() (string, error) {
 func (c *Client) Refresh(ctx context.Context, acct provider.Account) error { return nil }
 
 // Models implements provider.Provider: the gateway's model list, live
-// with a short in-process cache and the embedded seed as fallback.
+// with a short in-process cache and the embedded seed as fallback, plus
+// the configured pay-per-token ids the Go plan does not carry.
 func (c *Client) Models(ctx context.Context, acct provider.Account) ([]provider.Model, error) {
 	cat, _ := c.catalogSnapshot(ctx)
-	return cat.models, nil
+	if len(c.zenModels) == 0 {
+		return cat.models, nil
+	}
+	out := make([]provider.Model, 0, len(cat.models)+len(c.zenModels))
+	seen := make(map[string]bool, len(cat.models))
+	for _, m := range cat.models {
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	for _, m := range c.zenModels {
+		// A zen id that the Go catalog starts serving stays on the Go
+		// gateway: subscription traffic is cheaper than per-token.
+		if seen[m.ID] {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out, nil
 }
 
-// ServesModel reports whether the gateway catalog lists a model id —
-// the cached live listing, or the seed when the fetch failed. The error
-// is that fetch failure: routing callers treat it as "not owned" so a
-// gateway blip keeps today's behavior instead of scoping blindly.
+// ServesModel reports whether the gateway catalog lists a model id — the
+// cached live listing, or the seed when the fetch failed — or the id is
+// one of the configured pay-per-token models. The error is that fetch
+// failure: routing callers treat it as "not owned" so a gateway blip
+// keeps today's behavior instead of scoping blindly.
 func (c *Client) ServesModel(ctx context.Context, model string) (bool, error) {
+	if c.zenIDs[model] {
+		return true, nil
+	}
 	cat, err := c.catalogSnapshot(ctx)
 	return cat.ids[model], err
 }
@@ -191,7 +234,12 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 		return nil, fmt.Errorf("opencode-go: load credentials: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+chatPath, bytes.NewReader(req.Body))
+	base := c.baseURL
+	if c.zenIDs[req.Model] {
+		base = c.zenBaseURL
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+chatPath, bytes.NewReader(req.Body))
 	if err != nil {
 		return nil, err
 	}
