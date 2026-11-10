@@ -29,4 +29,5 @@ coverage.out
 .briefs/
 bin/
 .zen-key
+.opencode-*
 .local/
