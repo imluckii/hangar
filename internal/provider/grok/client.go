@@ -29,6 +29,7 @@ const (
 // concurrent use; credential refreshes are serialized per auth file and the
 // model catalog is cached in-process.
 type Client struct {
+	dataDir       string
 	baseURL       string
 	authURL       string
 	clientID      string
@@ -74,6 +75,7 @@ func New(settings config.GrokSettings, dataDir string) *Client {
 	}
 
 	return &Client{
+		dataDir:       dataDir,
 		baseURL:       strings.TrimSuffix(baseURL, "/"),
 		authURL:       strings.TrimSuffix(authURL, "/"),
 		clientID:      clientID,

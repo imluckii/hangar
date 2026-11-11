@@ -21,7 +21,7 @@ const (
 // providerNames is the closed set of providers a config value may name
 // (account providers, routing.model_providers pins, models.hidden
 // qualifiers). A new provider lands here and in the pool registry together.
-var providerNames = map[string]bool{"codex": true, "claude": true, "grok": true, "opencode-go": true}
+var providerNames = map[string]bool{"codex": true, "claude": true, "grok": true, "opencode-go": true, "zai": true}
 
 // IsKnownProvider reports whether name is a provider hangar can route to.
 func IsKnownProvider(name string) bool { return providerNames[name] }
@@ -144,6 +144,15 @@ type Providers struct {
 	Claude     ClaudeSettings     `yaml:"claude"`
 	Grok       GrokSettings       `yaml:"grok"`
 	OpencodeGo OpencodeGoSettings `yaml:"opencode-go"`
+	Zai        ZaiSettings        `yaml:"zai"`
+}
+
+// ZaiSettings tunes the zai coding plan integration (GLM models served over
+// an OpenAI-compatible chat API with a static plan key).
+type ZaiSettings struct {
+	// BaseURL overrides the plan API base
+	// (default https://api.z.ai/api/coding/paas/v4).
+	BaseURL string `yaml:"base_url"`
 }
 
 // CodexSettings tunes the ChatGPT-plan codex backend integration.

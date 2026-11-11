@@ -342,9 +342,9 @@ type mergedModel struct {
 }
 
 // modelsMergeRank is the collision precedence for the merged listing:
-// codex wins over claude, claude over grok, grok over opencode-go, anything
-// else last.
-var modelsMergeRank = map[string]int{"codex": 0, "claude": 1, "grok": 2, "opencode-go": 3}
+// codex wins over claude, claude over grok, grok over opencode-go, then
+// zai, anything else last.
+var modelsMergeRank = map[string]int{"codex": 0, "claude": 1, "grok": 2, "opencode-go": 3, "zai": 4}
 
 func modelsRank(provider string) int {
 	if r, ok := modelsMergeRank[provider]; ok {
@@ -677,7 +677,7 @@ func (s *Server) completionScope(r *http.Request, face provider.Face, model stri
 	}
 	switch face {
 	case provider.FaceResponses:
-		if pref := s.preferredChatProvider(r.Context(), model); pref == "grok" || pref == "opencode-go" {
+		if pref := s.preferredChatProvider(r.Context(), model); pref == "grok" || pref == "opencode-go" || pref == "zai" {
 			return s.providerScope(pref, keyScope, "no account available")
 		}
 		return s.providerScope("codex", keyScope,
@@ -699,7 +699,7 @@ func (s *Server) scopedCompletionScope(r *http.Request, face provider.Face, mode
 	var owners []string
 	vis := s.modelVisibility()
 	for _, listing := range s.fetchProviderModels(r.Context(), keyScope) {
-		if listing.err != nil || vis.rowHidden(listing.provider, model) || (face == provider.FaceResponses && listing.provider != "codex" && listing.provider != "grok" && listing.provider != "opencode-go") {
+		if listing.err != nil || vis.rowHidden(listing.provider, model) || (face == provider.FaceResponses && listing.provider != "codex" && listing.provider != "grok" && listing.provider != "opencode-go" && listing.provider != "zai") {
 			continue
 		}
 		for _, m := range listing.models {
@@ -715,7 +715,7 @@ func (s *Server) scopedCompletionScope(r *http.Request, face provider.Face, mode
 	// Keep chat ownership precedence among allowed, visible providers.
 	// A configured route can narrow this further, but never widen scope.
 	pref := owners[0]
-	for _, name := range []string{"codex", "claude", "grok", "opencode-go"} {
+	for _, name := range []string{"codex", "claude", "grok", "opencode-go", "zai"} {
 		if slices.Contains(owners, name) {
 			pref = name
 			break

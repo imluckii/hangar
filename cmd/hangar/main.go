@@ -22,7 +22,7 @@ Usage:
         first run on a TTY: prompts to set the admin password, then binds
         as configured; headless runs stay loopback-only and print a
         bootstrap curl one-liner until a password exists.
-  hangar login codex|claude|grok|opencode-go [--config config.yaml] [--label N]
+  hangar login codex|claude|grok|opencode-go|zai [--config config.yaml] [--label N]
         add a subscription account (codex: device-code flow you approve
         in a browser; claude: OAuth with a local callback; grok: reuse the
         Grok CLI login or approve a device code; opencode-go: static API

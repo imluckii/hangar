@@ -142,7 +142,7 @@ func (c *Client) postForm(ctx context.Context, issuer, path string, form url.Val
 // usable credential, and falls back to the device-code flow when it does
 // not. The device grant writes the same store key the CLI uses, so both
 // keep sharing one session.
-func (c *Client) Login(ctx context.Context, ui provider.LoginUI, opts provider.LoginOptions) (*provider.LoginResult, error) {
+func (c *Client) loginDevice(ctx context.Context, ui provider.LoginUI, opts provider.LoginOptions) (*provider.LoginResult, error) {
 	if cred, err := c.credential(ctx, c.authFile, 0); err == nil {
 		return c.loginResult(cred, opts), nil
 	}

@@ -15,22 +15,23 @@ import (
 	"github.com/imluckii/hangar/internal/provider/codex"
 	"github.com/imluckii/hangar/internal/provider/grok"
 	"github.com/imluckii/hangar/internal/provider/opencodego"
+	"github.com/imluckii/hangar/internal/provider/zai"
 )
 
 func cmdLogin(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	configPath := fs.String("config", "config.yaml", "path to config.yaml")
 	label := fs.String("label", "", "account label (defaults to the account email)")
-	apiKey := fs.String("api-key", "", "API key for key-based providers (opencode-go; else env OPENCODE_GO_API_KEY or stdin)")
+	apiKey := fs.String("api-key", "", "API key for key-based providers (opencode-go/zai), or for grok the path to an existing CLI auth.json")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: hangar login <provider>  (providers: codex, claude, grok, opencode-go)")
+		return fmt.Errorf("usage: hangar login <provider>  (providers: codex, claude, grok, opencode-go, zai)")
 	}
 	provName := strings.ToLower(fs.Arg(0))
-	if provName != "codex" && provName != "claude" && provName != "grok" && provName != "opencode-go" {
-		return fmt.Errorf("unknown provider %q (available: codex, claude, grok, opencode-go)", provName)
+	if provName != "codex" && provName != "claude" && provName != "grok" && provName != "opencode-go" && provName != "zai" {
+		return fmt.Errorf("unknown provider %q (available: codex, claude, grok, opencode-go, zai)", provName)
 	}
 
 	cfgMgr, err := config.NewManager(*configPath, nil)
@@ -58,7 +59,22 @@ func cmdLogin(args []string) error {
 		fmt.Println("hangar login (grok) — reuse the Grok CLI login or approve a device code")
 		fmt.Println()
 		client := grok.New(current.Providers.Grok, current.DataDir)
-		res, err = client.Login(ctx, &termLoginUI{}, provider.LoginOptions{Label: *label})
+		if key := strings.TrimSpace(*apiKey); key != "" {
+			// --api-key carries the path to an existing CLI login; Hangar
+			// copies that session instead of starting a second one.
+			res, err = client.LoginWithKey(ctx, &termLoginUI{}, key, provider.LoginOptions{Label: *label})
+		} else {
+			res, err = client.Login(ctx, &termLoginUI{}, provider.LoginOptions{Label: *label})
+		}
+	case "zai":
+		fmt.Println("hangar login (zai) — coding plan API key")
+		fmt.Println()
+		client := zai.New(current.Providers.Zai, current.DataDir)
+		if strings.TrimSpace(*apiKey) != "" {
+			res, err = client.LoginWithKey(ctx, &termLoginUI{}, *apiKey, provider.LoginOptions{Label: *label})
+		} else {
+			res, err = client.Login(ctx, &termLoginUI{}, provider.LoginOptions{Label: *label})
+		}
 	case "opencode-go":
 		fmt.Println("hangar login (opencode-go) — API key")
 		fmt.Println()
