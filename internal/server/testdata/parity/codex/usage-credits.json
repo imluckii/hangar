@@ -1,0 +1,36 @@
+{
+  "url": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
+  "method": "GET",
+  "status": 200,
+  "header": {
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Cross-Origin-Opener-Policy": [
+      "same-origin-allow-popups"
+    ],
+    "Referrer-Policy": [
+      "strict-origin-when-cross-origin"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains; preload"
+    ],
+    "X-Content-Type-Options": [
+      "nosniff"
+    ],
+    "X-Oai-Request-Id": [
+      "6c3875b2-bd93-4a94-8bf2-ba9a2a2a24e0"
+    ],
+    "X-Openai-Proxy-Wasm": [
+      "v0.1"
+    ]
+  },
+  "body": "{\n  \"credits\": [\n    {\n      \"id\": \"RateLimitResetCredit_ccf5d86f7b9c81918cc2c03656afcf76\",\n      \"reset_type\": \"codex_rate_limits\",\n      \"is_supported_by_plan\": true,\n      \"status\": \"available\",\n      \"granted_at\": \"2026-10-31T17:52:55.763214Z\",\n      \"expires_at\": \"2026-11-30T17:52:55.763214Z\",\n      \"redeem_started_at\": null,\n      \"redeemed_at\": null,\n      \"profile_image_url\": \"https://openaiassets.blob.core.windows.net/$web/codex/codex-icon-200.png\",\n      \"profile_user_id\": \"Codex Team\",\n      \"title\": \"Full reset (Weekly + 5 hr)\",\n      \"description\": \"Thanks for using Codex! You've been granted one free rate limit reset.\"\n    },\n    {\n      \"id\": \"RateLimitResetCredit_0c11e5ccedcc819183a901e24c56827c\",\n      \"reset_type\": \"codex_rate_limits\",\n      \"is_supported_by_plan\": true,\n      \"status\": \"available\",\n      \"granted_at\": \"2026-11-01T20:47:25.533613Z\",\n      \"expires_at\": \"2026-12-01T20:47:25.533613Z\",\n      \"redeem_started_at\": null,\n      \"redeemed_at\": null,\n      \"profile_image_url\": \"https://openaiassets.blob.core.windows.net/$web/codex/codex-icon-200.png\",\n      \"profile_user_id\": \"Codex Team\",\n      \"title\": \"Full reset (Weekly + 5 hr)\",\n      \"description\": \"Thanks for using Codex! You've been granted one free rate limit reset.\"\n    }\n  ],\n  \"available_count\": 2,\n  \"total_earned_count\": 0,\n  \"immediate_reset_purchase_eligible\": false,\n  \"history_enabled\": true\n}",
+  "captured_at": "2026-11-11T03:13:24.795140011Z"
+}
