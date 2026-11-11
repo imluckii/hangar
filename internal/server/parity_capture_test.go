@@ -177,6 +177,17 @@ func TestCaptureProviderParity(t *testing.T) {
 				probe[field] = value
 				cases = append(cases, parityProbe{name: "field-" + field, method: "POST", url: base + endpoint, path: "/v1" + strings.TrimPrefix(endpoint, "/v1"), body: probe})
 			}
+			for _, extra := range append([]parityProbe(nil), cases...) {
+				if extra.name != "messages" && extra.name != "responses" {
+					continue
+				}
+				unknown := map[string]any{}
+				for k, v := range extra.body {
+					unknown[k] = v
+				}
+				unknown["model"] = "parity-model-does-not-exist"
+				cases = append(cases, parityProbe{name: "unknown-" + extra.name, method: extra.method, url: extra.url, path: extra.path, body: unknown})
+			}
 			bad := map[string]any{}
 			for k, v := range body {
 				bad[k] = v
@@ -184,6 +195,9 @@ func TestCaptureProviderParity(t *testing.T) {
 			bad["model"] = "parity-model-does-not-exist"
 			cases = append(cases, parityProbe{name: "unknown-model", method: "POST", url: base + endpoint, path: "/v1" + strings.TrimPrefix(endpoint, "/v1"), body: bad})
 			usageURL := map[string]string{"codex": "https://chatgpt.com/backend-api/wham/usage", "grok": "https://cli-chat-proxy.grok.com/v1/billing?format=credits", "claude": "https://api.anthropic.com/api/oauth/usage", "opencode-go": "https://opencode.ai/zen/go/v1/usage"}[a.Provider]
+			if a.Provider == "codex" {
+				cases = append(cases, parityProbe{name: "usage-credits", method: "GET", url: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits", path: "/v0/management/api-call"})
+			}
 			if usageURL != "" {
 				cases = append(cases, parityProbe{name: "usage", method: "GET", url: usageURL, path: "/v0/management/api-call"})
 			}
@@ -212,7 +226,7 @@ func TestCaptureProviderParity(t *testing.T) {
 						t.Fatal(err)
 					}
 					req.Header = nativeHeader.Clone()
-					if probe.name == "messages" && a.Provider == "opencode-go" {
+					if strings.Contains(probe.name, "messages") && a.Provider == "opencode-go" {
 						req.Header.Set("X-Api-Key", token)
 					}
 					client := &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -229,9 +243,9 @@ func TestCaptureProviderParity(t *testing.T) {
 					}
 					p.ClearCooldown(a.ID)
 					method, hangarPayload := probe.method, payload
-					if probe.name == "usage" {
+					if strings.HasPrefix(probe.name, "usage") {
 						method = "POST"
-						hangarPayload, _ = json.Marshal(map[string]any{"auth_index": a.ID, "method": "GET", "url": usageURL})
+						hangarPayload, _ = json.Marshal(map[string]any{"auth_index": a.ID, "method": "GET", "url": probe.url})
 					}
 					hr := httptest.NewRequest(method, probe.path, strings.NewReader(string(hangarPayload)))
 					hr.Header = nativeHeader.Clone()

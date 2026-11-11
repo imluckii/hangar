@@ -17,6 +17,13 @@ OpenCode Messages was initially refused (401) with Bearer authentication alone;
 `opencode-go/messages.json` is the successful follow-up with the native
 `x-api-key` spelling. No Claude account exists: no Claude capture is claimed.
 
+The completed recheck is summarized in `after.json`: 64 native-first pairs,
+all with matching status codes. There are 61 native fixtures. Unknown-model
+probes cover Grok and Go Responses/Messages as well as Chat; Codex includes
+the read-only reset-credit endpoint. Live generation bodies can differ; the
+Go-plus-configured-Zen catalog is an explicit composition. See `../../PARITY.md`
+for the exact verified, contract-tested, and unverified boundaries.
+
 Capture again into a private, ignored directory, then review/scrub before
 committing:
 

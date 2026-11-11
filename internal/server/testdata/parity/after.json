@@ -1,0 +1,514 @@
+[
+  {
+    "provider": "codex",
+    "case": "field-max_output_tokens",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "codex",
+    "case": "field-metadata",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "field-parallel_tool_calls",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "field-reasoning",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "field-service_tier",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "field-stop",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "field-store",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "field-stream",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "field-temperature",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "field-text",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "field-tool_choice",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "field-tools",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "models",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "models-alias",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "nonstream",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "stream",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "codex",
+    "case": "tool-stream",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "codex",
+    "case": "unknown-model",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "usage",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "codex",
+    "case": "usage-credits",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "field-max_tokens",
+    "native_status": 422,
+    "hangar_status": 422,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "field-metadata",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "grok",
+    "case": "field-parallel_tool_calls",
+    "native_status": 422,
+    "hangar_status": 422,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "field-reasoning_effort",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "field-response_format",
+    "native_status": 422,
+    "hangar_status": 422,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "field-service_tier",
+    "native_status": 422,
+    "hangar_status": 422,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "field-stop",
+    "native_status": 422,
+    "hangar_status": 422,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "field-temperature",
+    "native_status": 422,
+    "hangar_status": 422,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "field-tool_choice",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "field-tools",
+    "native_status": 422,
+    "hangar_status": 422,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "messages",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "grok",
+    "case": "models",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "models-alias",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "nonstream",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "grok",
+    "case": "responses",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "grok",
+    "case": "stream",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "grok",
+    "case": "tool-stream",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "grok",
+    "case": "unknown-messages",
+    "native_status": 404,
+    "hangar_status": 404,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "unknown-model",
+    "native_status": 404,
+    "hangar_status": 404,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "unknown-responses",
+    "native_status": 404,
+    "hangar_status": 404,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "grok",
+    "case": "usage",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "field-max_tokens",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "field-metadata",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "field-parallel_tool_calls",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "field-reasoning_effort",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "field-response_format",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": false,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "field-service_tier",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "opencode-go",
+    "case": "field-stop",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "field-temperature",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "field-tool_choice",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "field-tools",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "messages",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "opencode-go",
+    "case": "models",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "models-alias",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "nonstream",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "opencode-go",
+    "case": "responses",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "opencode-go",
+    "case": "stream",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "opencode-go",
+    "case": "tool-stream",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  },
+  {
+    "provider": "opencode-go",
+    "case": "unknown-messages",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "unknown-model",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "unknown-responses",
+    "native_status": 400,
+    "hangar_status": 400,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "usage",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": true,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "zen-models",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": false
+  },
+  {
+    "provider": "opencode-go",
+    "case": "zen-stream",
+    "native_status": 200,
+    "hangar_status": 200,
+    "stable_payload_equal": false,
+    "separate_generation": true
+  }
+]

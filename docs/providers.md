@@ -2,14 +2,15 @@
 
 Each provider owns its login flow, token refresh and wire translation; the
 pool only sees accounts. Status below is kept honest — no aspirational
-checkmarks.
+checkmarks. The [provider parity audit](../internal/server/PARITY.md) records
+native captures, fixed gaps, evidence commands, and unverified conditions.
 
 | Provider | Login | Serving | Status |
 |---|---|---|---|
 | codex (ChatGPT plan) | device-code flow | `/v1/chat/completions`, `/v1/responses`, `/v1/models` | **live** — dogfooded on the fleet |
 | claude (Pro/Max) | OAuth + local callback | `/v1/messages` (native) + openai-face translation | implemented; live testing deferred until a subscription exists |
-| grok (CLI subscription) | reuses the Grok CLI login, or device code | `/v1/chat/completions` + merged `/v1/models` | **live**, verified against the CLI proxy |
-| opencode-go | static API key (`oc_sk_...`) | `/v1/chat/completions` + merged `/v1/models` | Go subscription gate; explicit Zen ids use the pay-per-token endpoint |
+| grok (CLI subscription) | reuses the Grok CLI login, or device code | native Chat, Responses, Messages, and models | **live**, verified against the CLI proxy |
+| opencode-go | static API key (`oc_sk_...`) | native Chat, Responses, Messages, and models | Go subscription gate; explicit Zen ids use the pay-per-token endpoint |
 
 ## Codex (ChatGPT plan) — walkthrough
 
@@ -51,8 +52,10 @@ What happens afterwards, automatically:
   margin, so requests never wait on OAuth. A 401/`invalid_grant` from
   upstream puts the account in cooldown and rebinds traffic.
 - `POST /v1/responses` speaks the codex CLI dialect (codex CLI and
-  opencode's codex-driver point straight at hangar); `/v1/models` answers
-  the codex shape when the caller identifies as codex.
+  opencode's codex-driver point straight at hangar). Requests and native
+  Responses SSE pass through unchanged, including vendor validation errors.
+  `/v1/models` and `/models` return the complete native Codex envelope for
+  Codex-only keys or explicit Codex negotiation.
 - Usage (tokens, latency, TTFT) is recorded per request in the usage store
   and visible on the Usage page / live feed.
 
@@ -82,6 +85,8 @@ Serving, once an account exists:
   straight at it (anthropic auth spelling, claude dialect errors).
 - openai-face translation lets claude accounts serve `/v1/chat/completions`
   clients too.
+- Model routes retain native entries, envelope, pagination query, and headers;
+  native failures are returned without substituting a static catalog.
 
 **Status, honestly:** the flow above is implemented and unit-tested against
 the documented endpoints, but it has not been exercised against a live
@@ -115,22 +120,23 @@ on the accounts it serves.
 
 Serving, once an account exists:
 
-- `/v1/chat/completions` is proxied byte-for-byte to the CLI proxy with
-  the account's bearer token. Streaming chat requests get
-  `stream_options.include_usage=true` when the client did not set it, so
-  the terminal usage chunk feeds Hangar's token counts.
-- Every inference call sends `x-grok-client-version: 1.0.77`. The proxy
-  answers 426 without it. The value lives at
+- `/v1/chat/completions`, `/v1/responses`, and `/v1/messages` use the
+  proxy's native endpoints. Bodies, SSE framing, usage chunks, errors, and
+  end-to-end vendor headers pass through. Hangar does not inject
+  `stream_options.include_usage`; callers control that option.
+- Calls default to `x-grok-client-version: 1.0.77` unless the caller sends
+  its own version. The proxy answers 426 without it. The default lives at
   `providers.grok.client_version`.
-- `/v1/models` merges the proxy catalog with the other providers. The
-  live listing is cached for three minutes and falls back to a seed list
-  (`grok-4.7`, `grok-4.7-build-fast`, `grok-4.6`, `grok-4.5`).
-- Routing: Grok models scope to grok accounts. A model served by both
-  grok and opencode-go stays on grok while a grok account exists, and
-  codex keeps its own models first. The `/v1/responses` face stays
-  codex-only at the routing layer.
-- The anthropic `/v1/messages` face has no proxy equivalent and answers a
-  clear 400.
+- `/v1/models` and `/models` return the complete native envelope for
+  Grok-only keys. Multi-provider keys merge native entries without sorting
+  or re-encoding them. Routing caches successful native catalogs for three
+  minutes; a cold failure does not invent a seed list.
+- Grok owns its native models ahead of OpenCode Go; visible Codex rows
+  take precedence. `routing.model_providers` pins both the catalog owner
+  and execution, including Messages. Consumer account scope always applies.
+- The management hub exposes the native
+  `https://cli-chat-proxy.grok.com/v1/billing?format=credits` response with
+  the selected account's token and version.
 
 The auth file path lives at `providers.grok.auth_file`; empty means
 `~/.grok/auth.json`. `providers.grok.base_url`, `auth_url` and `client_id`
@@ -153,30 +159,37 @@ account registered: opencode-go (plan: opencode-go)
 
 Serving, once an account exists and is enabled:
 
-- `/v1/chat/completions` is proxied byte-for-byte with the account's
-  bearer key and an `x-opencode-session` header (the client's
-  `X-OpenCode-Session` when it sends one, else a fresh UUID per request).
-  Replies — SSE included — stream back unchanged; upstream errors relay
-  verbatim at the original status.
-- `/v1/models` (OpenAI shape) merges every provider's catalog; the
-  gateway's listing is fetched live with a 3-minute cache and a seed
-  fallback for gateway blips.
-- Routing: models the gateway serves but codex does not (e.g. `glm-5.3`)
-  scope to opencode-go accounts automatically; models both serve stay on Codex when its row is visible; unknown models stay unscoped. The
-  `/v1/responses` face is codex-only, always. A `routing.model_providers`
-  map in config.yaml pins any model to a provider and wins over the
-  inference.
+- `/v1/chat/completions`, `/v1/responses`, and `/v1/messages` relay native
+  request and response bytes, including SSE, validation errors, and vendor
+  headers. The account key supplies Bearer auth, plus `x-api-key` for
+  Messages. `x-opencode-session` uses the caller's value or a fresh UUID.
+- Model routes retain native metadata and order. A single-provider key
+  gets the native envelope; multi-provider keys compose raw native entries.
+  Routing retains successful snapshots for three minutes and through
+  transient refresh failures. A cold failure returns an error.
+- Models owned by Codex or Grok stay on those providers while their rows
+  are visible. Other Go models use OpenCode Go. Scoped keys admit only
+  their providers' catalogs. `routing.model_providers` pins both execution
+  and colliding catalog entries.
 
-The Go gateway URL lives under `providers.opencode-go.base_url`.
-`providers.opencode-go.zen_base_url` defaults to `https://opencode.ai/inference/openai/v1`
-when `zen_models` is non-empty;
-only exact ids in `providers.opencode-go.zen_models` route there. They are
-included in `/v1/models` and use pay-per-token billing. Go-plan ids retain
-the subscription gate and use the Go base URL.
+The Go gateway URL lives under `providers.opencode-go.base_url`. The
+configured base audited on 2026-11-11 was `https://opencode.ai/zen/go/v1`;
+the code's legacy default is `https://opencode.ai/zen/v1`. Alternate base
+URLs were not live verified in this audit.
+
+`providers.opencode-go.zen_base_url` defaults to
+`https://opencode.ai/inference/openai/v1` when `zen_models` is non-empty.
+Configured Zen IDs are selected from the actual Zen catalog, retaining
+metadata and order. Only IDs absent from Go use Zen's pay-per-token base;
+Go-listed IDs retain the subscription gate. Missing native IDs are not
+invented.
 
 The account is a plain key file (`data/opencode-go-<label>.json`), so
-`Refresh` is a no-op and there is no token source — the gateway has no
-per-account usage endpoints.
+`Refresh` is a no-op. `TokenSource` supplies that key to the management
+hub's allowlisted `GET https://opencode.ai/zen/go/v1/usage`, which reports
+native rolling, weekly, and monthly quota windows. Management listings and
+calls honor the consumer key's account scope. Zen balance remains
+unverified.
 
 ## Adding a provider
 
