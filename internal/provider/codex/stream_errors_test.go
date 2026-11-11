@@ -16,7 +16,6 @@ func TestInBandErrorsRetainStatusAndPayload(t *testing.T) {
 		input := "data: " + payload + "\n\n"
 		for name, run := range map[string]func() error{
 			"chat":      func() error { return streamChat(strings.NewReader(input), &bytes.Buffer{}, "sample") },
-			"responses": func() error { return streamResponses(strings.NewReader(input), &bytes.Buffer{}, "sample") },
 			"messages":  func() error { return streamMessages(strings.NewReader(input), &bytes.Buffer{}, "sample") },
 			"aggregate": func() error { _, err := aggregateChat(strings.NewReader(input), "sample"); return err },
 		} {

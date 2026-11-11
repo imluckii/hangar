@@ -194,105 +194,6 @@ func mustBe(t *testing.T, m map[string]any, k string) any {
 	return m[k]
 }
 
-// ---- responses request normalization ----
-
-func TestTranslateResponsesRequest(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-		want map[string]any
-	}{
-		{
-			name: "string input wrapped, forced stream/store",
-			in:   `{"model":"gpt-5.5","input":"hello","stream":false}`,
-			want: map[string]any{
-				"stream":              true,
-				"store":               false,
-				"parallel_tool_calls": true,
-				"include":             []any{"reasoning.encrypted_content"},
-				"input": []any{
-					map[string]any{"type": "message", "role": "user", "content": []any{
-						map[string]any{"type": "input_text", "text": "hello"},
-					}},
-				},
-			},
-		},
-		{
-			name: "system role becomes developer",
-			in:   `{"model":"gpt-5.5","input":[{"type":"message","role":"system","content":[{"type":"input_text","text":"sys"}]}]}`,
-			want: map[string]any{
-				"input": []any{
-					map[string]any{"type": "message", "role": "developer", "content": []any{
-						map[string]any{"type": "input_text", "text": "sys"},
-					}},
-				},
-			},
-		},
-		{
-			name: "unsupported fields stripped, empty args filled",
-			in: `{"model":"gpt-5.5","max_output_tokens":900,"temperature":1,"top_p":0.5,"truncation":"auto",
-			"prompt_cache_options":{},"previous_response_id":"resp_old","user":"u1",
-			"input":[{"type":"function_call","call_id":"c1","name":"f","arguments":""}]}`,
-			want: map[string]any{
-				"input": []any{
-					map[string]any{"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}"},
-				},
-			},
-		},
-		{
-			name: "legacy web_search tool normalized",
-			in:   `{"model":"gpt-5.5","tools":[{"type":"web_search_preview"}],"input":[]}`,
-			want: map[string]any{
-				"tools": []any{map[string]any{"type": "web_search"}},
-			},
-		},
-		{
-			name: "service tier fast becomes priority",
-			in:   `{"model":"gpt-5.5","service_tier":"fast","input":"x"}`,
-			want: map[string]any{"service_tier": "priority"},
-		},
-		{
-			name: "cache breakpoints stripped",
-			in: `{"model":"gpt-5.5","input":[{"type":"message","role":"user","prompt_cache_breakpoint":true,
-			"content":[{"type":"input_text","text":"hi","prompt_cache_breakpoint":true}]}]}`,
-			want: map[string]any{
-				"input": []any{
-					map[string]any{"type": "message", "role": "user", "content": []any{
-						map[string]any{"type": "input_text", "text": "hi"},
-					}},
-				},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := translateResponsesRequest("gpt-5.5", []byte(tt.in))
-			if err != nil {
-				t.Fatalf("translateResponsesRequest: %v", err)
-			}
-			var parsed map[string]any
-			if err := json.Unmarshal(got, &parsed); err != nil {
-				t.Fatalf("output not json: %v", err)
-			}
-			for _, banned := range []string{"max_output_tokens", "temperature", "top_p", "truncation", "prompt_cache_options", "previous_response_id", "user"} {
-				if _, ok := parsed[banned]; ok {
-					t.Errorf("banned key %q survived: %s", banned, got)
-				}
-			}
-			for k, wantV := range tt.want {
-				gotV, ok := parsed[k]
-				if !ok {
-					t.Errorf("key %q missing; got %s", k, got)
-					continue
-				}
-				if !reflect.DeepEqual(gotV, wantV) {
-					t.Errorf("key %q:\n got %#v\nwant %#v", k, gotV, wantV)
-				}
-			}
-		})
-	}
-}
-
 // ---- SSE fixtures → chat completions ----
 
 func loadFixture(t *testing.T, name string) []byte {
@@ -473,26 +374,6 @@ func TestAggregateChatNonStream(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestStreamResponsesPassthrough(t *testing.T) {
-	var out bytes.Buffer
-	if err := streamResponses(bytes.NewReader(loadFixture(t, "sse_text.txt")), &out, "gpt-5.5-custom"); err != nil {
-		t.Fatalf("streamResponses: %v", err)
-	}
-	frames := parseSSEFrames(t, out.Bytes())
-	if len(frames) == 0 {
-		t.Fatal("no frames passed through")
-	}
-	first := frames[0]
-	if first["type"] != "response.created" {
-		t.Errorf("first frame type = %v", first["type"])
-	}
-	// model already present in fixture: must not be overwritten
-	resp := first["response"].(map[string]any)
-	if resp["model"] != "gpt-5.5" {
-		t.Errorf("model = %v, want fixture value preserved", resp["model"])
 	}
 }
 

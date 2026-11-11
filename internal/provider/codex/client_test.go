@@ -526,34 +526,16 @@ func TestExecuteResponsesFace(t *testing.T) {
 	fb.mu.Lock()
 	sent := fb.lastBody
 	fb.mu.Unlock()
-	input, _ := sent["input"].([]any)
-	if len(input) != 1 {
-		t.Errorf("string input not wrapped: %v", sent["input"])
+	if sent["input"] != "hello" {
+		t.Fatalf("native input changed: %v", sent["input"])
 	}
-	if sent["store"] != false {
-		t.Errorf("store = %v", sent["store"])
+	if _, ok := sent["store"]; ok {
+		t.Fatal("native store was invented")
+	}
+	if strings.Contains(string(body), "[DONE]") {
+		t.Fatal("native stream gained DONE marker")
 	}
 
-	// Non-stream responses face returns the terminal response object.
-	resp2, err := client.Execute(context.Background(), acct, &provider.Request{
-		Face:  provider.FaceResponses,
-		Model: "gpt-5.5",
-		Body:  []byte(reqBody),
-	})
-	if err != nil {
-		t.Fatalf("Execute non-stream: %v", err)
-	}
-	defer resp2.Body.Close()
-	var out map[string]any
-	if err := json.NewDecoder(resp2.Body).Decode(&out); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if out["id"] != "resp_text_1" {
-		t.Errorf("responses object id = %v", out["id"])
-	}
-	if _, hasOutput := out["output"]; !hasOutput {
-		t.Errorf("responses object lacks output: %v", out)
-	}
 }
 
 func TestExecuteUpstreamErrorMapping(t *testing.T) {

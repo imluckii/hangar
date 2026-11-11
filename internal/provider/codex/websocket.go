@@ -50,10 +50,17 @@ func (c *Client) DialResponsesWebsocket(ctx context.Context, acct provider.Accou
 	}
 
 	hdr := http.Header{}
+	provider.CopyRequestHeaders(hdr, clientHeader)
 	hdr.Set("Authorization", "Bearer "+access)
-	hdr.Set("User-Agent", defaultUserAgent)
-	hdr.Set("Originator", defaultOriginator)
-	hdr.Set("OpenAI-Beta", responsesWebsocketsV2Beta)
+	if hdr.Get("User-Agent") == "" {
+		hdr.Set("User-Agent", defaultUserAgent)
+	}
+	if hdr.Get("Originator") == "" {
+		hdr.Set("Originator", defaultOriginator)
+	}
+	if hdr.Get("OpenAI-Beta") == "" {
+		hdr.Set("OpenAI-Beta", responsesWebsocketsV2Beta)
+	}
 	if accountID != "" {
 		hdr.Set(accountIDHeader, accountID)
 	}
