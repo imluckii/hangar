@@ -1,0 +1,38 @@
+{
+  "url": "https://opencode.ai/zen/go/v1/chat/completions",
+  "method": "POST",
+  "request": {
+    "max_tokens": 16,
+    "messages": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "stream": false
+  },
+  "status": 200,
+  "header": {
+    "Cf-Placement": [
+      "remote-IAD"
+    ],
+    "Connection": [
+      "keep-alive"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "X-Opencode-Log-Id": [
+      "01a1c88d-f2be-7ff5-9e98-b85e7e563e7e"
+    ],
+    "X-Zen-Model": [
+      "glm-5.3"
+    ]
+  },
+  "body": "{\"id\":\"chatcmpl-560702b1\",\"object\":\"chat.completion\",\"created\":1794366108,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":\"length\",\"logprobs\":null,\"message\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":\"The user has sent \\\"Reply only OK.\\\" This is a very minimal instruction.\"}}],\"usage\":{\"prompt_tokens\":16,\"completion_tokens\":16,\"total_tokens\":32,\"prompt_tokens_details\":{\"cached_tokens\":15},\"completion_tokens_details\":{\"accepted_prediction_tokens\":null,\"reasoning_tokens\":16,\"rejected_prediction_tokens\":null},\"cost\":0,\"opencode\":{\"billing_source\":\"go\",\"list_cost\":0.0000757,\"allowance\":0.0003028,\"tokens\":{\"input\":1,\"output\":16,\"reasoning\":16,\"cache_read\":15,\"cache_write_5m\":0,\"cache_write_1h\":0}}}}",
+  "captured_at": "2026-11-11T03:01:48.258838294Z"
+}

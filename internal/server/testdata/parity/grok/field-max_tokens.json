@@ -1,0 +1,48 @@
+{
+  "url": "https://cli-chat-proxy.grok.com/v1/chat/completions",
+  "method": "POST",
+  "request": {
+    "max_tokens": "invalid",
+    "messages": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "grok-4.7",
+    "stream": true
+  },
+  "status": 422,
+  "header": {
+    "Access-Control-Allow-Origin": [
+      "*"
+    ],
+    "Access-Control-Expose-Headers": [
+      "*"
+    ],
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Length": [
+      "134"
+    ],
+    "Content-Type": [
+      "text/plain; charset=utf-8"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains"
+    ],
+    "Vary": [
+      "origin, access-control-request-method, access-control-request-headers",
+      "origin, access-control-request-method, access-control-request-headers"
+    ],
+    "X-Should-Retry": [
+      "false"
+    ]
+  },
+  "body": "Failed to deserialize the JSON body into the target type: max_tokens: invalid type: string \"invalid\", expected i32 at line 1 column 23",
+  "captured_at": "2026-11-11T02:55:32.53245966Z"
+}

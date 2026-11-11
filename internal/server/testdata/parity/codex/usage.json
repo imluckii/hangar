@@ -1,0 +1,36 @@
+{
+  "url": "https://chatgpt.com/backend-api/wham/usage",
+  "method": "GET",
+  "status": 200,
+  "header": {
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Cross-Origin-Opener-Policy": [
+      "same-origin-allow-popups"
+    ],
+    "Referrer-Policy": [
+      "strict-origin-when-cross-origin"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains; preload"
+    ],
+    "X-Content-Type-Options": [
+      "nosniff"
+    ],
+    "X-Oai-Request-Id": [
+      "e2c44eba-4aa6-4e73-b562-84d9a20b99c5"
+    ],
+    "X-Openai-Proxy-Wasm": [
+      "v0.1"
+    ]
+  },
+  "body": "{\n  \"user_id\": \"user-Ngzq6T68KqG8hGjhiV8USAp3\",\n  \"account_id\": \"REDACTED\",\n  \"email\": \"REDACTED\",\n  \"plan_type\": \"plus\",\n  \"rate_limit\": {\n    \"allowed\": true,\n    \"limit_reached\": false,\n    \"primary_window\": {\n      \"used_percent\": 28,\n      \"limit_window_seconds\": 18000,\n      \"reset_after_seconds\": 2555,\n      \"reset_at\": 1794368200\n    },\n    \"secondary_window\": {\n      \"used_percent\": 36,\n      \"limit_window_seconds\": 604800,\n      \"reset_after_seconds\": 471247,\n      \"reset_at\": 1794836893\n    }\n  },\n  \"code_review_rate_limit\": null,\n  \"additional_rate_limits\": null,\n  \"model_usage\": {\n    \"gpt-6-astra\": {\n      \"available\": true,\n      \"available_at\": null,\n      \"credits_would_enable\": false\n    }\n  },\n  \"credits\": {\n    \"has_credits\": false,\n    \"unlimited\": false,\n    \"overage_limit_reached\": false,\n    \"balance\": \"0\",\n    \"approx_local_messages\": [\n      0,\n      0\n    ],\n    \"approx_cloud_messages\": [\n      0,\n      0\n    ]\n  },\n  \"spend_control\": {\n    \"reached\": false,\n    \"individual_limit\": null\n  },\n  \"rate_limit_reached_type\": null,\n  \"promo\": null,\n  \"rate_limit_reset_credits\": {\n    \"available_count\": 2,\n    \"applicable_available_count\": 0\n  }\n}",
+  "captured_at": "2026-11-11T02:54:06.154762109Z"
+}

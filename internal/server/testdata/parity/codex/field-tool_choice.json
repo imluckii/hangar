@@ -1,0 +1,100 @@
+{
+  "url": "https://chatgpt.com/backend-api/codex/responses",
+  "method": "POST",
+  "request": {
+    "input": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "instructions": "",
+    "model": "gpt-6.1-sol",
+    "reasoning": {
+      "effort": "low"
+    },
+    "store": false,
+    "stream": true,
+    "tool_choice": "invalid"
+  },
+  "status": 400,
+  "header": {
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Length": [
+      "211"
+    ],
+    "Cross-Origin-Opener-Policy": [
+      "same-origin-allow-popups"
+    ],
+    "Referrer-Policy": [
+      "strict-origin-when-cross-origin"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains; preload"
+    ],
+    "X-Codex-Active-Limit": [
+      "premium"
+    ],
+    "X-Codex-Credits-Balance": [
+      "0"
+    ],
+    "X-Codex-Credits-Has-Credits": [
+      "False"
+    ],
+    "X-Codex-Credits-Unlimited": [
+      "False"
+    ],
+    "X-Codex-Plan-Type": [
+      "plus"
+    ],
+    "X-Codex-Primary-Over-Secondary-Limit-Percent": [
+      "0"
+    ],
+    "X-Codex-Primary-Reset-After-Seconds": [
+      "2517"
+    ],
+    "X-Codex-Primary-Reset-At": [
+      "1794368200"
+    ],
+    "X-Codex-Primary-Used-Percent": [
+      "28"
+    ],
+    "X-Codex-Primary-Window-Minutes": [
+      "300"
+    ],
+    "X-Codex-Secondary-Reset-After-Seconds": [
+      "471210"
+    ],
+    "X-Codex-Secondary-Reset-At": [
+      "1794836892"
+    ],
+    "X-Codex-Secondary-Used-Percent": [
+      "36"
+    ],
+    "X-Codex-Secondary-Window-Minutes": [
+      "10080"
+    ],
+    "X-Codex-Turn-State": [
+      "gAAAAABq89jzTse1PrRV_MKnej9kn8WVNkPE0-2yZ3c2ptfQOc1NtXaDXbH7jzeP6e47DvAJVhQ553vg2Xg9PNU1fb5nyIivwYoSY0U6RH9WdVA8MpS8pxC5H5TffBgQeocOUazoCDcisUfhv877UX19lSJ_jZlglVNAQZuMhUCymqCmkjgzmzeGmWMnCXJ8kyrVC_NXyWuC8DNtF4TqYdJI5_SmW2HI2gBC05MAic6bqHl9c-IKffqf3Fc6BRNVEpd4WMqTmmVyD1AVhfHtAetRTVjbOrG3ADi6OoxlhwVd5zfhXAcLBN_O-teMkKrUj3pYhWZwiyRL4okXdmlPaAo1YkHejifas1jHxXOG4N-LuPULuGk4OQhLtaHA7K_VbJlyQf9dTauuv5pM7h1an-8HMR6OVDHjp9X9unfOBmOPecKvZMpnceFJeK_tIbo4zigH8CEngRsNFzEWPDyYEE7AXmC8jt7XieTie1yIDSCe95Eb_blEkI_6eXCdN26xwArJmdpWClvqJGusvrXK79p6wnuZUZr-eYUq51TZ10sOQRdrncG9BQC6O8rTTFA3SXCoHkDgQPZCgpxcPTt2HBHKnBJnQCec-x4pzUb0ibP640LzCbD8VSlvv8u-ALI0M_ZRdKvJXYrngAiT5meph5l3VuVioxuGD6-vLpTYaCouzgenE4QMndhE8yklVYiX59ZwOQUCxQO5aW4jdx-6hdohaVEm65lfVXCxyyA9UqBLfuWB3PG2pgW5eClYVtCY9DGnuKLtPmsE"
+    ],
+    "X-Content-Type-Options": [
+      "nosniff"
+    ],
+    "X-Models-Etag": [
+      "W/\"35386caaea87d54b192a58be946dc661\""
+    ],
+    "X-Oai-Request-Id": [
+      "24f04708-d4d0-4bbb-af57-3c0379ca8385"
+    ],
+    "X-Openai-Proxy-Wasm": [
+      "v0.1"
+    ]
+  },
+  "body": "{\n  \"error\": {\n    \"message\": \"Invalid value: 'invalid'. Supported values are: 'none', 'auto', and 'required'.\",\n    \"type\": \"invalid_request_error\",\n    \"param\": \"tool_choice\",\n    \"code\": \"invalid_value\"\n  }\n}",
+  "captured_at": "2026-11-11T02:54:43.652144579Z"
+}

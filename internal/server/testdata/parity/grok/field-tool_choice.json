@@ -1,0 +1,58 @@
+{
+  "url": "https://cli-chat-proxy.grok.com/v1/chat/completions",
+  "method": "POST",
+  "request": {
+    "max_tokens": 16,
+    "messages": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "grok-4.7",
+    "stream": true,
+    "tool_choice": "invalid"
+  },
+  "status": 400,
+  "header": {
+    "Access-Control-Allow-Origin": [
+      "*"
+    ],
+    "Access-Control-Expose-Headers": [
+      "*"
+    ],
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Length": [
+      "128"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains"
+    ],
+    "Vary": [
+      "origin, access-control-request-method, access-control-request-headers",
+      "origin, access-control-request-method, access-control-request-headers"
+    ],
+    "X-Data-Retention": [
+      "zdr"
+    ],
+    "X-Request-Id": [
+      "066f8751-e30f-932e-a03a-acaad033bc0c"
+    ],
+    "X-Should-Retry": [
+      "false"
+    ],
+    "X-Zero-Data-Retention": [
+      "true"
+    ]
+  },
+  "body": "{\"code\":\"invalid-argument\",\"error\":\"Invalid request content: A tool_choice was set on the request but no tools were specified.\"}",
+  "captured_at": "2026-11-11T02:55:38.065772496Z"
+}

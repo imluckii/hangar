@@ -1,0 +1,36 @@
+{
+  "url": "https://opencode.ai/zen/go/v1/usage",
+  "method": "GET",
+  "status": 200,
+  "header": {
+    "Access-Control-Allow-Headers": [
+      "Content-Type, Authorization, X-Api-Key, X-Opencode-Org-Id, X-Org-Id"
+    ],
+    "Access-Control-Allow-Methods": [
+      "GET, OPTIONS"
+    ],
+    "Access-Control-Allow-Origin": [
+      "*"
+    ],
+    "Cache-Control": [
+      "no-store"
+    ],
+    "Cf-Placement": [
+      "remote-IAD"
+    ],
+    "Connection": [
+      "keep-alive"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "X-Opencode-Log-Id": [
+      "01a1c891-cb2d-764f-8af8-773638464a6b"
+    ]
+  },
+  "body": "{\"usage\":{\"rolling\":{\"status\":\"ok\",\"percent\":4,\"resetsAt\":\"2026-11-11T06:42:10.000Z\"},\"weekly\":{\"status\":\"ok\",\"percent\":21,\"resetsAt\":\"2026-11-16T00:00:00.000Z\"},\"monthly\":{\"status\":\"ok\",\"percent\":12,\"resetsAt\":\"2026-12-03T15:53:42.000Z\"}}}",
+  "captured_at": "2026-11-11T03:06:00.2326149Z"
+}
