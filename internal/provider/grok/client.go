@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/provider"
@@ -41,10 +40,8 @@ type Client struct {
 	mu       sync.Mutex
 	sessions map[string]*session // keyed by absolute auth file path
 
-	catMu  sync.Mutex
-	cat    *catalog
-	catAt  time.Time
-	catErr error
+	catMu    sync.Mutex
+	catalogs map[string]catalogCache
 }
 
 // New builds a Grok client from config settings. An empty auth_file resolves
@@ -85,6 +82,7 @@ func New(settings config.GrokSettings, dataDir string) *Client {
 		authFile:      authFile,
 		httpClient:    &http.Client{Timeout: 0}, // streaming: no overall timeout
 		sessions:      make(map[string]*session),
+		catalogs:      make(map[string]catalogCache),
 	}
 }
 
@@ -112,6 +110,36 @@ func (c *Client) sess(authFile string) *session {
 func (c *Client) Refresh(ctx context.Context, acct provider.Account) error {
 	_, err := c.credential(ctx, acct.AuthFile, backgroundRefreshMargin)
 	return err
+}
+
+var _ provider.TokenSource = (*Client)(nil)
+
+// AccessToken uses the same shared CLI store and refresh path as inference.
+// Grok has no codex workspace claim to supply to the management relay.
+func (c *Client) AccessToken(ctx context.Context, acct provider.Account) (string, string, error) {
+	cred, err := c.credential(ctx, acct.AuthFile, accessLeeway)
+	if err != nil {
+		return "", "", err
+	}
+	return cred.Key, "", nil
+}
+
+// AccountEmail reads display metadata from the selected CLI login without
+// refreshing or exposing credentials to the management auth-files response.
+func (c *Client) AccountEmail(acct provider.Account) (string, error) {
+	path := acct.AuthFile
+	if path == "" {
+		path = c.authFile
+	}
+	doc, err := readAuthDoc(path)
+	if err != nil {
+		return "", err
+	}
+	_, raw, err := doc.selectEntry(c.authURL, c.clientID)
+	if err != nil {
+		return "", err
+	}
+	return credentialField(raw, "email"), nil
 }
 
 // Execute implements provider.Provider. Both OpenAI faces are proxied

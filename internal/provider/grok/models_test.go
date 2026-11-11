@@ -2,11 +2,14 @@ package grok
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/provider"
@@ -91,24 +94,84 @@ func TestModelsLive(t *testing.T) {
 	}
 }
 
-func TestModelsSeedFallback(t *testing.T) {
+func TestModelsColdFailureDoesNotInventCatalog(t *testing.T) {
 	path := freshAuth(t)
 	c := testClient(t, "http://127.0.0.1:1", path)
+	if models, err := c.Models(context.Background(), provider.Account{AuthFile: path}); err == nil || len(models) != 0 {
+		t.Fatalf("cold failure = %+v, %v; want no invented models and an error", models, err)
+	}
+}
 
+func TestModelsKeepNativeSnapshotDuringOutage(t *testing.T) {
+	proxy := newFakeModelsProxy(t, nativeModels)
+	path := freshAuth(t)
+	c := testClient(t, proxy.srv.URL, path)
+	first, err := c.Models(context.Background(), provider.Account{AuthFile: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.srv.Close()
+	// A cached listing does not need the network.
+	cached, err := c.Models(context.Background(), provider.Account{AuthFile: path})
+	if err != nil || !reflect.DeepEqual(first, cached) {
+		t.Fatalf("cache = %+v, %v", cached, err)
+	}
+	key, _ := filepath.Abs(path)
+	entry := c.catalogs[key]
+	entry.at = time.Now().Add(-2 * catalogTTL)
+	c.catalogs[key] = entry
+	stale, err := c.Models(context.Background(), provider.Account{AuthFile: path})
+	if err != nil || !reflect.DeepEqual(first, stale) {
+		t.Fatalf("stale = %+v, %v", stale, err)
+	}
+	owned, err := c.ServesModel(context.Background(), "grok-4.7")
+	if err != nil || !owned {
+		t.Fatalf("stale ownership = %v, %v", owned, err)
+	}
+}
+
+const nativeModels = `{"object":"list","data":[{"id":"grok-4.7","object":"model","owned_by":"xAI","model":"grok-4.7","model_family":"xai","name":"Grok 4.7","description":"SpaceXAI's latest frontier model","context_window":256000,"context_windows":[256000,500000],"auto_compact_threshold_percent":80,"system_prompt_label":"Grok 4.7","api_backend":"responses","reasoning_effort":"high","supports_reasoning_effort":true,"reasoning_efforts":[{"id":"xhigh","value":"xhigh","label":"Extra High","description":"Maximum reasoning for the hardest tasks.","default":false},{"id":"high","value":"high","label":"High","description":"Thorough reasoning and quality. Recommended.","default":true}],"supports_backend_search":true,"compactions_remaining":1,"compaction_at_tokens":true,"future_field":{"retained":true}},{"id":"grok-4.6","object":"model","owned_by":"xAI"}]}`
+
+func TestModelsNativeMetadataPassthrough(t *testing.T) {
+	proxy := newFakeModelsProxy(t, nativeModels)
+	path := freshAuth(t)
+	c := testClient(t, proxy.srv.URL, path)
 	models, err := c.Models(context.Background(), provider.Account{AuthFile: path})
 	if err != nil {
-		t.Fatalf("Models must not fail on fetch errors: %v", err)
+		t.Fatal(err)
 	}
-	ids := map[string]bool{}
-	for _, m := range models {
-		ids[m.ID] = true
+	var native struct {
+		Data []json.RawMessage `json:"data"`
 	}
-	if len(models) != len(seedModelIDs) {
-		t.Errorf("seed fallback returned %d models, want %d", len(models), len(seedModelIDs))
+	if err := json.Unmarshal([]byte(nativeModels), &native); err != nil {
+		t.Fatal(err)
 	}
-	for _, want := range []string{"grok-4.5", "grok-4.6", "grok-4.7", "grok-4.7-build-fast"} {
-		if !ids[want] {
-			t.Errorf("seed missing %q", want)
+	if len(models) != len(native.Data) {
+		t.Fatal("model count changed")
+	}
+	for i, m := range models {
+		if string(m.Raw) != string(native.Data[i]) {
+			t.Fatalf("entry %d changed: %s", i, m.Raw)
+		}
+	}
+}
+
+func TestModelsCacheIsolatedByAccount(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := "grok-first"
+		if r.Header.Get("Authorization") == "Bearer access-second" {
+			id = "grok-second"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"id": id}}})
+	}))
+	defer proxy.Close()
+	first, second := freshAuth(t), freshAuth(t)
+	writeStore(t, second, map[string]any{StoreKey("https://auth.x.ai", "client-1"): storeEntry(t, map[string]any{"key": "access-second"})})
+	c := testClient(t, proxy.URL, first)
+	for _, tc := range []struct{ path, id string }{{first, "grok-first"}, {second, "grok-second"}, {first, "grok-first"}} {
+		models, err := c.Models(context.Background(), provider.Account{AuthFile: tc.path})
+		if err != nil || len(models) != 1 || models[0].ID != tc.id {
+			t.Fatalf("account catalog = %+v, %v", models, err)
 		}
 	}
 }
@@ -128,11 +191,9 @@ func TestServesModel(t *testing.T) {
 		t.Errorf("empty model = %v, %v; want false, nil", ok, err)
 	}
 
-	// A dead proxy surfaces the fetch error while the seed still answers.
+	// A cold catalog failure never claims a hardcoded model ID.
 	dead := testClient(t, "http://127.0.0.1:1", path)
-	if ok, err := dead.ServesModel(context.Background(), "grok-4.7"); err == nil {
-		t.Error("dead catalog should surface the fetch error")
-	} else if !ok {
-		t.Error("seed member should still report owned=true alongside the error")
+	if ok, err := dead.ServesModel(context.Background(), "grok-4.7"); err == nil || ok {
+		t.Fatalf("cold ownership = %v, %v", ok, err)
 	}
 }

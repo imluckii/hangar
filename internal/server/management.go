@@ -84,11 +84,11 @@ func readAuthMeta(path string) authFileMeta {
 
 // handleManagementAuthFiles serves one entry per active pool account
 // (paused accounts are skipped — T3 filters disabled entries anyway), for
-// both providers T3 knows: "codex" and "claude".
+// the providers T3 knows: "codex", "claude", and "grok".
 func (s *Server) handleManagementAuthFiles(w http.ResponseWriter, r *http.Request) {
 	files := make([]mgmtAuthFile, 0)
 	for _, st := range s.pool.Statuses() {
-		if st.Provider != "codex" && st.Provider != "claude" {
+		if st.Provider != "codex" && st.Provider != "claude" && st.Provider != "grok" {
 			continue
 		}
 		if st.State == pool.StatePaused {
@@ -97,6 +97,13 @@ func (s *Server) handleManagementAuthFiles(w http.ResponseWriter, r *http.Reques
 		entry := mgmtAuthFile{ID: st.ID, AuthIndex: st.ID, Provider: st.Provider}
 		meta := readAuthMeta(st.AuthFile)
 		entry.Email = meta.Email
+		if st.Provider == "grok" {
+			if src, ok := s.providers[st.Provider].(interface {
+				AccountEmail(provider.Account) (string, error)
+			}); ok {
+				entry.Email, _ = src.AccountEmail(provider.Account{AuthFile: st.AuthFile})
+			}
+		}
 		if st.Provider == "codex" && (meta.AccountID != "" || meta.PlanType != "") {
 			entry.IDToken = &mgmtIDToken{
 				ChatGPTAccountID: meta.AccountID,
@@ -117,6 +124,7 @@ func (s *Server) handleManagementAuthFiles(w http.ResponseWriter, r *http.Reques
 // path, query string, http scheme, look-alike host — is refused with 403
 // before any account or token work happens.
 var mgmtAllowedCalls = map[string]string{
+	"https://cli-chat-proxy.grok.com/v1/billing?format=credits":             http.MethodGet,
 	"https://chatgpt.com/backend-api/wham/usage":                            http.MethodGet,
 	"https://chatgpt.com/backend-api/wham/rate-limit-reset-credits":         http.MethodGet,
 	"https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume": http.MethodPost,
@@ -177,6 +185,10 @@ func (s *Server) handleManagementAPICall(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, "unknown auth_index", "invalid_request_error")
 		return
 	}
+	if acct.Provider == "grok" && in.URL != "https://cli-chat-proxy.grok.com/v1/billing?format=credits" {
+		writeError(w, http.StatusForbidden, "url not allowed for grok account", "invalid_request_error")
+		return
+	}
 	src, ok := prov.(provider.TokenSource)
 	if !ok {
 		writeError(w, http.StatusBadGateway, "provider cannot mint account tokens", "server_error")
@@ -198,6 +210,19 @@ func (s *Server) handleManagementAPICall(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if acct.Provider == "grok" {
+		if in.Header == nil {
+			in.Header = make(map[string]string)
+		}
+		// The billing endpoint speaks the same CLI protocol as inference.
+		// Set the configured version after copying caller headers.
+		for name := range in.Header {
+			if strings.EqualFold(name, "x-grok-client-version") {
+				delete(in.Header, name)
+			}
+		}
+		in.Header["x-grok-client-version"] = s.cfg.Current().Providers.Grok.ClientVersion
+	}
 	res := doManagementUpstreamCall(r.Context(), mgmtHTTPClient, mgmtUpstreamCall{
 		Method:    method,
 		URL:       in.URL,

@@ -289,7 +289,7 @@ func TestOwnedModelWithoutAccountAnswers503(t *testing.T) {
 	}
 }
 
-func TestKeyScopeExcludingProviderAnswers503(t *testing.T) {
+func TestKeyScopeExcludingProviderAnswers404(t *testing.T) {
 	h := newRoutingHarness(t, func(c *config.Config) {
 		c.APIKeys = []config.APIKey{{
 			Name:     "codex-only",
@@ -307,8 +307,8 @@ func TestKeyScopeExcludingProviderAnswers503(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	buf, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("code=%d body=%s, want 503", resp.StatusCode, buf)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("code=%d body=%s, want 404", resp.StatusCode, buf)
 	}
 	if !strings.Contains(string(buf), "account scope") {
 		t.Errorf("body should name the scope problem: %s", buf)

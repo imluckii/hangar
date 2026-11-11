@@ -310,6 +310,10 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		if hidden.rowHidden(m.Provider, m.ID) {
 			continue
 		}
+		if m.Provider == "grok" {
+			data = append(data, m.Raw)
+			continue
+		}
 		data = append(data, map[string]any{
 			"id":       m.ID,
 			"object":   "model",
@@ -321,7 +325,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 
 // mergedModel is one entry of the merged /v1/models listing.
 type mergedModel struct {
-	Raw      json.RawMessage // admin catalog facts only; wire listings retain their existing shape
+	Raw      json.RawMessage // native catalog entry; Grok also exposes this on the wire
 	ID       string
 	Provider string
 }
@@ -365,7 +369,7 @@ func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedM
 				continue
 			}
 			seen[m.ID] = true
-			out = append(out, mergedModel{ID: m.ID, Provider: l.provider})
+			out = append(out, mergedModel{ID: m.ID, Provider: l.provider, Raw: m.Raw})
 		}
 	}
 	if len(out) == 0 && !succeeded {
@@ -374,7 +378,14 @@ func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedM
 		}
 		return nil, pool.ErrNoAccounts
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	// Keep Grok's native catalog order. Other providers retain their sorted
+	// listing, followed by the Grok entries in upstream order.
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Provider == "grok" || out[j].Provider == "grok" {
+			return out[i].Provider != "grok" && out[j].Provider == "grok"
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out, nil
 }
 
@@ -438,6 +449,9 @@ func (s *Server) fetchProviderModels(ctx context.Context, keyScope []string) []p
 		if _, registered := s.providers[a.Provider]; !registered {
 			continue
 		}
+		if len(keyScope) > 0 && !slices.Contains(keyScope, a.ID) {
+			continue
+		}
 		if _, seen := byProvider[a.Provider]; !seen {
 			order = append(order, a.Provider)
 		}
@@ -448,14 +462,7 @@ func (s *Server) fetchProviderModels(ctx context.Context, keyScope []string) []p
 	listings := make([]providerListing, len(order))
 	var wg sync.WaitGroup
 	for i, name := range order {
-		ids := byProvider[name]
-		scope := ids
-		if len(keyScope) > 0 {
-			scope = intersectIDs(keyScope, ids)
-			if len(scope) == 0 {
-				continue // key cannot use this provider: it contributes nothing
-			}
-		}
+		scope := byProvider[name]
 		wg.Add(1)
 		go func(i int, name string, scope []string) {
 			defer wg.Done()
@@ -575,6 +582,10 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	sessionKey := sessionKeyFor(r, body)
 	scope, scopeErr := s.completionScope(r, face, model)
 	if scopeErr != "" {
+		if len(auth.KeyScope(r)) > 0 {
+			writeError(w, http.StatusNotFound, scopeErr, "invalid_request_error")
+			return
+		}
 		writeError(w, http.StatusServiceUnavailable, scopeErr, "server_error")
 		return
 	}
@@ -635,16 +646,19 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 }
 
 // completionScope resolves which account ids may serve one proxy request
-// (the pool itself is model-blind). The /v1/responses dialect is codex's
-// and codex-only; a chat/completions model that only the opencode-go
-// gateway serves scopes there, so cross-provider requests can never land
-// on an executor that does not speak their dialect. Unknown models and
-// models served by both stay unscoped — exactly the pre-opencode-go
-// behavior. An empty result keeps the consumer key's own scope.
+// (the pool itself is model-blind). Scoped keys admit only their catalog
+// models. Unrestricted keys retain existing chat ownership rules, while
+// /v1/responses uses codex unless the native Grok catalog owns the model.
 func (s *Server) completionScope(r *http.Request, face provider.Face, model string) ([]string, string) {
 	keyScope := auth.KeyScope(r)
+	if len(keyScope) > 0 {
+		return s.scopedCompletionScope(r, face, model, keyScope)
+	}
 	switch face {
 	case provider.FaceResponses:
+		if s.preferredChatProvider(r.Context(), model) == "grok" {
+			return s.providerScope("grok", keyScope, "no grok account available")
+		}
 		return s.providerScope("codex", keyScope,
 			"no codex account is available for the /v1/responses face; run `hangar login codex` to add one")
 	case provider.FaceChatCompletions:
@@ -655,6 +669,44 @@ func (s *Server) completionScope(r *http.Request, face provider.Face, model stri
 		}
 	}
 	return keyScope, ""
+}
+
+// scopedCompletionScope only admits models listed by an account the key
+// can use. Unknown or inaccessible models never reach an executor, even
+// when an ownership lookup fails or another provider could accept them.
+func (s *Server) scopedCompletionScope(r *http.Request, face provider.Face, model string, keyScope []string) ([]string, string) {
+	var owners []string
+	vis := s.modelVisibility()
+	for _, listing := range s.fetchProviderModels(r.Context(), keyScope) {
+		if listing.err != nil || vis.rowHidden(listing.provider, model) || (face == provider.FaceResponses && listing.provider != "codex" && listing.provider != "grok") {
+			continue
+		}
+		for _, m := range listing.models {
+			if m.ID == model {
+				owners = append(owners, listing.provider)
+				break
+			}
+		}
+	}
+	if len(owners) == 0 {
+		return nil, fmt.Sprintf("model %q is not available within this API key's account scope", model)
+	}
+	// Keep chat ownership precedence among allowed, visible providers.
+	// A configured route can narrow this further, but never widen scope.
+	pref := owners[0]
+	for _, name := range []string{"codex", "grok", "opencode-go"} {
+		if slices.Contains(owners, name) {
+			pref = name
+			break
+		}
+	}
+	if override := s.cfg.Current().Routing.ModelProviders[model]; override != "" {
+		if !slices.Contains(owners, override) {
+			return nil, fmt.Sprintf("model %q is not available within this API key's account scope", model)
+		}
+		pref = override
+	}
+	return s.providerScope(pref, keyScope, "no account available within this API key's account scope")
 }
 
 // visibleScope excludes only accounts whose own provider row is hidden.

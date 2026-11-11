@@ -15,11 +15,18 @@ func TestMgmtCallAllowedWhitelist(t *testing.T) {
 		method, url string
 		allowed     bool
 	}{
-		// The four usage endpoints, each with its one legitimate method.
+		// The five usage endpoints, each with its one legitimate method.
 		{"GET", "https://chatgpt.com/backend-api/wham/usage", true},
 		{"GET", "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits", true},
 		{"POST", "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume", true},
 		{"GET", "https://api.anthropic.com/api/oauth/usage", true},
+		{"GET", "https://cli-chat-proxy.grok.com/v1/billing?format=credits", true},
+		{"POST", "https://cli-chat-proxy.grok.com/v1/billing?format=credits", false},
+		{"GET", "https://cli-chat-proxy.grok.com/v1/billing", false},
+		{"GET", "https://cli-chat-proxy.grok.com/v1/billing?format=credits&extra=1", false},
+		{"GET", "https://cli-chat-proxy.grok.com/v1/models", false},
+		{"GET", "http://cli-chat-proxy.grok.com/v1/billing?format=credits", false},
+		{"GET", "https://cli-chat-proxy.grok.com.evil.example/v1/billing?format=credits", false},
 
 		// Wrong method on a whitelisted URL.
 		{"POST", "https://chatgpt.com/backend-api/wham/usage", false},
@@ -208,7 +215,7 @@ func TestMgmtUpstreamCallCore(t *testing.T) {
 		Method: http.MethodGet,
 		URL:    spy.srv.URL + "/wham/usage",
 		Header: map[string]string{
-			"Authorization":     "$TOKEN$",
+			"Authorization":      "$TOKEN$",
 			"Chatgpt-Account-Id": "client-sent",
 		},
 		Token:     "tok-bare",

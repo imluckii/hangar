@@ -4,112 +4,116 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	"github.com/imluckii/hangar/internal/provider"
 )
 
 // catalogTTL bounds how long one live /models listing serves before the next
-// request refreshes it. The proxy rotates models rarely; a few minutes keeps
-// routing fresh without a request per call.
+// request refreshes it. No model IDs or metadata are synthesized locally.
 const catalogTTL = 3 * time.Minute
 
 // catalogFetchTimeout caps one /models fetch; routing must never hang on it.
 const catalogFetchTimeout = 5 * time.Second
 
-// seedModelIDs is the fallback catalog, observed live 2026-11-11 from the
-// CLI proxy. Used verbatim whenever the live listing cannot be fetched, so
-// the picker and ownership routing keep working through proxy blips.
-var seedModelIDs = []string{
-	"grok-4.5",
-	"grok-4.6",
-	"grok-4.7",
-	"grok-4.7-build-fast",
-}
-
-// catalog is one snapshot of the proxy model list.
+// catalog is one snapshot of the proxy model list in native order.
 type catalog struct {
 	models []provider.Model
 	ids    map[string]bool
 }
 
-// seedCatalog builds the fallback snapshot.
-func seedCatalog() *catalog {
-	c := &catalog{ids: make(map[string]bool, len(seedModelIDs))}
-	for _, id := range seedModelIDs {
-		c.ids[id] = true
-		raw, _ := json.Marshal(map[string]any{"id": id, "object": "model"})
-		c.models = append(c.models, provider.Model{ID: id, Raw: raw})
-	}
-	return c
+type catalogCache struct {
+	catalog *catalog
+	at      time.Time
+	err     error
 }
 
-// Models implements provider.Provider. A fetch failure serves the seed list
-// instead so the model picker never goes blank; the error is swallowed here
-// deliberately, matching the other providers.
+// Models serves the live catalog, or the last successful native snapshot
+// during an outage. A cold fetch failure is an error, never a made-up list.
 func (c *Client) Models(ctx context.Context, acct provider.Account) ([]provider.Model, error) {
-	cat, _ := c.catalogSnapshot(ctx, acct.AuthFile)
+	cat, err := c.catalogSnapshot(ctx, acct.AuthFile)
+	if err != nil {
+		return nil, err
+	}
 	return cat.models, nil
 }
 
-// ServesModel reports whether the proxy catalog lists a model id. Routing
-// callers treat any fetch error as "not owned", so a proxy blip keeps the
-// previous provider choice instead of re-scoping traffic. The configured
-// auth file backs the check: the catalog is the same for every account on
-// the subscription.
+// ServesModel uses the same native snapshot as Models. Keeping the last
+// successful catalog also keeps routing stable through transient outages.
 func (c *Client) ServesModel(ctx context.Context, model string) (bool, error) {
 	if model == "" {
 		return false, nil
 	}
 	cat, err := c.catalogSnapshot(ctx, c.authFile)
-	return cat.ids[model], err
+	if err != nil {
+		return false, err
+	}
+	return cat.ids[model], nil
 }
 
-// catalogSnapshot returns the current catalog, refreshing when stale.
+// catalogSnapshot caches by auth file so one account cannot contribute
+// another account's catalog. Failed refreshes retain native metadata.
 func (c *Client) catalogSnapshot(ctx context.Context, authFile string) (*catalog, error) {
+	if authFile == "" {
+		authFile = c.authFile
+	}
+	key, err := filepath.Abs(authFile)
+	if err != nil {
+		return nil, err
+	}
 	c.catMu.Lock()
 	defer c.catMu.Unlock()
-	if c.cat != nil && time.Since(c.catAt) < catalogTTL {
-		return c.cat, c.catErr
+	cached := c.catalogs[key]
+	if !cached.at.IsZero() && time.Since(cached.at) < catalogTTL {
+		return cached.catalog, cached.err
 	}
 	cat, err := c.fetchCatalog(ctx, authFile)
-	c.cat, c.catAt, c.catErr = cat, time.Now(), err
+	if err != nil && cached.catalog != nil {
+		cat, err = cached.catalog, nil
+	}
+	c.catalogs[key] = catalogCache{catalog: cat, at: time.Now(), err: err}
 	return cat, err
 }
 
-// fetchCatalog lists models from the CLI proxy with the account's bearer
-// token. On any failure the seed snapshot comes back paired with the error.
+// fetchCatalog lists models with the account's bearer token, retaining
+// every native field and the upstream ordering.
 func (c *Client) fetchCatalog(ctx context.Context, authFile string) (*catalog, error) {
 	ctx, cancel := context.WithTimeout(ctx, catalogFetchTimeout)
 	defer cancel()
 
 	cred, err := c.credential(ctx, authFile, accessLeeway)
 	if err != nil {
-		return seedCatalog(), err
+		return nil, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+modelsPath, nil)
 	if err != nil {
-		return seedCatalog(), err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+cred.Key)
 	req.Header.Set(clientVersionHeader, c.clientVersion)
 
-	body, status, err := c.doRaw(req)
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return seedCatalog(), fmt.Errorf("grok: models: %w", err)
+		return nil, fmt.Errorf("grok: models: %w", err)
 	}
-	if status != http.StatusOK {
-		return seedCatalog(), &provider.StatusError{Code: status, Body: string(body)}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		if err != nil {
+			return nil, err
+		}
+		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body), Headers: resp.Header}
 	}
-
 	var payload struct {
 		Data []json.RawMessage `json:"data"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return seedCatalog(), fmt.Errorf("grok: models response: %w", err)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&payload); err != nil {
+		return nil, fmt.Errorf("grok: models response: %w", err)
 	}
 	cat := &catalog{ids: make(map[string]bool, len(payload.Data))}
 	for _, raw := range payload.Data {
@@ -117,14 +121,13 @@ func (c *Client) fetchCatalog(ctx context.Context, authFile string) (*catalog, e
 			ID string `json:"id"`
 		}
 		if err := json.Unmarshal(raw, &m); err != nil || m.ID == "" {
-			continue
+			return nil, fmt.Errorf("grok: invalid model entry")
 		}
 		cat.ids[m.ID] = true
 		cat.models = append(cat.models, provider.Model{ID: m.ID, Raw: raw})
 	}
 	if len(cat.models) == 0 {
-		// A parseable but empty listing is not a catalog; keep the seed.
-		return seedCatalog(), fmt.Errorf("grok: models listing carried no entries")
+		return nil, fmt.Errorf("grok: models listing carried no entries")
 	}
 	return cat, nil
 }

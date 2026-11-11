@@ -3,6 +3,7 @@ package grok
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -419,5 +420,48 @@ func TestAuthDocRefusesEmptyStore(t *testing.T) {
 	writeStore(t, path, map[string]any{})
 	if _, err := readAuthDoc(path); err == nil || !strings.Contains(err.Error(), "no entries") {
 		t.Errorf("empty store error = %v", err)
+	}
+}
+
+func TestAccessTokenUsesCLIStoreAndRefresh(t *testing.T) {
+	for _, nearExpiry := range []bool{false, true} {
+		t.Run(fmt.Sprint("near-expiry-", nearExpiry), func(t *testing.T) {
+			oauth := newFakeOAuth(t)
+			path := filepath.Join(t.TempDir(), "auth.json")
+			expiry := time.Now().Add(time.Hour)
+			if nearExpiry {
+				expiry = time.Now().Add(30 * time.Second)
+			}
+			key := StoreKey(oauth.srv.URL, "client-1")
+			writeStore(t, path, map[string]any{key: storeEntry(t, map[string]any{"oidc_issuer": oauth.srv.URL, "expires_at": expiry.Format(time.RFC3339Nano)})})
+			c := New(config.GrokSettings{AuthURL: oauth.srv.URL, ClientID: "client-1", AuthFile: path}, t.TempDir())
+			var source provider.TokenSource = c
+			token, accountID, err := source.AccessToken(context.Background(), provider.Account{})
+			want := "access-old"
+			if nearExpiry {
+				want = "access-new"
+			}
+			if err != nil || token != want || accountID != "" {
+				t.Fatalf("token = %q, %q, %v", token, accountID, err)
+			}
+			stored := readStore(t, path)
+			if stored[key]["key"] != want || stored[key]["email"] != "lucky@example.com" {
+				t.Fatalf("store not preserved: %v", stored)
+			}
+			// The CLI can rotate the shared store independently of Hangar.
+			writeStore(t, path, map[string]any{key: storeEntry(t, map[string]any{"oidc_issuer": oauth.srv.URL, "key": "cli-rotated"})})
+			token, _, err = source.AccessToken(context.Background(), provider.Account{AuthFile: path})
+			if err != nil || token != "cli-rotated" {
+				t.Fatalf("CLI rotation = %q, %v", token, err)
+			}
+		})
+	}
+}
+
+func TestAccessTokenFailure(t *testing.T) {
+	c := testClient(t, "http://127.0.0.1:1", filepath.Join(t.TempDir(), "missing.json"))
+	token, accountID, err := c.AccessToken(context.Background(), provider.Account{})
+	if err == nil || token != "" || accountID != "" {
+		t.Fatalf("missing store = %q, %q, %v", token, accountID, err)
 	}
 }
