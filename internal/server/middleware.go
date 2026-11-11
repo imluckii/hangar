@@ -87,7 +87,6 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 			)
 		}()
 
-		sw.Header().Set("X-Request-Id", reqID)
 		next.ServeHTTP(sw, r)
 	})
 }

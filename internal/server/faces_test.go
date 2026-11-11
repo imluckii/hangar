@@ -194,7 +194,7 @@ func TestMessagesFaceNativePassthrough(t *testing.T) {
 	if !strings.Contains(body, "message_stop") || !strings.Contains(body, "Salut.") {
 		t.Errorf("native events lost: %s", body)
 	}
-	if up := resp.Header.Get("X-Hangar-Upstream"); up != "claude" {
+	if up := resp.Header.Get("X-Hangar-Upstream"); up != "" {
 		t.Errorf("upstream = %q", up)
 	}
 

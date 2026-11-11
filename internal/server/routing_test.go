@@ -57,6 +57,10 @@ func newFakeGoGateway(t *testing.T) *fakeGoGateway {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(goCatalog))
 	})
+	mux.HandleFunc("POST /responses", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(goChatSSE))
+	})
 	mux.HandleFunc("POST /chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -155,7 +159,7 @@ func newRoutingHarness(t *testing.T, mutate func(*config.Config)) *routingHarnes
 	return &routingHarness{srv: hs, codex: codexAPI, goAPI: goAPI, pool: p, sink: sink}
 }
 
-// post returns status, body and the X-Hangar-Upstream header of one
+// post returns status, body and the recorded provider of one
 // proxied request.
 func (h *routingHarness) post(t *testing.T, path, body string) (int, string, string) {
 	t.Helper()
@@ -165,7 +169,12 @@ func (h *routingHarness) post(t *testing.T, path, body string) (int, string, str
 	}
 	defer resp.Body.Close()
 	buf, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(buf), resp.Header.Get("X-Hangar-Upstream")
+	events := h.sink.Snapshot()
+	upstream := ""
+	if len(events) > 0 {
+		upstream = events[len(events)-1].Provider
+	}
+	return resp.StatusCode, string(buf), upstream
 }
 
 func TestChatOpencodeGoOwnedModelScopesThere(t *testing.T) {
@@ -176,7 +185,7 @@ func TestChatOpencodeGoOwnedModelScopesThere(t *testing.T) {
 		t.Fatalf("code=%d body=%s", code, body)
 	}
 	if upstream != "opencode-go" {
-		t.Fatalf("X-Hangar-Upstream = %q, want opencode-go", upstream)
+		t.Fatalf("recorded provider = %q, want opencode-go", upstream)
 	}
 	h.goAPI.mu.Lock()
 	auth, session := h.goAPI.auth, h.goAPI.session
@@ -205,7 +214,7 @@ func TestChatModelServedByBothStaysCodex(t *testing.T) {
 		t.Fatal("request failed")
 	}
 	if upstream != "codex" {
-		t.Fatalf("X-Hangar-Upstream = %q, want codex (model exists on both)", upstream)
+		t.Fatalf("recorded provider = %q, want codex (model exists on both)", upstream)
 	}
 	h.goAPI.mu.Lock()
 	attempts := h.goAPI.attempts
@@ -215,17 +224,16 @@ func TestChatModelServedByBothStaysCodex(t *testing.T) {
 	}
 }
 
-func TestResponsesFaceNeverRoutesToOpencodeGo(t *testing.T) {
+func TestResponsesFaceRoutesToNativeOwner(t *testing.T) {
 	h := newRoutingHarness(t, nil)
-	// Even a gateway-only model over /v1/responses stays on codex: the
-	// face is codex's dialect.
+	// A gateway-only model uses its native Responses endpoint.
 	code, body, upstream := h.post(t, "/v1/responses",
 		`{"model":"glm-5.3","stream":true,"input":"hello"}`)
 	if code != 200 {
 		t.Fatalf("code=%d body=%s", code, body)
 	}
-	if upstream != "codex" {
-		t.Fatalf("X-Hangar-Upstream = %q, want codex", upstream)
+	if upstream != "opencode-go" {
+		t.Fatalf("recorded provider = %q, want opencode-go", upstream)
 	}
 
 	// And the classic dual-owned slug behaves exactly as before.
@@ -245,7 +253,7 @@ func TestUnknownModelKeepsUnscopedBehavior(t *testing.T) {
 	}
 	// Unscoped fill-first: first account in label order (codex).
 	if upstream != "codex" {
-		t.Fatalf("X-Hangar-Upstream = %q, want codex (unscoped)", upstream)
+		t.Fatalf("recorded provider = %q, want codex (unscoped)", upstream)
 	}
 }
 
@@ -259,7 +267,7 @@ func TestModelProvidersOverrideWins(t *testing.T) {
 		t.Fatal("request failed")
 	}
 	if upstream != "codex" {
-		t.Fatalf("X-Hangar-Upstream = %q, want codex (config override)", upstream)
+		t.Fatalf("recorded provider = %q, want codex (config override)", upstream)
 	}
 	h.goAPI.mu.Lock()
 	attempts := h.goAPI.attempts
@@ -289,7 +297,7 @@ func TestOwnedModelWithoutAccountAnswers503(t *testing.T) {
 	}
 }
 
-func TestKeyScopeExcludingProviderAnswers404(t *testing.T) {
+func TestKeyScopeExcludingProviderUsesNativeError(t *testing.T) {
 	h := newRoutingHarness(t, func(c *config.Config) {
 		c.APIKeys = []config.APIKey{{
 			Name:     "codex-only",
@@ -307,10 +315,10 @@ func TestKeyScopeExcludingProviderAnswers404(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	buf, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("code=%d body=%s, want 404", resp.StatusCode, buf)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("code=%d body=%s, want native 400", resp.StatusCode, buf)
 	}
-	if !strings.Contains(string(buf), "account scope") {
+	if !strings.Contains(string(buf), "model_not_found") {
 		t.Errorf("body should name the scope problem: %s", buf)
 	}
 }
@@ -326,6 +334,7 @@ func TestModelsMergedAcrossProviders(t *testing.T) {
 		Object string `json:"object"`
 		Data   []struct {
 			ID      string `json:"id"`
+			Slug    string `json:"slug"`
 			OwnedBy string `json:"owned_by"`
 		} `json:"data"`
 	}
@@ -337,18 +346,21 @@ func TestModelsMergedAcrossProviders(t *testing.T) {
 	}
 	byID := map[string]string{}
 	for _, m := range out.Data {
+		if m.ID == "" {
+			m.ID = m.Slug
+		}
 		if _, dup := byID[m.ID]; dup {
 			t.Errorf("duplicate id %q in merged listing", m.ID)
 		}
 		byID[m.ID] = m.OwnedBy
 	}
-	if byID["glm-5.3"] != "hangar/opencode-go" {
+	if byID["glm-5.3"] != "" {
 		t.Errorf("glm-5.3 owned_by = %q", byID["glm-5.3"])
 	}
-	if byID["claude-opus-5-5"] != "hangar/opencode-go" {
+	if byID["claude-opus-5-5"] != "" {
 		t.Errorf("claude-opus-5-5 owned_by = %q", byID["claude-opus-5-5"])
 	}
-	if byID["gpt-5.5"] != "hangar/codex" {
+	if byID["gpt-5.5"] != "" {
 		t.Errorf("collision gpt-5.5 owned_by = %q, want hangar/codex", byID["gpt-5.5"])
 	}
 	if _, ok := byID["gpt-6.1-sol"]; !ok {
@@ -374,17 +386,17 @@ func TestModelsKeyScopeRestrictsProviders(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	var out struct {
-		Data []struct {
-			ID      string `json:"id"`
-			OwnedBy string `json:"owned_by"`
-		} `json:"data"`
+		Models []struct {
+			Slug string `json:"slug"`
+		} `json:"models"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Data) != 1 || out.Data[0].ID != "gpt-5.5" || out.Data[0].OwnedBy != "hangar/codex" {
-		t.Errorf("scoped listing = %+v, want only codex gpt-5.5", out.Data)
+	if len(out.Models) != 1 || out.Models[0].Slug != "gpt-5.5" {
+		t.Fatalf("scoped native listing = %+v", out)
 	}
+
 }
 
 func TestModelsCodexShapeStaysCodexOnly(t *testing.T) {

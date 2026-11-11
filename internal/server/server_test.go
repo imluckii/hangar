@@ -437,23 +437,15 @@ func TestResponsesFaceEndToEnd(t *testing.T) {
 		t.Errorf("missing passthrough events: %s", body)
 	}
 
-	// non-stream: terminal response object returned as JSON
-	resp2, err := http.Post(h.srv.URL+"/v1/responses", "application/json",
-		strings.NewReader(`{"model":"gpt-5.5","input":"hello"}`))
+	// Native streaming bytes are not reconstructed or terminated by Hangar.
+	native, err := os.ReadFile(sseFixture)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp2.Body.Close()
-	var out map[string]any
-	if err := json.NewDecoder(resp2.Body).Decode(&out); err != nil {
-		t.Fatal(err)
+	if body != string(native) {
+		t.Fatalf("native SSE changed: %s", body)
 	}
-	if out["id"] != "resp_text_1" {
-		t.Errorf("responses id = %v", out["id"])
-	}
-	if _, ok := out["output"]; !ok {
-		t.Errorf("responses output missing: %v", out)
-	}
+
 }
 
 func TestModelsBothShapes(t *testing.T) {
@@ -464,15 +456,16 @@ func TestModelsBothShapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	var openaiShape struct {
-		Object string `json:"object"`
-		Data   []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+	var first struct {
+		Models []struct {
+			Slug string `json:"slug"`
+		} `json:"models"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&openaiShape)
-	if openaiShape.Object != "list" || len(openaiShape.Data) != 1 || openaiShape.Data[0].ID != "gpt-5.5" {
-		t.Errorf("openai shape = %+v", openaiShape)
+	if err := json.NewDecoder(resp.Body).Decode(&first); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Models) != 1 || first.Models[0].Slug != "gpt-5.5" {
+		t.Fatalf("native catalog = %+v", first)
 	}
 
 	resp2, err := http.Get(h.srv.URL + "/models?client_version=0.159.0")

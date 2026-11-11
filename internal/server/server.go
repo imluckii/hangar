@@ -141,8 +141,8 @@ func New(opts Options) *Server {
 
 	// Proxy faces (consumer API key auth when keys are configured).
 	proxy := auth.ConsumerKeyAuth(s.keys)(http.HandlerFunc(s.handleProxy))
-	mux.Handle("GET /v1/models", proxy)
-	mux.Handle("GET /models", proxy) // codex CLI hits {base}/models directly
+	mux.Handle("GET /v1/models", xAPIKeyAuth(proxy))
+	mux.Handle("GET /models", xAPIKeyAuth(proxy)) // codex CLI hits {base}/models directly
 	mux.Handle("POST /v1/chat/completions", proxy)
 	mux.Handle("POST /v1/responses", proxy)
 	// Websocket handshakes for the responses face arrive as GET + Upgrade;
@@ -265,6 +265,9 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 // OpenAI list shape merged across every provider with a healthy account.
 // Model listing routes through the pool's failover rules like any request.
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	if s.nativeModels(w, r) {
+		return
+	}
 	if r.URL.Query().Get("client_version") != "" || strings.Contains(strings.ToLower(r.Header.Get("Originator")), "codex") {
 		// Codex dialect, codex accounts only — the other providers cannot
 		// execute that wire and must never leak into this listing.
@@ -305,22 +308,30 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	// Visibility was applied before dedupe so another visible provider can
 	// still contribute a colliding id.
 	hidden := s.modelVisibility()
-	data := make([]any, 0, len(merged))
+	var body bytes.Buffer
+	body.WriteString(`{"object":"list","data":[`)
+	first := true
 	for _, m := range merged {
 		if hidden.rowHidden(m.Provider, m.ID) {
 			continue
 		}
-		if m.Provider == "grok" {
-			data = append(data, m.Raw)
-			continue
+		if !first {
+			body.WriteByte(',')
 		}
-		data = append(data, map[string]any{
-			"id":       m.ID,
-			"object":   "model",
-			"owned_by": "hangar/" + m.Provider,
-		})
+		first = false
+		if len(m.Raw) > 0 {
+			body.Write(m.Raw)
+		} else {
+			// Legacy in-process providers without native entries (test doubles).
+			raw, _ := json.Marshal(map[string]any{"id": m.ID, "object": "model", "owned_by": "hangar/" + m.Provider})
+			body.Write(raw)
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+	body.WriteString(`]}`)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body.Bytes())
+
 }
 
 // mergedModel is one entry of the merged /v1/models listing.
@@ -352,6 +363,19 @@ func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedM
 	listings := s.fetchProviderModels(ctx, keyScope)
 	vis := s.modelVisibility()
 
+	// A configured route owns both execution and the colliding catalog row.
+	pins := s.cfg.Current().Routing.ModelProviders
+	pinned := make(map[string]string)
+	for _, listing := range listings {
+		if listing.err != nil {
+			continue
+		}
+		for _, m := range listing.models {
+			if pins[m.ID] == listing.provider && !vis.rowHidden(listing.provider, m.ID) {
+				pinned[m.ID] = listing.provider
+			}
+		}
+	}
 	var firstErr error
 	succeeded := false
 	seen := map[string]bool{}
@@ -365,7 +389,7 @@ func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedM
 		}
 		succeeded = true
 		for _, m := range l.models {
-			if m.ID == "" || seen[m.ID] || vis.rowHidden(l.provider, m.ID) {
+			if m.ID == "" || seen[m.ID] || vis.rowHidden(l.provider, m.ID) || (pinned[m.ID] != "" && pinned[m.ID] != l.provider) {
 				continue
 			}
 			seen[m.ID] = true
@@ -378,14 +402,6 @@ func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedM
 		}
 		return nil, pool.ErrNoAccounts
 	}
-	// Keep Grok's native catalog order. Other providers retain their sorted
-	// listing, followed by the Grok entries in upstream order.
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Provider == "grok" || out[j].Provider == "grok" {
-			return out[i].Provider != "grok" && out[j].Provider == "grok"
-		}
-		return out[i].ID < out[j].ID
-	})
 	return out, nil
 }
 
@@ -583,6 +599,9 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	scope, scopeErr := s.completionScope(r, face, model)
 	if scopeErr != "" {
 		if len(auth.KeyScope(r)) > 0 {
+			if s.writeModelScopeError(w, r, model) {
+				return
+			}
 			writeError(w, http.StatusNotFound, scopeErr, "invalid_request_error")
 			return
 		}
@@ -630,7 +649,6 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		s.recordLimits(res.Account.ID, res.Value.RateLimits)
 	}
 
-	w.Header().Set("X-Hangar-Upstream", res.ProviderName)
 	stats := s.copyResponse(w, r, res.Value)
 	ev.Status = stats.status
 	ev.LatencyMS = time.Since(started).Milliseconds()
@@ -651,13 +669,16 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 // /v1/responses uses codex unless the native Grok catalog owns the model.
 func (s *Server) completionScope(r *http.Request, face provider.Face, model string) ([]string, string) {
 	keyScope := auth.KeyScope(r)
+	if model == "" {
+		return keyScope, ""
+	} // let the vendor validate malformed or missing fields
 	if len(keyScope) > 0 {
 		return s.scopedCompletionScope(r, face, model, keyScope)
 	}
 	switch face {
 	case provider.FaceResponses:
-		if s.preferredChatProvider(r.Context(), model) == "grok" {
-			return s.providerScope("grok", keyScope, "no grok account available")
+		if pref := s.preferredChatProvider(r.Context(), model); pref == "grok" || pref == "opencode-go" {
+			return s.providerScope(pref, keyScope, "no account available")
 		}
 		return s.providerScope("codex", keyScope,
 			"no codex account is available for the /v1/responses face; run `hangar login codex` to add one")
@@ -678,7 +699,7 @@ func (s *Server) scopedCompletionScope(r *http.Request, face provider.Face, mode
 	var owners []string
 	vis := s.modelVisibility()
 	for _, listing := range s.fetchProviderModels(r.Context(), keyScope) {
-		if listing.err != nil || vis.rowHidden(listing.provider, model) || (face == provider.FaceResponses && listing.provider != "codex" && listing.provider != "grok") {
+		if listing.err != nil || vis.rowHidden(listing.provider, model) || (face == provider.FaceResponses && listing.provider != "codex" && listing.provider != "grok" && listing.provider != "opencode-go") {
 			continue
 		}
 		for _, m := range listing.models {
@@ -694,7 +715,7 @@ func (s *Server) scopedCompletionScope(r *http.Request, face provider.Face, mode
 	// Keep chat ownership precedence among allowed, visible providers.
 	// A configured route can narrow this further, but never widen scope.
 	pref := owners[0]
-	for _, name := range []string{"codex", "grok", "opencode-go"} {
+	for _, name := range []string{"codex", "claude", "grok", "opencode-go"} {
 		if slices.Contains(owners, name) {
 			pref = name
 			break
@@ -845,6 +866,8 @@ func ensureNonEmpty(resp *provider.Response) (*provider.Response, error) {
 		}{br, resp.Body},
 		RateLimits: resp.RateLimits,
 		Header:     resp.Header,
+		Native:     resp.Native,
+		Stream:     resp.Stream,
 	}, nil
 }
 
@@ -861,13 +884,17 @@ type copyStats struct {
 func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *provider.Response) copyStats {
 	stats := copyStats{status: resp.StatusCode}
 	header := w.Header()
-	header.Set("Content-Type", resp.ContentType)
+	provider.CopyHeaders(header, resp.Header)
+	if resp.ContentType != "" {
+		header.Set("Content-Type", resp.ContentType)
+	} else {
+		header["Content-Type"] = nil
+	}
 	// Success replies carry the usage-window header set too: the codex
 	// driver caches its rate-limit windows (percent + reset time) from
 	// these headers on every 200 head and reads that cache when a 429
 	// later hits, to schedule the auto-resume after reset.
-	forwardRateLimitHeaders(header, resp.Header)
-	if !strings.Contains(resp.ContentType, "text/event-stream") {
+	if !resp.Stream && !strings.Contains(resp.ContentType, "text/event-stream") {
 		// Complete JSON document: read once, sniff usage, write once.
 		started := time.Now()
 		body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<20)+1))
@@ -918,6 +945,9 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 			if !errors.Is(err, io.EOF) {
 				stats.status, stats.err = errorStatus(err), err
 				s.logger.Warn("upstream stream interrupted", "path", r.URL.Path, "error", err)
+				if resp.Native {
+					break
+				} // no invented SSE events on an opaque native stream
 				// The HTTP head is committed; terminate in the client's SSE
 				// dialect instead of silently claiming a successful stream.
 				typ := "upstream_error"
@@ -1108,45 +1138,7 @@ func errorStatus(err error) int {
 // these headers (x-codex-*, x-ratelimit-*, retry-after) for the window
 // state and reset time that power auto-resume-after-limit behaviour, on
 // success replies and errors alike.
-func forwardRateLimitHeaders(dst, src http.Header) {
-	for name, vals := range src {
-		ln := strings.ToLower(name)
-		if ln == "retry-after" || strings.HasPrefix(ln, "x-codex-") || strings.HasPrefix(ln, "x-ratelimit-") || strings.HasPrefix(ln, "anthropic-ratelimit-") {
-			for _, v := range vals {
-				dst.Add(name, v)
-			}
-		}
-	}
-}
-
-// stripEmptyActiveLimitHint drops the x-codex-active-limit hint when the
-// named family carries no window headers of its own while the default codex
-// family does. On a usage-limit 429 the codex CLI parses rate-limit windows
-// from the active-limit family ONLY (openai/codex api_bridge), so an
-// upgrade-gated hint like "premium" - which never ships x-premium-* window
-// headers - makes it discard the real window data sitting in the x-codex-*
-// family and emit an empty snapshot. That kills clients' reset-time display
-// and auto-resume (t3 usage cards show no reset date). Deleting the hint in
-// exactly that case steers the parser to the populated family; responses
-// where the active family has real windows are untouched. Remove when
-// upstream fixes the parser (openai/codex#58413).
-func stripEmptyActiveLimitHint(h http.Header) {
-	if h == nil {
-		return
-	}
-	active := strings.ToLower(strings.TrimSpace(h.Get("X-Codex-Active-Limit")))
-	if active == "" || active == "codex" {
-		return
-	}
-	id := strings.ReplaceAll(active, "_", "-")
-	if h.Get("X-"+id+"-Primary-Used-Percent") != "" || h.Get("X-"+id+"-Secondary-Used-Percent") != "" {
-		return // active family has real windows: leave it alone
-	}
-	if h.Get("X-Codex-Primary-Used-Percent") == "" && h.Get("X-Codex-Secondary-Used-Percent") == "" {
-		return // nothing better to fall back to: keep upstream bytes verbatim
-	}
-	h.Del("X-Codex-Active-Limit")
-}
+func forwardRateLimitHeaders(dst, src http.Header) { provider.CopyHeaders(dst, src) }
 
 // writeUpstreamError shapes provider failures as OpenAI-style errors.
 // Rate-limit failures (429 etc.) are relayed verbatim: clients like the codex
@@ -1160,21 +1152,12 @@ func (s *Server) writeUpstreamError(w http.ResponseWriter, r *http.Request, err 
 	}
 	var se *provider.StatusError
 	if errors.As(err, &se) {
-		stripEmptyActiveLimitHint(se.Headers)
-		forwardRateLimitHeaders(w.Header(), se.Headers)
-		if strings.TrimSpace(se.Body) != "" {
-			ctype := "application/json"
-			if se.Headers != nil {
-				if ct := se.Headers.Get("Content-Type"); ct != "" {
-					ctype = ct
-				}
-			}
-			w.Header().Set("Content-Type", ctype)
-			w.WriteHeader(se.Code)
-			_, _ = io.WriteString(w, se.Body)
-			return
+		provider.CopyHeaders(w.Header(), se.Headers)
+		if se.Headers.Get("Content-Type") == "" {
+			w.Header()["Content-Type"] = nil
 		}
-		writeError(w, se.Code, se.Error(), "upstream_error")
+		w.WriteHeader(se.Code)
+		_, _ = io.WriteString(w, se.Body)
 		return
 	}
 	writeError(w, http.StatusBadGateway, err.Error(), "upstream_error")

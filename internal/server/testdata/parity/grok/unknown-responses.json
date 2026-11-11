@@ -1,0 +1,50 @@
+{
+  "url": "https://cli-chat-proxy.grok.com/v1/responses",
+  "method": "POST",
+  "request": {
+    "input": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "parity-model-does-not-exist",
+    "stream": true
+  },
+  "status": 404,
+  "header": {
+    "Access-Control-Allow-Origin": [
+      "*"
+    ],
+    "Access-Control-Expose-Headers": [
+      "*"
+    ],
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains"
+    ],
+    "Vary": [
+      "origin, access-control-request-method, access-control-request-headers",
+      "origin, access-control-request-method, access-control-request-headers"
+    ],
+    "X-Data-Retention": [
+      "zdr"
+    ],
+    "X-Should-Retry": [
+      "false"
+    ],
+    "X-Zero-Data-Retention": [
+      "true"
+    ]
+  },
+  "body": "{\"code\":\"not-found\",\"error\":\"The model parity-model-does-not-exist does not exist or your team REDACTED does not have access to it. If you believe this is a mistake, please contact support and quote your team ID and the model name.\"}",
+  "captured_at": "2026-11-11T03:10:08.675179315Z"
+}

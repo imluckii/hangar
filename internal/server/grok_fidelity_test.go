@@ -155,7 +155,7 @@ func TestGrokModelsNativePassthroughAndKeyScope(t *testing.T) {
 			if len(out.Data) != 5 {
 				t.Fatalf("unrestricted key lost models: %s", w.Body.String())
 			}
-			if !reflect.DeepEqual(out.Data[len(out.Data)-2:], native.Data) {
+			if !reflect.DeepEqual(out.Data[2:4], native.Data) {
 				t.Fatalf("native catalog lost in merge: %s", w.Body.String())
 			}
 		} else {
@@ -177,15 +177,13 @@ func TestGrokKeyRefusesModelsOutsideAccountCatalog(t *testing.T) {
 				body := `{"model":"` + model + `","messages":[{"role":"user","content":"hello"}]}`
 				w := h.request("POST", path, "grok-key", body)
 				var out struct {
-					Error struct {
-						Message string `json:"message"`
-						Type    string `json:"type"`
-					} `json:"error"`
+					Code  string `json:"code"`
+					Error string `json:"error"`
 				}
 				if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 					t.Fatal(err)
 				}
-				if w.Code != 404 || out.Error.Type != "invalid_request_error" || !strings.Contains(out.Error.Message, "account scope") || w.Header().Get("Content-Type") != "application/json" {
+				if w.Code != 404 || out.Code != "not-found" || !strings.Contains(out.Error, "does not exist or your team") {
 					t.Fatalf("scope rejection = %d %s", w.Code, w.Body.String())
 				}
 				if h.nativeCalls.Load() != 0 || h.otherCalls.Load() != 0 {

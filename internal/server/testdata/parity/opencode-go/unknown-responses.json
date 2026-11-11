@@ -1,0 +1,37 @@
+{
+  "url": "https://opencode.ai/zen/go/v1/responses",
+  "method": "POST",
+  "request": {
+    "input": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "parity-model-does-not-exist",
+    "stream": true
+  },
+  "status": 400,
+  "header": {
+    "Cf-Placement": [
+      "remote-IAD"
+    ],
+    "Connection": [
+      "keep-alive"
+    ],
+    "Content-Length": [
+      "92"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "X-Opencode-Log-Id": [
+      "01a1c895-92a7-779c-b7e7-8c9106abaf9e"
+    ]
+  },
+  "body": "{\"error\":{\"type\":\"server_error\",\"message\":\"Upstream request failed: Model is unavailable.\"}}",
+  "captured_at": "2026-11-11T03:10:07.901157833Z"
+}

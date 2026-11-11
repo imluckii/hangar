@@ -115,6 +115,13 @@ func (s *Server) maybeResponsesWebsocket(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	head := handshake.Clone()
+	for name := range head {
+		if strings.HasPrefix(strings.ToLower(name), "sec-websocket-") {
+			head.Del(name)
+		}
+	}
+	provider.CopyHeaders(w.Header(), head)
 	client, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		// The codex CLI dials without an Origin; no cross-origin check.
 		OriginPatterns: []string{"*"},
