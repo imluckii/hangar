@@ -74,6 +74,8 @@ type RateLimitSnapshot struct {
 // rate-limit windows — and the reset time they resume after — from these
 // headers on every reply, not only errors.
 type Response struct {
+	Native      bool // opaque native wire: never append gateway SSE events
+	Stream      bool // native endpoints may omit a Content-Type header
 	StatusCode  int
 	ContentType string
 	Body        io.ReadCloser
