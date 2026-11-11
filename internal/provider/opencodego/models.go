@@ -1,9 +1,9 @@
 package opencodego
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -11,130 +11,158 @@ import (
 	"github.com/imluckii/hangar/internal/provider"
 )
 
-// catalogTTL bounds how long one live /models listing serves before the
-// next request refreshes it. The gateway rotates its catalog often, so
-// listings and routing checks re-fetch every few minutes per process.
 const catalogTTL = 3 * time.Minute
-
-// catalogFetchTimeout caps one /models fetch; the endpoint is public and
-// fast, and routing must never hang on it.
 const catalogFetchTimeout = 5 * time.Second
 
-// seedModelIDs is the fallback catalog, observed live 2026-11-04 from the
-// Go-plan endpoint (zen/go/v1/models). Used verbatim whenever the live
-// listing cannot be fetched, so the picker (and ownership-based routing)
-// keep working through gateway blips.
-var seedModelIDs = []string{
-	"beam-free",
-	"claude-haiku-5-5",
-	"deepseek-v4-pro",
-	"deepseek-v4.1-flash",
-	"gemini-4-argon",
-	"glm-5.2",
-	"glm-5.3",
-	"glm-5.3-flash",
-	"gpt-5.6-luna",
-	"gpt-6-luna",
-	"grok-4.7",
-	"hy3",
-	"hy4-preview",
-	"iceman-contributor-free",
-	"kimi-k2.7-code",
-	"kimi-k3",
-	"kimi-k3.1-pro",
-	"longcat-2.0",
-	"mimo-v2.6-flash",
-	"mimo-v2.6-pro",
-	"minimax-m3",
-	"minimax-m3.1-flash",
-	"muse-spark-1.2-contributor",
-	"muse-spark-1.3-contributor",
-	"qwen3.7-plus",
-	"qwen3.8-flash",
-	"qwen3.8-max",
-	"step-5-preview",
-}
-
-// catalog is one snapshot of the gateway model list: the live listing
-// while fresh, else the seed (with the fetch error preserved).
 type catalog struct {
 	models []provider.Model
 	ids    map[string]bool
-	fresh  bool // true when models came from a live listing
 }
 
-// seedCatalog builds the fallback snapshot.
-func seedCatalog() *catalog {
-	c := &catalog{ids: make(map[string]bool, len(seedModelIDs))}
-	for _, id := range seedModelIDs {
-		c.ids[id] = true
-		raw, _ := json.Marshal(map[string]any{"id": id, "object": "model"})
-		c.models = append(c.models, provider.Model{ID: id, Raw: raw})
-	}
-	return c
-}
-
-// catalogSnapshot returns the current catalog, refreshing when stale.
-// The returned error is the last live-fetch failure: callers that only
-// need a best-effort listing ignore it; callers that route on ownership
-// (ServesModel) treat it as "not owned".
 func (c *Client) catalogSnapshot(ctx context.Context) (*catalog, error) {
+	return c.cachedCatalog(ctx, false)
+}
+
+// An outage can retain a successful native snapshot, never manufacture ids.
+func (c *Client) cachedCatalog(ctx context.Context, zen bool) (*catalog, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.cat != nil && time.Since(c.catAt) < catalogTTL {
-		return c.cat, c.catErr
+	cat, at, lastErr := &c.cat, &c.catAt, &c.catErr
+	base := c.baseURL
+	if zen {
+		cat, at, lastErr, base = &c.zenCat, &c.zenAt, &c.zenErr, c.zenBaseURL
 	}
-	cat, err := c.fetchCatalog(ctx)
-	c.cat, c.catAt, c.catErr = cat, time.Now(), err
-	return cat, err
+	if !at.IsZero() && time.Since(*at) < catalogTTL {
+		return *cat, *lastErr
+	}
+	fresh, err := c.fetchCatalogURL(ctx, base, "", nil)
+	if err != nil && *cat != nil {
+		fresh, err = *cat, nil
+	}
+	*cat, *at, *lastErr = fresh, time.Now(), err
+	return fresh, err
 }
 
-// fetchCatalog lists models from the gateway. The endpoint is public, so
-// no credential is attached. On any failure the seed snapshot comes back
-// paired with the error.
 func (c *Client) fetchCatalog(ctx context.Context) (*catalog, error) {
-	ctx, cancel := context.WithTimeout(ctx, catalogFetchTimeout)
-	defer cancel()
+	return c.fetchCatalogURL(ctx, c.baseURL, "", nil)
+}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+modelsPath, nil)
-	if err != nil {
-		return seedCatalog(), err
+func (c *Client) modelList(ctx context.Context, base, query string, header http.Header) (*provider.Response, error) {
+	endpoint := base + modelsPath
+	if query != "" {
+		endpoint += "?" + query
 	}
-	req.Header.Set("Accept", "application/json")
-
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	provider.CopyRequestHeaders(req.Header, header)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return seedCatalog(), fmt.Errorf("opencode-go: models: %w", err)
+		return nil, err
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return seedCatalog(), fmt.Errorf("opencode-go: models: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return seedCatalog(), &provider.StatusError{Code: resp.StatusCode, Body: string(body)}
-	}
+	return provider.HTTPResponse(resp)
+}
 
-	var payload struct {
-		Data []json.RawMessage `json:"data"`
+func (c *Client) fetchCatalogURL(ctx context.Context, base, query string, header http.Header) (*catalog, error) {
+	ctx, cancel := context.WithTimeout(ctx, catalogFetchTimeout)
+	defer cancel()
+	out, err := c.modelList(ctx, base, query, header)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return seedCatalog(), fmt.Errorf("opencode-go: models response: %w", err)
+	defer out.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(out.Body, 8<<20))
+	if err != nil {
+		return nil, err
 	}
-	cat := &catalog{ids: make(map[string]bool, len(payload.Data)), fresh: true}
-	for _, raw := range payload.Data {
-		var m struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(raw, &m); err != nil || m.ID == "" {
-			continue
-		}
+	models, err := provider.CatalogModels(body, "data", "id")
+	if err != nil {
+		return nil, err
+	}
+	cat := &catalog{models: models, ids: make(map[string]bool, len(models))}
+	for _, m := range models {
 		cat.ids[m.ID] = true
-		cat.models = append(cat.models, provider.Model{ID: m.ID, Raw: raw})
-	}
-	if len(cat.models) == 0 {
-		// A parseable but empty listing is not a catalog; keep the seed.
-		return seedCatalog(), fmt.Errorf("opencode-go: models listing carried no entries")
 	}
 	return cat, nil
+}
+
+func (c *Client) Models(ctx context.Context, _ provider.Account) ([]provider.Model, error) {
+	cat, err := c.catalogSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := append([]provider.Model(nil), cat.models...)
+	if len(c.zenIDs) > 0 {
+		zen, err := c.cachedCatalog(ctx, true)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range zen.models {
+			if c.zenIDs[m.ID] && !cat.ids[m.ID] {
+				out = append(out, m)
+			}
+		}
+	}
+	return out, nil
+}
+
+// ListModels retains the Go envelope and appends only configured, native Zen
+// entries in their vendor order. The two gateways are an explicit composition.
+func (c *Client) ListModels(ctx context.Context, _ provider.Account, query string, header http.Header) (*provider.Response, error) {
+	out, err := c.modelList(ctx, c.baseURL, query, header)
+	if err != nil || out.StatusCode != http.StatusOK || len(c.zenIDs) == 0 {
+		return out, err
+	}
+	defer out.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(out.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	models, err := provider.CatalogModels(body, "data", "id")
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]bool, len(models))
+	for _, m := range models {
+		ids[m.ID] = true
+	}
+	original := body
+	zen, err := c.fetchCatalogURL(ctx, c.zenBaseURL, query, header)
+	if err != nil {
+		return nil, err
+	}
+	body, err = provider.EditModelList(body, "data", func(entries []json.RawMessage) []json.RawMessage {
+		for _, m := range zen.models {
+			if c.zenIDs[m.ID] && !ids[m.ID] {
+				entries = append(entries, m.Raw)
+			}
+		}
+		return entries
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(original, body) {
+		out.Header.Del("Etag")
+	}
+	out.Body = io.NopCloser(bytes.NewReader(body))
+	return out, nil
+}
+
+func (c *Client) ServesModel(ctx context.Context, model string) (bool, error) {
+	models, err := c.Models(ctx, provider.Account{})
+	if err != nil {
+		return false, err
+	}
+	for _, m := range models {
+		if m.ID == model {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (c *Client) ModelUnavailable(_ context.Context, _ provider.Account, _ string) error {
+	return &provider.StatusError{Code: 400, Body: `{"error":{"type":"server_error","message":"Upstream request failed: Model is unavailable."}}`, Headers: http.Header{"Content-Type": {"application/json"}}}
 }

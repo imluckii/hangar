@@ -96,7 +96,7 @@ func TestAuthRoundTrip(t *testing.T) {
 	}
 }
 
-func TestModelsLiveThenSeedFallback(t *testing.T) {
+func TestModelsLiveAndColdFailure(t *testing.T) {
 	gw := newFakeGateway(t, `{"object":"list","data":[{"id":"glm-5.3","object":"model"},{"id":"beam-free","object":"model"}]}`)
 	c := newTestClient(t, gw.srv.URL)
 
@@ -108,24 +108,12 @@ func TestModelsLiveThenSeedFallback(t *testing.T) {
 		t.Fatalf("live models = %+v", models)
 	}
 
-	// Dead upstream: the seed list serves instead.
+	// A cold failure must not advertise a manufactured catalog.
 	dead := newTestClient(t, "http://127.0.0.1:1")
-	models, err = dead.Models(context.Background(), provider.Account{})
-	if err != nil {
-		t.Fatalf("Models must not fail on fetch errors: %v", err)
+	if models, err := dead.Models(context.Background(), provider.Account{}); err == nil || len(models) != 0 {
+		t.Fatalf("invented models on failure: %v, %v", models, err)
 	}
-	ids := map[string]bool{}
-	for _, m := range models {
-		ids[m.ID] = true
-	}
-	if len(models) != len(seedModelIDs) {
-		t.Errorf("seed fallback returned %d models, want %d", len(models), len(seedModelIDs))
-	}
-	for _, want := range []string{"glm-5.3", "mimo-v2.6-pro", "kimi-k3.1-pro", "muse-spark-1.3-contributor"} {
-		if !ids[want] {
-			t.Errorf("seed missing %q", want)
-		}
-	}
+
 }
 
 func TestServesModel(t *testing.T) {
@@ -139,13 +127,12 @@ func TestServesModel(t *testing.T) {
 		t.Errorf("unknown = %v, %v; want false, nil", ok, err)
 	}
 
-	// Fetch failure: the seed answers (routing callers treat the error as
-	// not-owned, but the boolean must still be honest about the seed).
+	// A cold fetch failure cannot claim ownership from invented models.
 	dead := newTestClient(t, "http://127.0.0.1:1")
 	if ok, err := dead.ServesModel(context.Background(), "glm-5.3"); err == nil {
 		t.Error("dead catalog should surface the fetch error")
-	} else if !ok {
-		t.Error("seed member should still report owned=true alongside the error")
+	} else if ok {
+		t.Error("a failed cold catalog must not claim models")
 	}
 }
 
@@ -250,13 +237,13 @@ func TestExecuteErrorVerbatim(t *testing.T) {
 
 func TestExecuteFaceGuard(t *testing.T) {
 	c := newTestClient(t, "http://127.0.0.1:1")
-	for _, face := range []provider.Face{provider.FaceResponses, provider.FaceMessages} {
+	for _, face := range []provider.Face{provider.Face("unsupported")} {
 		_, err := c.Execute(context.Background(), provider.Account{AuthFile: "x"}, &provider.Request{Face: face})
 		se, ok := err.(*provider.StatusError)
 		if !ok {
 			t.Fatalf("%s: err = %T (%v), want StatusError", face, err, err)
 		}
-		if se.Code != http.StatusBadRequest || !strings.Contains(se.Body, "/v1/chat/completions only") {
+		if se.Code != http.StatusBadRequest || !strings.Contains(se.Body, "unsupported API face") {
 			t.Errorf("%s: StatusError = %d %q", face, se.Code, se.Body)
 		}
 	}

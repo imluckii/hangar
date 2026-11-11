@@ -5,9 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,12 +39,11 @@ const (
 
 // Client talks to the opencode-go gateway for one Hangar install. It is
 // safe for concurrent use; the only shared state is the model catalog
-// cache (live /models listing, seed fallback).
+// cache of native /models listings.
 type Client struct {
 	baseURL    string
 	zenBaseURL string // pay-per-token gate; empty = not configured
 	zenIDs     map[string]bool
-	zenModels  []provider.Model
 	dataDir    string
 	httpClient *http.Client
 
@@ -54,11 +51,14 @@ type Client struct {
 	cat    *catalog
 	catAt  time.Time
 	catErr error
+	zenCat *catalog
+	zenAt  time.Time
+	zenErr error
 }
 
-// New builds an opencode-go client from config settings. zen_models are
-// configured ids the Go plan does not carry: they are listed alongside
-// the gateway catalog and proxied to zenBaseURL instead.
+// New builds an opencode-go client from config settings. Configured Zen
+// ids are taken from Zen's native catalog and routed to Zen
+// when the Go gateway does not also serve them.
 func New(settings config.OpencodeGoSettings, dataDir string) *Client {
 	if settings.BaseURL == "" {
 		settings.BaseURL = defaultBaseURL
@@ -78,8 +78,6 @@ func New(settings config.OpencodeGoSettings, dataDir string) *Client {
 				continue
 			}
 			c.zenIDs[id] = true
-			raw, _ := json.Marshal(map[string]any{"id": id, "object": "model"})
-			c.zenModels = append(c.zenModels, provider.Model{ID: id, Raw: raw})
 		}
 	}
 	return c
@@ -178,56 +176,27 @@ func readStdinLine() (string, error) {
 // key with no client-side expiry: nothing to do.
 func (c *Client) Refresh(ctx context.Context, acct provider.Account) error { return nil }
 
-// Models implements provider.Provider: the gateway's model list, live
-// with a short in-process cache and the embedded seed as fallback, plus
-// the configured pay-per-token ids the Go plan does not carry.
-func (c *Client) Models(ctx context.Context, acct provider.Account) ([]provider.Model, error) {
-	cat, _ := c.catalogSnapshot(ctx)
-	if len(c.zenModels) == 0 {
-		return cat.models, nil
+// AccessToken exposes the same static account key to the allowlisted usage
+// relay. OpenCode's Go quota endpoint accepts the inference key as Bearer.
+func (c *Client) AccessToken(_ context.Context, acct provider.Account) (string, string, error) {
+	credential, err := LoadAuth(acct.AuthFile)
+	if err != nil {
+		return "", "", err
 	}
-	out := make([]provider.Model, 0, len(cat.models)+len(c.zenModels))
-	seen := make(map[string]bool, len(cat.models))
-	for _, m := range cat.models {
-		seen[m.ID] = true
-		out = append(out, m)
-	}
-	for _, m := range c.zenModels {
-		// A zen id that the Go catalog starts serving stays on the Go
-		// gateway: subscription traffic is cheaper than per-token.
-		if seen[m.ID] {
-			continue
-		}
-		out = append(out, m)
-	}
-	return out, nil
+	return credential.APIKey, "", nil
 }
 
-// ServesModel reports whether the gateway catalog lists a model id — the
-// cached live listing, or the seed when the fetch failed — or the id is
-// one of the configured pay-per-token models. The error is that fetch
-// failure: routing callers treat it as "not owned" so a gateway blip
-// keeps today's behavior instead of scoping blindly.
-func (c *Client) ServesModel(ctx context.Context, model string) (bool, error) {
-	if c.zenIDs[model] {
-		return true, nil
-	}
-	cat, err := c.catalogSnapshot(ctx)
-	return cat.ids[model], err
-}
-
-// Execute implements provider.Provider: chat/completions is proxied
+// Execute implements provider.Provider: native chat, responses and messages are proxied
 // byte-for-byte with the account's bearer key and an x-opencode-session
 // header (client-supplied when present, fresh UUID otherwise). SSE and
 // JSON replies stream back unchanged; upstream errors relay verbatim at
-// the original status. The other faces are rejected up front — the
-// opencode-go gateway speaks chat completions only.
+// the original status.
 func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provider.Request) (*provider.Response, error) {
-	if req.Face != provider.FaceChatCompletions {
-		return nil, &provider.StatusError{
-			Code: http.StatusBadRequest,
-			Body: "opencode-go serves /v1/chat/completions only",
-		}
+	path := "/" + string(req.Face)
+	switch req.Face {
+	case provider.FaceChatCompletions, provider.FaceResponses, provider.FaceMessages:
+	default:
+		return nil, &provider.StatusError{Code: 400, Body: "unsupported API face"}
 	}
 	auth, err := LoadAuth(acct.AuthFile)
 	if err != nil {
@@ -236,10 +205,16 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 
 	base := c.baseURL
 	if c.zenIDs[req.Model] {
-		base = c.zenBaseURL
+		cat, err := c.catalogSnapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !cat.ids[req.Model] {
+			base = c.zenBaseURL
+		}
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+chatPath, bytes.NewReader(req.Body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(req.Body))
 	if err != nil {
 		return nil, err
 	}
@@ -247,40 +222,32 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 	if session == "" {
 		session = newSessionID()
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if req.Stream {
-		httpReq.Header.Set("Accept", "text/event-stream")
-	} else {
-		httpReq.Header.Set("Accept", "application/json")
+	provider.CopyRequestHeaders(httpReq.Header, req.Header)
+	if httpReq.Header.Get("Content-Type") == "" {
+		httpReq.Header.Set("Content-Type", "application/json")
+	}
+	if httpReq.Header.Get("Accept") == "" {
+		if req.Stream {
+			httpReq.Header.Set("Accept", "text/event-stream")
+		} else {
+			httpReq.Header.Set("Accept", "application/json")
+		}
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+auth.APIKey)
+	if req.Face == provider.FaceMessages {
+		httpReq.Header.Set("X-Api-Key", auth.APIKey)
+	}
 	httpReq.Header.Set(upstreamSessionHeader, session)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("opencode-go: upstream: %w", err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body), Headers: resp.Header}
+	out, err := provider.HTTPResponse(resp)
+	if out != nil {
+		out.Stream = req.Stream
 	}
-
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		if req.Stream {
-			contentType = "text/event-stream"
-		} else {
-			contentType = "application/json"
-		}
-	}
-	return &provider.Response{
-		StatusCode:  resp.StatusCode,
-		ContentType: contentType,
-		Body:        resp.Body,
-		RateLimits:  nil, // the gateway ships no usage-window headers today
-		Header:      resp.Header,
-	}, nil
+	return out, err
 }
 
 // newSessionID mints a random UUID v4 (the gateway requires one

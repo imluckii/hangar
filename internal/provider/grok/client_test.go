@@ -130,7 +130,7 @@ func TestExecuteResponsesPassthrough(t *testing.T) {
 	}
 }
 
-func TestExecuteStreamingAddsUsage(t *testing.T) {
+func TestExecuteStreamingPreservesUsageOptions(t *testing.T) {
 	stream := "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n" +
 		"data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":1}}\n\n" +
 		"data: [DONE]\n\n"
@@ -166,9 +166,8 @@ func TestExecuteStreamingAddsUsage(t *testing.T) {
 	if err := json.Unmarshal(seen, &sent); err != nil {
 		t.Fatalf("upstream body is not JSON: %v (%s)", err, seen)
 	}
-	opts, ok := sent["stream_options"].(map[string]any)
-	if !ok || opts["include_usage"] != true {
-		t.Errorf("stream_options = %v, want include_usage true", sent["stream_options"])
+	if string(seen) != body {
+		t.Fatalf("native request changed: %s", seen)
 	}
 	if sent["model"] != "grok-4.7" || sent["stream"] != true {
 		t.Errorf("request fields dropped: %v", sent)
@@ -200,82 +199,12 @@ func TestExecuteFaceGuard(t *testing.T) {
 	path := freshAuth(t)
 	c := testClient(t, "http://127.0.0.1:1", path)
 
-	_, err := c.Execute(context.Background(), provider.Account{AuthFile: path}, &provider.Request{Face: provider.FaceMessages})
+	_, err := c.Execute(context.Background(), provider.Account{AuthFile: path}, &provider.Request{Face: provider.Face("unsupported")})
 	se, ok := err.(*provider.StatusError)
 	if !ok {
 		t.Fatalf("err = %T (%v), want StatusError", err, err)
 	}
-	if se.Code != http.StatusBadRequest || !strings.Contains(se.Body, "/v1/chat/completions and /v1/responses") {
+	if se.Code != http.StatusBadRequest || se.Body != "unsupported API face" {
 		t.Errorf("StatusError = %d %q", se.Code, se.Body)
-	}
-}
-
-func TestWithStreamUsage(t *testing.T) {
-	cases := []struct {
-		name  string
-		in    string
-		check func(t *testing.T, out map[string]any)
-		same  bool
-	}{
-		{
-			name: "absent stream_options gets include_usage",
-			in:   `{"model":"grok-4.7","stream":true,"messages":[{"role":"user","content":"hi"}]}`,
-			check: func(t *testing.T, out map[string]any) {
-				opts, _ := out["stream_options"].(map[string]any)
-				if opts["include_usage"] != true {
-					t.Errorf("stream_options = %v", out["stream_options"])
-				}
-				if msgs, _ := out["messages"].([]any); len(msgs) != 1 {
-					t.Errorf("messages dropped: %v", out["messages"])
-				}
-			},
-		},
-		{
-			name: "existing options are preserved",
-			in:   `{"model":"grok-4.7","stream":true,"stream_options":{"foo":"bar"}}`,
-			check: func(t *testing.T, out map[string]any) {
-				opts, _ := out["stream_options"].(map[string]any)
-				if opts["include_usage"] != true || opts["foo"] != "bar" {
-					t.Errorf("stream_options = %v", out["stream_options"])
-				}
-			},
-		},
-		{
-			name: "an explicit false stays false",
-			in:   `{"model":"grok-4.7","stream":true,"stream_options":{"include_usage":false}}`,
-			same: true,
-		},
-		{
-			name: "an explicit true is untouched",
-			in:   `{"model":"grok-4.7","stream":true,"stream_options":{"include_usage":true}}`,
-			same: true,
-		},
-		{
-			name: "malformed body rides unchanged",
-			in:   `not json`,
-			same: true,
-		},
-		{
-			name: "stream_options of the wrong type rides unchanged",
-			in:   `{"model":"grok-4.7","stream":true,"stream_options":true}`,
-			same: true,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			out := withStreamUsage([]byte(tc.in))
-			if tc.same {
-				if string(out) != tc.in {
-					t.Errorf("body changed:\n got %s\nwant %s", out, tc.in)
-				}
-				return
-			}
-			var got map[string]any
-			if err := json.Unmarshal(out, &got); err != nil {
-				t.Fatalf("output is not JSON: %v (%s)", err, out)
-			}
-			tc.check(t, got)
-		})
 	}
 }
