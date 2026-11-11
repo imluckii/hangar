@@ -76,7 +76,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sessionKey := messagesSessionKey(r, body)
-	scope, scopeErr := s.messagesScope(r)
+	scope, scopeErr := s.messagesScope(r, model)
 	if scopeErr != "" {
 		writeMessagesError(w, http.StatusServiceUnavailable, "overloaded_error", scopeErr)
 		return
@@ -120,7 +120,6 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	if res.Value.RateLimits != nil {
 		s.recordLimits(res.Account.ID, res.Value.RateLimits)
 	}
-	w.Header().Set("X-Hangar-Upstream", res.ProviderName)
 	stats := s.copyResponse(w, r, res.Value)
 	ev.Status, ev.LatencyMS, ev.TTFTMS = stats.status, time.Since(started).Milliseconds(), stats.ttftMS
 	ev.InputTok, ev.OutputTok, ev.CachedTok = stats.tokens.Input, stats.tokens.Output, stats.tokens.Cached
@@ -136,7 +135,29 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 // and thinking blocks survive verbatim); with none available the request
 // falls through to the pool's normal scope so other providers can serve it
 // through translation. The consumer key's account scope always applies.
-func (s *Server) messagesScope(r *http.Request) ([]string, string) {
+func (s *Server) messagesScope(r *http.Request, model string) ([]string, string) {
+	// Native Messages is also served by Grok and OpenCode. Choose an owner
+	// inside the key's scope before falling back to cross-dialect execution.
+	if model != "" {
+		listings := s.fetchProviderModels(r.Context(), auth.KeyScope(r))
+		pin := s.cfg.Current().Routing.ModelProviders[model]
+		for _, name := range []string{"claude", "grok", "opencode-go", "codex"} {
+			if pin != "" && name != pin {
+				continue
+			}
+			for _, listing := range listings {
+				if listing.provider != name || listing.err != nil {
+					continue
+				}
+				for _, m := range listing.models {
+					if m.ID == model && !s.modelVisibility().rowHidden(name, model) {
+						return s.providerScope(name, auth.KeyScope(r), "no account available")
+					}
+				}
+			}
+		}
+	}
+
 	keyScope := auth.KeyScope(r)
 	cfg := s.cfg.Current()
 
@@ -197,12 +218,7 @@ func messagesSessionKey(r *http.Request, body []byte) string {
 func (s *Server) writeMessagesUpstreamError(w http.ResponseWriter, r *http.Request, err error) {
 	var se *provider.StatusError
 	if errors.As(err, &se) {
-		if se.Body != "" {
-			s.writeUpstreamError(w, r, err)
-			return
-		}
-		forwardRateLimitHeaders(w.Header(), se.Headers)
-		writeMessagesError(w, se.Code, anthropicErrorType(se.Code), se.Error())
+		s.writeUpstreamError(w, r, err)
 		return
 	}
 	if errors.Is(err, pool.ErrNoAccounts) {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -191,62 +190,63 @@ func sanitizeSlug(s string) string {
 }
 
 // Models implements provider.Provider: the live per-account model list from
-// GET /v1/models, falling back to the static catalog when the account or
-// endpoint does not serve one.
+// GET /v1/models. Native fields and order survive; a failure never invents models.
 func (c *Client) Models(ctx context.Context, acct provider.Account) ([]provider.Model, error) {
+	out, err := c.ListModels(ctx, acct, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer out.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(out.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	return provider.CatalogModels(body, "data", "id")
+}
+
+func (c *Client) ListModels(ctx context.Context, acct provider.Account, query string, header http.Header) (*provider.Response, error) {
 	access, err := c.accessToken(ctx, acct.AuthFile, accessLeeway)
 	if err != nil {
 		return nil, err
 	}
-	if ids, err := c.liveModelIDs(ctx, access); err == nil && len(ids) > 0 {
-		out := make([]provider.Model, 0, len(ids))
-		for _, id := range ids {
-			out = append(out, provider.Model{ID: id, Raw: []byte(`{"id":"` + id + `","type":"model"}`)})
-		}
-		return out, nil
-	}
-	out := make([]provider.Model, 0)
-	for _, m := range staticModels() {
-		out = append(out, provider.Model{ID: m.ID, Raw: modelRawJSON(m)})
-	}
-	return out, nil
+	return c.modelList(ctx, access, query, header)
 }
 
-// liveModelIDs fetches the account's real model ids from /v1/models.
-func (c *Client) liveModelIDs(ctx context.Context, accessToken string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+modelsAPIPath, nil)
+func (c *Client) modelList(ctx context.Context, access, query string, header http.Header) (*provider.Response, error) {
+	endpoint := c.baseURL + modelsAPIPath
+	if query != "" {
+		endpoint += "?" + query
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
-	c.applyAPIHeaders(req, accessToken, "", false)
-
+	provider.CopyRequestHeaders(req.Header, header)
+	c.applyAPIHeaders(req, access, header.Get("Anthropic-Beta"), false)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("claude: models: %w", err)
+		return nil, err
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	return provider.HTTPResponse(resp)
+}
+
+func (c *Client) liveModelIDs(ctx context.Context, access string) ([]string, error) {
+	out, err := c.modelList(ctx, access, "", nil)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body), Headers: resp.Header}
+	defer out.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(out.Body, 4<<20))
+	if err != nil {
+		return nil, err
 	}
-	var payload struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+	models, err := provider.CatalogModels(body, "data", "id")
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("claude: models response: %w", err)
-	}
-	ids := make([]string, 0, len(payload.Data))
-	for _, m := range payload.Data {
-		if m.ID != "" {
-			ids = append(ids, m.ID)
-		}
+	ids := make([]string, 0, len(models))
+	for _, m := range models {
+		ids = append(ids, m.ID)
 	}
 	return ids, nil
 }
@@ -281,35 +281,28 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 	if req.Face != provider.FaceMessages {
 		clientBetas = "" // translated requests own their beta set
 	}
+	if req.Face == provider.FaceMessages {
+		provider.CopyRequestHeaders(httpReq.Header, req.Header)
+	}
 	c.applyAPIHeaders(httpReq, access, clientBetas, req.Stream)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("claude: upstream: %w", err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body), Headers: resp.Header}
+	if resp.StatusCode >= 400 {
+		_, err := provider.HTTPResponse(resp)
+		return nil, err
 	}
 
 	switch {
 	case req.Face == provider.FaceMessages:
 		// Native passthrough in both directions (SSE stays SSE).
-		contentType := resp.Header.Get("Content-Type")
-		if contentType == "" {
-			if req.Stream {
-				contentType = "text/event-stream"
-			} else {
-				contentType = "application/json"
-			}
+		out, err := provider.HTTPResponse(resp)
+		if out != nil {
+			out.Stream = req.Stream
 		}
-		return &provider.Response{
-			StatusCode:  http.StatusOK,
-			ContentType: contentType,
-			Body:        resp.Body,
-			Header:      resp.Header,
-		}, nil
+		return out, err
 
 	case req.Stream:
 		pr, pw := io.Pipe()
@@ -347,14 +340,20 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 // applyAPIHeaders sets the Anthropic wire headers on req. OAuth credentials
 // authenticate as Bearer and must declare the oauth beta.
 func (c *Client) applyAPIHeaders(req *http.Request, access, clientBetas string, stream bool) {
-	req.Header.Set("Content-Type", "application/json")
-	if stream {
-		req.Header.Set("Accept", "text/event-stream")
-	} else {
-		req.Header.Set("Accept", "application/json")
+	if req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if req.Header.Get("Accept") == "" {
+		if stream {
+			req.Header.Set("Accept", "text/event-stream")
+		} else {
+			req.Header.Set("Accept", "application/json")
+		}
 	}
 	req.Header.Set("Authorization", "Bearer "+access)
-	req.Header.Set("anthropic-version", anthropicVersion)
+	if req.Header.Get("anthropic-version") == "" {
+		req.Header.Set("anthropic-version", anthropicVersion)
+	}
 	req.Header.Set("User-Agent", claudeUserAgent)
 	req.Header.Set("x-app", "cli")
 	betas := anthropicOAuthBeta

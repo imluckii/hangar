@@ -1,0 +1,99 @@
+{
+  "url": "https://chatgpt.com/backend-api/codex/responses",
+  "method": "POST",
+  "request": {
+    "input": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "instructions": "",
+    "model": "gpt-6.1-sol",
+    "reasoning": {
+      "effort": "invalid"
+    },
+    "store": false,
+    "stream": true
+  },
+  "status": 400,
+  "header": {
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Length": [
+      "248"
+    ],
+    "Cross-Origin-Opener-Policy": [
+      "same-origin-allow-popups"
+    ],
+    "Referrer-Policy": [
+      "strict-origin-when-cross-origin"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains; preload"
+    ],
+    "X-Codex-Active-Limit": [
+      "premium"
+    ],
+    "X-Codex-Credits-Balance": [
+      "0"
+    ],
+    "X-Codex-Credits-Has-Credits": [
+      "False"
+    ],
+    "X-Codex-Credits-Unlimited": [
+      "False"
+    ],
+    "X-Codex-Plan-Type": [
+      "plus"
+    ],
+    "X-Codex-Primary-Over-Secondary-Limit-Percent": [
+      "0"
+    ],
+    "X-Codex-Primary-Reset-After-Seconds": [
+      "2507"
+    ],
+    "X-Codex-Primary-Reset-At": [
+      "1794368200"
+    ],
+    "X-Codex-Primary-Used-Percent": [
+      "28"
+    ],
+    "X-Codex-Primary-Window-Minutes": [
+      "300"
+    ],
+    "X-Codex-Secondary-Reset-After-Seconds": [
+      "471200"
+    ],
+    "X-Codex-Secondary-Reset-At": [
+      "1794836892"
+    ],
+    "X-Codex-Secondary-Used-Percent": [
+      "36"
+    ],
+    "X-Codex-Secondary-Window-Minutes": [
+      "10080"
+    ],
+    "X-Codex-Turn-State": [
+      "gAAAAABq89j9pSpLwbrWZGkB2JMzb-2CcTDn9Iv6gmhxsQ8H1GWWYFS5PheEw-soZfkTLK6T1wCcgSx0as5gj9Eifw_YDSlqrmxLzFD7auBQkh0KPXLmEMZ0IkWWHGXdgyOq0R_DIfsecHmWgHuOPSxhIN8hYmAxNofcnxyw-YZfSQXSbqTU8X5zYp2eGZa6LuwVPYDjV18ISJKzRyNXJQ1a8Ez352IJhcHmLy0CQkSxiCcALtoMRdUhbidL_Uh0jXhDp9CP7yACu6rJHg_7X3IEjCtUuyRpZJU1GD1swUEJzrSuhTUSxIYV5RZToIl97G35eDRFcf4wwHjk_Qr3GXJvSUvbA234iv_PeRqNDsYzBhHE-dtp_pLqXkH1rn77v_yr3W8ymrkp7qoOlETHq5VGB8jhgGO7Ho9u4DIFnkiH75R0lUTHkPyr7B5nMjHBPJuWJQZZTarLqJ5IGohO8NIHDpHLPRJ50VVJqaZXYnsXc_RzQ7DQADrn6MDne8dL9c8sV1wdqRb0n13ssgokAiesBD1mnwfBCdhE0PJbIy7HXvceDKkF27pRMdpO5rF39k_nl6Tj39ZY5MH7Z8CSiLJeV8UbRNGGARiBVJLaSPsgBKGtAXtyjVv7fBklfL3Qqb0hVsQEGG69aTIh2o0sxA54e9YcYFhfpzISBzWC2EjzgKoobl3a8diQDYJxZipnA-31qYjROg8qLlSM5iNSnqlfBNfRhF3bMIFnwzfsfFLy3VnPweU8mEP-7RIsBQ3aFM-aq-A81CYT"
+    ],
+    "X-Content-Type-Options": [
+      "nosniff"
+    ],
+    "X-Models-Etag": [
+      "W/\"35386caaea87d54b192a58be946dc661\""
+    ],
+    "X-Oai-Request-Id": [
+      "e0e58898-a5a1-44c8-93a4-13efa65040b9"
+    ],
+    "X-Openai-Proxy-Wasm": [
+      "v0.1"
+    ]
+  },
+  "body": "{\n  \"error\": {\n    \"message\": \"Invalid value: 'invalid'. Supported values are: 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', and 'max'.\",\n    \"type\": \"invalid_request_error\",\n    \"param\": \"reasoning.effort\",\n    \"code\": \"invalid_value\"\n  }\n}",
+  "captured_at": "2026-11-11T02:54:53.346763739Z"
+}

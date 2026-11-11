@@ -6,6 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -323,3 +326,40 @@ func TestMgmtUpstreamCallRelaysVerbatim(t *testing.T) {
 		t.Errorf("redirect status = %d, want 302 surfaced unfollowed", res.status)
 	}
 }
+
+func TestParityManagementUsageFixtures(t *testing.T) {
+	for _, id := range []string{"codex/usage", "codex/usage-credits", "grok/usage", "opencode-go/usage"} {
+		name, kind, _ := strings.Cut(id, "/")
+		t.Run(id, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", "parity", name, kind+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var f struct {
+				URL    string `json:"url"`
+				Status int    `json:"status"`
+				Body   string `json:"body"`
+			}
+			if err := json.Unmarshal(raw, &f); err != nil {
+				t.Fatal(err)
+			}
+			client := &http.Client{Transport: parityRoundTrip(func(r *http.Request) (*http.Response, error) {
+				if r.URL.String() != f.URL || r.Header.Get("Authorization") != "Bearer native-account-token" {
+					t.Error("usage target or account identity changed")
+				}
+				return &http.Response{StatusCode: f.Status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(f.Body))}, nil
+			})}
+			res := doManagementUpstreamCall(context.Background(), client, mgmtUpstreamCall{Method: "GET", URL: f.URL, Token: "native-account-token", Provider: name})
+			if res.err != nil || res.status != f.Status || res.body != f.Body {
+				t.Fatalf("vendor usage changed: status %d, error %v", res.status, res.err)
+			}
+			if !mgmtCallAllowed("GET", f.URL) || mgmtProviderForURL(f.URL) != name {
+				t.Fatal("native usage endpoint is not reachable for its provider")
+			}
+		})
+	}
+}
+
+type parityRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f parityRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

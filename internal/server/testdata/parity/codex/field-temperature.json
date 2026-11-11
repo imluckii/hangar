@@ -1,0 +1,55 @@
+{
+  "url": "https://chatgpt.com/backend-api/codex/responses",
+  "method": "POST",
+  "request": {
+    "input": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "instructions": "",
+    "model": "gpt-6.1-sol",
+    "reasoning": {
+      "effort": "low"
+    },
+    "store": false,
+    "stream": true,
+    "temperature": "invalid"
+  },
+  "status": 400,
+  "header": {
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Length": [
+      "47"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Cross-Origin-Opener-Policy": [
+      "same-origin-allow-popups"
+    ],
+    "Referrer-Policy": [
+      "strict-origin-when-cross-origin"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains; preload"
+    ],
+    "X-Content-Type-Options": [
+      "nosniff"
+    ],
+    "X-Oai-Request-Id": [
+      "96dea572-8e7a-4a95-8c50-62ca43a4aad2"
+    ],
+    "X-Openai-Proxy-Wasm": [
+      "v0.1"
+    ]
+  },
+  "body": "{\"detail\":\"Unsupported parameter: temperature\"}",
+  "captured_at": "2026-11-11T02:54:41.899492557Z"
+}

@@ -1,0 +1,42 @@
+{
+  "url": "https://opencode.ai/zen/go/v1/chat/completions",
+  "method": "POST",
+  "request": {
+    "max_tokens": 16,
+    "messages": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "parallel_tool_calls": "invalid",
+    "stream": true
+  },
+  "status": 400,
+  "header": {
+    "Cf-Placement": [
+      "remote-IAD"
+    ],
+    "Connection": [
+      "keep-alive"
+    ],
+    "Content-Length": [
+      "217"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "X-Opencode-Log-Id": [
+      "01a1c888-185c-7a59-a03f-c28ccde00dd6"
+    ],
+    "X-Zen-Model": [
+      "glm-5.3"
+    ]
+  },
+  "body": "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Upstream request failed: [400] Failed to deserialize the JSON body into the target type: invalid type: string \\\"invalid\\\", expected a boolean at line 1 column 225\"}}",
+  "captured_at": "2026-11-11T02:55:24.707966548Z"
+}

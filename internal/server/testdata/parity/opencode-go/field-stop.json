@@ -1,0 +1,42 @@
+{
+  "url": "https://opencode.ai/zen/go/v1/chat/completions",
+  "method": "POST",
+  "request": {
+    "max_tokens": 16,
+    "messages": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "stop": 42,
+    "stream": true
+  },
+  "status": 400,
+  "header": {
+    "Cf-Placement": [
+      "remote-IAD"
+    ],
+    "Connection": [
+      "keep-alive"
+    ],
+    "Content-Length": [
+      "217"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "X-Opencode-Log-Id": [
+      "01a1c888-1c22-724e-bd71-53d818133b02"
+    ],
+    "X-Zen-Model": [
+      "glm-5.3"
+    ]
+  },
+  "body": "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Upstream request failed: [400] Failed to deserialize the JSON body into the target type: data did not match any variant of untagged enum Stop at line 1 column 203\"}}",
+  "captured_at": "2026-11-11T02:55:25.665990616Z"
+}

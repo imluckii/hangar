@@ -1,0 +1,41 @@
+{
+  "url": "https://opencode.ai/inference/openai/v1/chat/completions",
+  "method": "POST",
+  "request": {
+    "max_tokens": 16,
+    "messages": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "muse-ember-1.0",
+    "stream": true
+  },
+  "status": 200,
+  "header": {
+    "Cache-Control": [
+      "no-cache"
+    ],
+    "Cf-Placement": [
+      "remote-IAD"
+    ],
+    "Connection": [
+      "keep-alive"
+    ],
+    "Content-Type": [
+      "text/event-stream"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "X-Opencode-Log-Id": [
+      "01a1c887-01e2-71ae-bfd1-50e3a3c3a84d"
+    ],
+    "X-Zen-Model": [
+      "muse-ember-1.0"
+    ]
+  },
+  "body": "data: {\"id\":\"chatcmpl-45b557933ee84c5892774f5e02782410\",\"object\":\"chat.completion.chunk\",\"created\":1794365653,\"model\":\"muse-ember-1.0\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"logprobs\":null,\"finish_reason\":null}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45b557933ee84c5892774f5e02782410\",\"object\":\"chat.completion.chunk\",\"created\":1794365653,\"model\":\"muse-ember-1.0\",\"choices\":[{\"index\":0,\"delta\":{},\"logprobs\":null,\"finish_reason\":\"length\"}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45b557933ee84c5892774f5e02782410\",\"object\":\"chat.completion.chunk\",\"created\":1794365653,\"model\":\"muse-ember-1.0\",\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":16,\"total_tokens\":28,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":14},\"cost\":0.0000092,\"opencode\":{\"billing_source\":\"balance\",\"list_cost\":0.0000092,\"tokens\":{\"input\":12,\"output\":16,\"reasoning\":14,\"cache_read\":0,\"cache_write_5m\":0,\"cache_write_1h\":0}}}}\n\ndata: [DONE]\n\n",
+  "captured_at": "2026-11-11T02:54:13.414767873Z"
+}

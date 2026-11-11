@@ -1,0 +1,41 @@
+{
+  "url": "https://opencode.ai/zen/go/v1/chat/completions",
+  "method": "POST",
+  "request": {
+    "max_tokens": "invalid",
+    "messages": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "stream": true
+  },
+  "status": 400,
+  "header": {
+    "Cf-Placement": [
+      "remote-IAD"
+    ],
+    "Connection": [
+      "keep-alive"
+    ],
+    "Content-Length": [
+      "173"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "X-Opencode-Log-Id": [
+      "01a1c888-1015-70d8-b05f-58b176d8d2db"
+    ],
+    "X-Zen-Model": [
+      "glm-5.3"
+    ]
+  },
+  "body": "{\"error\":{\"param\":\"max_tokens\",\"type\":\"server_error\",\"message\":\"Upstream request failed: [BAD_REQUEST] Request body field 'max_tokens' is of type 'string', expected 'int'\"}}",
+  "captured_at": "2026-11-11T02:55:22.585861256Z"
+}

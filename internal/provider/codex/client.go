@@ -311,49 +311,69 @@ type Model struct {
 
 // Models implements provider.Provider: GET /models?client_version=...
 func (c *Client) Models(ctx context.Context, acct provider.Account) ([]provider.Model, error) {
-	access, accountID, err := c.accessToken(ctx, acct.AuthFile)
+	resp, err := c.ListModels(ctx, acct, "", nil)
 	if err != nil {
 		return nil, err
 	}
-	url := fmt.Sprintf("%s%s?%s=%s", c.baseURL, modelsPath, modelsQueryParam, url.QueryEscape(c.clientVersion))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return nil, err
 	}
-	c.applyUpstreamHeaders(req, access, accountID, false, http.Header{})
-
-	body, status, err := c.doRaw(req)
+	out, err := provider.CatalogModels(body, "models", "slug")
 	if err != nil {
-		return nil, fmt.Errorf("codex: models: %w", err)
+		return nil, err
 	}
-	if status != http.StatusOK {
-		return nil, &provider.StatusError{Code: status, Body: string(body)}
-	}
-	var payload struct {
-		Models []json.RawMessage `json:"models"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("codex: models response: %w", err)
-	}
-	out := make([]provider.Model, 0, len(payload.Models))
-	slugs := make([]string, 0, len(payload.Models))
-	for _, raw := range payload.Models {
-		var m Model
-		if err := json.Unmarshal(raw, &m); err != nil || m.Slug == "" {
-			continue
-		}
-		m.Raw = raw
-		out = append(out, provider.Model{ID: m.Slug, Raw: raw})
-		slugs = append(slugs, m.Slug)
+	slugs := make([]string, 0, len(out))
+	for _, m := range out {
+		slugs = append(slugs, m.ID)
 	}
 	c.rememberCatalog(slugs)
 	return out, nil
 }
 
+// ListModels relays the native catalog, including query negotiation and headers.
+func (c *Client) ListModels(ctx context.Context, acct provider.Account, query string, header http.Header) (*provider.Response, error) {
+	access, accountID, err := c.accessToken(ctx, acct.AuthFile)
+	if err != nil {
+		return nil, err
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return nil, err
+	}
+	if !values.Has(modelsQueryParam) {
+		values.Set(modelsQueryParam, c.clientVersion)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+modelsPath+"?"+values.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	c.applyUpstreamHeaders(req, access, accountID, false, header)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	return provider.HTTPResponse(resp)
+}
+
+func (c *Client) ModelUnavailable(_ context.Context, _ provider.Account, model string) error {
+	message := fmt.Sprintf("The '%s' model is not supported when using Codex with a ChatGPT account.", model)
+	body, _ := json.Marshal(struct {
+		Detail string `json:"detail"`
+		Error  any    `json:"error"`
+	}{message, struct {
+		Type    string `json:"type"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}{"invalid_request_error", "model_not_found", message}})
+	return &provider.StatusError{Code: 400, Body: string(body), Headers: http.Header{"Content-Type": {"application/json"}}}
+}
+
 // Execute implements provider.Provider: translate the client request to the
 // codex responses wire, POST it, and translate the SSE reply back to the
-// client's face. Streaming clients get a transformed SSE stream; non-streaming
-// clients get an aggregated JSON document (the backend always streams).
+// client's face. Native Responses calls pass through unchanged. Compatibility
+// faces translate SSE or aggregate it into a non-streaming document.
 func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provider.Request) (*provider.Response, error) {
 	access, accountID, err := c.accessToken(ctx, acct.AuthFile)
 	if err != nil {
@@ -365,7 +385,7 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 	case provider.FaceChatCompletions:
 		upstreamBody, err = translateChatRequest(req.Model, req.Body)
 	case provider.FaceResponses:
-		upstreamBody, err = translateResponsesRequest(req.Model, req.Body)
+		upstreamBody = req.Body
 	case provider.FaceMessages:
 		upstreamBody, err = translateMessagesRequest(req.Model, req.Body)
 	default:
@@ -380,22 +400,23 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 	if err != nil {
 		return nil, err
 	}
-	clientHeader := http.Header{}
-	for _, h := range []string{"Session-Id", "X-Session-Id", "Conversation-Id", "X-Codex-Routing-Hint"} {
-		if v := req.Header.Get(h); v != "" {
-			clientHeader.Set(h, v)
-		}
-	}
-	c.applyUpstreamHeaders(httpReq, access, accountID, true, clientHeader)
+	c.applyUpstreamHeaders(httpReq, access, accountID, true, req.Header)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("codex: upstream: %w", err)
 	}
+	if req.Face == provider.FaceResponses {
+		out, err := provider.HTTPResponse(resp)
+		if out != nil {
+			out.RateLimits = rateLimitsFromHeaders(resp.Header)
+			out.Stream = req.Stream
+		}
+		return out, err
+	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body), Headers: resp.Header}
+		_, err := provider.HTTPResponse(resp)
+		return nil, err
 	}
 
 	// The usage-window headers ride the 200 response head, before any body
@@ -408,8 +429,6 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 		go func() {
 			var err error
 			switch req.Face {
-			case provider.FaceResponses:
-				err = streamResponses(resp.Body, pw, req.Model)
 			case provider.FaceMessages:
 				err = streamMessages(resp.Body, pw, req.Model)
 			default:
@@ -434,16 +453,6 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 		return nil, err
 	}
 
-	if req.Face == provider.FaceResponses {
-		// The terminal event's response object *is* the Responses reply.
-		out, err := responsesJSON(agg, req.Model)
-		if err != nil {
-			return nil, err
-		}
-		out.RateLimits = limits
-		out.Header = resp.Header
-		return out, nil
-	}
 	if req.Face == provider.FaceMessages {
 		// Anthropic reply built from the folded chat completion.
 		out, err := messagesJSON(agg, req.Model)
@@ -472,38 +481,25 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 	}, nil
 }
 
-// responsesJSON extracts the response object of the terminal event and
-// returns it as the non-stream /v1/responses reply body.
-func responsesJSON(agg *chatAggregate, model string) (*provider.Response, error) {
-	// aggregateChat folded the terminal response into usage/finish state but
-	// the full object must be captured separately: re-scan is avoided by
-	// storing the terminal event's response at observe time.
-	if agg.terminalResp == nil {
-		return nil, fmt.Errorf("codex: terminal event carried no response object")
-	}
-	resp := agg.terminalResp
-	if m, _ := resp["model"].(string); m == "" && model != "" {
-		resp["model"] = model
-	}
-	body, err := json.Marshal(resp)
-	if err != nil {
-		return nil, err
-	}
-	return &provider.Response{
-		StatusCode:  http.StatusOK,
-		ContentType: "application/json",
-		Body:        io.NopCloser(bytes.NewReader(body)),
-	}, nil
-}
-
 // applyUpstreamHeaders sets the codex wire headers on req.
 func (c *Client) applyUpstreamHeaders(req *http.Request, access, accountID string, stream bool, clientHeader http.Header) {
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
+	provider.CopyRequestHeaders(req.Header, clientHeader)
+	if req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "text/event-stream")
+	}
 	req.Header.Set("Authorization", "Bearer "+access)
-	req.Header.Set("User-Agent", defaultUserAgent)
-	req.Header.Set("Originator", defaultOriginator)
-	req.Header.Set("OpenAI-Beta", betaHeader)
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", defaultUserAgent)
+	}
+	if req.Header.Get("Originator") == "" {
+		req.Header.Set("Originator", defaultOriginator)
+	}
+	if req.Header.Get("OpenAI-Beta") == "" {
+		req.Header.Set("OpenAI-Beta", betaHeader)
+	}
 	if accountID != "" {
 		req.Header.Set(accountIDHeader, accountID)
 	}

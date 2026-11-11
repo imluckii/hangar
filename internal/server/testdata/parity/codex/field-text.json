@@ -1,0 +1,102 @@
+{
+  "url": "https://chatgpt.com/backend-api/codex/responses",
+  "method": "POST",
+  "request": {
+    "input": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "instructions": "",
+    "model": "gpt-6.1-sol",
+    "reasoning": {
+      "effort": "low"
+    },
+    "store": false,
+    "stream": true,
+    "text": {
+      "format": "invalid"
+    }
+  },
+  "status": 400,
+  "header": {
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Length": [
+      "212"
+    ],
+    "Cross-Origin-Opener-Policy": [
+      "same-origin-allow-popups"
+    ],
+    "Referrer-Policy": [
+      "strict-origin-when-cross-origin"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains; preload"
+    ],
+    "X-Codex-Active-Limit": [
+      "premium"
+    ],
+    "X-Codex-Credits-Balance": [
+      "0"
+    ],
+    "X-Codex-Credits-Has-Credits": [
+      "False"
+    ],
+    "X-Codex-Credits-Unlimited": [
+      "False"
+    ],
+    "X-Codex-Plan-Type": [
+      "plus"
+    ],
+    "X-Codex-Primary-Over-Secondary-Limit-Percent": [
+      "0"
+    ],
+    "X-Codex-Primary-Reset-After-Seconds": [
+      "2505"
+    ],
+    "X-Codex-Primary-Reset-At": [
+      "1794368200"
+    ],
+    "X-Codex-Primary-Used-Percent": [
+      "29"
+    ],
+    "X-Codex-Primary-Window-Minutes": [
+      "300"
+    ],
+    "X-Codex-Secondary-Reset-After-Seconds": [
+      "471197"
+    ],
+    "X-Codex-Secondary-Reset-At": [
+      "1794836892"
+    ],
+    "X-Codex-Secondary-Used-Percent": [
+      "36"
+    ],
+    "X-Codex-Secondary-Window-Minutes": [
+      "10080"
+    ],
+    "X-Codex-Turn-State": [
+      "gAAAAABq89j_hp-9hKtMGb6bWwMeZTbhDERjMTLvsSM5-AN8B81wxH24wuad2MvJTIc_lCaeCk35mOdSNNNTAq6s46_Blb5FBCrZykF3v7Y5rWqsryqxhyak1O9gJmQqCX3_3oLV3e--mxP6tu957uHWLLyP6o4L9fNZZoa4DGKmgfCpyslSY3nWEhRTbFvzE3I_7LYfVJkSh_X8ToL2TenjwFJxE9VDyEfi626rC0ktUnNUnyEdAjQssW2SQapFA1SaFxBpluVx5x1Cjlt_vfCEaqywBxN6DnrZ-QiwtiAHdx5qJgXbddimsxLpEXwIPQ7RAVP1vEeh9O6vPqlJSwrFkRbkoTCxa5QyrelgQ9aB0YZ2i_3f_SH31CSIN_qhVb7tp5YGfyFf6EM2pBjPvP42RjO1WGPqGIeC6WjxQ2VMj-gHSqLerUJ0pTnEAOwBIbaDVsetT9-QkjZfnRzKYfhXLdbbRfIB7NtaTX-J-RiYx35b_YE-yngCQTMfrmG14N3y9-8Y_t4I8GrBqYtjvXdb1CensyvEyyuDnHnM1rjSjXlVf1ws-lUVSid8hU_eUTqAM6ZUrjFIdM854gup04uHejwXIehXjj_tymNZ5y1deGrlT1-XGc0QdI1N3Wtq78mKekMshRVT2833mbNu3w-2cKko72h1x2m_qTPJpzD2ZT-QulHSj_S7FWyVVvucpSBy9_qwL9YSGAVoKWnvqOpLWgrF-Z5LL6nI7LbrBUlIUnmEQ34RPiZLgZODoH_PGw5xFxFw3lS_"
+    ],
+    "X-Content-Type-Options": [
+      "nosniff"
+    ],
+    "X-Models-Etag": [
+      "W/\"35386caaea87d54b192a58be946dc661\""
+    ],
+    "X-Oai-Request-Id": [
+      "e7f64328-54a2-464c-9561-855636004cd0"
+    ],
+    "X-Openai-Proxy-Wasm": [
+      "v0.1"
+    ]
+  },
+  "body": "{\n  \"error\": {\n    \"message\": \"Invalid type for 'text.format': expected a text format, but got a string instead.\",\n    \"type\": \"invalid_request_error\",\n    \"param\": \"text.format\",\n    \"code\": \"invalid_type\"\n  }\n}",
+  "captured_at": "2026-11-11T02:54:55.65275703Z"
+}

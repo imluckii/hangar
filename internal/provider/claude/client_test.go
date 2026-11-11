@@ -59,7 +59,7 @@ func newFakeAPI(t *testing.T, status int, contentType string, reply string) *fak
 	})
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{
-			map[string]any{"id": "claude-sonnet-5-5", "type": "model"},
+			map[string]any{"id": "claude-sonnet-5-5", "type": "model", "display_name": "Native name", "future_field": map[string]any{"retain": true}},
 		}})
 	})
 	f.srv = httptest.NewServer(mux)
@@ -93,7 +93,7 @@ func TestExecuteMessagesFacePassthroughStream(t *testing.T) {
 		Model:  "claude-sonnet-5-5",
 		Stream: true,
 		Body:   []byte(body),
-		Header: http.Header{"Anthropic-Version": []string{"2023-06-01"}},
+		Header: http.Header{"Anthropic-Version": {"caller-version"}, "Accept": {"caller-accept"}},
 	}
 	resp, err := c.Execute(context.Background(), acct, req)
 	if err != nil {
@@ -119,8 +119,27 @@ func TestExecuteMessagesFacePassthroughStream(t *testing.T) {
 	if v := f.seenHeader.Get("Authorization"); v != "Bearer sk-ant-oat-live" {
 		t.Errorf("authorization = %q", v)
 	}
-	if v := f.seenHeader.Get("Accept"); v != "text/event-stream" {
+	if v := f.seenHeader.Get("Accept"); v != "caller-accept" {
 		t.Errorf("accept = %q", v)
+	}
+	if v := f.seenHeader.Get("Anthropic-Version"); v != "caller-version" {
+		t.Errorf("anthropic-version = %q", v)
+	}
+}
+
+func TestExecuteMessagesRetainsNativeStatusAndAbsentContentType(t *testing.T) {
+	f := newFakeAPI(t, http.StatusAccepted, "", sseReply)
+	c, acct := testExecuteClient(t, f)
+	resp, err := c.Execute(context.Background(), acct, &provider.Request{
+		Face: provider.FaceMessages, Stream: true, Body: []byte(`{"stream":true}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusAccepted || resp.ContentType != "" || string(body) != sseReply || !resp.Stream {
+		t.Fatalf("native response changed: status %d, type %q, err %v", resp.StatusCode, resp.ContentType, err)
 	}
 }
 
@@ -241,13 +260,39 @@ func TestModelsLiveListPreferred(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(models) == 1 && (!strings.Contains(string(models[0].Raw), `"display_name":"Native name"`) || !strings.Contains(string(models[0].Raw), `"future_field"`)) {
+		t.Fatal("native model metadata lost")
+	}
 	if len(models) != 1 || models[0].ID != "claude-sonnet-5-5" {
 		t.Errorf("models = %+v", models)
 	}
 }
 
-func TestModelsStaticFallback(t *testing.T) {
-	// API server without /v1/models: fallback to the static catalog.
+func TestModelsNativeEnvelopeQueryAndHeaders(t *testing.T) {
+	const envelope = `{"data":[{"id":"claude-test","display_name":"Native <name>","future":true}],"has_more":true,"last_id":"cursor"}`
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.URL.RawQuery != "after_id=cursor&limit=1" || r.Header.Get("Anthropic-Version") != "caller-version" || r.Header.Get("Authorization") != "Bearer sk-ant-oat-live" || r.Header.Get("X-Api-Key") != "" {
+			t.Error("native catalog request changed")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Request-Id", "native-id")
+		_, _ = io.WriteString(w, envelope)
+	}))
+	t.Cleanup(up.Close)
+	c, acct := testExecuteClient(t, &fakeAPI{srv: up})
+	out, err := c.ListModels(context.Background(), acct, "after_id=cursor&limit=1", http.Header{"Anthropic-Version": {"caller-version"}, "X-Api-Key": {"consumer-key"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Body.Close()
+	body, err := io.ReadAll(out.Body)
+	if err != nil || string(body) != envelope || out.Header.Get("Request-Id") != "native-id" {
+		t.Fatal("native model envelope or response headers changed")
+	}
+}
+
+func TestModelsNativeFailureDoesNotInventCatalog(t *testing.T) {
+	// A missing native endpoint must remain an error, without a static catalog.
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -257,20 +302,10 @@ func TestModelsStaticFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := New(config.ClaudeSettings{BaseURL: srv.URL}, dir)
-	models, err := c.Models(context.Background(), provider.Account{AuthFile: authFile})
-	if err != nil {
-		t.Fatal(err)
+	if models, err := c.Models(context.Background(), provider.Account{AuthFile: authFile}); err == nil || len(models) != 0 {
+		t.Fatalf("invented models on native failure: %v, %v", models, err)
 	}
-	if len(models) < len(proModels) {
-		t.Errorf("static fallback too small: %d models", len(models))
-	}
-	found := map[string]bool{}
-	for _, m := range models {
-		found[m.ID] = true
-	}
-	if !found["claude-sonnet-5-5"] || !found["claude-haiku-4-5"] {
-		t.Errorf("static fallback missing pro models: %v", found)
-	}
+
 }
 
 func TestExecuteRefreshesExpiredToken(t *testing.T) {

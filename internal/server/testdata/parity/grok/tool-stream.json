@@ -1,0 +1,86 @@
+{
+  "url": "https://cli-chat-proxy.grok.com/v1/chat/completions",
+  "method": "POST",
+  "request": {
+    "max_tokens": 16,
+    "messages": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "grok-4.7",
+    "stream": true,
+    "tool_choice": "required",
+    "tools": [
+      {
+        "function": {
+          "description": "Call this tool.",
+          "name": "parity_ping",
+          "parameters": {
+            "properties": {},
+            "type": "object"
+          }
+        },
+        "type": "function"
+      }
+    ]
+  },
+  "status": 200,
+  "header": {
+    "Access-Control-Allow-Origin": [
+      "*"
+    ],
+    "Access-Control-Expose-Headers": [
+      "*"
+    ],
+    "Cache-Control": [
+      "no-cache"
+    ],
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Type": [
+      "text/event-stream"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains"
+    ],
+    "Traceparent": [
+      "00-48ad068b8dbd3433db7806d8f461919a-9b7f5fff0000422f-01"
+    ],
+    "Vary": [
+      "origin, access-control-request-method, access-control-request-headers",
+      "origin, access-control-request-method, access-control-request-headers"
+    ],
+    "X-Data-Retention": [
+      "zdr"
+    ],
+    "X-Ratelimit-Limit-Requests": [
+      "8300"
+    ],
+    "X-Ratelimit-Limit-Tokens": [
+      "53000000"
+    ],
+    "X-Ratelimit-Remaining-Requests": [
+      "8300"
+    ],
+    "X-Ratelimit-Remaining-Tokens": [
+      "53000000"
+    ],
+    "X-Request-Id": [
+      "b79d0d0b-e8a9-9385-b8cd-00c984fa2ae9"
+    ],
+    "X-Watermark": [
+      "false"
+    ],
+    "X-Zero-Data-Retention": [
+      "true"
+    ]
+  },
+  "body": "data: {\"id\":\"b79d0d0b-e8a9-9385-b8cd-00c984fa2ae9\",\"object\":\"chat.completion.chunk\",\"created\":1794366121,\"model\":\"grok-4.7-build\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"The user wants a simple\",\"role\":\"assistant\"}}],\"system_fingerprint\":\"fp_5719f1aec35dd73c\",\"service_tier\":\"default\"}\n\ndata: {\"id\":\"b79d0d0b-e8a9-9385-b8cd-00c984fa2ae9\",\"object\":\"chat.completion.chunk\",\"created\":1794366121,\"model\":\"grok-4.7-build\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\" \\\"OK\\\" reply. I will use a function call to provide it.\"}}],\"system_fingerprint\":\"fp_5719f1aec35dd73c\",\"service_tier\":\"default\"}\n\ndata: {\"id\":\"b79d0d0b-e8a9-9385-b8cd-00c984fa2ae9\",\"object\":\"chat.completion.chunk\",\"created\":1794366121,\"model\":\"grok-4.7-build\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call-f735450f-614b-498a-88de-242443ffbf86-0\",\"function\":{\"name\":\"parity_ping\",\"arguments\":\"{}\"},\"index\":0,\"type\":\"function\"}]}}],\"system_fingerprint\":\"fp_5719f1aec35dd73c\",\"service_tier\":\"default\"}\n\ndata: {\"id\":\"b79d0d0b-e8a9-9385-b8cd-00c984fa2ae9\",\"object\":\"chat.completion.chunk\",\"created\":1794366121,\"model\":\"grok-4.7-build\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"system_fingerprint\":\"fp_5719f1aec35dd73c\",\"service_tier\":\"default\"}\n\ndata: [DONE]\n\n",
+  "captured_at": "2026-11-11T03:02:01.174599893Z"
+}

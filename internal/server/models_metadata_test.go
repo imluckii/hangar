@@ -62,7 +62,7 @@ type catalogFactsProvider struct{ relayProvider }
 func (p catalogFactsProvider) Models(context.Context, provider.Account) ([]provider.Model, error) {
 	return []provider.Model{{ID: "sample", Raw: json.RawMessage(`{"slug":"sample","display_name":"Catalog name","context_window":200000,"supported_reasoning_levels":[{"effort":"high"}]}`)}}, nil
 }
-func TestProviderCatalogCarriesFactsOnlyToAdmin(t *testing.T) {
+func TestProviderCatalogPreservesFactsOnWire(t *testing.T) {
 	s, _ := relayHarness(t, "codex", nil)
 	s.providers["codex"] = catalogFactsProvider{relayProvider{name: "codex"}}
 	s.pool = pool.New(s.cfg, s.providers, nil)
@@ -76,7 +76,7 @@ func TestProviderCatalogCarriesFactsOnlyToAdmin(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	s.handleModels(w, httptest.NewRequest("GET", "/v1/models", nil))
-	if w.Code != 200 || strings.Contains(w.Body.String(), "context_window") || strings.Contains(w.Body.String(), "display_name") || !strings.Contains(w.Body.String(), `"id":"sample"`) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "context_window") || !strings.Contains(w.Body.String(), "display_name") || !strings.Contains(w.Body.String(), `"slug":"sample"`) {
 		t.Fatalf("wire listing changed: %d %s", w.Code, w.Body.String())
 	}
 }

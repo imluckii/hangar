@@ -84,50 +84,60 @@ func (c *Client) fetchCatalog(ctx context.Context, authFile string) (*catalog, e
 	ctx, cancel := context.WithTimeout(ctx, catalogFetchTimeout)
 	defer cancel()
 
-	cred, err := c.credential(ctx, authFile, accessLeeway)
+	out, err := c.ListModels(ctx, provider.Account{AuthFile: authFile}, "", nil)
 	if err != nil {
 		return nil, err
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+modelsPath, nil)
+	defer out.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(out.Body, 8<<20))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+cred.Key)
-	req.Header.Set(clientVersionHeader, c.clientVersion)
-
-	resp, err := c.httpClient.Do(req)
+	models, err := provider.CatalogModels(body, "data", "id")
 	if err != nil {
-		return nil, fmt.Errorf("grok: models: %w", err)
+		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		if err != nil {
-			return nil, err
-		}
-		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(body), Headers: resp.Header}
-	}
-	var payload struct {
-		Data []json.RawMessage `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&payload); err != nil {
-		return nil, fmt.Errorf("grok: models response: %w", err)
-	}
-	cat := &catalog{ids: make(map[string]bool, len(payload.Data))}
-	for _, raw := range payload.Data {
-		var m struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(raw, &m); err != nil || m.ID == "" {
-			return nil, fmt.Errorf("grok: invalid model entry")
-		}
+	cat := &catalog{models: models, ids: make(map[string]bool, len(models))}
+	for _, m := range models {
 		cat.ids[m.ID] = true
-		cat.models = append(cat.models, provider.Model{ID: m.ID, Raw: raw})
-	}
-	if len(cat.models) == 0 {
-		return nil, fmt.Errorf("grok: models listing carried no entries")
 	}
 	return cat, nil
+}
+
+func (c *Client) ListModels(ctx context.Context, acct provider.Account, query string, header http.Header) (*provider.Response, error) {
+	cred, err := c.credential(ctx, acct.AuthFile, accessLeeway)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := c.baseURL + modelsPath
+	if query != "" {
+		endpoint += "?" + query
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	provider.CopyRequestHeaders(req.Header, header)
+	req.Header.Set("Authorization", "Bearer "+cred.Key)
+	if req.Header.Get(clientVersionHeader) == "" {
+		req.Header.Set(clientVersionHeader, c.clientVersion)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	return provider.HTTPResponse(resp)
+}
+
+func (c *Client) ModelUnavailable(ctx context.Context, acct provider.Account, model string) error {
+	cred, err := c.credential(ctx, acct.AuthFile, accessLeeway)
+	if err != nil {
+		return err
+	}
+	message := fmt.Sprintf("The model %s does not exist or your team %s does not have access to it. If you believe this is a mistake, please contact support and quote your team ID and the model name.", model, cred.TeamID)
+	body, _ := json.Marshal(struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}{"not-found", message})
+	return &provider.StatusError{Code: 404, Body: string(body), Headers: http.Header{"Content-Type": {"application/json"}}}
 }

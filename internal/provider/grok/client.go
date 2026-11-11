@@ -3,7 +3,6 @@ package grok
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -154,17 +153,16 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 		path = chatPath
 	case provider.FaceResponses:
 		path = responsesPath
+	case provider.FaceMessages:
+		path = "/messages"
 	default:
 		return nil, &provider.StatusError{
 			Code: http.StatusBadRequest,
-			Body: "grok serves /v1/chat/completions and /v1/responses only",
+			Body: "unsupported API face",
 		}
 	}
 
 	body := req.Body
-	if req.Face == provider.FaceChatCompletions && req.Stream {
-		body = withStreamUsage(req.Body)
-	}
 
 	cred, err := c.credential(ctx, acct.AuthFile, accessLeeway)
 	if err != nil {
@@ -175,71 +173,31 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
+	provider.CopyRequestHeaders(httpReq.Header, req.Header)
+	if httpReq.Header.Get("Content-Type") == "" {
+		httpReq.Header.Set("Content-Type", "application/json")
+	}
 	httpReq.Header.Set("Authorization", "Bearer "+cred.Key)
-	httpReq.Header.Set(clientVersionHeader, c.clientVersion)
-	if req.Stream {
-		httpReq.Header.Set("Accept", "text/event-stream")
-	} else {
-		httpReq.Header.Set("Accept", "application/json")
+	if httpReq.Header.Get(clientVersionHeader) == "" {
+		httpReq.Header.Set(clientVersionHeader, c.clientVersion)
+	}
+	if httpReq.Header.Get("Accept") == "" {
+		if req.Stream {
+			httpReq.Header.Set("Accept", "text/event-stream")
+		} else {
+			httpReq.Header.Set("Accept", "application/json")
+		}
 	}
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("grok: upstream: %w", err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		return nil, &provider.StatusError{Code: resp.StatusCode, Body: string(errBody), Headers: resp.Header}
+	out, err := provider.HTTPResponse(resp)
+	if out != nil {
+		out.Stream = req.Stream
 	}
-
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		if req.Stream {
-			contentType = "text/event-stream"
-		} else {
-			contentType = "application/json"
-		}
-	}
-	return &provider.Response{
-		StatusCode:  resp.StatusCode,
-		ContentType: contentType,
-		Body:        resp.Body,
-		RateLimits:  nil, // the proxy ships token/request headers, not window percentages
-		Header:      resp.Header,
-	}, nil
-}
-
-// withStreamUsage adds stream_options.include_usage=true when the client did
-// not set it, so the proxy emits the terminal usage chunk. Every other body
-// field is preserved; an unparseable body rides upstream untouched and lets
-// the proxy report the bad request.
-func withStreamUsage(body []byte) []byte {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
-		return body
-	}
-	opts := map[string]json.RawMessage{}
-	if raw, ok := fields["stream_options"]; ok {
-		if err := json.Unmarshal(raw, &opts); err != nil || opts == nil {
-			return body
-		}
-	}
-	if _, ok := opts["include_usage"]; ok {
-		return body
-	}
-	opts["include_usage"] = json.RawMessage("true")
-	merged, err := json.Marshal(opts)
-	if err != nil {
-		return body
-	}
-	fields["stream_options"] = merged
-	out, err := json.Marshal(fields)
-	if err != nil {
-		return body
-	}
-	return out
+	return out, err
 }
 
 // doRaw executes req and returns the bounded body with its status.

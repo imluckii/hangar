@@ -452,35 +452,3 @@ func aggregateChat(src io.Reader, model string) (*chatAggregate, error) {
 	}
 	return nil, fmt.Errorf("codex: upstream stream ended without a terminal event: %w", provider.ErrEmptyStream)
 }
-
-// streamResponses passes codex SSE events through to a responses-face
-// client, only filling response.model on opening events when the backend
-// omitted it (clients key on the model they requested).
-func streamResponses(src io.Reader, dst io.Writer, model string) error {
-	sc := newSSEScanner(src)
-	for sc.next() {
-		ev := sc.event()
-		if ev == nil {
-			continue
-		}
-		t, _ := ev["type"].(string)
-		if (t == "response.created" || t == "response.in_progress") && model != "" {
-			if resp, ok := ev["response"].(map[string]any); ok {
-				if m, _ := resp["model"].(string); m == "" {
-					resp["model"] = model
-				}
-			}
-		}
-		if err := writeSSEFrame(dst, ev); err != nil {
-			return err
-		}
-		if t == "response.completed" || t == "response.incomplete" {
-			_, err := io.WriteString(dst, "data: [DONE]\n\n")
-			return err
-		}
-	}
-	if err := sc.err; err != nil {
-		return fmt.Errorf("codex: read upstream stream: %w", err)
-	}
-	return fmt.Errorf("codex: upstream stream ended without a terminal event: %w", provider.ErrEmptyStream)
-}

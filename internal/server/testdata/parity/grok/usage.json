@@ -1,0 +1,24 @@
+{
+  "url": "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+  "method": "GET",
+  "status": 200,
+  "header": {
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains"
+    ],
+    "Vary": [
+      "origin, access-control-request-method, access-control-request-headers"
+    ]
+  },
+  "body": "{\"config\":{\"currentPeriod\":{\"type\":\"USAGE_PERIOD_TYPE_WEEKLY\",\"start\":\"2026-11-10T14:31:17.404+00:00\",\"end\":\"2026-11-17T14:31:17.404+00:00\"},\"creditUsagePercent\":5.0,\"productUsage\":[{\"product\":\"GrokBot\",\"usagePercent\":5.0}],\"isUnifiedBillingUser\":true,\"prepaidBalance\":{\"val\":0},\"topUpMethod\":\"TOP_UP_METHOD_SAVED_PAYMENT_METHOD\",\"billingPeriodStart\":\"2026-11-10T14:31:17.404+00:00\",\"billingPeriodEnd\":\"2026-11-17T14:31:17.404+00:00\"}}",
+  "captured_at": "2026-11-11T02:54:23.173413141Z"
+}

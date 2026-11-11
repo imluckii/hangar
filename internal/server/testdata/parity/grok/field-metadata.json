@@ -1,0 +1,73 @@
+{
+  "url": "https://cli-chat-proxy.grok.com/v1/chat/completions",
+  "method": "POST",
+  "request": {
+    "max_tokens": 16,
+    "messages": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "metadata": "invalid",
+    "model": "grok-4.7",
+    "stream": true
+  },
+  "status": 200,
+  "header": {
+    "Access-Control-Allow-Origin": [
+      "*"
+    ],
+    "Access-Control-Expose-Headers": [
+      "*"
+    ],
+    "Cache-Control": [
+      "no-cache"
+    ],
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Type": [
+      "text/event-stream"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains"
+    ],
+    "Traceparent": [
+      "00-8865d72569759c58bb759f446c27fbc6-29b62a6a00031cc0-01"
+    ],
+    "Vary": [
+      "origin, access-control-request-method, access-control-request-headers",
+      "origin, access-control-request-method, access-control-request-headers"
+    ],
+    "X-Data-Retention": [
+      "zdr"
+    ],
+    "X-Ratelimit-Limit-Requests": [
+      "8300"
+    ],
+    "X-Ratelimit-Limit-Tokens": [
+      "53000000"
+    ],
+    "X-Ratelimit-Remaining-Requests": [
+      "8298"
+    ],
+    "X-Ratelimit-Remaining-Tokens": [
+      "53000000"
+    ],
+    "X-Request-Id": [
+      "b9ceaa4f-a72c-984e-b7ff-0a625a197ef0"
+    ],
+    "X-Watermark": [
+      "false"
+    ],
+    "X-Zero-Data-Retention": [
+      "true"
+    ]
+  },
+  "body": "data: {\"id\":\"b9ceaa4f-a72c-984e-b7ff-0a625a197ef0\",\"object\":\"chat.completion.chunk\",\"created\":1794365734,\"model\":\"grok-4.7-build\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\",\"role\":\"assistant\"}}],\"system_fingerprint\":\"fp_5719f1aec35dd73c\",\"service_tier\":\"default\"}\n\ndata: {\"id\":\"b9ceaa4f-a72c-984e-b7ff-0a625a197ef0\",\"object\":\"chat.completion.chunk\",\"created\":1794365734,\"model\":\"grok-4.7-build\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"system_fingerprint\":\"fp_5719f1aec35dd73c\",\"service_tier\":\"default\"}\n\ndata: [DONE]\n\n",
+  "captured_at": "2026-11-11T02:55:34.318514256Z"
+}

@@ -1,0 +1,42 @@
+{
+  "url": "https://opencode.ai/zen/go/v1/chat/completions",
+  "method": "POST",
+  "request": {
+    "max_tokens": 16,
+    "messages": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "stream": true,
+    "tool_choice": "invalid"
+  },
+  "status": 400,
+  "header": {
+    "Cf-Placement": [
+      "remote-IAD"
+    ],
+    "Connection": [
+      "keep-alive"
+    ],
+    "Content-Length": [
+      "454"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "X-Opencode-Log-Id": [
+      "01a1c888-14e6-7b7b-9515-5779dbdea806"
+    ],
+    "X-Zen-Model": [
+      "glm-5.3"
+    ]
+  },
+  "body": "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Upstream request failed: [400] 3 request validation errors: Input should be 'auto', 'none', 'any' or 'required', field: 'tool_choice.literal['auto','none','any','required']'; Input should be a valid dictionary or instance of FunctionSelection, field: 'tool_choice.FunctionSelection'; Input should be a valid dictionary or instance of AllowedToolsSelection, field: 'tool_choice.AllowedToolsSelection'\"}}",
+  "captured_at": "2026-11-11T02:55:23.817990459Z"
+}

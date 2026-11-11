@@ -1,0 +1,58 @@
+{
+  "url": "https://cli-chat-proxy.grok.com/v1/chat/completions",
+  "method": "POST",
+  "request": {
+    "max_tokens": 16,
+    "messages": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "grok-4.7",
+    "reasoning_effort": "invalid",
+    "stream": true
+  },
+  "status": 400,
+  "header": {
+    "Access-Control-Allow-Origin": [
+      "*"
+    ],
+    "Access-Control-Expose-Headers": [
+      "*"
+    ],
+    "Cf-Cache-Status": [
+      "DYNAMIC"
+    ],
+    "Content-Length": [
+      "63"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "Strict-Transport-Security": [
+      "max-age=31536000; includeSubDomains"
+    ],
+    "Vary": [
+      "origin, access-control-request-method, access-control-request-headers",
+      "origin, access-control-request-method, access-control-request-headers"
+    ],
+    "X-Data-Retention": [
+      "zdr"
+    ],
+    "X-Request-Id": [
+      "ef5de078-2254-9f33-bb1d-23eafe1bd7fb"
+    ],
+    "X-Should-Retry": [
+      "false"
+    ],
+    "X-Zero-Data-Retention": [
+      "true"
+    ]
+  },
+  "body": "{\"code\":\"invalid-argument\",\"error\":\"Invalid reasoning effort.\"}",
+  "captured_at": "2026-11-11T02:55:30.8954379Z"
+}

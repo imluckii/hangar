@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,11 +85,14 @@ func readAuthMeta(path string) authFileMeta {
 
 // handleManagementAuthFiles serves one entry per active pool account
 // (paused accounts are skipped — T3 filters disabled entries anyway), for
-// the providers T3 knows: "codex", "claude", and "grok".
+// all providers with a native account usage endpoint, within the caller's scope.
 func (s *Server) handleManagementAuthFiles(w http.ResponseWriter, r *http.Request) {
 	files := make([]mgmtAuthFile, 0)
 	for _, st := range s.pool.Statuses() {
-		if st.Provider != "codex" && st.Provider != "claude" && st.Provider != "grok" {
+		if st.Provider != "codex" && st.Provider != "claude" && st.Provider != "grok" && st.Provider != "opencode-go" {
+			continue
+		}
+		if scope := auth.KeyScope(r); len(scope) > 0 && !slices.Contains(scope, st.ID) {
 			continue
 		}
 		if st.State == pool.StatePaused {
@@ -124,11 +128,26 @@ func (s *Server) handleManagementAuthFiles(w http.ResponseWriter, r *http.Reques
 // path, query string, http scheme, look-alike host — is refused with 403
 // before any account or token work happens.
 var mgmtAllowedCalls = map[string]string{
+	"https://opencode.ai/zen/go/v1/usage":                                   http.MethodGet,
 	"https://cli-chat-proxy.grok.com/v1/billing?format=credits":             http.MethodGet,
 	"https://chatgpt.com/backend-api/wham/usage":                            http.MethodGet,
 	"https://chatgpt.com/backend-api/wham/rate-limit-reset-credits":         http.MethodGet,
 	"https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume": http.MethodPost,
 	"https://api.anthropic.com/api/oauth/usage":                             http.MethodGet,
+}
+
+func mgmtProviderForURL(url string) string {
+	switch {
+	case strings.HasPrefix(url, "https://chatgpt.com/"):
+		return "codex"
+	case strings.HasPrefix(url, "https://api.anthropic.com/"):
+		return "claude"
+	case strings.HasPrefix(url, "https://cli-chat-proxy.grok.com/"):
+		return "grok"
+	case url == "https://opencode.ai/zen/go/v1/usage":
+		return "opencode-go"
+	}
+	return ""
 }
 
 // mgmtCallAllowed reports whether (method, url) is one of the whitelisted
@@ -181,12 +200,12 @@ func (s *Server) handleManagementAPICall(w http.ResponseWriter, r *http.Request)
 	}
 
 	acct, prov, ok := s.mgmtAccount(in.AuthIndex)
-	if !ok {
+	if !ok || !mgmtAccountInScope(r, acct.ID) {
 		writeError(w, http.StatusNotFound, "unknown auth_index", "invalid_request_error")
 		return
 	}
-	if acct.Provider == "grok" && in.URL != "https://cli-chat-proxy.grok.com/v1/billing?format=credits" {
-		writeError(w, http.StatusForbidden, "url not allowed for grok account", "invalid_request_error")
+	if acct.Provider != mgmtProviderForURL(in.URL) {
+		writeError(w, http.StatusForbidden, "url not allowed for "+acct.Provider+" account", "invalid_request_error")
 		return
 	}
 	src, ok := prov.(provider.TokenSource)
@@ -243,6 +262,11 @@ func (s *Server) handleManagementAPICall(w http.ResponseWriter, r *http.Request)
 		"provider", acct.Provider, "url", in.URL,
 		"upstream_status", res.status)
 	writeJSON(w, http.StatusOK, mgmtAPICallResponse{StatusCode: res.status, Body: res.body})
+}
+
+func mgmtAccountInScope(r *http.Request, id string) bool {
+	scope := auth.KeyScope(r)
+	return len(scope) == 0 || slices.Contains(scope, id)
 }
 
 // mgmtAccount resolves an auth_index to its pool account + provider.
@@ -406,7 +430,7 @@ func (s *Server) handleManagementResetQuota(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	acct, _, ok := s.mgmtAccount(in.AuthIndex)
-	if !ok {
+	if !ok || !mgmtAccountInScope(r, acct.ID) {
 		writeError(w, http.StatusNotFound, "unknown auth_index", "invalid_request_error")
 		return
 	}

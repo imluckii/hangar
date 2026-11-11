@@ -1,0 +1,41 @@
+{
+  "url": "https://opencode.ai/zen/go/v1/chat/completions",
+  "method": "POST",
+  "request": {
+    "max_tokens": 16,
+    "messages": [
+      {
+        "content": "Reply only OK.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "stream": true
+  },
+  "status": 200,
+  "header": {
+    "Cache-Control": [
+      "no-cache"
+    ],
+    "Cf-Placement": [
+      "remote-IAD"
+    ],
+    "Connection": [
+      "keep-alive"
+    ],
+    "Content-Type": [
+      "text/event-stream"
+    ],
+    "Server": [
+      "cloudflare"
+    ],
+    "X-Opencode-Log-Id": [
+      "01a1c886-ea97-7844-8400-952f609d85d2"
+    ],
+    "X-Zen-Model": [
+      "glm-5.3"
+    ]
+  },
+  "body": "data: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"role\":\"assistant\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\"The\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" user\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" has\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" instructed\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" me\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" to\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" reply\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" only\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" \\\"\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\"OK\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\".\\\"\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" This\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" is\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" a\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" simple\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\",\"}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"finish_reason\":\"length\",\"delta\":{}}],\"usage\":null}\n\ndata: {\"id\":\"chatcmpl-45642063\",\"object\":\"chat.completion.chunk\",\"created\":1794365650,\"model\":\"glm-5.3\",\"choices\":[],\"usage\":{\"prompt_tokens\":16,\"completion_tokens\":16,\"total_tokens\":32,\"prompt_tokens_details\":{\"audio_tokens\":null,\"cached_tokens\":10},\"completion_tokens_details\":{\"accepted_prediction_tokens\":null,\"audio_tokens\":null,\"reasoning_tokens\":16,\"rejected_prediction_tokens\":null},\"cost\":0,\"opencode\":{\"billing_source\":\"go\",\"list_cost\":0.0000814,\"allowance\":0.0003256,\"tokens\":{\"input\":6,\"output\":16,\"reasoning\":16,\"cache_read\":10,\"cache_write_5m\":0,\"cache_write_1h\":0}}}}\n\ndata: [DONE]\n\n",
+  "captured_at": "2026-11-11T02:54:07.454294772Z"
+}
