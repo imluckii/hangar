@@ -64,7 +64,7 @@ func (s *Server) handleAdminModelsVisibility(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			if !config.IsKnownProvider(prov) {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("hidden[%d]: unknown provider %q (want codex, claude or opencode-go)", i, prov), "invalid_request_error")
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("hidden[%d]: unknown provider %q (want codex, claude, grok or opencode-go)", i, prov), "invalid_request_error")
 				return
 			}
 		}

@@ -59,7 +59,7 @@ One entry per logged-in account. You normally never hand-write these —
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `id` | string | — | unique account id (stable; used by affinity, keys, usage rows) |
-| `provider` | string | — | `codex` \| `claude` |
+| `provider` | string | — | `codex` \| `claude` \| `grok` \| `opencode-go` |
 | `label` | string | account email | human label shown in panel/logs |
 | `auth_file` | string | — | token file under `data_dir` (never in config.yaml) |
 | `enabled` | bool | `true` | `false` pauses the account (panel pause/resume flips this) |
@@ -140,6 +140,16 @@ the real services. All keys optional.
 | `token_url` | `https://platform.claude.com/v1/oauth/token` |
 | `client_id` | `9d1c250a-e61b-44d9-88ed-5944d1962f5e` (claude CLI public id) |
 | `redirect_uri` | `http://localhost:54545/callback` (local callback served during login) |
+
+### `providers.grok`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `base_url` | `https://cli-chat-proxy.grok.com/v1` | subscription-backed Grok CLI proxy |
+| `auth_url` | `https://auth.x.ai` | OIDC issuer used for token refresh and device login |
+| `client_id` | `b1a00492-073a-47ea-816f-4c329264a828` (Grok CLI public id) | OAuth client id |
+| `client_version` | `1.0.77` | sent as `x-grok-client-version`; the proxy rejects inference calls without it |
+| `auth_file` | `~/.grok/auth.json` | the CLI's auth store; Hangar reads and rewrites the same entry |
 
 ### `providers.opencode-go`
 

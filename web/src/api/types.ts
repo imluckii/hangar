@@ -4,7 +4,7 @@
  * internal/server/panel.go.
  */
 
-export type Provider = "codex" | "claude" | "opencode-go";
+export type Provider = "codex" | "claude" | "grok" | "opencode-go";
 
 export type AccountState = "active" | "paused" | "cooldown" | "error";
 

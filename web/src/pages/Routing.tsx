@@ -297,7 +297,7 @@ export default function RoutingPage() {
                 onChange={(e) => setOwner(e.target.value)}
                 className="h-11 w-full rounded-md border border-line2 bg-bg0 px-3 text-small"
               >
-                {["codex", "claude", "opencode-go"].map((p) => (
+                {["codex", "claude", "grok", "opencode-go"].map((p) => (
                   <option key={p}>{p}</option>
                 ))}
               </select>

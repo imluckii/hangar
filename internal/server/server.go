@@ -41,6 +41,11 @@ type Options struct {
 	// model id (cached in-process; the pool never dials upstream for it).
 	// Nil means codex claims nothing — catalog-based chat routing off.
 	CodexServesModel func(model string) bool
+	// GrokServesModel reports whether the Grok CLI proxy catalog lists a
+	// model id (live listing cached in-process). A non-nil error is a
+	// catalog-fetch failure: treat the model as not owned. Nil means the
+	// proxy claims nothing.
+	GrokServesModel func(ctx context.Context, model string) (bool, error)
 	// OpencodeGoServesModel reports whether the opencode-go gateway
 	// catalog lists a model id (live listing cached in-process). A
 	// non-nil error is a catalog-fetch failure: treat the model as not
@@ -70,6 +75,7 @@ type Server struct {
 	pool        *pool.Pool
 	providers   map[string]provider.Provider
 	codexServes func(model string) bool
+	grokServes  func(ctx context.Context, model string) (bool, error)
 	goServes    func(ctx context.Context, model string) (bool, error)
 	keys        *auth.KeyStore
 	sessions    *auth.SessionStore
@@ -114,6 +120,7 @@ func New(opts Options) *Server {
 		pool:        opts.Pool,
 		providers:   opts.Providers,
 		codexServes: opts.CodexServesModel,
+		grokServes:  opts.GrokServesModel,
 		goServes:    opts.OpencodeGoServesModel,
 		keys:        opts.Keys,
 		sessions:    opts.AdminSessions,
@@ -320,8 +327,9 @@ type mergedModel struct {
 }
 
 // modelsMergeRank is the collision precedence for the merged listing:
-// codex wins over claude, claude over opencode-go, anything else last.
-var modelsMergeRank = map[string]int{"codex": 0, "claude": 1, "opencode-go": 2}
+// codex wins over claude, claude over grok, grok over opencode-go, anything
+// else last.
+var modelsMergeRank = map[string]int{"codex": 0, "claude": 1, "grok": 2, "opencode-go": 3}
 
 func modelsRank(provider string) int {
 	if r, ok := modelsMergeRank[provider]; ok {
@@ -333,9 +341,9 @@ func modelsRank(provider string) int {
 // mergedModels lists models across every provider that has an account in
 // scope: one Models() call per provider (in parallel, 5s timeout each,
 // routed through the pool's failover rules), failures skipped, ids
-// deduped with codex > claude > opencode-go precedence on collisions.
-// The consumer key's account scope restricts which accounts — and
-// therefore which providers — contribute.
+// deduped with codex > claude > grok > opencode-go precedence on
+// collisions. The consumer key's account scope restricts which accounts —
+// and therefore which providers — contribute.
 func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedModel, error) {
 	listings := s.fetchProviderModels(ctx, keyScope)
 	vis := s.modelVisibility()
@@ -701,10 +709,11 @@ func (s *Server) providerScope(name string, keyScope []string, noAccountMsg stri
 
 // preferredChatProvider decides whether a chat/completions model scopes
 // to one provider: the routing.model_providers override wins; otherwise
-// the opencode-go gateway claims models the codex pool does not serve.
-// Catalog lookups ride the providers' in-process caches — no per-request
-// upstream round-trip after the first — and a catalog-fetch failure
-// counts as "not owned" so a gateway blip keeps today's routing.
+// codex keeps its own catalog, native Grok claims the proxy catalog while a
+// Grok account is configured, and the opencode-go gateway takes whatever is
+// left. Catalog lookups ride the providers' in-process caches — no
+// per-request upstream round-trip after the first — and a catalog-fetch
+// failure counts as "not owned" so a proxy blip keeps today's routing.
 func (s *Server) preferredChatProvider(ctx context.Context, model string) string {
 	if model == "" {
 		return ""
@@ -718,20 +727,40 @@ func (s *Server) preferredChatProvider(ctx context.Context, model string) string
 		s.logger.Warn("routing.model_providers names an unregistered provider; ignoring",
 			"model", model, "provider", pref)
 	}
-	if s.goServes == nil || s.codexServes == nil {
-		return "" // catalog inference needs both sides wired
-	}
-	if s.codexServes(model) && !s.modelVisibility().rowHidden("codex", model) {
+
+	vis := s.modelVisibility()
+
+	// Codex always keeps its own models, even when another provider lists
+	// the same id.
+	if s.codexServes != nil && s.codexServes(model) && !vis.rowHidden("codex", model) {
 		return "codex"
 	}
-	owned, err := s.goServes(ctx, model)
-	if err != nil || !owned {
-		if s.codexServes(model) {
-			return "codex"
+
+	// The native Grok subscription wins over the opencode-go gateway for
+	// the same id, but only while a Grok account actually exists.
+	if s.grokServes != nil && s.providerHasAccounts("grok") && !vis.rowHidden("grok", model) {
+		if owned, err := s.grokServes(ctx, model); err == nil && owned {
+			return "grok"
 		}
-		return ""
 	}
-	return "opencode-go"
+
+	if s.goServes != nil {
+		if owned, err := s.goServes(ctx, model); err == nil && owned {
+			return "opencode-go"
+		}
+	}
+	return ""
+}
+
+// providerHasAccounts reports whether at least one enabled account for the
+// named provider is configured.
+func (s *Server) providerHasAccounts(name string) bool {
+	for _, a := range s.cfg.Current().EnabledAccounts() {
+		if a.Provider == name {
+			return true
+		}
+	}
+	return false
 }
 
 // ensureNonEmpty rejects 200 replies whose body carries zero bytes (an

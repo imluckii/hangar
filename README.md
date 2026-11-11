@@ -112,6 +112,7 @@ Details: [docs/security.md](docs/security.md).
 |---|---|---|---|
 | **Codex** (ChatGPT plan) | ✅ device-code flow (CLI + panel) | ✅ live — `/v1/chat/completions`, `/v1/responses`, `/v1/models` | production-tested |
 | **Claude** (Pro/Max) | ✅ OAuth (CLI + panel) | ⚠️ implemented (`/v1/messages` native face + openai-face translation), live testing pending a subscription | see [docs/providers.md](docs/providers.md) |
+| **Grok** (CLI subscription) | Reuses the Grok CLI login, or device code (CLI + panel) | ✅ live, `/v1/chat/completions` and merged `/v1/models` | verified against `cli-chat-proxy.grok.com` |
 | **OpenCode Go** | Static API key (CLI) | `/v1/chat/completions`, merged `/v1/models` | Go subscription models and configured pay-per-token Zen models |
 | Gemini, zai | — | — | planned, see [roadmap](#roadmap) |
 
@@ -142,7 +143,7 @@ to a source build.
 
 Layout: `cmd/hangar` (CLI: serve, login, service, update, status, logs,
 uninstall), `internal/config`, `internal/server` (API faces + admin API +
-embedded SPA), `internal/pool`, `internal/provider/{codex,claude,opencodego}`,
+embedded SPA), `internal/pool`, `internal/provider/{codex,claude,grok,opencodego}`,
 `internal/usage` (sqlite), `internal/auth`, `web/` (React+Vite panel).
 
 Docs: [configuration](docs/configuration.md) · [security](docs/security.md)

@@ -17,6 +17,7 @@ import (
 	"github.com/imluckii/hangar/internal/provider"
 	"github.com/imluckii/hangar/internal/provider/claude"
 	"github.com/imluckii/hangar/internal/provider/codex"
+	"github.com/imluckii/hangar/internal/provider/grok"
 	"github.com/imluckii/hangar/internal/provider/opencodego"
 	"github.com/imluckii/hangar/internal/server"
 	"github.com/imluckii/hangar/internal/usage"
@@ -81,10 +82,12 @@ func cmdServe(args []string) error {
 	current := cfgMgr.Current()
 	codexProvider := codex.New(current.Providers.Codex, current.DataDir)
 	claudeProvider := claude.New(current.Providers.Claude, current.DataDir)
+	grokProvider := grok.New(current.Providers.Grok, current.DataDir)
 	goProvider := opencodego.New(current.Providers.OpencodeGo, current.DataDir)
 	providers := map[string]provider.Provider{
 		codexProvider.Name():  codexProvider,
 		claudeProvider.Name(): claudeProvider,
+		grokProvider.Name():   grokProvider,
 		goProvider.Name():     goProvider,
 	}
 
@@ -126,6 +129,7 @@ func cmdServe(args []string) error {
 		// given model id (both are cached in-process, no per-request
 		// upstream round-trips).
 		CodexServesModel:      codexProvider.ServesModel,
+		GrokServesModel:       grokProvider.ServesModel,
 		OpencodeGoServesModel: goProvider.ServesModel,
 	})
 
@@ -144,7 +148,7 @@ func cmdServe(args []string) error {
 	}
 
 	if len(cfgMgr.Current().EnabledAccounts()) == 0 {
-		logger.Warn("no accounts configured; run `hangar login codex` or `hangar login claude` to add one — /v1 faces will answer 503 until then")
+		logger.Warn("no accounts configured; run `hangar login codex`, `hangar login grok` or `hangar login claude` to add one — /v1 faces will answer 503 until then")
 	}
 	if len(cfgMgr.Current().APIKeys) == 0 {
 		if !server.IsLoopbackBind(effectiveBind) {

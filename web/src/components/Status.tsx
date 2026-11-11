@@ -46,7 +46,15 @@ export function StatusPill({ status }: { status: AccountState }) {
 const PROVIDER_COLOR: Record<Provider, string> = {
   codex: "bg-codex",
   claude: "bg-claude",
+  grok: "bg-grok",
   "opencode-go": "bg-accent",
+};
+
+const PROVIDER_LABEL: Record<Provider, string> = {
+  codex: "Codex",
+  claude: "Claude",
+  grok: "Grok",
+  "opencode-go": "OpenCode Go",
 };
 
 export function ProviderDot({ provider }: { provider: Provider }) {
@@ -63,12 +71,6 @@ export function ProviderDot({ provider }: { provider: Provider }) {
 
 export function ProviderTag({ provider }: { provider: Provider }) {
   return (
-    <span className="text-caption text-mid">
-      {provider === "codex"
-        ? "Codex"
-        : provider === "claude"
-          ? "Claude"
-          : "OpenCode Go"}
-    </span>
+    <span className="text-caption text-mid">{PROVIDER_LABEL[provider]}</span>
   );
 }

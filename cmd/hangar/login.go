@@ -13,6 +13,7 @@ import (
 	"github.com/imluckii/hangar/internal/provider"
 	"github.com/imluckii/hangar/internal/provider/claude"
 	"github.com/imluckii/hangar/internal/provider/codex"
+	"github.com/imluckii/hangar/internal/provider/grok"
 	"github.com/imluckii/hangar/internal/provider/opencodego"
 )
 
@@ -25,11 +26,11 @@ func cmdLogin(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: hangar login <provider>  (providers: codex, claude, opencode-go)")
+		return fmt.Errorf("usage: hangar login <provider>  (providers: codex, claude, grok, opencode-go)")
 	}
 	provName := strings.ToLower(fs.Arg(0))
-	if provName != "codex" && provName != "claude" && provName != "opencode-go" {
-		return fmt.Errorf("unknown provider %q (available: codex, claude, opencode-go)", provName)
+	if provName != "codex" && provName != "claude" && provName != "grok" && provName != "opencode-go" {
+		return fmt.Errorf("unknown provider %q (available: codex, claude, grok, opencode-go)", provName)
 	}
 
 	cfgMgr, err := config.NewManager(*configPath, nil)
@@ -52,6 +53,11 @@ func cmdLogin(args []string) error {
 		fmt.Println("hangar login (claude) — browser OAuth flow")
 		fmt.Println()
 		client := claude.New(current.Providers.Claude, current.DataDir)
+		res, err = client.Login(ctx, &termLoginUI{}, provider.LoginOptions{Label: *label})
+	case "grok":
+		fmt.Println("hangar login (grok) — reuse the Grok CLI login or approve a device code")
+		fmt.Println()
+		client := grok.New(current.Providers.Grok, current.DataDir)
 		res, err = client.Login(ctx, &termLoginUI{}, provider.LoginOptions{Label: *label})
 	case "opencode-go":
 		fmt.Println("hangar login (opencode-go) — API key")

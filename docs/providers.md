@@ -8,6 +8,7 @@ checkmarks.
 |---|---|---|---|
 | codex (ChatGPT plan) | device-code flow | `/v1/chat/completions`, `/v1/responses`, `/v1/models` | **live** — dogfooded on the fleet |
 | claude (Pro/Max) | OAuth + local callback | `/v1/messages` (native) + openai-face translation | implemented; live testing deferred until a subscription exists |
+| grok (CLI subscription) | reuses the Grok CLI login, or device code | `/v1/chat/completions` + merged `/v1/models` | **live**, verified against the CLI proxy |
 | opencode-go | static API key (`oc_sk_...`) | `/v1/chat/completions` + merged `/v1/models` | Go subscription gate; explicit Zen ids use the pay-per-token endpoint |
 
 ## Codex (ChatGPT plan) — walkthrough
@@ -88,6 +89,52 @@ subscription — live testing was deliberately skipped (2026-10-27) until a
 claude subscription exists. Treat it as ready-but-unverified; endpoint
 overrides live under `providers.claude` in config.yaml if Anthropic moves
 anything.
+
+## Grok (CLI subscription)
+
+The grok provider reuses the login the Grok CLI keeps in
+`~/.grok/auth.json` and forwards to the subscription-backed CLI proxy
+(`https://cli-chat-proxy.grok.com/v1`). There is no second login: Hangar
+reads the same store entry and refreshes it in place under the same key
+(`https://auth.x.ai::<client id>`), so the CLI and Hangar stay on one
+session.
+
+```
+$ hangar login grok
+hangar login (grok) — reuse the Grok CLI login or approve a device code
+account registered: grok-<slug> (plan: grok)
+  email:     you@example.com
+  auth file: /root/.grok/auth.json
+  config:    config.yaml
+```
+
+If the store is missing, the same command runs the device-code flow and
+writes the entry the CLI would have written. Accounts are added with the
+CLI, the same way opencode-go accounts are; the panel shows the Grok tag
+on the accounts it serves.
+
+Serving, once an account exists:
+
+- `/v1/chat/completions` is proxied byte-for-byte to the CLI proxy with
+  the account's bearer token. Streaming chat requests get
+  `stream_options.include_usage=true` when the client did not set it, so
+  the terminal usage chunk feeds Hangar's token counts.
+- Every inference call sends `x-grok-client-version: 1.0.77`. The proxy
+  answers 426 without it. The value lives at
+  `providers.grok.client_version`.
+- `/v1/models` merges the proxy catalog with the other providers. The
+  live listing is cached for three minutes and falls back to a seed list
+  (`grok-4.7`, `grok-4.7-build-fast`, `grok-4.6`, `grok-4.5`).
+- Routing: Grok models scope to grok accounts. A model served by both
+  grok and opencode-go stays on grok while a grok account exists, and
+  codex keeps its own models first. The `/v1/responses` face stays
+  codex-only at the routing layer.
+- The anthropic `/v1/messages` face has no proxy equivalent and answers a
+  clear 400.
+
+The auth file path lives at `providers.grok.auth_file`; empty means
+`~/.grok/auth.json`. `providers.grok.base_url`, `auth_url` and `client_id`
+exist for tests and for a future endpoint move.
 
 ## OpenCode Go and Zen
 

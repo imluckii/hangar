@@ -21,7 +21,7 @@ const (
 // providerNames is the closed set of providers a config value may name
 // (account providers, routing.model_providers pins, models.hidden
 // qualifiers). A new provider lands here and in the pool registry together.
-var providerNames = map[string]bool{"codex": true, "claude": true, "opencode-go": true}
+var providerNames = map[string]bool{"codex": true, "claude": true, "grok": true, "opencode-go": true}
 
 // IsKnownProvider reports whether name is a provider hangar can route to.
 func IsKnownProvider(name string) bool { return providerNames[name] }
@@ -85,7 +85,7 @@ type Admin struct {
 // AuthFile (inside DataDir), never in config.yaml.
 type Account struct {
 	ID       string `yaml:"id"`
-	Provider string `yaml:"provider"` // "codex" | "claude" | "opencode-go"
+	Provider string `yaml:"provider"` // "codex" | "claude" | "grok" | "opencode-go"
 	Label    string `yaml:"label"`
 	AuthFile string `yaml:"auth_file"`
 	Enabled  *bool  `yaml:"enabled"` // defaults to true when nil
@@ -101,8 +101,8 @@ type Routing struct {
 	AffinityTTL     Duration `yaml:"affinity_ttl"`
 	Failover        Failover `yaml:"failover"`
 	// ModelProviders pins a model id to one provider ("codex", "claude",
-	// "opencode-go"). It wins over catalog-based inference when a model
-	// is served by more than one provider, so ambiguity stays
+	// "grok", "opencode-go"). It wins over catalog-based inference when a
+	// model is served by more than one provider, so ambiguity stays
 	// controllable from config.yaml.
 	ModelProviders map[string]string `yaml:"model_providers"`
 }
@@ -142,6 +142,7 @@ type Usage struct {
 type Providers struct {
 	Codex      CodexSettings      `yaml:"codex"`
 	Claude     ClaudeSettings     `yaml:"claude"`
+	Grok       GrokSettings       `yaml:"grok"`
 	OpencodeGo OpencodeGoSettings `yaml:"opencode-go"`
 }
 
@@ -173,6 +174,26 @@ type ClaudeSettings struct {
 	// RedirectURI is the OAuth redirect target; the login flow serves the
 	// callback locally on its port (default http://localhost:54545/callback).
 	RedirectURI string `yaml:"redirect_uri"`
+}
+
+// GrokSettings tunes the Grok CLI subscription integration.
+type GrokSettings struct {
+	// BaseURL overrides the subscription-backed Grok CLI proxy base
+	// (default https://cli-chat-proxy.grok.com/v1).
+	BaseURL string `yaml:"base_url"`
+	// AuthURL overrides the OIDC issuer used for refresh and device login
+	// (default https://auth.x.ai).
+	AuthURL string `yaml:"auth_url"`
+	// ClientID overrides the OAuth client id (default: the Grok CLI's
+	// public id).
+	ClientID string `yaml:"client_id"`
+	// ClientVersion is sent as x-grok-client-version. The proxy rejects
+	// inference calls without it (default 1.0.77).
+	ClientVersion string `yaml:"client_version"`
+	// AuthFile points at the Grok CLI auth store. Empty resolves to
+	// ~/.grok/auth.json so Hangar reuses the CLI login and refreshes the
+	// same tokens in place.
+	AuthFile string `yaml:"auth_file,omitempty"`
 }
 
 // OpencodeGoSettings tunes the opencode-go gateway integration.
@@ -279,6 +300,12 @@ func Default() *Config {
 				ClientID:     "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
 				RedirectURI:  "http://localhost:54545/callback",
 			},
+			Grok: GrokSettings{
+				BaseURL:       "https://cli-chat-proxy.grok.com/v1",
+				AuthURL:       "https://auth.x.ai",
+				ClientID:      "b1a00492-073a-47ea-816f-4c329264a828",
+				ClientVersion: "1.0.77",
+			},
 			OpencodeGo: OpencodeGoSettings{
 				BaseURL: "https://opencode.ai/zen/v1",
 			},
@@ -332,7 +359,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("routing.model_providers: model id must not be empty")
 		}
 		if !IsKnownProvider(prov) {
-			return fmt.Errorf("routing.model_providers[%s]: unknown provider %q (want codex, claude or opencode-go)", model, prov)
+			return fmt.Errorf("routing.model_providers[%s]: unknown provider %q (want codex, claude, grok or opencode-go)", model, prov)
 		}
 	}
 	for i, id := range c.Providers.OpencodeGo.ZenModels {
@@ -349,7 +376,7 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("models.hidden[%d]: missing model id after %q", i, prov)
 			}
 			if !IsKnownProvider(prov) {
-				return fmt.Errorf("models.hidden[%d]: unknown provider %q (want codex, claude or opencode-go)", i, prov)
+				return fmt.Errorf("models.hidden[%d]: unknown provider %q (want codex, claude, grok or opencode-go)", i, prov)
 			}
 		}
 	}
@@ -531,6 +558,18 @@ func (c *Config) ApplyDefaults() *Config {
 	}
 	if c.Providers.Claude.RedirectURI == "" {
 		c.Providers.Claude.RedirectURI = def.Providers.Claude.RedirectURI
+	}
+	if c.Providers.Grok.BaseURL == "" {
+		c.Providers.Grok.BaseURL = def.Providers.Grok.BaseURL
+	}
+	if c.Providers.Grok.AuthURL == "" {
+		c.Providers.Grok.AuthURL = def.Providers.Grok.AuthURL
+	}
+	if c.Providers.Grok.ClientID == "" {
+		c.Providers.Grok.ClientID = def.Providers.Grok.ClientID
+	}
+	if c.Providers.Grok.ClientVersion == "" {
+		c.Providers.Grok.ClientVersion = def.Providers.Grok.ClientVersion
 	}
 	if c.Providers.OpencodeGo.BaseURL == "" {
 		c.Providers.OpencodeGo.BaseURL = def.Providers.OpencodeGo.BaseURL
