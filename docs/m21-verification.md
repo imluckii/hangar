@@ -1,7 +1,7 @@
 # M21 panel revamp — verification record
 
-Release candidate, 2026-11-14. Production deployment is pending the
-verification-header clarification described below.
+Release candidate, 2026-11-14; deployment resumed 2026-11-15 after the
+user approved preserving relay parity and verifying provider evidence.
 
 ## Design and implementation
 
@@ -108,7 +108,7 @@ GLM estimate for low text on bg3 was corrected in the design document.
 Local evidence: `/tmp/hangar-m21-verification/m21-results.json` and
 `/tmp/hangar-m21-verification/m21-{dashboard,accounts,usage,keys,environments,feed,models,routing,settings}-{390,1440}.png`.
 
-## Deployment gate awaiting clarification
+## Approved deployment verification
 
 The brief requests `X-Hangar-Upstream` on three verification calls.
 The current relay parity contract explicitly requires its absence:
@@ -116,13 +116,12 @@ The current relay parity contract explicitly requires its absence:
 `internal/server/models_visibility_test.go:391`, and
 `internal/server/faces_test.go:197`.
 
-The proposed verification preserves the current relay contract and proves
-each provider using unique model ownership, native response headers and
-recorded account usage. The user has been asked whether this satisfies
-the gate. No response has arrived yet; production has not been changed.
-The existing service remains active and its current health version is `dev`.
+The user approved preserving the current relay contract and proving each
+provider using unique model ownership, native response headers and recorded
+account usage. The verification does not add or rename any relay headers.
+The pre-deployment service was active with health version `dev`.
 
-After resolution, the remaining ladder is branch integration/rebase,
+The deployment ladder is branch integration/rebase,
 rebuild and stamp from final `origin/main`, backup binary, zero-traffic idle
 gate, restart, health/asset/public-auth checks, three real provider probes
 and six screenshots through the real public gateway cookie path.
