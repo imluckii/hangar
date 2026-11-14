@@ -46,7 +46,7 @@ async def main():
   await page.route("**/api/admin/models",lambda r:r.fulfill(json=models))
   async def usage_route(route):
    group="test-codex" if "group_by=account" in route.request.url else "gpt-test"
-   await route.fulfill(json={"rows":[dict(bucket=stamp((i-23)*60),group=group,requests=10,errors=1 if i==3 else 0,input_tokens=1000,output_tokens=500,cached_tokens=500) for i in range(24)]})
+   await route.fulfill(json={"rows":[dict(bucket=stamp((i-23)*60),group=group,requests=10,errors=1 if i==3 else 0,input_tokens=100000000,output_tokens=50000000,cached_tokens=50000000) for i in range(24)]})
   await page.route("**/api/admin/usage?*",usage_route)
   async def layout(name):
    await page.wait_for_timeout(400)
@@ -56,6 +56,8 @@ async def main():
     assert await page.locator("input:visible,select:visible,textarea:visible").evaluate_all("els=>els.every(e=>parseFloat(getComputedStyle(e).fontSize)>=16)"),name
     small=await page.locator("main button:visible,main a:visible,dialog button:visible").evaluate_all("els=>els.filter(e=>{const r=e.getBoundingClientRect();return r.width>1&&r.height>1&&(r.height<44||r.width<44)}).map(e=>({text:e.textContent,w:e.getBoundingClientRect().width,h:e.getBoundingClientRect().height}))")
     assert not small,(name,small)
+   clipped=await page.locator(".area-chart svg text").evaluate_all("els=>els.filter(e=>{const b=e.getBBox();const svg=e.ownerSVGElement;return b.x<-.5||b.x+b.width>svg.width.baseVal.value+.5}).map(e=>e.textContent)")
+   assert not clipped,(name,"clipped chart labels",clipped)
    await page.screenshot(path=str(OUT/f"m21-{name}-{page.viewport_size['width']}.png"),full_page=True,mask=[page.locator("textarea")],mask_color="#23292e")
   for width,height in [(390,844),(1440,900)]:
    await page.set_viewport_size({"width":width,"height":height})

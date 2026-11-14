@@ -87,11 +87,9 @@ export function AreaChart({
     "--chart-height": `${desktopHeight}px`,
     "--chart-mobile-height": `${mobileHeight}px`,
   } as CSSProperties;
-  const padL = 44,
-    padR = 12,
+  const padR = 12,
     padT = 16,
     padB = 24,
-    innerW = Math.max(0, width - padL - padR),
     innerH = height - padT - padB;
   const all = [
     ...points,
@@ -108,6 +106,15 @@ export function AreaChart({
     { length: Math.round((yHi - yLo) / step) + 1 },
     (_, i) => yLo + i * step,
   );
+  const axisLabel = (v: number) =>
+    formatAxis
+      ? formatAxis(v)
+      : Math.abs(v) < 10 && !Number.isInteger(v)
+        ? v.toFixed(1)
+        : fmtTok(v);
+  // Reserve room for the formatted value, including large token counts.
+  const padL = Math.max(44, ...ticks.map((v) => axisLabel(v).length * 7 + 12)),
+    innerW = Math.max(0, width - padL - padR);
   const first = Date.parse(points[0]?.t ?? ""),
     recordedLast = Date.parse(points.at(-1)?.t ?? ""),
     projectedLast = Date.parse(projection?.at(-1)?.t ?? points.at(-1)?.t ?? ""),
@@ -208,11 +215,7 @@ export function AreaChart({
                 fill="var(--color-low)"
                 className="tnum"
               >
-                {formatAxis
-                  ? formatAxis(v)
-                  : Math.abs(v) < 10 && !Number.isInteger(v)
-                    ? v.toFixed(1)
-                    : fmtTok(v)}
+                {axisLabel(v)}
               </text>
             </g>
           ))}

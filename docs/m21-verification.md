@@ -1,7 +1,7 @@
 # M21 panel revamp — verification record
 
-Release candidate, 2026-11-14; deployment resumed 2026-11-15 after the
-user approved preserving relay parity and verifying provider evidence.
+Implemented 2026-11-14; deployed 2026-11-15 after the user approved
+preserving relay parity and verifying provider evidence.
 
 ## Design and implementation
 
@@ -96,7 +96,8 @@ GLM estimate for low text on bg3 was corrected in the design document.
   groups passed, zero browser errors. Collection reads use fixtures;
   authentication, key lifecycle, enrollment and routing saves use the
   isolated engine/config/database, without production provider credentials.
-- All nine panel routes captured at 390x844 and 1440x900; overflow, input
+- All nine panel routes captured at 390x844 and 1440x900; overflow, large-token
+  chart-label bounds, input
   fonts and 44px mobile actions checked. GLM also reviewed six separate
   fixture screenshots against all four design references.
 - Browser checks cover provider-filter aggregate invariance, range races,
@@ -125,3 +126,62 @@ The deployment ladder is branch integration/rebase,
 rebuild and stamp from final `origin/main`, backup binary, zero-traffic idle
 gate, restart, health/asset/public-auth checks, three real provider probes
 and six screenshots through the real public gateway cookie path.
+
+
+## Production evidence (2026-11-15, local time)
+
+The branch was rebased against main before every push and integrated into
+`origin/main`. Production was rebuilt and stamped from that tip. The idle
+gate counted zero `POST /v1` requests in the preceding minute. Previous
+binary: `/root/hangar/bin/hangar.rollback-4307fed`, SHA-256
+`50e1cb147e903250e55e8de2d80f685a75becf30e0513eac32ffac68ee4d5e1c`.
+The follow-up chart correction also preserves the initial M21 binary at
+`/root/hangar/bin/hangar.rollback-588c7e1`.
+Production config and credentials were not changed; untracked files were
+preserved. The project thread check found no other active worker.
+
+- Service active; `/health` reports the stamped deployed version.
+- Public root returns 302; public `/v1/models` returns 401.
+- Served JavaScript matches the built disk asset byte for byte.
+- Six screenshots use the real public gateway path, a correctly signed
+  cookie set by CDP `Network.setCookie`, chrome-headless-shell, and a
+  4500ms wait per navigation. No runtime errors, alerts or horizontal
+  overflow on Dashboard, Accounts and Usage at 390 and 1440.
+- Production review caught a large-token y-axis label clipping; chart
+  padding now accounts for formatted labels, with SVG bounds checked in
+  the isolated browser suite. Single-request Usage, Accounts and Environments details are singular.
+
+| Provider | Model / face | Native result | Recorded evidence |
+| --- | --- | --- | --- |
+| Codex | `gpt-6-luna` / responses | 200, `OK`, native limit headers | `codex-example01`, 10 input / 5 output tokens |
+| Grok | `grok-4.7` / chat completions | 402, `personal-team-blocked:spending-limit`, native request ID | `grok-example01`, matching model/face/status |
+| OpenCode Go | `deepseek-v4.1-flash` / chat completions | 200, `OK`, native SSE headers | `opencode-go`, 34 input / 19 output tokens |
+
+Each chosen model has exactly one visible provider owner. All responses
+preserve the absence of `X-Hangar-Upstream`. Grok routing and error parity
+are verified, but a successful Grok generation remains blocked by the
+upstream account's credits/subscription; this is not reported as a passing
+inference check. No billing or provider behavior was changed.
+
+The first Python-urllib OpenCode probe met a Cloudflare 403; using the
+brief's curl user agent returned 200. Public auth checks likewise use the
+specified curl commands. Client headers remain vendor-native through `/v1`.
+
+Final version, commit, asset name/hash and HTTP statuses are recorded in
+`/root/hangar/.briefs/m21-shipped-screenshots/deployment.json`.
+Provider headers and usage evidence (excluding opaque continuation state)
+are in `/root/hangar/.briefs/m21-shipped-screenshots/provider-probes.json`.
+Screenshot metadata is in the adjacent `screenshots.json`.
+
+Production PNGs:
+
+- `/root/hangar/.briefs/m21-shipped-screenshots/m21-dashboard-390.png`
+- `/root/hangar/.briefs/m21-shipped-screenshots/m21-dashboard-1440.png`
+- `/root/hangar/.briefs/m21-shipped-screenshots/m21-accounts-390.png`
+- `/root/hangar/.briefs/m21-shipped-screenshots/m21-accounts-1440.png`
+- `/root/hangar/.briefs/m21-shipped-screenshots/m21-usage-390.png`
+- `/root/hangar/.briefs/m21-shipped-screenshots/m21-usage-1440.png`
+
+The later scope clarification permits panel/admin API reshaping without
+compatibility shims. This implementation needs no additional API changes;
+no UI feature was kept solely for compatibility. `/v1` was left native.

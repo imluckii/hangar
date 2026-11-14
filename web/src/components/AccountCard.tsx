@@ -70,8 +70,8 @@ export function AccountCard({
       </div>
       <footer className="mt-3 flex flex-wrap items-center justify-between gap-3">
         <p className="text-caption text-low">
-          {fmtInt(a.requests24h)} requests in 24h{" "}
-          <span className="mx-2">/</span>
+          {fmtInt(a.requests24h)} {a.requests24h === 1 ? "request" : "requests"}{" "}
+          in 24h <span className="mx-2">/</span>
           {fmtTok(a.tokensIn24h)} tokens in, {fmtTok(a.tokensOut24h)} out
           {a.lastRefreshAt
             ? ` / refreshed ${relTime(a.lastRefreshAt, now)}`

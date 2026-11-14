@@ -295,7 +295,9 @@ export default function UsagePage() {
                   </p>
                   <p className="shrink-0 text-small tnum">
                     {fmtInt(m.requests)}{" "}
-                    <span className="text-low">requests</span>
+                    <span className="text-low">
+                      {m.requests === 1 ? "request" : "requests"}
+                    </span>
                   </p>
                 </div>
                 <p className="mt-3 text-caption text-low">
@@ -327,7 +329,8 @@ export default function UsagePage() {
                   </p>
                 </div>
                 <p className="text-right text-small tnum">
-                  {fmtInt(a.requests)} requests
+                  {fmtInt(a.requests)}{" "}
+                  {a.requests === 1 ? "request" : "requests"}
                   <span className="mt-2 block text-caption text-low">
                     {fmtTok(a.tokens)} tokens
                   </span>

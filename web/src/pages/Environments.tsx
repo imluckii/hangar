@@ -141,7 +141,8 @@ export default function EnvironmentsPage() {
               <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-small text-mid">
-                    {fmtInt(env.requests)} requests{" "}
+                    {fmtInt(env.requests)}{" "}
+                    {env.requests === 1 ? "request" : "requests"}{" "}
                     <span className="mx-2">/</span>
                     {env.mode === "direct"
                       ? "Direct connection"
