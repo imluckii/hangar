@@ -8,8 +8,15 @@ export function useInterval(cb: () => void, delay: number | null) {
   }, [cb]);
   useEffect(() => {
     if (delay === null) return;
-    const id = setInterval(() => ref.current(), delay);
-    return () => clearInterval(id);
+    const tick = () => {
+      if (document.visibilityState !== "hidden") ref.current();
+    };
+    const id = setInterval(tick, delay);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, [delay]);
 }
 

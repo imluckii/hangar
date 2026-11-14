@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Component, useEffect, useState, type ReactNode } from "react";
 import {
   BrowserRouter,
   Link,
@@ -21,6 +21,20 @@ import KeysPage from "./pages/Keys";
 import EnvironmentsPage from "./pages/Environments";
 import SettingsPage from "./pages/Settings";
 import { Mark } from "./components/Mark";
+import { PageError } from "./components/Page";
+
+class PanelBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error: Error) { console.error("Panel render failed", error); }
+  render() {
+    return this.state.failed ? (
+      <div className="page-width p-4 md:p-5">
+        <PageError title="The panel couldn’t load" message="Reload the panel to try again, then check the connection if it keeps happening." onRetry={() => window.location.reload()} />
+      </div>
+    ) : this.props.children;
+  }
+}
 
 function ScrollReset() {
   const { pathname } = useLocation();
@@ -40,10 +54,13 @@ function AnimatedRoutes() {
   const [passwordSet, setPasswordSet] = useState(true);
   const [authMode, setAuthMode] = useState<"password" | "gateway">("password");
   const [version, setVersion] = useState("");
+  const [bootError, setBootError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   // The panel's first call: are we set up, and do we already hold a session?
   useEffect(() => {
     let alive = true;
+    setBootError(false);
     api.auth
       .status()
       .then((s) => {
@@ -55,14 +72,12 @@ function AnimatedRoutes() {
         setBoot("ready");
       })
       .catch(() => {
-        // Engine unreachable: land on login so the state is visible, not a
-        // blank screen.
-        if (alive) setBoot("ready");
+        if (alive) { setBootError(true); setBoot("ready"); }
       });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [attempt]);
 
   // Any later 401 (session expiry) drops back to the login screen. In
   // gateway mode that screen shows the "handled by the gateway" notice —
@@ -76,6 +91,12 @@ function AnimatedRoutes() {
       </div>
     );
   }
+
+  if (bootError) return (
+    <div className="page-width p-4 md:p-5">
+      <PageError title="Connect to Hangar" message="Couldn’t reach the panel; check the connection and try again." onRetry={() => { setBoot("loading"); setAttempt((n) => n + 1); }} />
+    </div>
+  );
 
   return (
     <>
@@ -160,9 +181,9 @@ function AnimatedRoutes() {
 export default function App() {
   return (
     <BrowserRouter>
-      <ToastProvider>
+      <PanelBoundary><ToastProvider>
         <AnimatedRoutes />
-      </ToastProvider>
+      </ToastProvider></PanelBoundary>
     </BrowserRouter>
   );
 }

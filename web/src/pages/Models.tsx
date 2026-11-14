@@ -1,3 +1,4 @@
+import { preferences } from "../lib/storage";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ChevronDown, Search, X } from "lucide-react";
@@ -26,7 +27,7 @@ const EXPANDED_KEY = "hangar-models-expanded-rows";
 /** Stored view state: tolerate garbage, keep only string lists. */
 function loadList(key: string): string[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    const parsed: unknown = JSON.parse(preferences.getItem(key) ?? "[]");
     return Array.isArray(parsed)
       ? parsed.filter((entry): entry is string => typeof entry === "string")
       : [];
@@ -108,10 +109,10 @@ export default function ModelsPage() {
     state?.unknownHidden.filter((entry) => hiddenSet.has(entry)) ?? [];
 
   useEffect(() => {
-    localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsed));
+    preferences.setItem(COLLAPSED_KEY, JSON.stringify(collapsed));
   }, [collapsed]);
   useEffect(() => {
-    localStorage.setItem(EXPANDED_KEY, JSON.stringify(expandedRows));
+    preferences.setItem(EXPANDED_KEY, JSON.stringify(expandedRows));
   }, [expandedRows]);
 
   // Search overrides collapse: matching rows must be visible.

@@ -1,3 +1,4 @@
+import { preferences } from "../lib/storage";
 import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Provider, RequestEvent } from "../api/types";
@@ -25,18 +26,18 @@ export default function LiveFeedPage() {
     [pending, setPending] = useState<RequestEvent[]>([]),
     [paused, setPaused] = useState(false),
     [status, setStatus] = useState(
-      () => localStorage.getItem("hangar-feed-status") ?? "all",
+      () => preferences.getItem("hangar-feed-status") ?? "all",
     ),
     [provider, setProvider] = useState<Provider | "all">(
       () =>
-        (localStorage.getItem("hangar-feed-provider") as Provider | "all") ??
+        (preferences.getItem("hangar-feed-provider") as Provider | "all") ??
         "all",
     ),
     [account, setAccount] = useState(
-      () => localStorage.getItem("hangar-feed-account") ?? "all",
+      () => preferences.getItem("hangar-feed-account") ?? "all",
     ),
     [model, setModel] = useState(
-      () => localStorage.getItem("hangar-feed-model") ?? "all",
+      () => preferences.getItem("hangar-feed-model") ?? "all",
     ),
     [connection, setConnection] = useState<Connection>("connecting"),
     [attempt, setAttempt] = useState(0),
@@ -45,10 +46,10 @@ export default function LiveFeedPage() {
     [labels, setLabels] = useState<Record<string, string>>({}),
     [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    localStorage.setItem("hangar-feed-status", status);
-    localStorage.setItem("hangar-feed-provider", provider);
-    localStorage.setItem("hangar-feed-account", account);
-    localStorage.setItem("hangar-feed-model", model);
+    preferences.setItem("hangar-feed-status", status);
+    preferences.setItem("hangar-feed-provider", provider);
+    preferences.setItem("hangar-feed-account", account);
+    preferences.setItem("hangar-feed-model", model);
   }, [status, provider, account, model]);
   const held = useRef(false);
   const now = useNow(15000);

@@ -1,3 +1,4 @@
+import { preferences } from "../lib/storage";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Usage, UsageRange } from "../api/types";
@@ -15,7 +16,7 @@ const ranges = [
 ];
 export default function UsagePage() {
   const [range, setRange] = useState<UsageRange>(() => {
-    const saved = localStorage.getItem("hangar-usage-range");
+    const saved = preferences.getItem("hangar-usage-range");
     return saved === "24h" || saved === "7d" || saved === "30d"
       ? saved
       : "24h";
@@ -26,7 +27,7 @@ export default function UsagePage() {
   const current = useRef(range);
   useEffect(() => {
     current.current = range;
-    localStorage.setItem("hangar-usage-range", range);
+    preferences.setItem("hangar-usage-range", range);
   }, [range]);
   const sequence = useRef(0);
   const load = async () => {
