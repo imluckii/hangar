@@ -123,7 +123,7 @@ export default function RoutingPage() {
     <Page>
       <PageHeader
         title="Routing"
-        description="Set account selection and retry rules."
+        description="Choose how requests move through the account pool."
       />
       {restored && dirty && (
         <p className="mb-3 text-small text-mid" role="status">
@@ -210,7 +210,7 @@ export default function RoutingPage() {
                           );
                   })
                 }
-                className={`min-h-11 cursor-pointer rounded-md px-4 text-small ${draft.failover.transientStatuses.includes(code) ? "bg-accent text-bg0" : "bg-bg0 text-mid"}`}
+                className={`min-h-11 cursor-pointer rounded-md px-4 text-small ${draft.failover.transientStatuses.includes(code) ? "border border-accent/60 bg-bg2 text-hi" : "border border-transparent bg-bg0 text-mid"}`}
               >
                 {code}
               </button>
@@ -329,7 +329,7 @@ export default function RoutingPage() {
         </Panel>
       </fieldset>
       {dirty && (
-        <div className="routing-save-dock z-20 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line2 bg-bg2 p-4">
+        <div className="routing-save-dock data-enter z-20 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line2 bg-bg2 p-4">
           <p className="text-small text-mid">Unsaved routing changes</p>
           <div className="flex gap-2">
             <Button

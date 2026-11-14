@@ -62,7 +62,7 @@ export default function EnvironmentsPage() {
     setCreateError(null);
     try {
       setMinted(await api.environments.createToken(name.trim().toLowerCase()));
-    } catch (e) {
+    } catch {
       setCreateError(
         "Couldn’t create the connect command. Check the machine name and try again.",
       );
@@ -92,11 +92,11 @@ export default function EnvironmentsPage() {
     <Page>
       <PageHeader
         title="Environments"
-        description="Connect a machine or revoke its proxy access."
+        description="Connect machines and manage their access to the pool."
         actions={
           envs.length > 0 && (
             <Button variant="primary" onClick={() => setOpen(true)}>
-              Add environment
+              Connect machine
             </Button>
           )
         }
@@ -128,6 +128,12 @@ export default function EnvironmentsPage() {
                 <h2 className="truncate text-body font-medium" title={env.name}>
                   {env.name}
                 </h2>
+                <p
+                  className="mt-2 truncate font-mono text-caption text-low"
+                  title={env.keyName}
+                >
+                  {env.keyName}
+                </p>
                 <p className="mt-2 text-caption text-low">
                   Last seen {relTime(env.lastSeenAt, now)}
                 </p>
@@ -151,12 +157,39 @@ export default function EnvironmentsPage() {
                     {env.clientVersion ? ` / ${env.clientVersion}` : ""}
                   </p>
                 </div>
-                <DangerConfirm
-                  target={env.name}
-                  label="Revoke"
-                  confirmLabel="Revoke access?"
-                  onConfirm={() => revoke(env)}
-                />
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        await api.keys.setDisabled(
+                          env.keyName,
+                          !env.keyDisabled,
+                        );
+                        await load();
+                      } catch (e) {
+                        toast(
+                          e instanceof Error
+                            ? e.message
+                            : "Couldn’t update access; try again.",
+                          "err",
+                        );
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    {env.keyDisabled ? "Enable key" : "Disable key"}
+                  </Button>
+                  <DangerConfirm
+                    target={env.name}
+                    label="Revoke"
+                    confirmLabel="Revoke access?"
+                    onConfirm={() => revoke(env)}
+                  />
+                </div>
               </div>
             </article>
           ))}
@@ -167,7 +200,7 @@ export default function EnvironmentsPage() {
             body="Add an environment to get a command you can run on the machine."
             action={
               <Button variant="primary" onClick={() => setOpen(true)}>
-                Add environment
+                Connect machine
               </Button>
             }
           />
@@ -177,7 +210,7 @@ export default function EnvironmentsPage() {
         open={open}
         onClose={close}
         dismissible={!busy && !minted}
-        title={minted ? "Connect the machine" : "Add environment"}
+        title={minted ? "Connect the machine" : "Connect machine"}
       >
         {minted ? (
           <>

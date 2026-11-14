@@ -89,7 +89,7 @@ export default function KeysPage() {
     <Page>
       <PageHeader
         title="API keys"
-        description="Give each client a key and set its access limits."
+        description="Give each client a key and control its access to the pool."
         actions={
           keys.length > 0 && (
             <Button variant="primary" onClick={() => setOpen(true)}>
@@ -122,10 +122,7 @@ export default function KeysPage() {
                   />
                 }
               >
-                <h2
-                  className="truncate font-mono text-body font-medium"
-                  title={k.name}
-                >
+                <h2 className="truncate text-body font-medium" title={k.name}>
                   {k.name}
                 </h2>
                 <p className="mt-2 text-caption text-mid">
@@ -139,6 +136,12 @@ export default function KeysPage() {
                     : " / all accounts"}
                 </p>
               </ControlRow>
+              <p
+                className="mt-3 truncate font-mono text-caption text-low"
+                title="Stored key fingerprint"
+              >
+                {k.keyHash.slice(0, 6)}…{k.keyHash.slice(-6)}
+              </p>
               <div className="mt-3 flex items-center justify-between gap-3">
                 <p className="text-caption text-low">
                   Last used {relTime(k.lastUsedAt, now)}

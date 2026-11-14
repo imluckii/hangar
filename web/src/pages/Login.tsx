@@ -34,7 +34,7 @@ export default function LoginPage({
     e.preventDefault();
     if (!password || busy || mismatch) return;
     if (needsSetup && password.length < 8) {
-      setError("Pick at least 8 characters.");
+      setError("Use at least 8 characters, then try again.");
       return;
     }
     setBusy(true);
@@ -52,7 +52,7 @@ export default function LoginPage({
     } catch (err) {
       setError(
         err instanceof ApiError && err.status === 401
-          ? "Wrong password. Try again."
+          ? "The password didn’t match; enter it again."
           : err instanceof Error
             ? err.message
             : "Couldn’t sign in. Try again.",
@@ -69,7 +69,7 @@ export default function LoginPage({
         paddingBottom: "max(2rem, env(safe-area-inset-bottom))",
       }}
     >
-      <div className="w-full max-w-[340px]">
+      <div className="data-enter w-full max-w-[340px]">
         <div className="mb-6 flex flex-col items-start">
           <div className="mb-6 flex items-center gap-3 text-lead font-semibold">
             <Mark size={26} />
@@ -82,7 +82,7 @@ export default function LoginPage({
                 ? "Set your password"
                 : "Sign in"}
           </h1>
-          <p className="mt-1 text-small text-mid">
+          <p className="mt-2 text-small leading-6 text-mid">
             {gateway
               ? "Your reverse proxy handles sign-in."
               : needsSetup
@@ -92,14 +92,14 @@ export default function LoginPage({
         </div>
 
         {gateway ? (
-          <div className="rounded-xl bg-bg1 p-4 md:p-5" role="status">
+          <div className="rounded-lg bg-bg1 p-4 md:p-5" role="status">
             <p className="text-small leading-6 text-mid">
               Open the panel through its public URL to sign in. Password sign-in
               is disabled here.
             </p>
           </div>
         ) : (
-          <form onSubmit={submit} className="rounded-xl bg-bg1 p-4 md:p-5">
+          <form onSubmit={submit} className="rounded-lg bg-bg1 p-4 md:p-5">
             <label className="block">
               <span className="mb-1.5 block text-caption text-mid">
                 {needsSetup ? "New admin password" : "Admin password"}
@@ -146,7 +146,7 @@ export default function LoginPage({
             <Button
               type="submit"
               variant="primary"
-              className="mt-4 h-12 w-full sm:h-10"
+              className="mt-4 min-h-11 w-full"
               disabled={!password || busy || mismatch}
             >
               {busy

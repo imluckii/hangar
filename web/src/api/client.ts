@@ -555,7 +555,7 @@ export const api = {
         .map(([id, v]) => ({
           accountId: id,
           label: accountsById.get(id)?.label ?? id,
-          provider: accountsById.get(id)?.provider ?? "codex",
+          provider: accountsById.get(id)?.provider ?? null,
           requests: v.requests,
           tokens: v.in + v.out,
         }))

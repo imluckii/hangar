@@ -160,7 +160,7 @@ export interface ModelUsage {
 export interface AccountUsage {
   accountId: string;
   label: string;
-  provider: Provider;
+  provider: Provider | null;
   requests: number;
   tokens: number;
 }

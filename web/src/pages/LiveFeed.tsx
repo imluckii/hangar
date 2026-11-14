@@ -52,6 +52,7 @@ export default function LiveFeedPage() {
     preferences.setItem("hangar-feed-model", model);
   }, [status, provider, account, model]);
   const held = useRef(false);
+  const [streamed, setStreamed] = useState(new Set<string>());
   const now = useNow(15000);
   // New rows land at the top; keep the reader's place when scrolled away.
   const logRef = useRef<HTMLDivElement | null>(null);
@@ -102,7 +103,12 @@ export default function LiveFeedPage() {
     const stop = api.events.stream(
       (e) => {
         if (held.current) setPending((p) => merge([e], p));
-        else setEvents((list) => merge([e], list));
+        else {
+          setStreamed(
+            (previous) => new Set([...previous].slice(-(cap - 1)).concat(e.id)),
+          );
+          setEvents((list) => merge([e], list));
+        }
       },
       {
         onOpen: () => {
@@ -169,16 +175,18 @@ export default function LiveFeedPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 p-4 md:p-5">
           <div className="flex items-center gap-2 text-small">
             <span
-              className={`size-2 rounded-full ${connection === "live" ? "bg-ok" : "bg-warn"}`}
+              className={`size-2 rounded-full ${connection === "live" && !paused ? "bg-ok live-dot" : "bg-warn"}`}
             />
             <span role="status">
-              {connection === "live"
-                ? "Connected"
-                : connection === "connecting"
-                  ? "Connecting"
-                  : connection === "reconnecting"
-                    ? "Reconnecting"
-                    : "Disconnected"}
+              {paused
+                ? "Paused"
+                : connection === "live"
+                  ? "Connected"
+                  : connection === "connecting"
+                    ? "Connecting"
+                    : connection === "reconnecting"
+                      ? "Reconnecting"
+                      : "Disconnected"}
             </span>
             {paused && <span className="text-low">Display paused</span>}
           </div>
@@ -269,11 +277,13 @@ export default function LiveFeedPage() {
           className="max-h-[650px] min-h-64 overflow-y-auto border-t border-line"
         >
           {shown.map((e) => (
-            <article
+            <button
+              type="button"
               key={e.id}
+              aria-label={`Copy request id for ${e.model}, status ${e.status}`}
               onClick={() => void copyId(e.id)}
               title={`Click to copy request id ${e.id}`}
-              className="cursor-pointer border-b border-line px-4 py-3 select-none last:border-0 md:px-5"
+              className={`block w-full cursor-pointer border-b border-line px-4 py-3 text-left select-none last:border-0 hover:bg-bg2/40 md:px-5 ${streamed.has(e.id) ? "feed-enter" : ""}`}
             >
               <div className="flex items-center gap-3">
                 <span
@@ -308,12 +318,12 @@ export default function LiveFeedPage() {
                   {fmtTok(e.tokensIn)} tokens in / {fmtTok(e.tokensOut)} out
                 </p>
               </div>
-              <p className="mt-2 truncate font-mono text-fine text-low">
+              <p className="mt-2 truncate text-fine text-low">
                 {e.endpoint}
                 {e.keyName ? ` / ${e.keyName}` : ""}
                 {e.errorKind ? ` / ${e.errorKind}` : ""}
               </p>
-            </article>
+            </button>
           ))}
           {loading && events.length === 0 && (
             <div

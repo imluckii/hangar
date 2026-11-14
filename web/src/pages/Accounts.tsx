@@ -101,7 +101,7 @@ export default function AccountsPage() {
     <Page>
       <PageHeader
         title="Accounts"
-        description="Add accounts and choose which can serve requests."
+        description="Sign in providers and manage their quota windows."
         actions={
           accounts.length > 0 && (
             <Button variant="primary" onClick={() => setWizardOpen(true)}>
@@ -113,7 +113,7 @@ export default function AccountsPage() {
 
       {loadError && (
         <LoadError
-          message="Couldn’t refresh account usage. Showing the last known values. Check the connection, then retry."
+          message="Couldn’t refresh account usage; check the connection and retry while the last values stay visible."
           onRetry={() => void load()}
         />
       )}

@@ -302,7 +302,7 @@ export default function SettingsPage() {
     <Page>
       <PageHeader
         title="Settings"
-        description="Set panel access and server configuration."
+        description="Manage panel access, the server address and config file."
       />
 
       {restored && yamlDirty && (
@@ -317,9 +317,10 @@ export default function SettingsPage() {
           Server address and config edits will be saved together.
         </p>
       )}
-      <div className="flex max-w-3xl flex-col gap-3">
+      <div className="settings-groups flex flex-col gap-3">
         <Disclosure
           title="Panel access"
+          defaultOpen
           summary={
             gatewayOn ? (
               <span className="text-warn">Proxy sign-in</span>
@@ -344,7 +345,7 @@ export default function SettingsPage() {
                   />
                 }
               >
-                <p className="mt-1 text-caption leading-5 text-low">
+                <p className="mt-2 text-caption leading-5 text-low">
                   {gatewayOn
                     ? "Your reverse proxy signs you in using X-Hangar-Trust. Password sign-in is off."
                     : "Sign in with the admin password. Enable this to use your reverse proxy instead."}
@@ -395,7 +396,7 @@ export default function SettingsPage() {
             {/* admin password */}
             <div className="border-t border-line pt-5">
               <p className="text-small text-hi">Admin password</p>
-              <p className="mt-1 text-caption text-low">
+              <p className="mt-2 text-caption text-low">
                 Sessions last 24 hours. Changing it signs out every other
                 session.
               </p>
@@ -542,7 +543,7 @@ export default function SettingsPage() {
               {saveError}
             </p>
           )}
-          <div className="mt-4 flex flex-wrap items-center gap-2">
+          <div className="save-dock z-20 mt-4 flex flex-wrap items-center gap-2 rounded-md bg-bg1 p-3">
             <Button
               variant="primary"
               disabled={!yamlDirty || busy !== null || !yaml.trim()}

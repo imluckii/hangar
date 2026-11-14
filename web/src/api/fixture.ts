@@ -29,11 +29,12 @@ const rpmSeries = Array.from({ length: 60 }, (_, i) => {
 
 const quotaSeries = Array.from({ length: 49 }, (_, i) => {
   const t = iso((i - 48) * 30 * min);
-  const remaining = 55 - i * 0.35 + Math.sin(i / 9) * 1.2;
+  const remaining = 90 - i * 0.75 + Math.sin(i / 9) * 1.2;
   return {
     ts: t,
     remaining_pct: Math.round(remaining * 10) / 10,
-    drain_per_hour: i === 0 ? null : Math.round(0.7 * 10) / 10,
+    total_pct: 200,
+    drain_per_hour: i === 0 ? null : 1.5,
   };
 });
 
@@ -128,7 +129,13 @@ const ROUTES: Record<string, Route> = {
     requests_per_minute: 4.2,
     window_5m: { requests: 12, errors: 0, error_rate: 0 },
     rpm_series: rpmSeries,
-    today: { requests: 184, errors: 2, tokens_in: 1_240_000, tokens_out: 388_000, cached: 640_000 },
+    today: {
+      requests: 184,
+      errors: 2,
+      tokens_in: 1_240_000,
+      tokens_out: 388_000,
+      cached: 640_000,
+    },
     uptime_seconds: 3 * 3600 + 12 * 60,
     active_sessions: 2,
   }),
@@ -149,8 +156,16 @@ const ROUTES: Record<string, Route> = {
         last_refresh: iso(-42 * min),
         last_seen: iso(-2 * min),
         limits: {
-          primary: { percent_used: 62, window_seconds: 18_000, resets_in_seconds: 6_420 },
-          secondary: { percent_used: 31, window_seconds: 604_800, resets_in_seconds: 210_000 },
+          primary: {
+            percent_used: 62,
+            window_seconds: 18_000,
+            resets_in_seconds: 6_420,
+          },
+          secondary: {
+            percent_used: 31,
+            window_seconds: 604_800,
+            resets_in_seconds: 210_000,
+          },
           captured_at: iso(-2 * min),
         },
       },
@@ -168,8 +183,16 @@ const ROUTES: Record<string, Route> = {
         last_refresh: iso(-88 * min),
         last_seen: iso(-6 * min),
         limits: {
-          primary: { percent_used: 84, window_seconds: 18_000, resets_in_seconds: 2_140 },
-          secondary: { percent_used: 12, window_seconds: 604_800, resets_in_seconds: 260_000 },
+          primary: {
+            percent_used: 84,
+            window_seconds: 18_000,
+            resets_in_seconds: 2_140,
+          },
+          secondary: {
+            percent_used: 12,
+            window_seconds: 604_800,
+            resets_in_seconds: 260_000,
+          },
           captured_at: iso(-6 * min),
         },
       },
@@ -187,15 +210,19 @@ const ROUTES: Record<string, Route> = {
         last_refresh: iso(-5 * 60 * min),
         last_seen: iso(-31 * min),
         limits: {
-          primary: { percent_used: 100, window_seconds: 18_000, resets_in_seconds: 480 },
+          primary: {
+            percent_used: 100,
+            window_seconds: 18_000,
+            resets_in_seconds: 480,
+          },
           captured_at: iso(-31 * min),
         },
       },
     ],
   }),
 
-  "/api/admin/quota-history": () => ({
-    window: "24h",
+  "/api/admin/quota-history": (url) => ({
+    window: url.searchParams.get("window") ?? "24h",
     series: quotaSeries,
     accounts: [
       {
@@ -215,34 +242,148 @@ const ROUTES: Record<string, Route> = {
         secondary_resets_s: 260_000,
       },
     ],
-    pooled: { remaining_pct: 38.4, total_pct: 70, accounts: 2, drain_per_hour: 0.7 },
-    pooled_weekly: { remaining_pct: 69, total_pct: 100, accounts: 2, drain_per_hour: 0.2 },
+    pooled: {
+      remaining_pct: 54,
+      total_pct: 200,
+      accounts: 2,
+      drain_per_hour: 1.5,
+    },
+    pooled_weekly: {
+      remaining_pct: 157,
+      total_pct: 200,
+      accounts: 2,
+      drain_per_hour: 0,
+    },
   }),
 
   "/api/admin/events/recent": () => ({
     events: [
-      ["gpt-5.2", "chat/completions", 200, 12_400, 4_120, 0.9, "acc-codex-1", "codex", "opencode-fleet", 2],
-      ["claude-sonnet-4-5", "messages", 200, 9_800, 2_310, 1.4, "acc-claude-1", "claude", "t3-agent", 5],
-      ["gpt-5-mini", "chat/completions", 429, 0, 0, 0.3, "acc-codex-2", "codex", "opencode-fleet", 8, "rate_limited"],
-      ["gpt-5.2", "responses", 200, 31_500, 8_900, 11.8, "acc-codex-1", "codex", "opencode-fleet", 11],
-      ["claude-sonnet-4-5", "messages", 200, 6_200, 1_050, 0.8, "acc-claude-1", "claude", "t3-agent", 14],
-      ["gpt-5.2", "chat/completions", 502, 0, 0, 24.6, "acc-codex-1", "codex", "opencode-fleet", 17, "upstream_error"],
-      ["claude-haiku-4-5", "messages", 200, 1_400, 310, 0.4, "acc-claude-1", "claude", "t3-agent", 21],
-      ["gpt-5-mini", "chat/completions", 200, 2_900, 640, 0.5, "acc-codex-1", "codex", "opencode-fleet", 26],
-    ].map(([model, face, status, tin, tout, lat, acc, provider, key, minsAgo, err]) => ({
-      time: iso(-((minsAgo as number) * min)),
-      account_id: acc,
-      provider,
-      model,
-      key_name: key,
-      face,
-      stream: true,
-      status,
-      latency_ms: Math.round((lat as number) * 1000),
-      input_tokens: tin,
-      output_tokens: tout,
-      error_kind: err,
-    })),
+      [
+        "gpt-5.2",
+        "chat/completions",
+        200,
+        12_400,
+        4_120,
+        0.9,
+        "acc-codex-1",
+        "codex",
+        "opencode-fleet",
+        2,
+      ],
+      [
+        "claude-sonnet-4-5",
+        "messages",
+        200,
+        9_800,
+        2_310,
+        1.4,
+        "acc-claude-1",
+        "claude",
+        "t3-agent",
+        5,
+      ],
+      [
+        "gpt-5-mini",
+        "chat/completions",
+        429,
+        0,
+        0,
+        0.3,
+        "acc-codex-2",
+        "codex",
+        "opencode-fleet",
+        8,
+        "rate_limited",
+      ],
+      [
+        "gpt-5.2",
+        "responses",
+        200,
+        31_500,
+        8_900,
+        11.8,
+        "acc-codex-1",
+        "codex",
+        "opencode-fleet",
+        11,
+      ],
+      [
+        "claude-sonnet-4-5",
+        "messages",
+        200,
+        6_200,
+        1_050,
+        0.8,
+        "acc-claude-1",
+        "claude",
+        "t3-agent",
+        14,
+      ],
+      [
+        "gpt-5.2",
+        "chat/completions",
+        502,
+        0,
+        0,
+        24.6,
+        "acc-codex-1",
+        "codex",
+        "opencode-fleet",
+        17,
+        "upstream_error",
+      ],
+      [
+        "claude-haiku-4-5",
+        "messages",
+        200,
+        1_400,
+        310,
+        0.4,
+        "acc-claude-1",
+        "claude",
+        "t3-agent",
+        21,
+      ],
+      [
+        "gpt-5-mini",
+        "chat/completions",
+        200,
+        2_900,
+        640,
+        0.5,
+        "acc-codex-1",
+        "codex",
+        "opencode-fleet",
+        26,
+      ],
+    ].map(
+      ([
+        model,
+        face,
+        status,
+        tin,
+        tout,
+        lat,
+        acc,
+        provider,
+        key,
+        minsAgo,
+        err,
+      ]) => ({
+        time: iso(-((minsAgo as number) * min)),
+        account_id: acc,
+        provider,
+        model,
+        key_name: key,
+        face,
+        stream: true,
+        status,
+        latency_ms: Math.round((lat as number) * 1000),
+        input_tokens: tin,
+        output_tokens: tout,
+        error_kind: err,
+      }),
+    ),
   }),
 
   "/api/admin/usage": (url) => {
@@ -250,17 +391,57 @@ const ROUTES: Record<string, Route> = {
     if (groupBy === "model") {
       return {
         rows: [
-          { bucket: iso(-3600_000), group: "gpt-5.2", requests: 96, errors: 1, input_tokens: 620_000, output_tokens: 205_000, cached_tokens: 310_000 },
-          { bucket: iso(-3600_000), group: "claude-sonnet-4-5", requests: 58, errors: 0, input_tokens: 390_000, output_tokens: 131_000, cached_tokens: 220_000 },
-          { bucket: iso(-3600_000), group: "gpt-5-mini", requests: 30, errors: 1, input_tokens: 230_000, output_tokens: 52_000, cached_tokens: 110_000 },
+          {
+            bucket: iso(-3600_000),
+            group: "gpt-5.2",
+            requests: 96,
+            errors: 1,
+            input_tokens: 620_000,
+            output_tokens: 205_000,
+            cached_tokens: 310_000,
+          },
+          {
+            bucket: iso(-3600_000),
+            group: "claude-sonnet-4-5",
+            requests: 58,
+            errors: 0,
+            input_tokens: 390_000,
+            output_tokens: 131_000,
+            cached_tokens: 220_000,
+          },
+          {
+            bucket: iso(-3600_000),
+            group: "gpt-5-mini",
+            requests: 30,
+            errors: 1,
+            input_tokens: 230_000,
+            output_tokens: 52_000,
+            cached_tokens: 110_000,
+          },
         ],
       };
     }
     if (groupBy === "account") {
       return {
         rows: [
-          { bucket: iso(-3600_000), group: "acc-codex-1", requests: 121, errors: 1, input_tokens: 840_000, output_tokens: 262_000, cached_tokens: 420_000 },
-          { bucket: iso(-3600_000), group: "acc-claude-1", requests: 61, errors: 1, input_tokens: 390_000, output_tokens: 126_000, cached_tokens: 220_000 },
+          {
+            bucket: iso(-3600_000),
+            group: "acc-codex-1",
+            requests: 121,
+            errors: 1,
+            input_tokens: 840_000,
+            output_tokens: 262_000,
+            cached_tokens: 420_000,
+          },
+          {
+            bucket: iso(-3600_000),
+            group: "acc-claude-1",
+            requests: 61,
+            errors: 1,
+            input_tokens: 390_000,
+            output_tokens: 126_000,
+            cached_tokens: 220_000,
+          },
         ],
       };
     }
@@ -387,10 +568,16 @@ const originalFetch = window.fetch.bind(window);
 
 window.fetch = async (input, init) => {
   const url = new URL(
-    typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input.url,
     location.href,
   );
-  const route = url.pathname.startsWith("/api/admin/") ? ROUTES[url.pathname] : undefined;
+  const route = url.pathname.startsWith("/api/admin/")
+    ? ROUTES[url.pathname]
+    : undefined;
   if (!route) return originalFetch(input, init);
   await new Promise((r) => setTimeout(r, 60)); // let loading states show
   return new Response(JSON.stringify(route(url, init)), {

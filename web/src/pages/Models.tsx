@@ -13,6 +13,8 @@ import { Modal } from "../components/Modal";
 import { Toggle } from "../components/Toggle";
 import { useToast } from "../components/Toast";
 import { cn } from "../lib/cn";
+import { ProviderDot } from "../components/Status";
+import type { Provider } from "../api/types";
 import { fmtInt, fmtTok, plural } from "../lib/format";
 import {
   allowModelRows,
@@ -36,7 +38,13 @@ function loadList(key: string): string[] {
   }
 }
 
-function DetailLine({ label, value }: { label: string; value?: string | null }) {
+function DetailLine({
+  label,
+  value,
+}: {
+  label: string;
+  value?: string | null;
+}) {
   if (value === undefined || value === null || value === "") return null;
   return (
     <p className="flex min-w-0 gap-2 text-caption text-mid">
@@ -289,7 +297,7 @@ export default function ModelsPage() {
                     aria-controls={`rows-${group.provider}`}
                     className="flex min-h-11 min-w-0 flex-1 cursor-pointer flex-col items-start rounded-md text-left"
                   >
-                    <span className="flex items-center gap-1.5 text-body font-medium text-hi">
+                    <span className="flex items-center gap-2 text-body font-medium text-hi">
                       <ChevronDown
                         size={16}
                         strokeWidth={1.5}
@@ -298,6 +306,7 @@ export default function ModelsPage() {
                           isCollapsed(group.provider) && "-rotate-90",
                         )}
                       />
+                      <ProviderDot provider={group.provider as Provider} />
                       {group.provider}
                     </span>
                     <span className="mt-2 text-caption text-mid">
@@ -401,7 +410,7 @@ export default function ModelsPage() {
                             allowModelRows(hidden, [row], hiddenSet.has(key)),
                           );
                       }}
-                      className="model-row cursor-pointer border-t border-line px-2 py-1.5 md:px-5 md:py-2"
+                      className="model-row cursor-pointer border-t border-line px-4 py-3 md:px-5"
                     >
                       <div role="cell" className="min-w-0 self-center">
                         <div className="flex min-w-0 items-center">
@@ -436,12 +445,15 @@ export default function ModelsPage() {
                             className="shrink-0"
                             onClick={(event) => event.stopPropagation()}
                           >
-                            <CopyButton text={row.id} label={`Copy ${row.id}`} />
+                            <CopyButton
+                              text={row.id}
+                              label={`Copy ${row.id}`}
+                            />
                           </span>
                         </div>
                         {chips.length > 0 && (
                           <p
-                            className="mt-0.5 truncate text-caption text-mid max-md:pl-11"
+                            className="mt-2 truncate text-caption text-mid max-md:pl-11"
                             title={details}
                           >
                             <span className="md:hidden">
@@ -453,7 +465,7 @@ export default function ModelsPage() {
                         {expanded && (
                           <div
                             id={`detail-${key}`}
-                            className="mt-2 space-y-1.5 border-t border-line px-0 pt-2 max-md:ml-11"
+                            className="mt-2 space-y-2 border-t border-line px-0 pt-2 max-md:ml-11"
                             onClick={(event) => event.stopPropagation()}
                           >
                             <DetailLine label="Name" value={row.displayName} />
@@ -469,7 +481,7 @@ export default function ModelsPage() {
                               label="Reasoning tiers"
                               value={row.reasoningLevels?.join(", ")}
                             />
-                            <div className="flex min-w-0 items-center gap-1 pt-0.5">
+                            <div className="flex min-w-0 items-center gap-1 pt-2">
                               <span className="w-28 shrink-0 text-caption text-mid">
                                 Model id
                               </span>
@@ -479,10 +491,7 @@ export default function ModelsPage() {
                               <span
                                 onClick={(event) => event.stopPropagation()}
                               >
-                                <CopyButton
-                                  text={key}
-                                  label={`Copy ${key}`}
-                                />
+                                <CopyButton text={key} label={`Copy ${key}`} />
                               </span>
                             </div>
                           </div>

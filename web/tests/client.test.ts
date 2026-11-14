@@ -135,3 +135,23 @@ test("wrong current password is a form error; an expired admin session still sig
     globalThis.window = previousWindow;
   }
 });
+
+test("usage from removed accounts stays unattributed instead of inventing a provider", async () => {
+  globalThis.fetch = async (url) =>
+    String(url).includes("/accounts")
+      ? reply({ accounts: [] })
+      : reply({
+          rows: [
+            {
+              bucket: new Date().toISOString(),
+              group: "removed-account",
+              requests: 1,
+              errors: 0,
+              input_tokens: 7,
+              output_tokens: 3,
+              cached_tokens: 0,
+            },
+          ],
+        });
+  assert.equal((await api.usage("24h")).byAccount[0].provider, null);
+});

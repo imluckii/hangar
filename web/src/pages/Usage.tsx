@@ -9,18 +9,22 @@ import { Segmented } from "../components/Segmented";
 import { AreaChart } from "../components/charts/AreaChart";
 import { fmtInt, fmtPct, fmtTok } from "../lib/format";
 import { useInterval } from "../lib/hooks";
+import { StatStrip, TweenNumber } from "../components/Stats";
+import { ProviderDot, ProviderTag } from "../components/Status";
+import type { Provider } from "../api/types";
 const ranges = [
   { value: "24h" as const, label: "24 hours" },
   { value: "7d" as const, label: "7 days" },
   { value: "30d" as const, label: "30 days" },
 ];
 export default function UsagePage() {
+  const [metric, setMetric] = useState<"requests" | "tokens">("requests");
   const [range, setRange] = useState<UsageRange>(() => {
-    const saved = preferences.getItem("hangar-usage-range");
-    return saved === "24h" || saved === "7d" || saved === "30d"
-      ? saved
-      : "24h";
-  }),
+      const saved = preferences.getItem("hangar-usage-range");
+      return saved === "24h" || saved === "7d" || saved === "30d"
+        ? saved
+        : "24h";
+    }),
     [data, setData] = useState<Usage | null>(null),
     [error, setError] = useState<string | null>(null),
     [busy, setBusy] = useState(false);
@@ -65,20 +69,45 @@ export default function UsagePage() {
   const label = ranges.find((r) => r.value === data.range)?.label;
   const t = data.totals;
   const pending = data.range !== range;
+  const formatMetric = metric === "requests" ? fmtInt : fmtTok;
+  const providerTotals = new Map<Provider | null, number>();
+  for (const a of data.byAccount)
+    providerTotals.set(
+      a.provider,
+      (providerTotals.get(a.provider) ?? 0) +
+        (metric === "requests" ? a.requests : a.tokens),
+    );
+  const attributed = [...providerTotals.values()].reduce((a, b) => a + b, 0);
   return (
     <Page>
       <PageHeader
         title="Usage"
-        description="Check request volume, token use and errors."
+        description="Review request volume, tokens and errors across the pool."
       />
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Segmented
-          ariaLabel="Usage time range"
-          options={ranges}
-          value={range}
-          onChange={setRange}
-        />
-        <Button disabled={busy} onClick={() => void load()}>
+        <div className="flex flex-wrap items-center gap-3">
+          <Segmented
+            ariaLabel="Usage metric"
+            value={metric}
+            onChange={setMetric}
+            options={[
+              { value: "requests", label: "Requests" },
+              { value: "tokens", label: "Tokens" },
+            ]}
+          />
+          <Segmented
+            ariaLabel="Usage time range"
+            options={ranges}
+            value={range}
+            onChange={setRange}
+          />
+        </div>
+        <Button
+          variant="ghost"
+          className="ml-auto"
+          disabled={busy}
+          onClick={() => void load()}
+        >
           {busy ? "Refreshing" : "Refresh"}
         </Button>
       </div>
@@ -94,9 +123,17 @@ export default function UsagePage() {
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-caption text-mid">
-              Requests in the last {label}
+              {metric === "requests" ? "Requests" : "Tokens"} in the last{" "}
+              {label}
             </p>
-            <p className="metric mt-2">{fmtInt(t.requests)}</p>
+            <p className="metric mt-2 text-accent">
+              <TweenNumber
+                value={
+                  metric === "requests" ? t.requests : t.tokensIn + t.tokensOut
+                }
+                format={formatMetric}
+              />
+            </p>
           </div>
           <div className="text-small leading-6 text-mid">
             <p>
@@ -115,12 +152,20 @@ export default function UsagePage() {
         <div className="mt-5">
           {t.requests ? (
             <AreaChart
-              points={data.series.map((b) => ({ t: b.t, v: b.requests }))}
-              secondary={data.series.map((b) => ({ t: b.t, v: b.errors }))}
-              primaryLabel="Requests"
-              secondaryLabel="Errors"
-              label={`Requests and errors in the last ${label}`}
-              formatValue={fmtInt}
+              points={data.series.map((b) => ({
+                t: b.t,
+                v: metric === "requests" ? b.requests : b.tokens,
+              }))}
+              secondary={
+                metric === "requests"
+                  ? data.series.map((b) => ({ t: b.t, v: b.errors }))
+                  : undefined
+              }
+              primaryLabel={metric === "requests" ? "Requests" : "Tokens"}
+              secondaryLabel={metric === "requests" ? "Errors" : undefined}
+              label={`${metric === "requests" ? "Requests and errors" : "Tokens"} in the last ${label}`}
+              revealKey={`${range}-${metric}`}
+              formatValue={formatMetric}
               height={248}
               mobileHeight={192}
             />
@@ -132,6 +177,109 @@ export default function UsagePage() {
           )}
         </div>
       </Panel>
+      <div className="mt-3">
+        <StatStrip
+          items={[
+            {
+              value: <TweenNumber value={t.tokensOut} format={fmtTok} />,
+              label: "Output tokens",
+              detail: `${fmtTok(t.tokensIn)} input tokens`,
+            },
+            {
+              value: t.requests ? fmtPct((t.errors / t.requests) * 100) : "—",
+              label: "Error rate",
+              detail: `${fmtInt(t.errors)} ${t.errors === 1 ? "request" : "requests"} failed`,
+            },
+            {
+              value: t.tokensIn
+                ? fmtPct((t.cached / t.tokensIn) * 100, 0)
+                : "—",
+              label: "Input cached",
+              detail: `${fmtTok(t.cached)} cached tokens`,
+            },
+            {
+              value: (
+                <TweenNumber
+                  value={
+                    metric === "requests"
+                      ? t.tokensIn + t.tokensOut
+                      : t.requests
+                  }
+                  format={metric === "requests" ? fmtTok : fmtInt}
+                />
+              ),
+              label: metric === "requests" ? "Tokens processed" : "Requests",
+              detail:
+                metric === "requests"
+                  ? `${fmtTok(t.tokensIn)} in / ${fmtTok(t.tokensOut)} out`
+                  : `In the last ${label}`,
+            },
+          ]}
+        />
+      </div>
+      {attributed > 0 && (
+        <section className="mt-6">
+          <h2 className="mb-3 text-lead font-medium">By provider</h2>
+          <Panel>
+            <div className="flex flex-col gap-4">
+              {[...providerTotals]
+                .sort((a, b) => b[1] - a[1])
+                .map(([provider, value]) => (
+                  <div key={provider}>
+                    <div className="mb-2 flex items-center justify-between gap-3 text-caption">
+                      <span className="flex items-center gap-2">
+                        {provider && <ProviderDot provider={provider} />}
+                        {provider ? (
+                          <ProviderTag provider={provider} />
+                        ) : (
+                          "Unattributed"
+                        )}
+                      </span>
+                      <span className="tnum text-mid">
+                        {formatMetric(value)} /{" "}
+                        {fmtPct((value / attributed) * 100, 0)}
+                      </span>
+                    </div>
+                    <div className="h-1 overflow-hidden rounded-full bg-bg3">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${(value / attributed) * 100}%`,
+                          background: `var(--color-${provider === "opencode-go" ? "opencode" : (provider ?? "mid")})`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </Panel>
+        </section>
+      )}
+      {t.requests > 0 && (
+        <section className="mt-6">
+          <h2 className="mb-3 text-lead font-medium">
+            {metric === "requests" ? "Tokens over time" : "Requests over time"}
+          </h2>
+          <Panel>
+            <AreaChart
+              points={data.series.map((b) => ({
+                t: b.t,
+                v: metric === "requests" ? b.tokens : b.requests,
+              }))}
+              label={
+                metric === "requests"
+                  ? "Token volume over time"
+                  : "Request volume over time"
+              }
+              primaryLabel={metric === "requests" ? "Tokens" : "Requests"}
+              formatValue={metric === "requests" ? fmtTok : fmtInt}
+              height={248}
+              mobileHeight={192}
+              revealKey={range + metric}
+            />
+          </Panel>
+        </section>
+      )}
       {data.byModel.length > 0 && (
         <section className="mt-6">
           <h2 className="mb-3 text-lead font-medium">By model</h2>
@@ -174,7 +322,9 @@ export default function UsagePage() {
                   <p className="truncate text-small" title={a.label}>
                     {a.label}
                   </p>
-                  <p className="mt-2 text-caption text-low">{a.provider}</p>
+                  <p className="mt-2 text-caption text-low">
+                    {a.provider ?? "Account no longer in pool"}
+                  </p>
                 </div>
                 <p className="text-right text-small tnum">
                   {fmtInt(a.requests)} requests
