@@ -202,7 +202,7 @@ export function AddAccountWizard({
                 void start(p.id);
               }}
               className={cn(
-                "flex cursor-pointer items-start gap-3 rounded-lg border p-4 text-left transition-colors duration-100",
+                "flex cursor-pointer items-start gap-3 rounded-lg border p-4 text-left transition-colors duration-[var(--dur-1)]",
                 p.enabled
                   ? "border-line2 hover:border-accent/50 hover:bg-bg2"
                   : "cursor-not-allowed border-line opacity-45",
@@ -210,17 +210,27 @@ export function AddAccountWizard({
             >
               <div className="min-w-0 flex-1">
                 <span className="text-small font-medium text-hi">{p.name}</span>
-                <p className="mt-1 text-small leading-5 text-mid">{p.note}</p>
+                <p className="mt-2 text-small leading-5 text-mid">{p.note}</p>
               </div>
             </button>
           ))}
           {starting && (
-            <p className="text-small text-mid" role="status" tabIndex={-1} ref={startStatusRef}>
+            <p
+              className="text-small text-mid"
+              role="status"
+              tabIndex={-1}
+              ref={startStatusRef}
+            >
               Starting sign-in… You can cancel while you wait.
             </p>
           )}
           {error && (
-            <p className="text-small text-err" role="alert" tabIndex={-1} ref={pickErrorRef}>
+            <p
+              className="text-small text-err"
+              role="alert"
+              tabIndex={-1}
+              ref={pickErrorRef}
+            >
               {error}
             </p>
           )}
@@ -290,7 +300,7 @@ export function AddAccountWizard({
           <p className="max-w-full break-words text-lead font-medium text-hi">
             {done.label}
           </p>
-          <p className="mt-1 text-small text-mid">
+          <p className="mt-2 text-small text-mid">
             {done.provider === "codex" ? "Codex" : "Claude"}
             {done.plan ? ` · ${done.plan}` : ""} · routing enabled
           </p>

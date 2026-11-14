@@ -47,8 +47,8 @@ const PROVIDER_COLOR: Record<Provider, string> = {
   codex: "bg-codex",
   claude: "bg-claude",
   grok: "bg-grok",
-  "opencode-go": "bg-accent",
-  zai: "bg-mid",
+  "opencode-go": "bg-opencode",
+  zai: "bg-zai",
 };
 
 const PROVIDER_LABEL: Record<Provider, string> = {

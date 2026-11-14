@@ -35,7 +35,7 @@ export function Toggle({
         className={cn(
           "absolute top-1/2 size-4 -translate-y-1/2 rounded-full",
           checked ? "bg-bg0" : "bg-mid",
-          "left-[14px] transition-transform duration-100",
+          "left-[14px] transition-transform duration-[var(--dur-1)]",
           checked ? "translate-x-5" : "translate-x-0",
         )}
       />

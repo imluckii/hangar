@@ -1,10 +1,9 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import { cn } from "../lib/cn";
-
 export interface SegmentOption<T extends string> {
   value: T;
   label: string;
 }
-
 export function Segmented<T extends string>({
   options,
   value,
@@ -18,40 +17,64 @@ export function Segmented<T extends string>({
   onChange: (next: T) => void;
   size?: "sm" | "md";
   className?: string;
-  /** What the group chooses between, e.g. "Time range". */
   ariaLabel: string;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [slot, setSlot] = useState<{ left: number; width: number } | null>(
+    null,
+  );
+  const optionKey = options.map((o) => o.value).join("|");
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const buttons = [...el.querySelectorAll<HTMLButtonElement>("button")];
+      const active = buttons.find((b) => b.dataset.value === value);
+      setSlot(
+        active && buttons.every((b) => b.offsetTop === active.offsetTop)
+          ? { left: active.offsetLeft, width: active.offsetWidth }
+          : null,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [value, optionKey]);
   return (
     <div
+      ref={ref}
       role="group"
       aria-label={ariaLabel}
       className={cn(
-        "inline-flex max-w-full flex-wrap items-center gap-2",
+        "relative inline-flex max-w-full flex-wrap items-center gap-2",
         className,
       )}
     >
-      {options.map((opt) => {
-        const active = opt.value === value;
-        return (
-          <button
-            key={opt.value}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(opt.value)}
-            className={cn(
-              "hit cursor-pointer rounded-sm text-mid transition-colors duration-100 active:opacity-75",
-              // 44px targets on touch; compact from sm
-              size === "sm"
-                ? "min-h-11 min-w-11 px-3 text-small sm:min-h-11 sm:min-w-11 sm:px-2 sm:py-1 sm:text-caption"
-                : "min-h-11 min-w-11 px-3 text-small sm:min-h-11 sm:min-w-11 sm:px-3 sm:py-2",
-              active && "bg-bg2 text-hi",
-              !active && "hover:text-hi",
-            )}
-          >
-            {opt.label}
-          </button>
-        );
-      })}
+      {slot && (
+        <span
+          aria-hidden
+          className="segment-pill"
+          style={{ width: slot.width, transform: `translateX(${slot.left}px)` }}
+        />
+      )}
+      {options.map((opt) => (
+        <button
+          key={opt.value}
+          data-value={opt.value}
+          type="button"
+          aria-pressed={opt.value === value}
+          onClick={() => onChange(opt.value)}
+          className={cn(
+            "relative z-10 min-h-11 min-w-11 cursor-pointer rounded-md px-3 text-small transition-colors",
+            size === "sm" && "sm:text-caption",
+            opt.value === value ? "text-hi" : "text-mid hover:text-hi",
+            !slot && opt.value === value && "bg-bg2",
+          )}
+        >
+          {opt.label}
+        </button>
+      ))}
     </div>
   );
 }

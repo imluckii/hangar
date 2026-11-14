@@ -51,8 +51,7 @@ export function PageHeader({
 }) {
   return (
     <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
-      {/* flex-1 keeps the basis at zero: a long description can't push a
-          lone action onto its own wrapped row on phones */}
+      {/* Mobile actions wrap below the full-width title and align right. */}
       <div className="min-w-0 basis-full sm:basis-auto sm:flex-1">
         <h1 className="text-title leading-tight font-medium tracking-tight text-hi">
           {title}
@@ -62,7 +61,9 @@ export function PageHeader({
         </p>
       </div>
       {actions && (
-        <div className="flex shrink-0 items-center gap-2">{actions}</div>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {actions}
+        </div>
       )}
     </header>
   );

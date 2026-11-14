@@ -10,6 +10,7 @@ export function Modal({
   footer,
   width = "max-w-md",
   dismissible = true,
+  sheet = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -18,6 +19,7 @@ export function Modal({
   footer?: ReactNode;
   width?: string;
   dismissible?: boolean;
+  sheet?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -89,9 +91,9 @@ export function Modal({
         if (e.target === e.currentTarget && dismissible) onClose();
       }}
       style={{ width: "calc(100% - 32px)" }}
-      className={`fixed inset-0 m-auto max-h-[calc(100dvh-32px)] overflow-y-auto rounded-xl border border-line2 bg-bg1 p-0 text-hi backdrop:bg-black/70 ${width}`}
+      className={`fixed inset-0 m-auto max-h-[calc(100dvh-32px)] overflow-y-auto rounded-xl border border-line2 bg-bg1 p-0 text-hi backdrop:bg-black/70 ${width} ${sheet ? "sheet-dialog" : ""}`}
     >
-      <div className={`mx-auto w-full ${width}`}>
+      <div className={`mx-auto w-full ${width} ${sheet ? "sheet-dialog" : ""}`}>
         <header className="flex min-h-16 items-center justify-between gap-3 px-4 md:px-5">
           <h2 id={id} className="text-lead font-medium">
             {title}

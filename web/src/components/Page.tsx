@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { cn } from "../lib/cn";
 
-/** Route-level wrapper. No entrance animation — the page is just there. */
+/** Route motion is owned by Shell; content swaps opt in separately. */
 export function Page({ children }: { children: ReactNode }) {
   return <main>{children}</main>;
 }

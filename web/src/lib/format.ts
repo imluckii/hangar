@@ -50,7 +50,10 @@ export function relTime(iso: string | null | undefined, now?: number): string {
   const deltaSec = (new Date(iso).getTime() - (now ?? Date.now())) / 1000;
   const p = parts(deltaSec);
   if (p.length === 0) return "just now";
-  const top = p.map(([v, u]) => `${v}${u}`).slice(0, 2).join(" ");
+  const top = p
+    .map(([v, u]) => `${v}${u}`)
+    .slice(0, 2)
+    .join(" ");
   return deltaSec < 0 ? `${top} ago` : `in ${top}`;
 }
 
@@ -74,10 +77,13 @@ export function fmtAxis(iso: string, longSpan: boolean): string {
 /** Crosshair label: "Wed 12:45 AM" — weekday + 12h clock, like the ref. */
 export function fmtDayTime(iso: string): string {
   const d = new Date(iso);
-  return `${d.toLocaleDateString("en-US", { weekday: "short" })} ${d.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-  })}`;
+  return `${d.toLocaleDateString("en-US", { weekday: "short" })} ${d.toLocaleTimeString(
+    "en-US",
+    {
+      hour: "numeric",
+      minute: "2-digit",
+    },
+  )}`;
 }
 
 /** Rates: one decimal under 100, plain integers above ("5.2", "11,200"). */

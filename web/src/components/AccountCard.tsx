@@ -3,7 +3,7 @@ import type { Account } from "../api/types";
 import { Button } from "./Button";
 import { DangerConfirm } from "./DangerConfirm";
 import { LimitBars } from "./LimitBars";
-import { ProviderTag, StatusPill } from "./Status";
+import { ProviderDot, ProviderTag, StatusPill } from "./Status";
 import { fmtInt, fmtTok, relTime } from "../lib/format";
 import { useNow } from "../lib/hooks";
 export function AccountCard({
@@ -30,11 +30,14 @@ export function AccountCard({
     <article className="p-4 md:p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="truncate text-lead font-medium" title={a.label}>
-            {a.label}
-          </h2>
+          <div className="flex min-w-0 items-center gap-2">
+            <ProviderDot provider={a.provider} />
+            <h2 className="truncate text-lead font-medium" title={a.label}>
+              {a.label}
+            </h2>
+          </div>
           <p
-            className="mt-2 truncate font-mono text-caption text-low"
+            className="mt-2 truncate text-caption text-low"
             title={a.email || a.id}
           >
             {a.email || a.id}
@@ -57,8 +60,13 @@ export function AccountCard({
           {a.reason}
         </p>
       )}
-      <div className="mt-4 max-w-xl">
+      <div className="mt-4 max-w-xl lg:max-w-none">
         <LimitBars limits={a.limits} now={now} />
+        {a.limits && (
+          <p className="mt-3 text-caption text-low">
+            Recorded {relTime(a.limits.capturedAt, now)}
+          </p>
+        )}
       </div>
       <footer className="mt-3 flex flex-wrap items-center justify-between gap-3">
         <p className="text-caption text-low">

@@ -10,13 +10,15 @@ export function HBars({
 }) {
   const max = Math.max(...rows.map((r) => r.value), 1);
   return (
-    <div className="flex flex-col gap-3.5">
+    <div className="flex flex-col gap-3">
       {rows.map((row, i) => (
         <div
           key={i}
           className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 sm:grid-cols-[150px_1fr_64px] sm:gap-y-0"
         >
-          <div className="min-w-0 truncate text-caption text-mid sm:order-1">{row.label}</div>
+          <div className="min-w-0 truncate text-caption text-mid sm:order-1">
+            {row.label}
+          </div>
           <div className="tnum text-caption text-hi sm:order-3 sm:text-right">
             {formatValue(row.value)}
           </div>

@@ -23,16 +23,29 @@ import SettingsPage from "./pages/Settings";
 import { Mark } from "./components/Mark";
 import { PageError } from "./components/Page";
 
-class PanelBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+class PanelBoundary extends Component<
+  { children: ReactNode },
+  { failed: boolean }
+> {
   state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
-  componentDidCatch(error: Error) { console.error("Panel render failed", error); }
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(error: Error) {
+    console.error("Panel render failed", error);
+  }
   render() {
     return this.state.failed ? (
       <div className="page-width p-4 md:p-5">
-        <PageError title="The panel couldn’t load" message="Reload the panel to try again, then check the connection if it keeps happening." onRetry={() => window.location.reload()} />
+        <PageError
+          title="The panel couldn’t load"
+          message="Reload the panel to try again, then check the connection if it keeps happening."
+          onRetry={() => window.location.reload()}
+        />
       </div>
-    ) : this.props.children;
+    ) : (
+      this.props.children
+    );
   }
 }
 
@@ -60,7 +73,6 @@ function AnimatedRoutes() {
   // The panel's first call: are we set up, and do we already hold a session?
   useEffect(() => {
     let alive = true;
-    setBootError(false);
     api.auth
       .status()
       .then((s) => {
@@ -72,7 +84,10 @@ function AnimatedRoutes() {
         setBoot("ready");
       })
       .catch(() => {
-        if (alive) { setBootError(true); setBoot("ready"); }
+        if (alive) {
+          setBootError(true);
+          setBoot("ready");
+        }
       });
     return () => {
       alive = false;
@@ -92,11 +107,20 @@ function AnimatedRoutes() {
     );
   }
 
-  if (bootError) return (
-    <div className="page-width p-4 md:p-5">
-      <PageError title="Connect to Hangar" message="Couldn’t reach the panel; check the connection and try again." onRetry={() => { setBoot("loading"); setAttempt((n) => n + 1); }} />
-    </div>
-  );
+  if (bootError)
+    return (
+      <div className="page-width p-4 md:p-5">
+        <PageError
+          title="Connect to Hangar"
+          message="Couldn’t reach the panel; check the connection and try again."
+          onRetry={() => {
+            setBootError(false);
+            setBoot("loading");
+            setAttempt((n) => n + 1);
+          }}
+        />
+      </div>
+    );
 
   return (
     <>
@@ -181,9 +205,11 @@ function AnimatedRoutes() {
 export default function App() {
   return (
     <BrowserRouter>
-      <PanelBoundary><ToastProvider>
-        <AnimatedRoutes />
-      </ToastProvider></PanelBoundary>
+      <PanelBoundary>
+        <ToastProvider>
+          <AnimatedRoutes />
+        </ToastProvider>
+      </PanelBoundary>
     </BrowserRouter>
   );
 }

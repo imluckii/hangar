@@ -30,7 +30,7 @@ export function Button({
       {...rest}
       className={cn(
         "inline-flex cursor-pointer items-center justify-center gap-2 rounded-md select-none",
-        "transition-colors duration-100",
+        "transition-colors duration-[var(--dur-1)]",
         "disabled:pointer-events-none disabled:opacity-45",
         // 44px targets on touch; the compact desktop size returns at sm
         size === "sm" ? "min-h-11 px-3 text-small" : "min-h-11 px-4 text-small",
@@ -57,7 +57,7 @@ export function IconButton({
       aria-label={label}
       className={cn(
         "inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-md text-mid",
-        "transition-colors duration-100 hover:bg-bg2 hover:text-hi active:bg-bg3",
+        "transition-colors duration-[var(--dur-1)] hover:bg-bg2 hover:text-hi active:bg-bg3",
         "disabled:opacity-40 disabled:pointer-events-none",
         className,
       )}

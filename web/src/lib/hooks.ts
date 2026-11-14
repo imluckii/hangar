@@ -63,3 +63,57 @@ export function useLeaveWarning(active: boolean) {
     return () => window.removeEventListener("beforeunload", guard);
   }, [active]);
 }
+
+/** Match the CSS motion family; live changes to reduced motion cancel a tween. */
+export function useReducedMotion() {
+  const [reduced, setReduced] = useState(
+    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  useEffect(() => {
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const change = () => setReduced(query.matches);
+    query.addEventListener("change", change);
+    return () => query.removeEventListener("change", change);
+  }, []);
+  return reduced;
+}
+
+/** cubic-bezier(.2,0,0,1), shared with --ease, solved against elapsed time. */
+function motionProgress(x: number) {
+  let lo = 0,
+    hi = 1;
+  for (let i = 0; i < 12; i++) {
+    const t = (lo + hi) / 2;
+    const curveX = 0.6 * (1 - t) * (1 - t) * t + t * t * t;
+    if (curveX < x) lo = t;
+    else hi = t;
+  }
+  const t = (lo + hi) / 2;
+  return 3 * (1 - t) * t * t + t * t * t;
+}
+export function useTweenNumber(value: number) {
+  const reduced = useReducedMotion();
+  const [display, setDisplay] = useState(value);
+  const current = useRef(value);
+  useEffect(() => {
+    if (reduced || !Number.isFinite(value)) {
+      current.current = value;
+      return;
+    }
+    const from = current.current,
+      start = performance.now();
+    let frame = 0;
+    const tick = (time: number) => {
+      const progress = Math.min(1, (time - start) / 320);
+      current.current =
+        progress === 1
+          ? value
+          : from + (value - from) * motionProgress(progress);
+      setDisplay(current.current);
+      if (progress < 1) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [value, reduced]);
+  return reduced ? value : display;
+}

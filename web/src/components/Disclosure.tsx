@@ -36,14 +36,14 @@ export function Disclosure({
           <ChevronDown
             size={15}
             className={cn(
-              "shrink-0 text-low transition-transform duration-100",
+              "shrink-0 text-low transition-transform duration-[var(--dur-1)]",
               open ? "" : "-rotate-90",
             )}
           />
         </span>
       </button>
       {open && (
-        <div className="border-t border-line px-4 pb-4 pt-3 md:px-5">
+        <div className="data-enter border-t border-line px-4 pb-4 pt-3 md:px-5">
           {children}
         </div>
       )}

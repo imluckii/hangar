@@ -19,8 +19,11 @@
   --color-low: #98a5af;
 
   /* the one accent */
-  --color-accent: #a8c7da;
-  --color-accent-hi: #c4dbe8;
+  --color-accent: #f2a93b;
+  --color-accent-hi: #ffc15a;
+  --color-accent-wash: rgb(242 169 59 / 0.08);
+  --color-opencode: #7b9de8;
+  --color-zai: #c988c0;
 
   /* status (err lightened to clear AA on bg3 too) */
   --color-ok: #82c4a4;
@@ -46,6 +49,7 @@
   --text-lead: 0.9375rem; /* 15px — brand, emphasized rows */
   --text-stat: 1.1875rem; /* 19px — stat tiles */
   --text-title: 2rem; /* 32px — page titles */
+  --text-hero: clamp(40px, 6vw, 56px);
   --text-display: 2.5rem; /* 40px — display measures */
 
   /* radii: controls < cards < overlays. One ladder, no one-offs. */
@@ -68,7 +72,7 @@
     -webkit-tap-highlight-color: transparent;
   }
   ::selection {
-    background: rgb(168 199 218 / 0.28);
+    background: rgb(242 169 59 / 0.28);
   }
   *:focus-visible {
     outline: 2px solid var(--color-accent);
@@ -122,35 +126,22 @@
     background: var(--color-bg1);
   }
 
-  /* The tabs occupy their own row. The scroll viewport ends a real 24px
-     above them, so charts and controls never paint behind navigation. */
+  /* Document scrolling leaves room for the fixed tabs and their safe-area inset. */
   .app-shell {
-    display: grid;
-    height: 100dvh;
-    grid-template-rows: minmax(0, 1fr) auto;
-    row-gap: 24px;
+    min-height: 100dvh;
   }
   .app-scroll {
-    min-height: 0;
-    overflow-y: auto;
+    min-height: 100dvh;
   }
   .nav-clearance {
-    padding-bottom: 24px;
+    padding-bottom: calc(64px + env(safe-area-inset-bottom) + 24px);
   }
   .area-chart {
     height: var(--chart-mobile-height);
   }
   @media (min-width: 64rem) {
-    .app-shell {
-      display: block;
-      height: auto;
-      min-height: 100dvh;
-    }
-    .app-scroll {
-      overflow: visible;
-    }
     .nav-clearance {
-      padding-bottom: 2.5rem;
+      padding-bottom: 24px;
     }
     .area-chart {
       height: var(--chart-height);
@@ -205,14 +196,14 @@
     margin-inline: auto;
   }
   .metric {
-    font-size: clamp(36px, 5vw, 52px);
+    font-size: var(--text-hero);
     line-height: 1.12;
-    font-weight: 550;
-    letter-spacing: -0.045em;
+    font-weight: 600;
+    letter-spacing: -0.03em;
     font-variant-numeric: tabular-nums;
   }
   .quiet-link {
-    color: var(--color-accent);
+    color: var(--color-hi);
     text-underline-offset: 4px;
   }
   .quiet-link:hover {
@@ -220,7 +211,7 @@
   }
   .save-dock {
     position: sticky;
-    bottom: 16px;
+    bottom: calc(64px + env(safe-area-inset-bottom) + 12px);
   }
   table {
     table-layout: fixed;
@@ -280,5 +271,271 @@
 }
 
 .routing-save-dock {
+  position: sticky;
+  bottom: calc(64px + env(safe-area-inset-bottom) + 12px);
+}
+@media (min-width: 1024px) {
+  .save-dock,
+  .routing-save-dock {
+    bottom: 16px;
+  }
+}
+
+:root {
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --dur-3: 320ms;
+  --shadow-pop: 0 8px 24px rgb(0 0 0 / 0.45);
+}
+/* One motion family across controls, routes and data. */
+button,
+a,
+input,
+select,
+textarea {
+  transition-timing-function: var(--ease);
+}
+button,
+a,
+input,
+select,
+textarea {
+  transition-duration: var(--dur-1);
+}
+.rail {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: 64px;
+  border-right: 1px solid var(--color-line);
+  background: var(--color-bg0);
+  z-index: 40;
+}
+.rail-item {
+  display: flex;
   position: relative;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--color-mid);
+}
+.rail-item:hover {
+  color: var(--color-hi);
+  background: var(--color-bg1);
+}
+.rail-item[aria-current="page"] {
+  background: var(--color-bg2);
+  color: var(--color-accent);
+}
+.rail-tip {
+  position: absolute;
+  left: calc(100% + 12px);
+  top: 50%;
+  transform: translateY(calc(-50% + 4px));
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+  border: 1px solid var(--color-line2);
+  background: var(--color-bg2);
+  padding: 12px;
+  border-radius: 6px;
+  box-shadow: var(--shadow-pop);
+  color: var(--color-hi);
+  font-size: 13px;
+  transition:
+    opacity var(--dur-1) var(--ease),
+    transform var(--dur-1) var(--ease);
+  z-index: 50;
+}
+.rail-item:hover .rail-tip,
+.rail-item:focus-visible .rail-tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(-50%);
+  transition-delay: 300ms;
+}
+.stat-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--color-bg1);
+}
+.stat-cell {
+  min-width: 0;
+  padding: 16px;
+}
+.stat-cell:nth-child(even) {
+  border-left: 1px solid var(--color-line);
+}
+.stat-cell:nth-child(n + 3) {
+  border-top: 1px solid var(--color-line);
+}
+@media (min-width: 768px) {
+  .stat-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .stat-cell {
+    padding: 20px;
+  }
+  .stat-cell + .stat-cell {
+    border-left: 1px solid var(--color-line);
+    border-top: 0;
+  }
+}
+.chart-tooltip {
+  position: absolute;
+  pointer-events: none;
+  top: 8px;
+  width: 204px;
+  max-width: 100%;
+  border: 1px solid var(--color-line2);
+  background: var(--color-bg2);
+  border-radius: 6px;
+  padding: 12px;
+  box-shadow: var(--shadow-pop);
+}
+.segment-pill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 6px;
+  background: var(--color-bg2);
+  transition: transform var(--dur-2) var(--ease);
+}
+.mobile-tabs {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 40;
+  border-top: 1px solid var(--color-line);
+  background: var(--color-bg0);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.tab-tick {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 20%;
+  height: 2px;
+  display: flex;
+  justify-content: center;
+  transition: transform var(--dur-2) var(--ease);
+}
+.tab-tick::after {
+  content: "";
+  width: 24px;
+  background: var(--color-accent);
+  border-radius: 2px;
+}
+.settings-groups {
+  max-width: 640px;
+}
+.settings-groups > section {
+  background: transparent;
+  border: 0;
+}
+.settings-groups > section > button {
+  padding-left: 0;
+  padding-right: 0;
+}
+.settings-groups > section > button > span:first-child {
+  color: var(--color-mid);
+  font-size: 13px;
+}
+.settings-groups > section > div {
+  border: 0;
+  border-radius: 8px;
+  padding: 16px;
+  background: var(--color-bg1);
+}
+@media (min-width: 768px) {
+  .settings-groups > section > div {
+    padding: 20px;
+  }
+}
+@keyframes route-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes data-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes chart-in {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+@keyframes live-pulse {
+  50% {
+    opacity: 0.4;
+  }
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .route-enter {
+    animation: route-in var(--dur-2) var(--ease) both;
+  }
+  .data-enter {
+    animation: data-in var(--dur-3) var(--ease) both;
+  }
+  .chart-reveal {
+    transform-origin: left;
+    animation: chart-in var(--dur-3) var(--ease) both;
+  }
+  .chart-area,
+  .chart-tooltip {
+    animation: data-in var(--dur-1) var(--ease) both;
+  }
+  .live-dot {
+    animation: live-pulse 2.4s var(--ease) infinite;
+  }
+  dialog[open] {
+    animation: dialog-in var(--dur-2) var(--ease) both;
+  }
+  dialog[open]::backdrop {
+    animation: data-in var(--dur-2) var(--ease) both;
+  }
+  .feed-enter {
+    animation: data-in var(--dur-1) var(--ease) both;
+  }
+}
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+@media (max-width: 1023px) {
+  .sheet-dialog {
+    inset: auto 0 0;
+    margin: 0 auto;
+    width: 100% !important;
+    max-width: 100%;
+    border-radius: 12px 12px 0 0;
+    max-height: 85dvh;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+@media (max-width: 1023px) and (prefers-reduced-motion: no-preference) {
+  .sheet-dialog[open] {
+    animation: sheet-in var(--dur-3) var(--ease) both;
+  }
 }

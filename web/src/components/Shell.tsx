@@ -4,9 +4,14 @@ import {
   Activity,
   BarChart3,
   Ellipsis,
-  LayoutDashboard,
+  Gauge,
   LogOut,
   Users,
+  Boxes,
+  Shuffle,
+  KeyRound,
+  MonitorSmartphone,
+  Settings,
 } from "lucide-react";
 import { Mark } from "./Mark";
 import { PoolPill } from "./PoolPill";
@@ -16,29 +21,37 @@ import { api } from "../api/client";
 import { useToast } from "./Toast";
 import { cn } from "../lib/cn";
 const groups = [
-  [
-    { to: "/", label: "Dashboard" },
-    { to: "/feed", label: "Live feed" },
-    { to: "/usage", label: "Usage" },
-  ],
-  [
-    { to: "/accounts", label: "Accounts" },
-    { to: "/catalog", label: "Models" },
-    { to: "/routing", label: "Routing" },
-  ],
-  [
-    { to: "/keys", label: "API keys" },
-    { to: "/environments", label: "Environments" },
-    { to: "/settings", label: "Settings" },
-  ],
+  {
+    label: "Observe",
+    items: [
+      { to: "/", label: "Dashboard", icon: Gauge },
+      { to: "/feed", label: "Live feed", icon: Activity },
+      { to: "/usage", label: "Usage", icon: BarChart3 },
+    ],
+  },
+  {
+    label: "Operate",
+    items: [
+      { to: "/accounts", label: "Accounts", icon: Users },
+      { to: "/catalog", label: "Models", icon: Boxes },
+      { to: "/routing", label: "Routing", icon: Shuffle },
+    ],
+  },
+  {
+    label: "Access",
+    items: [
+      { to: "/keys", label: "API keys", icon: KeyRound },
+      { to: "/environments", label: "Environments", icon: MonitorSmartphone },
+    ],
+  },
 ];
+const settings = { to: "/settings", label: "Settings", icon: Settings };
 const tabs = [
-  { to: "/", label: "Home", icon: LayoutDashboard },
-  { to: "/accounts", label: "Accounts", icon: Users },
-  { to: "/feed", label: "Feed", icon: Activity },
-  { to: "/usage", label: "Usage", icon: BarChart3 },
+  groups[0].items[0],
+  groups[1].items[0],
+  groups[0].items[1],
+  groups[0].items[2],
 ];
-const more = groups.flat().filter((i) => !tabs.some((t) => t.to === i.to));
 export function Shell({
   version,
   gatewayMode,
@@ -50,8 +63,9 @@ export function Shell({
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const navigate = useNavigate();
-  const location = useLocation();
+  const { pathname } = useLocation();
   const toast = useToast();
+  const activeIndex = tabs.findIndex((i) => i.to === pathname);
   const signOut = async () => {
     try {
       await api.auth.logout();
@@ -59,13 +73,26 @@ export function Shell({
       navigate("/login");
     } catch (e) {
       toast(
-        e instanceof Error ? e.message : "Couldn’t sign out. Try again.",
+        e instanceof Error ? e.message : "Couldn’t sign out; try again.",
         "err",
       );
     }
   };
-  const moreActive = more.some((i) => i.to === location.pathname);
-  const pathname = location.pathname;
+  const railLink = (item: typeof settings) => (
+    <NavLink
+      key={item.to}
+      to={item.to}
+      end={item.to === "/"}
+      viewTransition
+      aria-label={item.label}
+      className="rail-item"
+    >
+      <item.icon size={20} strokeWidth={1.6} />
+      <span className="rail-tip" aria-hidden>
+        {item.label}
+      </span>
+    </NavLink>
+  );
   return (
     <div className="app-shell">
       <a
@@ -74,128 +101,102 @@ export function Shell({
       >
         Skip to content
       </a>
-      <aside className="fixed inset-y-0 left-0 hidden w-56 flex-col bg-bg0 px-5 lg:flex">
+      <aside className="rail hidden flex-col items-center py-4 lg:flex">
         <NavLink
           to="/"
-          className="flex h-20 items-center gap-3 text-lead font-semibold"
+          aria-label="Hangar dashboard"
+          title={`Hangar ${version}`}
+          className="rail-item mb-6"
         >
-          <Mark size={24} />
-          Hangar
+          <Mark size={28} />
         </NavLink>
-        <nav aria-label="Pages" className="flex-1 pt-4">
-          {groups.map((group, i) => (
-            <div key={i} className="mb-6 flex flex-col gap-2">
-              {group.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.to === "/"}
-                  className={({ isActive }) =>
-                    cn(
-                      "flex min-h-11 items-center rounded-lg px-3 text-small",
-                      isActive
-                        ? "bg-bg2 text-hi font-medium"
-                        : "text-mid hover:text-hi",
-                    )
-                  }
-                >
-                  {item.label}
-                </NavLink>
-              ))}
+        <nav aria-label="Pages" className="flex min-h-0 flex-1 flex-col gap-4">
+          {groups.map((group) => (
+            <div
+              key={group.label}
+              aria-label={group.label}
+              className="flex flex-col gap-2"
+            >
+              {group.items.map(railLink)}
             </div>
           ))}
         </nav>
-        <p className="py-5 text-caption text-low">
-          {version === "dev" ? "Development build" : `Version ${version}`}
-        </p>
-      </aside>
-      <div className="app-scroll lg:pl-56">
-        <header className="flex h-20 items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-4">
-            <NavLink
-              to="/"
-              className="flex min-h-11 shrink-0 items-center gap-2 text-body font-semibold lg:hidden"
-            >
-              <Mark size={22} />
-              Hangar
-            </NavLink>
-            <PoolPill />
-          </div>
+        <div className="mt-4 flex flex-col items-center gap-2">
+          <PoolPill compact />
+          {railLink(settings)}
           {!gatewayMode && (
             <IconButton label="Sign out" onClick={() => void signOut()}>
               <LogOut size={18} />
             </IconButton>
           )}
+        </div>
+      </aside>
+      <div className="app-scroll lg:pl-16">
+        <header className="flex h-14 items-center justify-between gap-3 px-4 lg:hidden">
+          <NavLink
+            to="/"
+            className="flex min-h-11 items-center gap-2 text-body font-semibold"
+          >
+            <Mark size={24} />
+            Hangar
+          </NavLink>
+          <div className="flex min-w-0 items-center gap-2">
+            <PoolPill />
+            {!gatewayMode && (
+              <IconButton label="Sign out" onClick={() => void signOut()}>
+                <LogOut size={18} />
+              </IconButton>
+            )}
+          </div>
         </header>
         <div
           id="page-content"
+          tabIndex={-1}
           className="nav-clearance page-width px-4 pt-4 sm:px-6 lg:pt-6"
         >
-          <Outlet />
+          <div key={pathname} className="route-enter">
+            <Outlet />
+          </div>
         </div>
       </div>
-      <nav
-        aria-label="Primary"
-        className="z-40 border-t border-line bg-bg0 lg:hidden"
-        style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
-      >
-        <div className="mx-auto grid max-w-lg grid-cols-5">
-          {tabs.map((item) => {
-            const active =
-              item.to === "/" ? pathname === "/" : pathname.startsWith(item.to);
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.to === "/"}
-                aria-label={item.label}
-                aria-current={active ? "page" : undefined}
-                className={cn(
-                  "relative flex h-16 flex-col items-center justify-center gap-2 text-fine",
-                  active ? "text-accent" : "text-mid",
-                )}
-              >
-                <span
-                  aria-hidden
-                  className={cn(
-                    "absolute top-0 h-0.5 w-8 rounded-full",
-                    active ? "bg-accent" : "bg-transparent",
-                  )}
-                />
-                <item.icon size={20} />
-                <span
-                  className={cn(
-                    "max-w-full truncate max-[210px]:hidden",
-                    active && "font-medium",
-                  )}
-                >
-                  {item.label}
-                </span>
-              </NavLink>
-            );
-          })}
+      <nav aria-label="Primary" className="mobile-tabs lg:hidden">
+        <div className="relative mx-auto grid max-w-lg grid-cols-5">
+          <span
+            className="tab-tick"
+            aria-hidden
+            style={{
+              transform: `translateX(${(activeIndex < 0 ? 4 : activeIndex) * 100}%)`,
+            }}
+          />
+          {tabs.map((item, i) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.to === "/"}
+              viewTransition
+              aria-label={i === 0 ? "Home" : i === 2 ? "Feed" : item.label}
+              className={cn(
+                "flex h-16 flex-col items-center justify-center gap-2 text-fine",
+                activeIndex === i ? "text-accent" : "text-mid",
+              )}
+            >
+              <item.icon size={20} strokeWidth={1.6} />
+              <span>{i === 0 ? "Home" : i === 2 ? "Feed" : item.label}</span>
+            </NavLink>
+          ))}
           <button
             type="button"
             aria-label="More pages"
             aria-expanded={moreOpen}
-            aria-current={moreActive ? "page" : undefined}
+            aria-current={activeIndex < 0 ? "page" : undefined}
             onClick={() => setMoreOpen(true)}
             className={cn(
-              "relative flex h-16 cursor-pointer flex-col items-center justify-center gap-2 text-fine",
-              moreActive ? "text-accent" : "text-mid",
+              "flex h-16 cursor-pointer flex-col items-center justify-center gap-2 text-fine",
+              activeIndex < 0 ? "text-accent" : "text-mid",
             )}
           >
-            <span
-              aria-hidden
-              className={cn(
-                "absolute top-0 h-0.5 w-8 rounded-full",
-                moreActive ? "bg-accent" : "bg-transparent",
-              )}
-            />
             <Ellipsis size={20} />
-            <span className={cn("max-[210px]:hidden", moreActive && "font-medium")}>
-              More
-            </span>
+            <span>More</span>
           </button>
         </div>
       </nav>
@@ -203,19 +204,43 @@ export function Shell({
         open={moreOpen}
         onClose={() => setMoreOpen(false)}
         title="More pages"
+        sheet
       >
-        <nav className="flex flex-col gap-2">
-          {more.map((i) => (
-            <NavLink
-              key={i.to}
-              to={i.to}
-              onClick={() => setMoreOpen(false)}
-              className="flex min-h-12 items-center rounded-lg bg-bg2 px-4 text-body"
-            >
-              {i.label}
-            </NavLink>
+        <nav aria-label="More pages" className="flex flex-col gap-4">
+          {[
+            { label: "Operate", items: groups[1].items.slice(1) },
+            groups[2],
+            { label: "System", items: [settings] },
+          ].map((group) => (
+            <div key={group.label}>
+              <p className="mb-2 text-caption text-mid">{group.label}</p>
+              <div className="flex flex-col gap-2">
+                {group.items.map((item) => (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    viewTransition
+                    onClick={() => setMoreOpen(false)}
+                    className={({ isActive }) =>
+                      cn(
+                        "flex min-h-12 items-center gap-3 rounded-lg px-3 text-small",
+                        isActive
+                          ? "bg-bg2 text-accent"
+                          : "text-hi hover:bg-bg2",
+                      )
+                    }
+                  >
+                    <item.icon size={18} strokeWidth={1.6} />
+                    {item.label}
+                  </NavLink>
+                ))}
+              </div>
+            </div>
           ))}
         </nav>
+        <p className="mt-4 text-micro text-low">
+          {version === "dev" ? "Development build" : `Version ${version}`}
+        </p>
       </Modal>
     </div>
   );

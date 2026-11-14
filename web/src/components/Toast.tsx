@@ -44,14 +44,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div
         ref={layer}
         popover="manual"
-        className="pointer-events-none fixed inset-x-3 top-20 bottom-auto m-0 ml-auto w-auto max-w-md overflow-visible border-0 bg-transparent p-0 text-hi sm:left-auto sm:right-4"
+        className="pointer-events-none fixed inset-x-3 top-auto bottom-[calc(64px+env(safe-area-inset-bottom)+12px)] m-0 ml-auto w-auto max-w-md overflow-visible border-0 bg-transparent p-0 text-hi sm:left-auto sm:right-4 lg:bottom-4"
       >
         <div className="flex flex-col gap-2">
           {toasts.map((t) => (
             <div
               key={t.id}
               role="status"
-              className="pointer-events-auto flex w-full max-w-md items-center gap-3 break-words rounded-lg border border-line2 bg-bg2 p-4 text-small text-hi"
+              className="data-enter pointer-events-auto flex w-full max-w-md items-center gap-3 break-words rounded-lg border border-line2 bg-bg2 p-4 text-small text-hi"
             >
               {t.kind === "ok" ? (
                 <Check

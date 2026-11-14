@@ -54,7 +54,7 @@ export function Input({
         "h-11 w-full rounded-md border border-line2 bg-bg0 px-3 text-base text-hi",
         "lg:h-11 lg:px-3 lg:text-small",
         // border shift on any focus, ring on keyboard focus (global rule)
-        "placeholder:text-low transition-colors duration-100 focus:border-accent/70",
+        "placeholder:text-low transition-colors duration-[var(--dur-1)] focus:border-accent/70",
         // disabled controls dim like the Toggle so the state reads at a glance
         "disabled:opacity-40 disabled:cursor-not-allowed",
         className,
