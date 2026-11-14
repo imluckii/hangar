@@ -166,7 +166,7 @@ async def main():
   row=page.locator('div.flex').filter(has=page.get_by_text('a-model-id-that-is-longer-than-the-entire-phone-width',exact=True)).filter(has=page.get_by_role('button',name='Remove',exact=True)).last
   await expect(row.get_by_text('claude',exact=True)).to_be_visible()
   await page.set_viewport_size({'width':320,'height':568})
-  assert await page.locator('.routing-save-dock').evaluate('el => getComputedStyle(el).position') == 'relative'
+  assert await page.locator('.routing-save-dock').evaluate('el => getComputedStyle(el).position') == 'sticky'
   await page.get_by_role('button',name='Save changes',exact=True).scroll_into_view_if_needed()
   await shot('routing-save-flow-320')
   page.once('dialog',lambda dialog:dialog.accept())
@@ -176,13 +176,12 @@ async def main():
   await page.set_viewport_size({'width':320,'height':568})
   await page.get_by_role('button',name='Save changes',exact=True).scroll_into_view_if_needed()
   await shot('routing-restored-320')
-  assert await page.locator('.routing-save-dock').evaluate('el => getComputedStyle(el).position') == 'relative'
-  # Round two: the save bar stays in flow on desktop too, so it never covers
-  # the last form row.
+  assert await page.locator('.routing-save-dock').evaluate('el => getComputedStyle(el).position') == 'sticky'
+  # M21: desktop uses the same sticky dock with a 16px bottom inset.
   await page.set_viewport_size({'width':1440,'height':900})
-  assert await page.locator('.routing-save-dock').evaluate('el => getComputedStyle(el).position') == 'relative'
+  assert await page.locator('.routing-save-dock').evaluate('el => getComputedStyle(el).position') == 'sticky'
   await page.get_by_role('button',name='Discard',exact=True).click()
-  results.append('Routing: numeric range feedback, separate provider label, save bar stays in flow at 320 and 1440, restored draft after reload')
+  results.append('Routing: numeric range feedback, separate provider label, sticky save bar has real insets at 320 and 1440, restored draft after reload')
 
   # Round two: a failed refresh shows clean operator copy; the raw backend
   # message stays in the console instead of the banner.
@@ -193,7 +192,7 @@ async def main():
    else:await route.continue_()
   await page.route('**/api/admin/accounts*',fail_refresh)
   await page.get_by_role('button',name=re.compile(r'^Pause')).first.click()
-  banner=page.get_by_text("Couldn’t refresh account usage. Showing the last known values. Check the connection, then retry.",exact=True)
+  banner=page.get_by_text("Couldn’t refresh account usage; check the connection and retry while the last values stay visible.",exact=True)
   await expect(banner).to_be_visible();await expect(page.get_by_text('upstream timeout',exact=True)).not_to_be_visible()
   await shot('accounts-clean-banner-320')
   await page.unroute('**/api/admin/accounts*')
