@@ -708,6 +708,7 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		Session:   sessionKey,
 		UserAgent: r.UserAgent(),
 		Attempts:  len(res.Attempts),
+		Effort:    probeEffort(body),
 	}
 	if ev.Attempts < 1 {
 		ev.Attempts = 1
@@ -1123,6 +1124,35 @@ func (s *sseSniffer) process(line []byte) {
 			s.finish = f
 		}
 	}
+}
+
+// sessionKeyFor extracts the affinity key: explicit session headers first,
+// then body fields (prompt_cache_key, session_id, metadata.user_id), then a
+// derived identity (model + first user message) so cacheless clients still
+// pin to one account for one conversation.
+// probeEffort pulls the requested reasoning effort out of the request body:
+// snake_case reasoning_effort (chat faces / zen) or reasoning.effort
+// (responses dialect). Empty when the request carries none.
+func probeEffort(body []byte) string {
+	if !bytes.Contains(body, []byte("effort")) {
+		return ""
+	}
+	var probe struct {
+		ReasoningEffort string `json:"reasoning_effort"`
+		Reasoning       *struct {
+			Effort string `json:"effort"`
+		} `json:"reasoning"`
+	}
+	if json.Unmarshal(body, &probe) != nil {
+		return ""
+	}
+	if probe.ReasoningEffort != "" {
+		return probe.ReasoningEffort
+	}
+	if probe.Reasoning != nil {
+		return probe.Reasoning.Effort
+	}
+	return ""
 }
 
 // sessionKeyFor extracts the affinity key: explicit session headers first,

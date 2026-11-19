@@ -8,7 +8,7 @@ import { LineChart } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import {
   addDays, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, shortDuration,
-  firstOfMonth, fromDateInput, isoMonday, utcMidnight, toDateInput,
+  firstOfMonth, fromDateTimeInput, isoMonday, toDateTimeInput, utcMidnight,
 } from "../lib/format";
 import { Empty, RankRow, Section, StatCard, StatCardText } from "../components/ui";
 
@@ -29,11 +29,11 @@ const DELTA_LABEL: Partial<Record<ViewId, string>> = {
 export default function UsageView({ view, setView }: { view: ViewId; setView: (v: ViewId) => void }) {
   const now = useMemo(() => new Date(), []);
   const [custom, setCustom] = useState(() => ({
-    from: toDateInput(addDays(now, -13)),
-    to: toDateInput(now),
+    from: toDateTimeInput(addDays(now, -13)),
+    to: toDateTimeInput(now),
   }));
   const win = useMemo(
-    () => resolveWindow(view, now, { from: fromDateInput(custom.from), to: fromDateInput(custom.to) }),
+    () => resolveWindow(view, now, { from: fromDateTimeInput(custom.from), to: fromDateTimeInput(custom.to) }),
     [view, now, custom],
   );
   const [metric, setMetric] = useState<Metric>("tokens");
@@ -109,25 +109,47 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {view === "custom" && (
-            <span className="flex items-center gap-1.5 font-mono text-[12px] text-mid">
-              <input
-                type="date"
-                value={custom.from}
-                max={custom.to}
-                onChange={(e) => setCustom((c) => ({ ...c, from: e.target.value }))}
-                className="bg-bg1 border border-line rounded-ctrl px-2 py-1.5 text-hi"
-                aria-label="From date"
-              />
-              <span className="text-low">→</span>
-              <input
-                type="date"
-                value={custom.to}
-                min={custom.from}
-                onChange={(e) => setCustom((c) => ({ ...c, to: e.target.value }))}
-                className="bg-bg1 border border-line rounded-ctrl px-2 py-1.5 text-hi"
-                aria-label="To date"
-              />
-            </span>
+            <>
+              <span className="flex flex-wrap items-center gap-1.5">
+                {(["24H", "7D", "30D"] as const).map((p) => {
+                  const hours = p === "24H" ? 24 : p === "7D" ? 168 : 720;
+                  return (
+                    <button
+                      key={p}
+                      onClick={() =>
+                        setCustom({
+                          from: toDateTimeInput(new Date(now.getTime() - hours * 3600_000)),
+                          to: toDateTimeInput(now),
+                        })
+                      }
+                      className="font-mono text-tiny text-mid border border-line rounded-ctrl px-2 py-1.5 hover:text-hi transition-colors"
+                    >
+                      {p}
+                    </button>
+                  );
+                })}
+              </span>
+              <span className="flex flex-wrap items-center gap-1.5 font-mono text-[12px] text-mid">
+                <input
+                  type="datetime-local"
+                  value={custom.from}
+                  max={custom.to}
+                  onChange={(e) => setCustom((c) => ({ ...c, from: e.target.value }))}
+                  className="bg-bg1 border border-line rounded-ctrl px-2 py-1.5 text-hi"
+                  aria-label="From (UTC)"
+                />
+                <span className="text-low">→</span>
+                <input
+                  type="datetime-local"
+                  value={custom.to}
+                  min={custom.from}
+                  onChange={(e) => setCustom((c) => ({ ...c, to: e.target.value }))}
+                  className="bg-bg1 border border-line rounded-ctrl px-2 py-1.5 text-hi"
+                  aria-label="To (UTC)"
+                />
+                <span className="text-low">UTC</span>
+              </span>
+            </>
           )}
           <nav className="seg overflow-x-auto max-w-full" aria-label="Period">
             {VIEW_TABS.map((t) => (
@@ -313,7 +335,9 @@ function Body({
   }, [data.provider]);
   const providerSum = providerBoard.reduce((s, r) => s + tok(r), 0);
 
-  /* --- model speed lines: avg latency per bucket, top 3 models --- */
+  /* --- model speed lines: latency / ttft / tokens-per-second per bucket --- */
+  const [speedMetric, setSpeedMetric] = useState<"latency" | "ttft" | "tok/s">("latency");
+  const speedFmt = speedMetric === "tok/s" ? (v: number) => `${fmtCompact(v)}/s` : fmtMs;
   const speedLines = useMemo(() => {
     if (totals.requests === 0 || groups.length < 2) return [];
     const keyOf = (bucket: string): string => {
@@ -326,14 +350,27 @@ function Body({
       const rows = data.model.filter((r) => r.group === m.group);
       const values = groups.map((g) => {
         let lat = 0;
+        let ttft = 0;
+        let out = 0;
         let req = 0;
+        let ttftReq = 0;
         for (const r of rows) {
           if (keyOf(r.bucket) === g.key) {
             lat += r.latency_ms_sum;
+            // pre-v3 rows report ttft 0 — unknown, not instant
+            if (r.ttft_ms_sum > 0) {
+              ttft += r.ttft_ms_sum;
+              ttftReq += r.requests;
+            }
+            out += r.output_tokens;
             req += r.requests;
           }
         }
-        return req > 0 ? lat / req : null;
+        if (req === 0) return null;
+        if (speedMetric === "latency") return lat / req;
+        if (speedMetric === "ttft") return ttftReq > 0 ? ttft / ttftReq : null;
+        const genMs = lat - ttft;
+        return genMs > 0 ? (out / (genMs / 1000)) : null;
       });
       return {
         key: m.group,
@@ -342,7 +379,7 @@ function Body({
         values,
       };
     });
-  }, [modelBoard, data.model, groups, isCompare, view, win.bucket, totals.requests]);
+  }, [modelBoard, data.model, groups, isCompare, view, win.bucket, totals.requests, speedMetric]);
 
   const chartStacks = metric === "tokens" ? stacks : requestsStacks(stacks, data, view, win, now, isCompare);
   const ttftAvg = totals.requests ? totals.ttftSum / totals.requests : 0;
@@ -409,12 +446,21 @@ function Body({
         </div>
       </Section>
 
-      {/* 3 · speed — top models' average latency across the window */}
+      {/* 3 · speed — latency / ttft / throughput for the top models */}
       {speedLines.length > 0 && (
-        <Section icon="gauge" title="Speed" className="mt-8">
+        <Section icon="gauge" title="Speed" className="mt-8"
+          right={
+            <nav className="seg" aria-label="Speed metric">
+              {(["latency", "ttft", "tok/s"] as const).map((sm) => (
+                <button key={sm} aria-pressed={speedMetric === sm} onClick={() => setSpeedMetric(sm)}>
+                  {sm === "tok/s" ? "Tok/s" : sm === "ttft" ? "TTFT" : "Latency"}
+                </button>
+              ))}
+            </nav>
+          }>
           <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
-            <LineChart groups={groups} lines={speedLines} height={170} valueFmt={fmtMs}
-              ariaLabel="Average latency per model over the window" />
+            <LineChart groups={groups} lines={speedLines} height={170} valueFmt={speedFmt}
+              ariaLabel={`${speedMetric} per model over the window`} />
             <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2">
               {speedLines.map((l) => (
                 <span key={l.key} className="flex items-center gap-1.5 font-mono text-tiny text-mid">

@@ -84,6 +84,16 @@ export function fromDateInput(s: string): Date {
   return new Date(Date.UTC(y, m - 1, d));
 }
 
+/** datetime-local strings, interpreted as UTC to match the panel's clock. */
+export function toDateTimeInput(d: Date): string {
+  return d.toISOString().slice(0, 16);
+}
+
+export function fromDateTimeInput(s: string): Date {
+  if (s.length <= 10) return fromDateInput(s);
+  return new Date(s + (s.length === 16 ? ":00" : "") + "Z");
+}
+
 export function shortDuration(seconds: number): string {
   if (seconds <= 0) return "now";
   const d = Math.floor(seconds / 86400);

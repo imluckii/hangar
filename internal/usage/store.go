@@ -163,6 +163,9 @@ CREATE INDEX IF NOT EXISTS idx_requests_account ON requests (account, ts);
 	if err := s.migrateV2(); err != nil {
 		return fmt.Errorf("usage: migrate v2: %w", err)
 	}
+	if err := s.migrateV3(); err != nil {
+		return fmt.Errorf("usage: migrate v3: %w", err)
+	}
 	return nil
 }
 
@@ -208,6 +211,28 @@ func (s *Store) migrateV2() error {
 		}
 	}
 	if _, err := s.db.Exec(`PRAGMA user_version = 2`); err != nil {
+		return err
+	}
+	return nil
+}
+
+// migrateV3 tracks the reasoning effort a request asked for (low/medium/
+// high/xhigh/max/ultra — the knob that decides cost and speed).
+func (s *Store) migrateV3() error {
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version >= 3 {
+		return nil
+	}
+	if _, err := s.db.Exec(`ALTER TABLE requests ADD COLUMN effort TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_requests_effort ON requests (effort, ts) WHERE effort != ''`); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`PRAGMA user_version = 3`); err != nil {
 		return err
 	}
 	return nil
@@ -435,8 +460,8 @@ func (s *Store) insertBatch(batch []Event) error {
 		(ts, account, provider, model, key_name, face, stream, status,
 		 latency_ms, ttft_ms, input_tokens, output_tokens, cached_tokens,
 		 reasoning_tokens, cache_write_tokens, finish, bytes_in, bytes_out,
-		 attempts, session, user_agent, error_kind, error)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		 attempts, session, user_agent, effort, error_kind, error)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
@@ -447,7 +472,7 @@ func (s *Store) insertBatch(batch []Event) error {
 			e.Face, boolInt(e.Stream), e.Status, e.LatencyMS, e.TTFTMS,
 			e.InputTok, e.OutputTok, e.CachedTok, e.ReasoningTok, e.CacheWriteTok,
 			e.Finish, e.BytesIn, e.BytesOut, e.Attempts, e.Session, e.UserAgent,
-			e.ErrorKind, e.Error,
+			e.Effort, e.ErrorKind, e.Error,
 		); err != nil {
 			return err
 		}
@@ -487,7 +512,7 @@ func (s *Store) Close() error {
 const eventCols = `ts, account, provider, model, key_name, face, stream,
 	status, latency_ms, ttft_ms, input_tokens, output_tokens, cached_tokens,
 	reasoning_tokens, cache_write_tokens, finish, bytes_in, bytes_out,
-	attempts, session, user_agent, error_kind, error`
+	attempts, session, user_agent, effort, error_kind, error`
 
 func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 	var (
@@ -499,7 +524,7 @@ func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 		&e.Face, &stream, &e.Status, &e.LatencyMS, &e.TTFTMS,
 		&e.InputTok, &e.OutputTok, &e.CachedTok, &e.ReasoningTok, &e.CacheWriteTok,
 		&e.Finish, &e.BytesIn, &e.BytesOut, &e.Attempts, &e.Session, &e.UserAgent,
-		&e.ErrorKind, &e.Error)
+		&e.Effort, &e.ErrorKind, &e.Error)
 	if err != nil {
 		return Event{}, err
 	}

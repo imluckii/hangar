@@ -21,7 +21,7 @@ func TestMigrateV2AndDeepCapture(t *testing.T) {
 		InputTok: 1000, OutputTok: 500, CachedTok: 800,
 		ReasoningTok: 320, CacheWriteTok: 40, Finish: "stop",
 		BytesIn: 12345, BytesOut: 6789, Attempts: 2,
-		Session: "sess-1", UserAgent: "codex-cli/1.0",
+		Session: "sess-1", UserAgent: "codex-cli/1.0", Effort: "max",
 	})
 	s.FlushNow()
 
@@ -32,7 +32,7 @@ func TestMigrateV2AndDeepCapture(t *testing.T) {
 	got := e[0]
 	if got.ReasoningTok != 320 || got.CacheWriteTok != 40 || got.Finish != "stop" ||
 		got.BytesIn != 12345 || got.BytesOut != 6789 || got.Attempts != 2 ||
-		got.Session != "sess-1" || got.UserAgent != "codex-cli/1.0" {
+		got.Session != "sess-1" || got.UserAgent != "codex-cli/1.0" || got.Effort != "max" {
 		t.Errorf("deep capture roundtrip = %+v", got)
 	}
 }

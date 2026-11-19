@@ -33,6 +33,7 @@ type Event struct {
 	Attempts      int    `json:"attempts,omitempty"` // pool failover attempts (1 = clean)
 	Session       string `json:"session,omitempty"`  // affinity/session key
 	UserAgent     string `json:"user_agent,omitempty"`
+	Effort        string `json:"effort,omitempty"` // requested reasoning effort
 	ErrorKind     string `json:"error_kind,omitempty"` // transient|quota|auth|client|unknown
 	Error         string `json:"error,omitempty"`
 }

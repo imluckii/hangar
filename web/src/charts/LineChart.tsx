@@ -133,7 +133,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
                   <i className="inline-block w-[7px] h-[7px] rounded-full" style={{ background: l.color }} />
                   {l.label}
                 </span>
-                <span className="font-mono text-[11px] text-hi tabular">{v == null ? "—" : valueFmt(v)}</span>
+                <span className="font-mono text-[11px] text-hi tabular">{v == null ? "N/A" : valueFmt(v)}</span>
               </div>
             );
           })}
