@@ -439,15 +439,17 @@ const (
 type GroupBy string
 
 const (
-	GroupNone    GroupBy = "none"
-	GroupAccount GroupBy = "account"
-	GroupModel   GroupBy = "model"
-	GroupKey     GroupBy = "key"
+	GroupNone     GroupBy = "none"
+	GroupProvider GroupBy = "provider"
+	GroupAccount  GroupBy = "account"
+	GroupModel    GroupBy = "model"
+	GroupKey      GroupBy = "key"
 )
 
 // AggregateQuery describes one aggregation.
 type AggregateQuery struct {
 	Since   time.Time
+	Until   time.Time // zero = open-ended
 	Bucket  Bucket
 	GroupBy GroupBy
 }
@@ -461,6 +463,8 @@ type AggRow struct {
 	InputTokens  int64     `json:"input_tokens"`
 	OutputTokens int64     `json:"output_tokens"`
 	CachedTokens int64     `json:"cached_tokens"`
+	LatencyMsSum int64     `json:"latency_ms_sum"`
+	TtftMsSum    int64     `json:"ttft_ms_sum"`
 }
 
 // bucketFormat maps a Bucket to the SQLite strftime layout (UTC).
@@ -483,6 +487,8 @@ func groupColumn(g GroupBy) (string, string, error) {
 	switch g {
 	case GroupNone:
 		return "''", "group", nil
+	case GroupProvider:
+		return "provider", "provider", nil
 	case GroupAccount:
 		return "account", "account", nil
 	case GroupModel:
@@ -505,6 +511,12 @@ func (s *Store) Aggregate(ctx context.Context, q AggregateQuery) ([]AggRow, erro
 	if err != nil {
 		return nil, err
 	}
+	condition := "ts >= ?"
+	args := []any{fmtStr, q.Since.UnixMilli()}
+	if !q.Until.IsZero() {
+		condition += " AND ts < ?"
+		args = append(args, q.Until.UnixMilli())
+	}
 	query := fmt.Sprintf(`
 		SELECT strftime(?, ts/1000, 'unixepoch') AS bucket,
 		       %s AS grp,
@@ -512,12 +524,14 @@ func (s *Store) Aggregate(ctx context.Context, q AggregateQuery) ([]AggRow, erro
 		       COALESCE(SUM(status >= 400 OR error_kind != ''), 0),
 		       COALESCE(SUM(input_tokens), 0),
 		       COALESCE(SUM(output_tokens), 0),
-		       COALESCE(SUM(cached_tokens), 0)
+		       COALESCE(SUM(cached_tokens), 0),
+		       COALESCE(SUM(latency_ms), 0),
+		       COALESCE(SUM(ttft_ms), 0)
 		FROM requests
-		WHERE ts >= ?
+		WHERE %s
 		GROUP BY bucket, grp
-		ORDER BY bucket, grp`, col)
-	rows, err := s.db.QueryContext(ctx, query, fmtStr, q.Since.UnixMilli())
+		ORDER BY bucket, grp`, col, condition)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("usage: aggregate: %w", err)
 	}
@@ -527,7 +541,8 @@ func (s *Store) Aggregate(ctx context.Context, q AggregateQuery) ([]AggRow, erro
 		var r AggRow
 		var bucket string
 		if err := rows.Scan(&bucket, &r.Group, &r.Requests, &r.Errors,
-			&r.InputTokens, &r.OutputTokens, &r.CachedTokens); err != nil {
+			&r.InputTokens, &r.OutputTokens, &r.CachedTokens,
+			&r.LatencyMsSum, &r.TtftMsSum); err != nil {
 			return nil, err
 		}
 		t, err := time.Parse("2006-01-02T15:04", bucket)

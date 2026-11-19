@@ -3,6 +3,7 @@ package server_test
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -346,6 +347,47 @@ func TestAdminUsageEndpoint(t *testing.T) {
 	}
 	if code, _ := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/usage?group_by=ip", "", nil); code != 400 {
 		t.Errorf("bad group_by: %d", code)
+	}
+}
+
+func TestAdminUsageFromToAndLatency(t *testing.T) {
+	h := newHarnessN(t, []string{"a"}, nil, true)
+	if code, _ := h.postChat(t, "", "s1", chatBody); code != 200 {
+		t.Fatal("request failed")
+	}
+	h.store.FlushNow()
+
+	now := time.Now().Add(2 * time.Hour)
+	from := now.Add(-24 * time.Hour)
+	var out struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+		Rows []struct {
+			Group        string `json:"group"`
+			Requests     int64  `json:"requests"`
+			LatencyMsSum int64  `json:"latency_ms_sum"`
+			TtftMsSum    int64  `json:"ttft_ms_sum"`
+		} `json:"rows"`
+	}
+	url := h.srv.URL + fmt.Sprintf("/api/admin/usage?from=%d&to=%d&bucket=day&group_by=provider",
+		from.Unix(), now.Unix())
+	if code, body := doJSON(t, http.DefaultClient, "GET", url, "", &out); code != 200 {
+		t.Fatalf("usage from/to: %d %s", code, body)
+	}
+	if len(out.Rows) != 1 || out.Rows[0].Requests != 1 {
+		t.Errorf("from/to rows = %+v", out)
+	}
+	if out.From == "" || out.To == "" {
+		t.Errorf("from/to echo missing: %+v", out)
+	}
+
+	// to before from is a 400; bad from is a 400.
+	bad := h.srv.URL + fmt.Sprintf("/api/admin/usage?from=%d&to=%d", now.Unix(), from.Unix())
+	if code, _ := doJSON(t, http.DefaultClient, "GET", bad, "", nil); code != 400 {
+		t.Errorf("to<from: %d", code)
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/usage?from=nope", "", nil); code != 400 {
+		t.Errorf("bad from: %d", code)
 	}
 }
 

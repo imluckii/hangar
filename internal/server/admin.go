@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -611,12 +612,43 @@ func (s *Server) handleAdminUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	window, err := time.ParseDuration(strings.TrimSpace(q.Get("window")))
-	if err != nil || window <= 0 {
-		window = 24 * time.Hour
+	var since time.Time
+	var until time.Time
+	if v := strings.TrimSpace(q.Get("from")); v != "" {
+		t, err := parseTimeParam(v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "from: must be unix seconds or RFC3339", "invalid_request_error")
+			return
+		}
+		since = t
 	}
-	if window > 30*24*time.Hour {
-		window = 30 * 24 * time.Hour
+	if v := strings.TrimSpace(q.Get("to")); v != "" {
+		t, err := parseTimeParam(v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "to: must be unix seconds or RFC3339", "invalid_request_error")
+			return
+		}
+		until = t
+	}
+	if since.IsZero() {
+		window, err := time.ParseDuration(strings.TrimSpace(q.Get("window")))
+		if err != nil || window <= 0 {
+			window = 24 * time.Hour
+		}
+		if window > 366*24*time.Hour {
+			window = 366 * 24 * time.Hour
+		}
+		since = time.Now().Add(-window)
+	}
+	if !until.IsZero() && until.Before(since) {
+		writeError(w, http.StatusBadRequest, "to: must not be before from", "invalid_request_error")
+		return
+	}
+	if time.Since(since) > 366*24*time.Hour {
+		since = time.Now().Add(-366 * 24 * time.Hour)
+	}
+	if until.IsZero() {
+		until = time.Now()
 	}
 	groupBy := usage.GroupBy(strings.TrimSpace(q.Get("group_by")))
 	if groupBy == "" {
@@ -624,10 +656,11 @@ func (s *Server) handleAdminUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	bucket := usage.Bucket(strings.TrimSpace(q.Get("bucket")))
 	if bucket == "" {
-		bucket = autoBucket(window)
+		bucket = autoBucket(until.Sub(since))
 	}
 	rows, err := s.usageQ.Aggregate(r.Context(), usage.AggregateQuery{
-		Since:   time.Now().Add(-window),
+		Since:   since,
+		Until:   until,
 		Bucket:  bucket,
 		GroupBy: groupBy,
 	})
@@ -636,11 +669,21 @@ func (s *Server) handleAdminUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"window":   window.String(),
+		"window":   until.Sub(since).Round(time.Second).String(),
+		"from":     since.UTC().Format(time.RFC3339),
+		"to":       until.UTC().Format(time.RFC3339),
 		"bucket":   string(bucket),
 		"group_by": string(groupBy),
 		"rows":     rows,
 	})
+}
+
+// parseTimeParam accepts unix seconds or RFC3339.
+func parseTimeParam(v string) (time.Time, error) {
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
+		return time.Unix(secs, 0).UTC(), nil
+	}
+	return time.Parse(time.RFC3339, v)
 }
 
 func (s *Server) handleAdminEventsRecent(w http.ResponseWriter, r *http.Request) {
