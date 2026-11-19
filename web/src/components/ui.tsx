@@ -1,41 +1,88 @@
 import type { ReactNode } from "react";
 import { useTween } from "../charts/useTween";
-import { tailCode, providerColor } from "../lib/palette";
 
-/** A KPI figure: label, big mono number, quiet sub-line. */
-export function Stat({
+/* lucide path data — one set, 16px, 1.5 stroke, muted color */
+const ICONS = {
+  activity: "M22 12h-4l-3 9L9 3l-3 9H2",
+  trend: "M3 3v18h18 M7 14l4-4 3 3 5-6",
+  layers: "M12 2 2 7l10 5 10-5-10-5Z M2 17l10 5 10-5 M2 12l10 5 10-5",
+  boxes: "M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z",
+  gauge: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z M12 2a10 10 0 1 0 10 10",
+  users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75",
+  tower: "M5 22h14 M8 22V6l4-4 4 4v16 M11 10h2 M11 14h2",
+  wrench: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z",
+} as const;
+
+export type IconName = keyof typeof ICONS;
+
+function Glyph({ name }: { name: IconName }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
+      <path d={ICONS[name]} />
+    </svg>
+  );
+}
+
+/**
+ * A section with a clear label: icon, title, one plain line saying what it
+ * shows. The reading path stays obvious down the page.
+ */
+export function Section({
+  icon,
+  title,
+  desc,
+  right,
+  className = "",
+  children,
+}: {
+  icon: IconName;
+  title: string;
+  desc: string;
+  right?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className={className}>
+      <div className="flex items-end justify-between gap-4 mb-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="text-low flex items-center"><Glyph name={icon} /></span>
+          <div className="min-w-0">
+            <h2 className="text-[15px] font-semibold text-hi leading-tight">{title}</h2>
+            <p className="text-caption text-low leading-tight mt-0.5">{desc}</p>
+          </div>
+        </div>
+        {right}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** One number per card: label, big figure, change line. */
+export function StatCard({
   label,
   value,
   fmt,
   sub,
-  align = "left",
 }: {
   label: string;
   value: number;
   fmt: (n: number) => string;
   sub?: ReactNode;
-  align?: "left" | "right";
 }) {
   const v = useTween(value);
   return (
-    <div className={align === "right" ? "text-right" : ""}>
-      <div className="text-tiny font-mono text-low mb-1">{label}</div>
-      <div className="font-mono text-kpi leading-none text-hi tabular">{fmt(v)}</div>
-      {sub != null && <div className="mt-1.5 text-tiny font-mono text-mid">{sub}</div>}
+    <div className="bg-bg1 border border-line rounded-[14px] p-[18px] min-h-[104px] flex flex-col">
+      <div className="text-tiny font-mono text-low mb-2">{label}</div>
+      <div className="font-mono text-[28px] md:text-[30px] leading-none text-hi tabular mt-auto">{fmt(v)}</div>
+      <div className="text-tiny font-mono text-mid mt-2 min-h-[14px]">{sub ?? ""}</div>
     </div>
   );
 }
 
-/** Model registration mark. */
-export function Tail({ model, color }: { model: string; color?: string }) {
-  return (
-    <span className="tail" style={color ? { color, borderColor: `${color}44` } : undefined}>
-      {tailCode(model)}
-    </span>
-  );
-}
-
-/** Ranked row: name on the left, figures right, share bar underneath. */
+/** Ranked row: name on the left, figure right, share bar underneath. 44px touch target. */
 export function RankRow({
   color,
   title,
@@ -43,8 +90,7 @@ export function RankRow({
   value,
   share,
   bar,
-  onClick,
-  active,
+  pct,
 }: {
   color?: string;
   title: ReactNode;
@@ -52,47 +98,34 @@ export function RankRow({
   value?: ReactNode;
   share: number;
   bar: boolean;
-  onClick?: () => void;
-  active?: boolean;
+  pct?: number;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`w-full text-left px-3 -mx-3 rounded-lg transition-colors duration-150 ${
-        onClick ? "hover:bg-bg2 cursor-pointer" : "cursor-default"
-      } ${active ? "bg-bg2" : ""}`}
-    >
-      <div className="flex items-baseline justify-between gap-4 py-[7px]">
-        <span className="flex items-center gap-2 min-w-0">
+    <div className="py-[10px] border-b border-line last:border-0 min-h-[44px]">
+      <div className="flex items-baseline justify-between gap-4">
+        <span className="flex items-center gap-2.5 min-w-0">
           {color && <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: color }} />}
           <span className="truncate text-small text-hi">{title}</span>
-          {meta && <span className="font-mono text-tiny text-low shrink-0">{meta}</span>}
+          {meta && <span className="font-mono text-tiny text-low shrink-0 hidden sm:inline">{meta}</span>}
         </span>
-        {value != null && <span className="font-mono text-[13px] text-mid tabular shrink-0">{value}</span>}
+        <span className="flex items-baseline gap-2.5 shrink-0">
+          {pct != null && <span className="font-mono text-tiny text-low tabular">{Math.round(pct * 100)}%</span>}
+          {value != null && <span className="font-mono text-[13px] text-mid tabular">{value}</span>}
+        </span>
       </div>
       {bar && (
-        <div className="sharebar mb-2">
+        <div className="sharebar mt-2">
           <i style={{ width: `${Math.max(share * 100, 1.5)}%`, background: color ?? "var(--color-mid)" }} />
         </div>
       )}
-    </button>
-  );
-}
-
-export function SectionHead({ title, right }: { title: string; right?: ReactNode }) {
-  return (
-    <div className="flex items-center justify-between mb-3">
-      <h2 className="text-caption font-medium text-mid">{title}</h2>
-      {right}
     </div>
   );
 }
 
 export function Empty({ note }: { note: string }) {
   return (
-    <div className="flex items-center justify-center py-16">
-      <p className="text-caption text-low">{note}</p>
+    <div className="flex items-center justify-center py-14 px-4 text-center">
+      <p className="text-caption text-low leading-relaxed max-w-xs">{note}</p>
     </div>
   );
 }
@@ -116,5 +149,3 @@ export function statusColor(state: string): string {
       return "var(--color-low)";
   }
 }
-
-export { providerColor };

@@ -3,7 +3,7 @@ import { api } from "../api/client";
 import type { Account, ApiKey, Environment, ModelInfo, Routing, Settings } from "../api/types";
 import { fmtCompact, fmtInt, shortDuration } from "../lib/format";
 import { providerColor, providerLabel } from "../lib/palette";
-import { Empty, SectionHead, Skeleton, statusColor } from "../components/ui";
+import { Empty, Section, Skeleton, statusColor } from "../components/ui";
 import { useToast } from "../components/Toast";
 
 /** Ops — pool, keys, environments, models, routing, settings in one place. */
@@ -60,8 +60,7 @@ function PoolSection({ accounts, reload }: { accounts: Account[] | null; reload:
   };
 
   return (
-    <section>
-      <SectionHead title="Pool" />
+    <Section icon="boxes" title="Pool" desc="Accounts serving the pool right now">
       {accounts === null ? (
         <Skeleton h={140} />
       ) : accounts.length === 0 ? (
@@ -112,7 +111,7 @@ function PoolSection({ accounts, reload }: { accounts: Account[] | null; reload:
         </div>
       )}
       <AddAccount onDone={reload} />
-    </section>
+    </Section>
   );
 }
 
@@ -210,15 +209,12 @@ function KeysSection({ keys, reload }: { keys: ApiKey[] | null; reload: () => vo
   };
 
   return (
-    <section>
-      <SectionHead
-        title="API keys"
-        right={
-          <OpButton onClick={() => setMinting((v) => !v)}>
-            {minting ? "Cancel" : "Mint key"}
-          </OpButton>
-        }
-      />
+    <Section icon="wrench" title="API keys" desc="Consumer keys and their last use"
+      right={
+        <OpButton onClick={() => setMinting((v) => !v)}>
+          {minting ? "Cancel" : "Mint key"}
+        </OpButton>
+      }>
       {minting && (
         <div className="flex flex-wrap items-center gap-2 pb-3">
           <input
@@ -289,7 +285,7 @@ function KeysSection({ keys, reload }: { keys: ApiKey[] | null; reload: () => vo
           ))}
         </div>
       )}
-    </section>
+    </Section>
   );
 }
 
@@ -298,8 +294,7 @@ function KeysSection({ keys, reload }: { keys: ApiKey[] | null; reload: () => vo
 function EnvironmentsSection({ envs, reload }: { envs: Environment[] | null; reload: () => void }) {
   const toast = useToast();
   return (
-    <section>
-      <SectionHead title="Environments" />
+    <Section icon="tower" title="Environments" desc="Machines enrolled on the connect flow">
       {envs === null ? (
         <Skeleton h={80} />
       ) : envs.length === 0 ? (
@@ -332,7 +327,7 @@ function EnvironmentsSection({ envs, reload }: { envs: Environment[] | null; rel
           ))}
         </div>
       )}
-    </section>
+    </Section>
   );
 }
 
@@ -345,10 +340,9 @@ function ModelsSection({ models, reload }: { models: ModelInfo[] | null; reload:
 
   if (models === null) {
     return (
-      <section>
-        <SectionHead title="Models" />
+      <Section icon="layers" title="Models" desc="What every picker is allowed to show">
         <Skeleton h={80} />
-      </section>
+      </Section>
     );
   }
 
@@ -386,16 +380,13 @@ function ModelsSection({ models, reload }: { models: ModelInfo[] | null; reload:
   }
 
   return (
-    <section>
-      <SectionHead
-        title={`Models · ${visibleCount}/${models.length} visible`}
-        right={
-          <span className="flex gap-1.5">
-            <OpButton onClick={() => setOpen((v) => !v)}>{open ? "Close" : "Manage"}</OpButton>
-            {open && draft.size > 0 && <OpButton onClick={save}>Save</OpButton>}
-          </span>
-        }
-      />
+    <Section icon="layers" title={`Models · ${visibleCount}/${models.length} visible`} desc="What every picker is allowed to show"
+      right={
+        <span className="flex gap-1.5">
+          <OpButton onClick={() => setOpen((v) => !v)}>{open ? "Close" : "Manage"}</OpButton>
+          {open && draft.size > 0 && <OpButton onClick={save}>Save</OpButton>}
+        </span>
+      }>
       {!open ? (
         <p className="font-mono text-tiny text-low">Hidden ids 404 on use and drop from every picker — manage with care</p>
       ) : (
@@ -423,7 +414,7 @@ function ModelsSection({ models, reload }: { models: ModelInfo[] | null; reload:
           ))}
         </div>
       )}
-    </section>
+    </Section>
   );
 }
 
@@ -435,10 +426,9 @@ function RoutingSection({ routing, setRouting }: { routing: Routing | null; setR
   const toast = useToast();
   if (!routing) {
     return (
-      <section>
-        <SectionHead title="Routing" />
+      <Section icon="trend" title="Routing" desc="How a request picks an account">
         <Skeleton h={60} />
-      </section>
+      </Section>
     );
   }
   const save = async () => {
@@ -451,8 +441,8 @@ function RoutingSection({ routing, setRouting }: { routing: Routing | null; setR
     }
   };
   return (
-    <section>
-      <SectionHead title="Routing" right={<OpButton onClick={save}>Save</OpButton>} />
+    <Section icon="trend" title="Routing" desc="How a request picks an account"
+      right={<OpButton onClick={save}>Save</OpButton>}>
       <div className="flex flex-wrap items-end gap-x-8 gap-y-4 py-2">
         <label className="block">
           <span className="block font-mono text-tiny text-low mb-1.5">Strategy</span>
@@ -491,7 +481,7 @@ function RoutingSection({ routing, setRouting }: { routing: Routing | null; setR
           </span>
         )}
       </div>
-    </section>
+    </Section>
   );
 }
 
@@ -536,16 +526,14 @@ function SettingsSection({
 
   if (!settings) {
     return (
-      <section>
-        <SectionHead title="Settings" />
+      <Section icon="gauge" title="Settings" desc="Auth, bind and secrets">
         <Skeleton h={60} />
-      </section>
+      </Section>
     );
   }
 
   return (
-    <section>
-      <SectionHead title="Settings" />
+    <Section icon="gauge" title="Settings" desc="Auth, bind and secrets">
       <div className="flex flex-wrap items-center gap-x-8 gap-y-3 py-2">
         <span className="font-mono text-tiny text-mid">
           auth <span className="text-hi">{settings.auth.auth_mode}</span>
@@ -635,7 +623,7 @@ function SettingsSection({
           </OpButton>
         </div>
       )}
-    </section>
+    </Section>
   );
 }
 

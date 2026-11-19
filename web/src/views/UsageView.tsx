@@ -2,15 +2,14 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { AggRow, ViewId, Window } from "../lib/ranges";
 import { resolveWindow, splitCurrent, sumRows, groupByMonth, groupByWeek, VIEW_TABS } from "../lib/ranges";
-import type { AggRow as WireRow } from "../api/types";
-import type { Account } from "../api/types";
+import type { AggRow as WireRow, Account } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
-import { providerColor, providerLabel, providerOrder } from "../lib/palette";
+import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import {
   addDays, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, shortDuration,
   firstOfMonth, fromDateInput, isoMonday, utcMidnight, toDateInput,
 } from "../lib/format";
-import { Empty, RankRow, SectionHead, Skeleton, Stat, Tail } from "../components/ui";
+import { Empty, RankRow, Section, StatCard } from "../components/ui";
 
 type Metric = "tokens" | "requests";
 
@@ -69,12 +68,12 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
   }, [win]);
 
   return (
-    <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise">
+    <div className="px-4 md:px-7 pt-5 md:pt-8 pb-24 md:pb-14 max-w-[1400px] mx-auto rise">
       {/* header */}
-      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 mb-6">
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 mb-7">
         <div>
           <h1 className="text-lead font-semibold tracking-tight leading-tight">{win.title}</h1>
-          <p className="font-mono text-tiny text-low mt-0.5">
+          <p className="font-mono text-tiny text-low mt-1">
             {fmtDay(win.from)} – {fmtDay(win.to)} · UTC
           </p>
         </div>
@@ -113,50 +112,17 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
       {failed ? (
         <Empty note="The engine didn't answer — try again in a moment" />
       ) : loading || !data ? (
-        <div className="space-y-6">
-          <KpiStrip loading />
-          <Skeleton h={280} />
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="skeleton h-[104px] rounded-[14px]" />
+            ))}
+          </div>
+          <div className="skeleton h-[330px] rounded-2xl" />
         </div>
       ) : (
         <Body win={win} view={view} metric={metric} setMetric={setMetric} data={data} now={now} accounts={accounts} />
       )}
-    </div>
-  );
-}
-
-/* ---------- KPI strip ---------- */
-
-function KpiStrip({
-  loading,
-  stats,
-  note,
-}: {
-  loading?: boolean;
-  stats?: { label: string; value: number; fmt: (n: number) => string; sub?: React.ReactNode }[];
-  note?: string;
-}) {
-  if (loading) {
-    return (
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-y-5">
-        {Array.from({ length: 5 }).map((_, i) => (
-          <div key={i} className={i > 0 ? "md:pl-6" : ""}>
-            <div className="skeleton h-[11px] w-16 mb-2.5" />
-            <div className="skeleton h-7 w-24" />
-          </div>
-        ))}
-      </div>
-    );
-  }
-  return (
-    <div>
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-y-5 md:gap-x-6 border-y border-line py-5">
-        {stats!.map((s, i) => (
-          <div key={s.label} className={i > 0 ? "md:border-l md:border-line md:pl-6" : ""}>
-            <Stat label={s.label} value={s.value} fmt={s.fmt} sub={s.sub} />
-          </div>
-        ))}
-      </div>
-      {note && <p className="font-mono text-tiny text-low mt-2">{note}</p>}
     </div>
   );
 }
@@ -274,129 +240,69 @@ function Body({
   }, [data.provider]);
   const providerSum = providerBoard.reduce((s, r) => s + tok(r), 0);
 
-  const fmtValue = metric === "tokens" ? fmtCompact : fmtInt;
-  void fmtValue;
+  const chartStacks = metric === "tokens" ? stacks : requestsStacks(stacks, data, view, win, now, isCompare);
 
   return (
-    <div className="space-y-8">
-      <KpiStrip
-        stats={[
-          {
-            label: "Requests",
-            value: totals.requests,
-            fmt: fmtInt,
-            sub: cmp ? <Delta cur={cmp.cur.requests} prev={cmp.prev.requests} what="requests" label={cmp.prevLabel} /> : undefined,
-          },
-          {
-            label: "Tokens",
-            value: totals.in + totals.out,
-            fmt: fmtCompact,
-            sub: cmp ? <Delta cur={toks(cmp.cur)} prev={toks(cmp.prev)} what="tokens" label={cmp.prevLabel} /> : <span>{fmtCompact(totals.cached)} cached</span>,
-          },
-          {
-            label: "Cached read",
-            value: totals.cached,
-            fmt: fmtCompact,
-            sub: <span>{fmtPct(totals.cached, totals.in)} of input</span>,
-          },
-          {
-            label: "Avg latency",
-            value: totals.requests ? totals.latencySum / totals.requests : 0,
-            fmt: fmtMs,
-            sub: <span>to last byte</span>,
-          },
-          {
-            label: "Errors",
-            value: totals.errors,
-            fmt: fmtInt,
-            sub: <span>{fmtPct(totals.errors, totals.requests)} of calls</span>,
-          },
-        ]}
-      />
+    <div>
+      {/* 1 · overview — one number per card */}
+      <Section icon="activity" title="Overview" desc="The period in five numbers">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <StatCard label="Requests" value={totals.requests} fmt={fmtInt}
+            sub={cmp ? <Delta cur={cmp.cur.requests} prev={cmp.prev.requests} what="requests" label={cmp.prevLabel} /> : undefined} />
+          <StatCard label="Tokens" value={totals.in + totals.out} fmt={fmtCompact}
+            sub={cmp ? <Delta cur={toks(cmp.cur)} prev={toks(cmp.prev)} what="tokens" label={cmp.prevLabel} /> : <span>{fmtCompact(totals.cached)} cached</span>} />
+          <StatCard label="Cached read" value={totals.cached} fmt={fmtCompact}
+            sub={<span>{fmtPct(totals.cached, totals.in)} of input</span>} />
+          <StatCard label="Avg latency" value={totals.requests ? totals.latencySum / totals.requests : 0} fmt={fmtMs}
+            sub={<span>to last byte</span>} />
+          <StatCard label="Errors" value={totals.errors} fmt={fmtInt}
+            sub={<span>{fmtPct(totals.errors, totals.requests)} of calls</span>} />
+        </div>
+      </Section>
 
-      <div className="grid md:grid-cols-12 gap-x-10 gap-y-8">
-        {/* lead chart */}
-        <section className="md:col-span-8">
-          <SectionHead
-            title={metric === "tokens" ? "Tokens" : "Requests"}
-            right={
-              <nav className="seg" aria-label="Metric">
-                <button aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>
-                  Tokens
-                </button>
-                <button aria-pressed={metric === "requests"} onClick={() => setMetric("requests")}>
-                  Requests
-                </button>
-              </nav>
-            }
-          />
+      {/* 2 · trend — the chart owns a full-width panel */}
+      <Section icon="trend" title="Trend" desc="Tokens and requests over time" className="mt-8"
+        right={
+          <nav className="seg" aria-label="Metric">
+            <button aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>Tokens</button>
+            <button aria-pressed={metric === "requests"} onClick={() => setMetric("requests")}>Requests</button>
+          </nav>
+        }>
+        <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
           {totals.requests === 0 ? (
             <Empty note="No traffic in this window" />
           ) : (
-            <MetricChart
-              metric={metric}
-              groups={groups}
-              stacks={metric === "tokens" ? stacks : requestsStacks(stacks, data, view, win, now, isCompare)}
-              isCompare={isCompare}
-              win={win}
-              animKey={`${view}-${metric}-${groups.length}-${groups[0]?.key ?? ""}`}
-            />
-          )}
-          <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3">
-            {(metric === "tokens" ? stacks : requestsStacks(stacks, data, view, win, now, isCompare)).map((st) => (
-              <span key={st.key} className="flex items-center gap-1.5 font-mono text-tiny text-mid">
-                <i className="w-[7px] h-[7px] rounded-full" style={{ background: st.color }} />
-                {st.label}
-              </span>
-            ))}
-          </div>
-        </section>
-
-        {/* providers */}
-        <section className="md:col-span-4">
-          <SectionHead title="Providers" />
-          {providerBoard.length === 0 ? (
-            <Empty note="No traffic in this window" />
-          ) : (
             <>
-              <div className="flex h-1.5 rounded-full overflow-hidden gap-px mb-3" aria-hidden>
-                {providerBoard.map((r) => (
-                  <i
-                    key={r.group}
-                    style={{
-                      width: `${(tok(r) / providerSum) * 100}%`,
-                      background: providerColor(r.group),
-                    }}
-                  />
-                ))}
-              </div>
-              <div>
-                {providerBoard.map((r) => (
-                  <RankRow
-                    key={r.group}
-                    color={providerColor(r.group)}
-                    title={providerLabel(r.group)}
-                    value={fmtCompact(tok(r))}
-                    share={providerSum ? tok(r) / providerSum : 0}
-                    bar={false}
-                  />
+              <StackChart
+                groups={groups}
+                stacks={chartStacks}
+                height={280}
+                valueFmt={metric === "tokens" ? fmtCompact : fmtInt}
+                mode={isCompare ? "compare" : "stack"}
+                animKey={`${view}-${metric}-${groups.length}-${groups[0]?.key ?? ""}`}
+                ariaLabel={`${metric} for ${win.title}`}
+              />
+              <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3">
+                {chartStacks.map((st) => (
+                  <span key={st.key} className="flex items-center gap-1.5 font-mono text-tiny text-mid">
+                    <i className="w-[7px] h-[7px] rounded-full" style={{ background: st.color }} />
+                    {st.label}
+                  </span>
                 ))}
               </div>
             </>
           )}
-          <div className="mt-6">
-            <PoolWindows accounts={accounts} />
-          </div>
-        </section>
+        </div>
+      </Section>
 
-        {/* models */}
-        <section className="md:col-span-8">
-          <SectionHead title="Models" />
-          {modelBoard.length === 0 ? (
-            <Empty note="No traffic in this window" />
-          ) : (
-            <div>
-              {modelBoard.map((r) => {
+      {/* 3-6 · models left, providers / pool / clients right */}
+      <div className="grid gap-8 md:grid-cols-12 mt-8">
+        <Section icon="layers" title="Models" desc="Where the tokens went" className="md:col-span-7 min-w-0">
+          <div className="bg-bg1 border border-line rounded-2xl px-4 md:px-5 py-2">
+            {modelBoard.length === 0 ? (
+              <Empty note="No traffic in this window" />
+            ) : (
+              modelBoard.map((r) => {
                 const prov = modelProvider(r.group);
                 return (
                   <RankRow
@@ -404,7 +310,9 @@ function Body({
                     color={providerColor(prov)}
                     title={
                       <span className="flex items-center gap-2 min-w-0">
-                        <Tail model={r.group} color={providerColor(prov)} />
+                        <span className="tail" style={{ color: providerColor(prov), borderColor: `${providerColor(prov)}44` }}>
+                          {tailCode(r.group)}
+                        </span>
                         <span className="text-mid text-caption truncate">{r.group || "unknown"}</span>
                       </span>
                     }
@@ -414,35 +322,69 @@ function Body({
                     bar
                   />
                 );
-              })}
-            </div>
-          )}
-        </section>
+              })
+            )}
+          </div>
+        </Section>
 
-        {/* clients */}
-        <section className="md:col-span-4">
-          <SectionHead title="Clients" />
-          {keyBoard.length === 0 ? (
-            <Empty note="No traffic in this window" />
-          ) : (
-            <div>
-              {keyBoard.slice(0, 7).map((r) => (
-                <RankRow
-                  key={r.group}
-                  title={r.group}
-                  value={fmtCompact(tok(r))}
-                  share={keyBoard.reduce((s, x) => s + tok(x), 0) ? tok(r) / keyBoard.reduce((s, x) => s + tok(x), 0) : 0}
-                  bar
-                />
-              ))}
-              {keyBoard.length > 7 && (
-                <p className="font-mono text-tiny text-low mt-1">
-                  +{keyBoard.length - 7} more
-                </p>
+        <div className="md:col-span-5 space-y-8 min-w-0">
+          <Section icon="boxes" title="Providers" desc="Which pool served them">
+            <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
+              {providerBoard.length === 0 ? (
+                <Empty note="No traffic in this window" />
+              ) : (
+                <>
+                  <div className="flex h-1.5 rounded-full overflow-hidden gap-px mb-4" aria-hidden>
+                    {providerBoard.map((r) => (
+                      <i key={r.group} style={{ width: `${(tok(r) / providerSum) * 100}%`, background: providerColor(r.group) }} />
+                    ))}
+                  </div>
+                  {providerBoard.map((r) => (
+                    <RankRow
+                      key={r.group}
+                      color={providerColor(r.group)}
+                      title={providerLabel(r.group)}
+                      value={fmtCompact(tok(r))}
+                      share={providerSum ? tok(r) / providerSum : 0}
+                      bar={false}
+                      pct={providerSum ? tok(r) / providerSum : 0}
+                    />
+                  ))}
+                </>
               )}
             </div>
-          )}
-        </section>
+          </Section>
+
+          <Section icon="gauge" title="Pool status" desc="Codex plan windows, live">
+            <PoolWindows accounts={accounts} />
+          </Section>
+
+          <Section icon="users" title="Clients" desc="Who is calling">
+            <div className="bg-bg1 border border-line rounded-2xl px-4 md:px-5 py-2">
+              {keyBoard.length === 0 ? (
+                <Empty note="No traffic in this window" />
+              ) : (
+                <>
+                  {keyBoard.slice(0, 7).map((r) => {
+                    const sum = keyBoard.reduce((s, x) => s + tok(x), 0);
+                    return (
+                      <RankRow
+                        key={r.group}
+                        title={r.group}
+                        value={fmtCompact(tok(r))}
+                        share={sum ? tok(r) / sum : 0}
+                        bar
+                      />
+                    );
+                  })}
+                  {keyBoard.length > 7 && (
+                    <p className="font-mono text-tiny text-low py-3">+{keyBoard.length - 7} more</p>
+                  )}
+                </>
+              )}
+            </div>
+          </Section>
+        </div>
       </div>
     </div>
   );
@@ -453,81 +395,79 @@ function Body({
 function PoolWindows({ accounts }: { accounts: Account[] | null }) {
   if (!accounts) return null;
   const withLimits = accounts.filter((a) => a.limits?.primary || a.limits?.secondary);
-  if (withLimits.length === 0) return null;
+  if (withLimits.length === 0) {
+    return (
+      <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
+        <Empty note="No window data yet — it appears after the first served request" />
+      </div>
+    );
+  }
   return (
-    <div>
-      <SectionHead title="Pool windows" />
+    <div className="space-y-3">
       {withLimits.map((a) => (
-        <div key={a.id} className="py-2 border-b border-line last:border-0">
-          <div className="flex items-center justify-between gap-3 mb-1.5">
-            <span className="text-caption text-hi truncate">{a.label}</span>
-            <span className="font-mono text-tiny text-low shrink-0">
-              {a.limits?.primary && `5h resets ${shortDuration(a.limits.primary.resets_in_seconds)}`}
-              {a.limits?.primary && a.limits?.secondary && " · "}
-              {a.limits?.secondary && `wk ${shortDuration(a.limits.secondary.resets_in_seconds)}`}
-            </span>
+        <div key={a.id} className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
+          <div className="flex items-center justify-between gap-3 mb-3">
+            <span className="text-small text-hi truncate">{a.label}</span>
+            <span className="font-mono text-tiny text-low shrink-0">{a.plan ?? a.provider}</span>
           </div>
-          {a.limits?.primary && (
-            <QuotaBar label="5h" pct={a.limits.primary.percent_used} color={providerColor(a.provider)} />
-          )}
-          {a.limits?.secondary && (
-            <QuotaBar label="Week" pct={a.limits.secondary.percent_used} color={providerColor(a.provider)} />
-          )}
+          <div className="grid grid-cols-2 gap-3">
+            {a.limits?.primary && (
+              <Gauge
+                label="5-hour"
+                pct={a.limits.primary.percent_used}
+                resets={a.limits.primary.resets_in_seconds}
+                color={providerColor(a.provider)}
+              />
+            )}
+            {a.limits?.secondary && (
+              <Gauge
+                label="Weekly"
+                pct={a.limits.secondary.percent_used}
+                resets={a.limits.secondary.resets_in_seconds}
+                color={providerColor(a.provider)}
+              />
+            )}
+          </div>
         </div>
       ))}
     </div>
   );
 }
 
-function QuotaBar({ label, pct, color }: { label: string; pct: number; color: string }) {
+function Gauge({ label, pct, resets, color }: { label: string; pct: number; resets: number; color: string }) {
   const clamped = Math.max(0, Math.min(100, pct));
+  const state =
+    clamped >= 90
+      ? { word: "Near limit", color: "var(--color-err)" }
+      : clamped >= 50
+        ? { word: "Heating up", color: "var(--color-warn)" }
+        : { word: "Healthy", color: "var(--color-ok)" };
   return (
-    <div className="flex items-center gap-2 py-[3px]">
-      <span className="font-mono text-tiny text-low w-8 shrink-0">{label}</span>
-      <div className="flex-1 h-1 rounded-full bg-line overflow-hidden">
+    <div className="bg-bg2 border border-line rounded-xl p-3.5">
+      <div className="font-mono text-tiny text-low mb-2">{label}</div>
+      <div className="font-mono text-[26px] leading-none text-hi tabular">
+        {Math.round(clamped)}
+        <span className="text-mid text-[15px]">%</span>
+        <span className="text-[11px] text-low ml-1.5">used</span>
+      </div>
+      <div className="h-1 rounded-full bg-line overflow-hidden my-2.5">
         <i
           className="block h-full rounded-full transition-[width] duration-500"
-          style={{
-            width: `${Math.max(clamped, 1.5)}%`,
-            background: clamped >= 90 ? "var(--color-err)" : color,
-          }}
+          style={{ width: `${Math.max(clamped, 1.5)}%`, background: clamped >= 90 ? "var(--color-err)" : color }}
         />
       </div>
-      <span className="font-mono text-tiny text-mid tabular w-9 text-right">{Math.round(clamped)}%</span>
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-mono text-tiny flex items-center gap-1.5" style={{ color: state.color }}>
+          <i className="w-[6px] h-[6px] rounded-full" style={{ background: state.color }} />
+          {state.word}
+        </span>
+        <span className="font-mono text-tiny text-low tabular">resets {shortDuration(resets)}</span>
+      </div>
     </div>
   );
 }
 
-/* ---------- chart data assembly ---------- */
-
-function MetricChart({
-  stacks,
-  groups,
-  metric,
-  win,
-  isCompare,
-  animKey,
-}: {
-  stacks: Stack[];
-  groups: { key: string; label: string }[];
-  metric: Metric;
-  win: Window;
-  isCompare: boolean;
-  animKey: string;
-}) {
-  const fmt = metric === "tokens" ? fmtCompact : fmtInt;
-  return (
-    <StackChart
-      groups={groups}
-      stacks={stacks}
-      height={270}
-      valueFmt={fmt}
-      mode={isCompare ? "compare" : "stack"}
-      animKey={animKey}
-      ariaLabel={`${metric} for ${win.title}`}
-    />
-  );
-}
+/* ---------- helpers ---------- */
 
 const tok = (r: WireRow) => r.input_tokens + r.output_tokens;
 const toks = (t: { in: number; out: number }) => t.in + t.out;
@@ -548,9 +488,7 @@ function bucketKeys(win: Window): string[] {
   while (t <= end) {
     const d = new Date(t);
     keys.push(
-      win.bucket === "hour"
-        ? d.toISOString().slice(0, 13)
-        : d.toISOString().slice(0, 10),
+      win.bucket === "hour" ? d.toISOString().slice(0, 13) : d.toISOString().slice(0, 10),
     );
     t += step;
   }
@@ -644,7 +582,11 @@ function reqsByDay(rows: WireRow[]): Map<number, number> {
   return m;
 }
 
-function compareTotals(rows: WireRow[], now: Date): { cur: { requests: number; in: number; out: number }; prev: { requests: number; in: number; out: number }; prevLabel: string } | null {
+function compareTotals(rows: WireRow[], now: Date): {
+  cur: { requests: number; in: number; out: number };
+  prev: { requests: number; in: number; out: number };
+  prevLabel: string;
+} | null {
   const { current, previous } = splitCurrent(rows, now);
   const c = sumRows(current.map(wireToAgg));
   // The pool's history starts mid-month; compare against the whole of last
