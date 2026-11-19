@@ -1,92 +1,100 @@
-const nf = new Intl.NumberFormat("en-US");
+/** Number and date formatting — every figure on the panel goes through here. */
 
 export function fmtInt(n: number): string {
-  return nf.format(Math.round(n));
+  return new Intl.NumberFormat("en-US").format(n);
 }
 
-/** Compact token counts: 842 / 12.4k / 3.1M */
-export function fmtTok(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 10_000) return `${Math.round(n / 1000)}k`;
-  if (n >= 1_000) return `${(n / 1000).toFixed(1)}k`;
-  return fmtInt(n);
+/** 961M, 1.7B, 455k — one decimal only when it carries information. */
+export function fmtCompact(n: number): string {
+  if (!isFinite(n)) return "—";
+  const abs = Math.abs(n);
+  if (abs >= 1e12) return trim(n / 1e12) + "T";
+  if (abs >= 1e9) return trim(n / 1e9) + "B";
+  if (abs >= 1e6) return trim(n / 1e6) + "M";
+  if (abs >= 1e4) return trim(n / 1e3) + "k";
+  return fmtInt(Math.round(n));
 }
 
-export function fmtPct(x: number, digits = 1): string {
-  return `${x.toFixed(digits)}%`;
+function trim(v: number): string {
+  const s = v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+  return s.replace(/\.0+$/, "").replace(/(\.\d*[1-9])0+$/, "$1");
 }
 
-/**
- * Count + noun with singular/plural handled: plural(1, "account") ->
- * "1 account", plural(3, "account") -> "3 accounts".
- */
-export function plural(n: number, one: string, many = `${one}s`): string {
-  return `${fmtInt(n)} ${n === 1 ? one : many}`;
+/** Latency: 820ms under a second, 1.42s / 12.4s above. */
+export function fmtMs(ms: number): string {
+  if (!isFinite(ms) || ms <= 0) return "—";
+  if (ms < 1000) return Math.round(ms) + "ms";
+  const s = ms / 1000;
+  return (s >= 10 ? s.toFixed(1) : s.toFixed(2)) + "s";
 }
 
-export function fmtLatency(ms: number): string {
-  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`;
+export function fmtPct(part: number, whole: number, digits = 1): string {
+  if (!whole) return "0%";
+  return ((part / whole) * 100).toFixed(digits).replace(/\.0$/, "") + "%";
 }
 
-function parts(deltaSec: number): Array<[number, string]> {
-  const s = Math.abs(Math.round(deltaSec));
-  const d = Math.floor(s / 86400);
-  const h = Math.floor((s % 86400) / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  const out: Array<[number, string]> = [
-    [d, "d"],
-    [h, "h"],
-    [m, "m"],
-  ];
-  if (d === 0 && sec > 0 && h === 0 && m < 5) out.push([sec, "s"]);
-  return out.filter(([v]) => v > 0);
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+export function fmtDay(d: Date): string {
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
 }
 
-/** Relative time, past or future: "just now", "4m ago", "in 2h 14m".
- *  Pass `now` (ms) to pin the clock so callers can tick it. */
-export function relTime(iso: string | null | undefined, now?: number): string {
-  if (!iso) return "never";
-  const deltaSec = (new Date(iso).getTime() - (now ?? Date.now())) / 1000;
-  const p = parts(deltaSec);
-  if (p.length === 0) return "just now";
-  const top = p
-    .map(([v, u]) => `${v}${u}`)
-    .slice(0, 2)
-    .join(" ");
-  return deltaSec < 0 ? `${top} ago` : `in ${top}`;
+export function fmtMonth(d: Date): string {
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 
-/** Wall clock for log rows: 14:32:05 */
-export function fmtClock(iso: string): string {
+export function fmtDayHour(d: Date): string {
+  return `${fmtDay(d)} ${String(d.getUTCHours()).padStart(2, "0")}:00`;
+}
+
+/** ISO date (UTC) — matches the engine's day buckets. */
+export function isoDay(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+/** Monday 00:00 UTC of the week containing d. */
+export function isoMonday(d: Date): Date {
+  const day = (d.getUTCDay() + 6) % 7;
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day));
+}
+
+export function utcMidnight(d: Date): Date {
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+}
+
+export function firstOfMonth(d: Date): Date {
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
+}
+
+export function addMonths(d: Date, n: number): Date {
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1));
+}
+
+export function addDays(d: Date, n: number): Date {
+  return new Date(d.getTime() + n * 86400_000);
+}
+
+/** Date input value (yyyy-mm-dd, UTC) and back. */
+export function toDateInput(d: Date): string {
+  return isoDay(d);
+}
+
+export function fromDateInput(s: string): Date {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d));
+}
+
+export function shortDuration(seconds: number): string {
+  if (seconds <= 0) return "now";
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
+export function timeOfDay(iso: string): string {
   const d = new Date(iso);
-  return [d.getHours(), d.getMinutes(), d.getSeconds()]
-    .map((n) => String(n).padStart(2, "0"))
-    .join(":");
-}
-
-/** Axis label: time of day for short spans, weekday+time for long ones. */
-export function fmtAxis(iso: string, longSpan: boolean): string {
-  const d = new Date(iso);
-  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  if (!longSpan) return hm;
-  const day = d.toLocaleDateString("en-US", { weekday: "short" });
-  return `${day} ${hm}`;
-}
-
-/** Crosshair label: "Wed 12:45 AM" — weekday + 12h clock, like the ref. */
-export function fmtDayTime(iso: string): string {
-  const d = new Date(iso);
-  return `${d.toLocaleDateString("en-US", { weekday: "short" })} ${d.toLocaleTimeString(
-    "en-US",
-    {
-      hour: "numeric",
-      minute: "2-digit",
-    },
-  )}`;
-}
-
-/** Rates: one decimal under 100, plain integers above ("5.2", "11,200"). */
-export function fmtRate(n: number): string {
-  return Math.abs(n) >= 100 ? fmtInt(n) : n.toFixed(1);
+  return d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }

@@ -1,215 +1,146 @@
-import { Component, useEffect, useState, type ReactNode } from "react";
-import {
-  BrowserRouter,
-  Link,
-  Navigate,
-  Route,
-  Routes,
-  useLocation,
-} from "react-router-dom";
-import { api, onUnauthed } from "./api/client";
-import { ToastProvider } from "./components/Toast";
-import { Shell } from "./components/Shell";
-import LoginPage from "./pages/Login";
-import DashboardPage from "./pages/Dashboard";
-import AccountsPage from "./pages/Accounts";
-import UsagePage from "./pages/Usage";
-import LiveFeedPage from "./pages/LiveFeed";
-import RoutingPage from "./pages/Routing";
-import ModelsPage from "./pages/Models";
-import KeysPage from "./pages/Keys";
-import EnvironmentsPage from "./pages/Environments";
-import SettingsPage from "./pages/Settings";
-import { Mark } from "./components/Mark";
-import { PageError } from "./components/Page";
+import { useEffect, useState } from "react";
+import { api } from "./api/client";
+import { ToastHost } from "./components/Toast";
+import LoginView from "./views/Login";
+import UsageView from "./views/UsageView";
+import OpsView from "./views/OpsView";
+import TowerView from "./views/TowerView";
+import type { ViewId } from "./lib/ranges";
 
-class PanelBoundary extends Component<
-  { children: ReactNode },
-  { failed: boolean }
-> {
-  state = { failed: false };
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-  componentDidCatch(error: Error) {
-    console.error("Panel render failed", error);
-  }
-  render() {
-    return this.state.failed ? (
-      <div className="page-width p-4 md:p-5">
-        <PageError
-          title="The panel couldn’t load"
-          message="Reload the panel to try again, then check the connection if it keeps happening."
-          onRetry={() => window.location.reload()}
-        />
-      </div>
-    ) : (
-      this.props.children
-    );
-  }
-}
+export default function App() {
+  const [status, setStatus] = useState<"loading" | "ok" | "password" | "gateway">("loading");
+  const [view, setView] = useState<ViewId>("current");
+  const [tower, setTower] = useState<Shell>(() => {
+    const h = window.location.hash.replace("#/", "");
+    return h === "ops" || h === "tower" ? (h as Shell) : "usage";
+  });
 
-function ScrollReset() {
-  const { pathname } = useLocation();
+  const check = () =>
+    api
+      .authStatus()
+      .then((s) => setStatus(s.authed || s.auth_mode === "gateway" ? "ok" : s.password_set ? "password" : "gateway"))
+      .catch(() => setStatus("gateway"));
+
   useEffect(() => {
-    window.scrollTo(0, 0);
-    document.querySelector(".app-scroll")?.scrollTo(0, 0);
-  }, [pathname]);
-  return null;
-}
+    check();
+    const onUnauthed = () => check();
+    window.addEventListener("hangar:unauthed", onUnauthed);
+    return () => window.removeEventListener("hangar:unauthed", onUnauthed);
+  }, []);
 
-type Boot = "loading" | "ready";
-
-function AnimatedRoutes() {
-  const location = useLocation();
-  const [boot, setBoot] = useState<Boot>("loading");
-  const [authed, setAuthed] = useState(false);
-  const [passwordSet, setPasswordSet] = useState(true);
-  const [authMode, setAuthMode] = useState<"password" | "gateway">("password");
-  const [version, setVersion] = useState("");
-  const [bootError, setBootError] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-
-  // The panel's first call: are we set up, and do we already hold a session?
   useEffect(() => {
-    let alive = true;
-    api.auth
-      .status()
-      .then((s) => {
-        if (!alive) return;
-        setAuthed(s.authed);
-        setPasswordSet(s.passwordSet);
-        setAuthMode(s.authMode);
-        setVersion(s.version);
-        setBoot("ready");
-      })
-      .catch(() => {
-        if (alive) {
-          setBootError(true);
-          setBoot("ready");
-        }
-      });
-    return () => {
-      alive = false;
-    };
-  }, [attempt]);
+    window.location.hash = tower === "usage" ? "" : `/${tower}`;
+  }, [tower]);
 
-  // Any later 401 (session expiry) drops back to the login screen. In
-  // gateway mode that screen shows the "handled by the gateway" notice —
-  // the public URL fronts the auth-gateway, which intercepts before us.
-  useEffect(() => onUnauthed(() => setAuthed(false)), []);
-
-  if (boot === "loading") {
+  if (status === "loading") {
+    return <Splash note="Connecting" />;
+  }
+  if (status === "password") {
     return (
-      <div className="flex min-h-dvh items-center justify-center">
-        <Mark size={34} />
-      </div>
+      <LoginView
+        onSuccess={() => setStatus("ok")}
+        note="This instance uses password auth — sign in to continue"
+      />
     );
   }
-
-  if (bootError)
+  if (status === "gateway") {
     return (
-      <div className="page-width p-4 md:p-5">
-        <PageError
-          title="Connect to Hangar"
-          message="Couldn’t reach the panel; check the connection and try again."
-          onRetry={() => {
-            setBootError(false);
-            setBoot("loading");
-            setAttempt((n) => n + 1);
-          }}
-        />
-      </div>
+      <Splash
+        note="Not signed in through the gateway — open the panel via hangar.example.com"
+        retry={check}
+      />
     );
+  }
 
   return (
-    <>
-      <ScrollReset />
-      <Routes location={location}>
-        <Route
-          path="/login"
-          element={
-            authed ? (
-              <Navigate
-                to={
-                  typeof location.state?.from === "string" &&
-                  location.state.from.startsWith("/") &&
-                  !location.state.from.startsWith("//") &&
-                  location.state.from !== "/login"
-                    ? location.state.from
-                    : "/"
-                }
-                replace
-              />
-            ) : (
-              <LoginPage
-                bootstrap={!passwordSet}
-                gateway={authMode === "gateway"}
-                onLogin={() => setAuthed(true)}
-              />
-            )
-          }
-        />
-        <Route
-          element={
-            authed ? (
-              <Shell
-                version={version}
-                gatewayMode={authMode === "gateway"}
-                onSignOut={() => setAuthed(false)}
-              />
-            ) : (
-              <Navigate
-                to="/login"
-                replace
-                state={{ from: location.pathname }}
-              />
-            )
-          }
-        >
-          <Route index element={<DashboardPage />} />
-          <Route path="/accounts" element={<AccountsPage />} />
-          <Route path="/usage" element={<UsagePage />} />
-          <Route path="/feed" element={<LiveFeedPage />} />
-          <Route path="/routing" element={<RoutingPage />} />
-          {/* /catalog, not /models: the engine answers GET /models with the
-              codex CLI's model listing (wire compat), so the SPA route can
-              never own that path. */}
-          <Route path="/catalog" element={<ModelsPage />} />
-          <Route path="/keys" element={<KeysPage />} />
-          <Route path="/environments" element={<EnvironmentsPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route
-            path="*"
-            element={
-              <main>
-                <h1 className="text-title font-medium">Page not found</h1>
-                <p className="mt-3 text-small text-mid">
-                  Check the address or open Dashboard.
-                </p>
-                <Link
-                  to="/"
-                  className="quiet-link mt-3 inline-flex min-h-11 items-center"
-                >
-                  Open Dashboard
-                </Link>
-              </main>
-            }
-          />
-        </Route>
-      </Routes>
-    </>
+    <ToastHost>
+      <div className="min-h-screen flex flex-col">
+        <TopBar view={tower} setView={setTower} />
+        <main className="flex-1 min-h-0">
+          {tower === "usage" ? (
+            <UsageView view={view} setView={setView} />
+          ) : tower === "ops" ? (
+            <OpsView />
+          ) : (
+            <TowerView />
+          )}
+        </main>
+        <MobileTabs view={tower} setView={setTower} />
+      </div>
+    </ToastHost>
   );
 }
 
-export default function App() {
+type Shell = "usage" | "ops" | "tower";
+
+function TopBar({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
   return (
-    <BrowserRouter>
-      <PanelBoundary>
-        <ToastProvider>
-          <AnimatedRoutes />
-        </ToastProvider>
-      </PanelBoundary>
-    </BrowserRouter>
+    <header className="sticky top-0 z-40 bg-bg0/85 backdrop-blur border-b border-line">
+      <div className="max-w-[1400px] mx-auto px-4 md:px-7 h-14 flex items-center gap-6">
+        <span className="flex items-center gap-2.5">
+          <span className="beacon" aria-hidden />
+          <span className="font-semibold text-body tracking-tight">Hangar</span>
+        </span>
+        <nav className="seg ml-auto hidden md:inline-flex" aria-label="Views">
+          {(
+            [
+              ["usage", "Usage"],
+              ["ops", "Ops"],
+              ["tower", "Tower"],
+            ] as [Shell, string][]
+          ).map(([id, label]) => (
+            <button key={id} aria-pressed={view === id} onClick={() => setView(id)}>
+              {label}
+            </button>
+          ))}
+        </nav>
+      </div>
+    </header>
+  );
+}
+
+function MobileTabs({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
+  return (
+    <nav
+      className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-bg0/90 backdrop-blur border-t border-line flex"
+      aria-label="Views"
+    >
+      {(
+        [
+          ["usage", "Usage"],
+          ["ops", "Ops"],
+          ["tower", "Tower"],
+        ] as [Shell, string][]
+      ).map(([id, label]) => (
+        <button
+          key={id}
+          onClick={() => setView(id)}
+          aria-pressed={view === id}
+          className="flex-1 py-3 text-caption font-medium transition-colors duration-150"
+          style={{ color: view === id ? "var(--color-hi)" : "var(--color-low)" }}
+        >
+          {label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+function Splash({ note, retry }: { note: string; retry?: () => void }) {
+  return (
+    <div className="min-h-screen flex items-center justify-center px-6">
+      <div className="text-center">
+        <div className="flex items-center justify-center gap-2.5 mb-3">
+          <span className="beacon" aria-hidden />
+          <span className="font-semibold text-body">Hangar</span>
+        </div>
+        <p className="text-caption text-mid mb-3">{note}</p>
+        {retry && (
+          <button onClick={retry} className="text-caption underline underline-offset-2" style={{ color: "var(--color-ok)" }}>
+            Retry
+          </button>
+        )}
+      </div>
+    </div>
   );
 }

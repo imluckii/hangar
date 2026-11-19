@@ -1,0 +1,627 @@
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../api/client";
+import type { AggRow, ViewId, Window } from "../lib/ranges";
+import { resolveWindow, splitCurrent, sumRows, groupByMonth, groupByWeek, VIEW_TABS } from "../lib/ranges";
+import type { AggRow as WireRow } from "../api/types";
+import { StackChart, type Stack } from "../charts/StackChart";
+import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
+import {
+  addDays, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct,
+  firstOfMonth, fromDateInput, isoMonday, utcMidnight, toDateInput,
+} from "../lib/format";
+import { Empty, RankRow, SectionHead, Skeleton, Stat } from "../components/ui";
+
+type Metric = "tokens" | "requests";
+
+interface Loaded {
+  provider: WireRow[];
+  model: WireRow[];
+  key: WireRow[];
+}
+
+export default function UsageView({ view, setView }: { view: ViewId; setView: (v: ViewId) => void }) {
+  const now = useMemo(() => new Date(), []);
+  const [custom, setCustom] = useState(() => ({
+    from: toDateInput(addDays(now, -13)),
+    to: toDateInput(now),
+  }));
+  const win = useMemo(
+    () => resolveWindow(view, now, { from: fromDateInput(custom.from), to: fromDateInput(custom.to) }),
+    [view, now, custom],
+  );
+  const [metric, setMetric] = useState<Metric>("tokens");
+  const [data, setData] = useState<Loaded | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let dead = false;
+    setLoading(true);
+    setFailed(false);
+    const q = { from: win.from, to: win.to, bucket: win.bucket };
+    Promise.all([
+      api.usage({ ...q, group_by: "provider" }),
+      api.usage({ ...q, group_by: "model" }),
+      api.usage({ ...q, group_by: "key" }),
+    ])
+      .then(([p, m, k]) => {
+        if (dead) return;
+        // old rows can carry an empty model/key; omitempty drops the field
+        const fix = (rows: WireRow[]) => rows.map((r) => ({ ...r, group: r.group ?? "" }));
+        setData({ provider: fix(p.rows), model: fix(m.rows), key: fix(k.rows) });
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!dead) {
+          setFailed(true);
+          setLoading(false);
+        }
+      });
+    return () => {
+      dead = true;
+    };
+  }, [win]);
+
+  return (
+    <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise">
+      {/* header */}
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 mb-6">
+        <div>
+          <h1 className="text-lead font-semibold tracking-tight leading-tight">{win.title}</h1>
+          <p className="font-mono text-tiny text-low mt-0.5">
+            {fmtDay(win.from)} – {fmtDay(win.to)} · UTC
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {view === "custom" && (
+            <span className="flex items-center gap-1.5 font-mono text-[12px] text-mid">
+              <input
+                type="date"
+                value={custom.from}
+                max={custom.to}
+                onChange={(e) => setCustom((c) => ({ ...c, from: e.target.value }))}
+                className="bg-bg1 border border-line rounded-ctrl px-2 py-1.5 text-hi"
+                aria-label="From date"
+              />
+              <span className="text-low">→</span>
+              <input
+                type="date"
+                value={custom.to}
+                min={custom.from}
+                onChange={(e) => setCustom((c) => ({ ...c, to: e.target.value }))}
+                className="bg-bg1 border border-line rounded-ctrl px-2 py-1.5 text-hi"
+                aria-label="To date"
+              />
+            </span>
+          )}
+          <nav className="seg overflow-x-auto max-w-full" aria-label="Period">
+            {VIEW_TABS.map((t) => (
+              <button key={t.id} aria-pressed={view === t.id} onClick={() => setView(t.id)}>
+                {t.label}
+              </button>
+            ))}
+          </nav>
+        </div>
+      </div>
+
+      {failed ? (
+        <Empty note="The engine didn't answer — try again in a moment" />
+      ) : loading || !data ? (
+        <div className="space-y-6">
+          <KpiStrip loading />
+          <Skeleton h={280} />
+        </div>
+      ) : (
+        <Body win={win} view={view} metric={metric} setMetric={setMetric} data={data} now={now} />
+      )}
+    </div>
+  );
+}
+
+/* ---------- KPI strip ---------- */
+
+function KpiStrip({
+  loading,
+  stats,
+  note,
+}: {
+  loading?: boolean;
+  stats?: { label: string; value: number; fmt: (n: number) => string; sub?: React.ReactNode }[];
+  note?: string;
+}) {
+  if (loading) {
+    return (
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-y-5">
+        {Array.from({ length: 5 }).map((_, i) => (
+          <div key={i} className={i > 0 ? "md:pl-6" : ""}>
+            <div className="skeleton h-[11px] w-16 mb-2.5" />
+            <div className="skeleton h-7 w-24" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-y-5 md:gap-x-6 border-y border-line py-5">
+        {stats!.map((s, i) => (
+          <div key={s.label} className={i > 0 ? "md:border-l md:border-line md:pl-6" : ""}>
+            <Stat label={s.label} value={s.value} fmt={s.fmt} sub={s.sub} />
+          </div>
+        ))}
+      </div>
+      {note && <p className="font-mono text-tiny text-low mt-2">{note}</p>}
+    </div>
+  );
+}
+
+/* ---------- body ---------- */
+
+function Body({
+  win,
+  view,
+  metric,
+  setMetric,
+  data,
+  now,
+}: {
+  win: Window;
+  view: ViewId;
+  metric: Metric;
+  setMetric: (m: Metric) => void;
+  data: Loaded;
+  now: Date;
+}) {
+  /* --- chart geometry --- */
+  const isCompare = view === "current";
+  let groups: { key: string; label: string }[] = [];
+  let stacks: Stack[] = [];
+
+  if (isCompare) {
+    const { days, current, previous } = splitCurrent(data.provider, now);
+    const cur = sumsByDay(current);
+    const prev = sumsByDay(previous);
+    groups = days.map((d) => ({ key: String(d), label: String(d) }));
+    stacks = [
+      { key: "cur", label: win.title.split(" vs ")[0], color: "#eaf2f8", values: days.map((d) => cur.get(d) ?? 0) },
+      { key: "prev", label: win.title.split(" vs ")[1], color: "#3c5262", values: days.map((d) => prev.get(d) ?? 0) },
+    ];
+  } else if (view === "weekly") {
+    const weeks = groupByWeek(data.provider);
+    groups = weeks.map((w) => ({ key: w.key, label: w.label }));
+    stacks = buildStacks(weeks.flatMap((w) => w.rows), weeks.map((w) => w.key), (r) =>
+      weekKeyOf(r.bucket),
+    );
+  } else if (view === "monthly") {
+    const months = groupByMonth(data.provider);
+    groups = months.map((mth) => ({ key: mth.key, label: mth.label.split(" ")[0] }));
+    stacks = buildStacks(months.flatMap((m) => m.rows), months.map((m) => m.key), (r) =>
+      r.bucket.slice(0, 7),
+    );
+  } else {
+    // daily + custom: natural buckets
+    const keys = bucketKeys(win);
+    groups = keys.map((k) => ({
+      key: k,
+      label:
+        win.bucket === "hour"
+          ? k.endsWith("T00") ? fmtDay(new Date(k + ":00Z")) : k.slice(11) + "h"
+          : k.slice(5),
+    }));
+    stacks = buildStacks(data.provider, keys, (r) => r.bucket.slice(0, win.bucket === "hour" ? 13 : 10));
+  }
+
+  const totals = sumRows(pickRowsForTotals(data.provider, view, now));
+  const cmp = view === "current" ? compareTotals(data.provider, now) : null;
+
+  const modelBoard = useMemo(() => {
+    const map = new Map<string, WireRow>();
+    for (const r of data.model) {
+      const cur = map.get(r.group);
+      if (cur) {
+        cur.requests += r.requests;
+        cur.errors += r.errors;
+        cur.input_tokens += r.input_tokens;
+        cur.output_tokens += r.output_tokens;
+        cur.cached_tokens += r.cached_tokens;
+        cur.latency_ms_sum += r.latency_ms_sum;
+        cur.ttft_ms_sum += r.ttft_ms_sum;
+      } else {
+        map.set(r.group, { ...r });
+      }
+    }
+    return [...map.values()].filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
+  }, [data.model]);
+  const modelTokensSum = modelBoard.reduce((s, r) => s + tok(r), 0);
+
+  const keyBoard = useMemo(() => {
+    const map = new Map<string, WireRow>();
+    for (const r of data.key) {
+      const cur = map.get(r.group);
+      if (cur) {
+        cur.requests += r.requests;
+        cur.input_tokens += r.input_tokens;
+        cur.output_tokens += r.output_tokens;
+      } else {
+        map.set(r.group, { ...r });
+      }
+    }
+    return [...map.values()].filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
+  }, [data.key]);
+
+  const providerBoard = useMemo(() => {
+    const map = new Map<string, WireRow>();
+    for (const r of data.provider) {
+      const cur = map.get(r.group);
+      if (cur) {
+        cur.requests += r.requests;
+        cur.errors += r.errors;
+        cur.input_tokens += r.input_tokens;
+        cur.output_tokens += r.output_tokens;
+      } else {
+        map.set(r.group, { ...r });
+      }
+    }
+    return [...map.values()].filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
+  }, [data.provider]);
+  const providerSum = providerBoard.reduce((s, r) => s + tok(r), 0);
+
+  const fmtValue = metric === "tokens" ? fmtCompact : fmtInt;
+  void fmtValue;
+
+  return (
+    <div className="space-y-8">
+      <KpiStrip
+        stats={[
+          {
+            label: "Requests",
+            value: totals.requests,
+            fmt: fmtInt,
+            sub: cmp ? <Delta cur={cmp.cur.requests} prev={cmp.prev.requests} what="requests" label={cmp.prevLabel} /> : undefined,
+          },
+          {
+            label: "Tokens",
+            value: totals.in + totals.out,
+            fmt: fmtCompact,
+            sub: cmp ? <Delta cur={toks(cmp.cur)} prev={toks(cmp.prev)} what="tokens" label={cmp.prevLabel} /> : <span>{fmtCompact(totals.cached)} cached</span>,
+          },
+          {
+            label: "Cached read",
+            value: totals.cached,
+            fmt: fmtCompact,
+            sub: <span>{fmtPct(totals.cached, totals.in)} of input</span>,
+          },
+          {
+            label: "Avg latency",
+            value: totals.requests ? totals.latencySum / totals.requests : 0,
+            fmt: fmtMs,
+            sub: <span>to last byte</span>,
+          },
+          {
+            label: "Errors",
+            value: totals.errors,
+            fmt: fmtInt,
+            sub: <span>{fmtPct(totals.errors, totals.requests)} of calls</span>,
+          },
+        ]}
+      />
+
+      <div className="grid md:grid-cols-12 gap-x-10 gap-y-8">
+        {/* lead chart */}
+        <section className="md:col-span-8">
+          <SectionHead
+            title={metric === "tokens" ? "Tokens" : "Requests"}
+            right={
+              <nav className="seg" aria-label="Metric">
+                <button aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>
+                  Tokens
+                </button>
+                <button aria-pressed={metric === "requests"} onClick={() => setMetric("requests")}>
+                  Requests
+                </button>
+              </nav>
+            }
+          />
+          {totals.requests === 0 ? (
+            <Empty note="No traffic in this window" />
+          ) : (
+            <MetricChart
+              metric={metric}
+              groups={groups}
+              stacks={metric === "tokens" ? stacks : requestsStacks(stacks, data, view, win, now, isCompare)}
+              isCompare={isCompare}
+              win={win}
+              animKey={`${view}-${metric}-${groups.length}-${groups[0]?.key ?? ""}`}
+            />
+          )}
+          <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3">
+            {(metric === "tokens" ? stacks : requestsStacks(stacks, data, view, win, now, isCompare)).map((st) => (
+              <span key={st.key} className="flex items-center gap-1.5 font-mono text-tiny text-mid">
+                <i className="w-[7px] h-[7px] rounded-full" style={{ background: st.color }} />
+                {st.label}
+              </span>
+            ))}
+          </div>
+        </section>
+
+        {/* providers */}
+        <section className="md:col-span-4">
+          <SectionHead title="Providers" />
+          {providerBoard.length === 0 ? (
+            <Empty note="No traffic in this window" />
+          ) : (
+            <>
+              <div className="flex h-1.5 rounded-full overflow-hidden gap-px mb-3" aria-hidden>
+                {providerBoard.map((r) => (
+                  <i
+                    key={r.group}
+                    style={{
+                      width: `${(tok(r) / providerSum) * 100}%`,
+                      background: providerColor(r.group),
+                    }}
+                  />
+                ))}
+              </div>
+              <div>
+                {providerBoard.map((r) => (
+                  <RankRow
+                    key={r.group}
+                    color={providerColor(r.group)}
+                    title={providerLabel(r.group)}
+                    value={fmtCompact(tok(r))}
+                    share={providerSum ? tok(r) / providerSum : 0}
+                    bar={false}
+                  />
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* models */}
+        <section className="md:col-span-8">
+          <SectionHead title="Models" />
+          {modelBoard.length === 0 ? (
+            <Empty note="No traffic in this window" />
+          ) : (
+            <div>
+              {modelBoard.map((r) => {
+                const prov = modelProvider(r.group);
+                return (
+                  <RankRow
+                    key={r.group}
+                    color={providerColor(prov)}
+                    title={
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="tail">{tailCode(r.group)}</span>
+                        <span className="text-mid text-caption truncate">{r.group || "unknown"}</span>
+                      </span>
+                    }
+                    meta={`${fmtInt(r.requests)} req`}
+                    value={fmtCompact(tok(r))}
+                    share={modelTokensSum ? tok(r) / modelTokensSum : 0}
+                    bar
+                  />
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* clients */}
+        <section className="md:col-span-4">
+          <SectionHead title="Clients" />
+          {keyBoard.length === 0 ? (
+            <Empty note="No traffic in this window" />
+          ) : (
+            <div>
+              {keyBoard.slice(0, 7).map((r) => (
+                <RankRow
+                  key={r.group}
+                  title={r.group}
+                  value={fmtCompact(tok(r))}
+                  share={keyBoard.reduce((s, x) => s + tok(x), 0) ? tok(r) / keyBoard.reduce((s, x) => s + tok(x), 0) : 0}
+                  bar
+                />
+              ))}
+              {keyBoard.length > 7 && (
+                <p className="font-mono text-tiny text-low mt-1">
+                  +{keyBoard.length - 7} more
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- chart data assembly ---------- */
+
+function MetricChart({
+  stacks,
+  groups,
+  metric,
+  win,
+  isCompare,
+  animKey,
+}: {
+  stacks: Stack[];
+  groups: { key: string; label: string }[];
+  metric: Metric;
+  win: Window;
+  isCompare: boolean;
+  animKey: string;
+}) {
+  const fmt = metric === "tokens" ? fmtCompact : fmtInt;
+  return (
+    <StackChart
+      groups={groups}
+      stacks={stacks}
+      height={270}
+      valueFmt={fmt}
+      mode={isCompare ? "compare" : "stack"}
+      animKey={animKey}
+      ariaLabel={`${metric} for ${win.title}`}
+    />
+  );
+}
+
+const tok = (r: WireRow) => r.input_tokens + r.output_tokens;
+const toks = (t: { in: number; out: number }) => t.in + t.out;
+
+/** Totals for the active period (this month only on the current view). */
+function pickRowsForTotals(rows: WireRow[], view: ViewId, now: Date): WireRow[] {
+  if (view !== "current") return rows;
+  const boundary = firstOfMonth(now).toISOString().slice(0, 10);
+  return rows.filter((r) => r.bucket >= boundary);
+}
+
+/** Bucket keys covering [from,to) at the window's resolution (UTC). */
+function bucketKeys(win: Window): string[] {
+  const keys: string[] = [];
+  const step = win.bucket === "hour" ? 3600_000 : 86400_000;
+  let t = win.bucket === "hour" ? win.from.getTime() : utcMidnight(win.from).getTime();
+  const end = win.to.getTime();
+  while (t <= end) {
+    const d = new Date(t);
+    keys.push(
+      win.bucket === "hour"
+        ? d.toISOString().slice(0, 13)
+        : d.toISOString().slice(0, 10),
+    );
+    t += step;
+  }
+  return keys;
+}
+
+function weekKeyOf(dayBucket: string): string {
+  const d = new Date(dayBucket.slice(0, 10) + "T00:00:00Z");
+  return isoMonday(d).toISOString().slice(0, 10);
+}
+
+/** Stacks for a window with natural buckets (daily/custom). */
+function buildStacks(
+  rows: WireRow[],
+  keys: string[],
+  keyOf: (r: WireRow) => string,
+): Stack[] {
+  const byProv = new Map<string, Map<string, number>>();
+  for (const r of rows) {
+    const k = keyOf(r);
+    const prov = r.group || "other";
+    if (!byProv.has(prov)) byProv.set(prov, new Map());
+    const m = byProv.get(prov)!;
+    m.set(k, (m.get(k) ?? 0) + tok(r));
+  }
+  const ordered = [...byProv.entries()].sort(
+    (a, b) =>
+      providerOrder(a[0]) - providerOrder(b[0]) ||
+      [...b[1].values()].reduce((s, v) => s + v, 0) - [...a[1].values()].reduce((s, v) => s + v, 0),
+  );
+  return ordered.map(([prov, m]) => ({
+    key: prov,
+    label: providerLabel(prov),
+    color: providerColor(prov),
+    values: keys.map((k) => m.get(k) ?? 0),
+  }));
+}
+
+function requestsStacks(
+  tokenStacks: Stack[],
+  data: Loaded,
+  view: ViewId,
+  win: Window,
+  now: Date,
+  isCompare: boolean,
+): Stack[] {
+  void tokenStacks;
+  if (isCompare) {
+    const { days, current, previous } = splitCurrent(data.provider, now);
+    const cur = reqsByDay(current);
+    const prev = reqsByDay(previous);
+    const curLabel = win.title.split(" vs ")[0];
+    const prevLabel = win.title.split(" vs ")[1];
+    return [
+      { key: "cur", label: curLabel, color: "#eaf2f8", values: days.map((d) => cur.get(d) ?? 0) },
+      { key: "prev", label: prevLabel, color: "#3c5262", values: days.map((d) => prev.get(d) ?? 0) },
+    ];
+  }
+  if (view === "weekly" || view === "monthly") {
+    const grouped = view === "weekly" ? groupByWeek(data.provider) : groupByMonth(data.provider);
+    const keys = grouped.map((g) => g.key);
+    return buildStacks(
+      grouped.flatMap((g) => g.rows),
+      keys,
+      (r) => (view === "weekly" ? weekKeyOf(r.bucket) : r.bucket.slice(0, 7)),
+    );
+  }
+  const keys = bucketKeys(win);
+  return buildStacks(
+    data.provider,
+    keys,
+    (r) => (win.bucket === "hour" ? r.bucket.slice(0, 13) : r.bucket.slice(0, 10)),
+  );
+}
+
+function sumsByDay(rows: WireRow[]): Map<number, number> {
+  const m = new Map<number, number>();
+  for (const r of rows) {
+    const day = new Date(r.bucket).getUTCDate();
+    m.set(day, (m.get(day) ?? 0) + tok(r));
+  }
+  return m;
+}
+
+function reqsByDay(rows: WireRow[]): Map<number, number> {
+  const m = new Map<number, number>();
+  for (const r of rows) {
+    const day = new Date(r.bucket).getUTCDate();
+    m.set(day, (m.get(day) ?? 0) + r.requests);
+  }
+  return m;
+}
+
+function compareTotals(rows: WireRow[], now: Date): { cur: { requests: number; in: number; out: number }; prev: { requests: number; in: number; out: number }; prevLabel: string } | null {
+  const { current, previous } = splitCurrent(rows, now);
+  const c = sumRows(current.map(wireToAgg));
+  // The pool's history starts mid-month; compare against the whole of last
+  // month and say so, rather than a same-day window that can be empty.
+  const p = sumRows(previous.map(wireToAgg));
+  const prevLabel = previous.length
+    ? MONTHS_SHORT[Number(previous[0].bucket.slice(5, 7)) - 1] + " full"
+    : "";
+  return { cur: { requests: c.requests, in: c.in, out: c.out }, prev: { requests: p.requests, in: p.in, out: p.out }, prevLabel };
+}
+
+const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function Delta({ cur, prev, what, label }: { cur: number; prev: number; what: string; label: string }) {
+  if (!prev) return <span>no {what} last month</span>;
+  const pct = ((cur - prev) / prev) * 100;
+  const good = pct >= 0;
+  return (
+    <span style={{ color: good ? "var(--color-ok)" : "var(--color-mid)" }}>
+      {good ? "+" : ""}
+      {pct.toFixed(0)}% vs {label}
+    </span>
+  );
+}
+
+function wireToAgg(r: WireRow): AggRow {
+  return {
+    bucket: r.bucket, group: r.group, requests: r.requests, errors: r.errors,
+    input_tokens: r.input_tokens, output_tokens: r.output_tokens, cached_tokens: r.cached_tokens,
+    latency_ms_sum: r.latency_ms_sum, ttft_ms_sum: r.ttft_ms_sum,
+  };
+}
+
+/* model id -> provider, from the id alone (no fetch needed) */
+function modelProvider(modelId: string): string {
+  const id = modelId.toLowerCase();
+  if (id.startsWith("gpt") || id.includes("codex")) return "codex";
+  if (id.startsWith("glm")) return "zai";
+  if (id.startsWith("grok")) return "grok";
+  return "opencode-go";
+}

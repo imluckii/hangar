@@ -1,87 +1,41 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import { Check, TriangleAlert, X } from "lucide-react";
+import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
 
-type Kind = "ok" | "err";
 interface Toast {
   id: number;
-  msg: string;
-  kind: Kind;
+  kind: "ok" | "err";
+  text: string;
 }
 
-const ToastCtx = createContext<(msg: string, kind?: Kind) => void>(() => {});
+const ToastCtx = createContext<(kind: "ok" | "err", text: string) => void>(() => {});
 
-export function useToast() {
-  return useContext(ToastCtx);
-}
+export const useToast = () => useContext(ToastCtx);
 
-export function ToastProvider({ children }: { children: ReactNode }) {
+export function ToastHost({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const nextId = useRef(0);
-  const layer = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (toasts.length) layer.current?.showPopover();
-    else layer.current?.hidePopover();
-  }, [toasts]);
+  const seq = useRef(0);
 
-  const push = useCallback((msg: string, kind: Kind = "ok") => {
-    const id = nextId.current++;
-    setToasts((t) => [...t.slice(-3), { id, msg, kind }]);
-    if (kind === "ok")
-      setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
+  const push = useCallback((kind: "ok" | "err", text: string) => {
+    const id = ++seq.current;
+    setToasts((t) => [...t, { id, kind, text }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3600);
   }, []);
 
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div
-        ref={layer}
-        popover="manual"
-        className="pointer-events-none fixed inset-x-3 top-auto bottom-[calc(64px+env(safe-area-inset-bottom)+12px)] m-0 ml-auto w-auto max-w-md overflow-visible border-0 bg-transparent p-0 text-hi sm:left-auto sm:right-4 lg:bottom-4"
-      >
-        <div className="flex flex-col gap-2">
-          {toasts.map((t) => (
-            <div
-              key={t.id}
-              role="status"
-              className="data-enter pointer-events-auto flex w-full max-w-md items-center gap-3 break-words rounded-lg border border-line2 bg-bg2 p-4 text-small text-hi"
-            >
-              {t.kind === "ok" ? (
-                <Check
-                  size={16}
-                  strokeWidth={1.5}
-                  className="shrink-0 text-ok"
-                />
-              ) : (
-                <TriangleAlert
-                  size={16}
-                  strokeWidth={1.5}
-                  className="shrink-0 text-err"
-                />
-              )}
-              <span className="min-w-0 break-words [overflow-wrap:anywhere]">
-                {t.msg}
-              </span>
-              <button
-                type="button"
-                aria-label="Dismiss notification"
-                className="ml-auto flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-mid hover:text-hi"
-                onClick={() =>
-                  setToasts((list) => list.filter((item) => item.id !== t.id))
-                }
-              >
-                <X size={16} strokeWidth={1.5} />
-              </button>
-            </div>
-          ))}
-        </div>
+      <div className="fixed bottom-16 md:bottom-6 right-4 flex flex-col gap-2 z-50">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className="toast-in flex items-center gap-2.5 bg-bg3 border border-line2 rounded-[10px] px-3.5 py-2.5 shadow-[0_8px_24px_rgb(0_0_0/0.4)]"
+          >
+            <i
+              className="w-[7px] h-[7px] rounded-full shrink-0"
+              style={{ background: t.kind === "ok" ? "var(--color-ok)" : "var(--color-err)" }}
+            />
+            <span className="text-caption text-hi">{t.text}</span>
+          </div>
+        ))}
       </div>
     </ToastCtx.Provider>
   );
