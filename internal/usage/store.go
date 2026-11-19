@@ -2,12 +2,16 @@ package usage
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -33,6 +37,9 @@ type Store struct {
 	subsMu  sync.Mutex
 	nextSub int
 	subs    map[int]func(Event)
+
+	catalogMu   sync.Mutex
+	catalogHash string
 }
 
 // Options configures Open.
@@ -153,7 +160,146 @@ CREATE INDEX IF NOT EXISTS idx_requests_account ON requests (account, ts);
 	if _, err := s.db.Exec(envSchema); err != nil {
 		return fmt.Errorf("usage: migrate env schema: %w", err)
 	}
+	if err := s.migrateV2(); err != nil {
+		return fmt.Errorf("usage: migrate v2: %w", err)
+	}
 	return nil
+}
+
+// migrateV2 adds the deep-capture columns and the models dimension table.
+// Versioned with PRAGMA user_version so each step runs once; fresh databases
+// walk every step and end in the same shape.
+func (s *Store) migrateV2() error {
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version >= 2 {
+		return nil
+	}
+	steps := []string{
+		`ALTER TABLE requests ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE requests ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE requests ADD COLUMN finish TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE requests ADD COLUMN bytes_in INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE requests ADD COLUMN bytes_out INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE requests ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE requests ADD COLUMN session TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE requests ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE requests ADD COLUMN cost_micros INTEGER`,
+		`CREATE TABLE IF NOT EXISTS models (
+		   id               INTEGER PRIMARY KEY AUTOINCREMENT,
+		   provider         TEXT    NOT NULL,
+		   name             TEXT    NOT NULL,
+		   display_name     TEXT    NOT NULL DEFAULT '',
+		   context_window   INTEGER NOT NULL DEFAULT 0,
+		   reasoning_levels TEXT    NOT NULL DEFAULT '[]',
+		   visible          INTEGER NOT NULL DEFAULT 1,
+		   first_seen_ts    INTEGER NOT NULL DEFAULT 0,
+		   last_seen_ts     INTEGER NOT NULL DEFAULT 0,
+		   UNIQUE(provider, name)
+		 )`,
+		`CREATE INDEX IF NOT EXISTS idx_requests_key      ON requests (key_name, ts)`,
+		`CREATE INDEX IF NOT EXISTS idx_requests_provider ON requests (provider, ts)`,
+	}
+	for _, stmt := range steps {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("step: %w (%s)", err, stmt)
+		}
+	}
+	if _, err := s.db.Exec(`PRAGMA user_version = 2`); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ModelFact is one catalog row the server syncs into the models table.
+type ModelFact struct {
+	Provider        string
+	Name            string
+	DisplayName     string
+	ContextWindow   int64
+	ReasoningLevels []string
+	Visible         bool
+}
+
+// SyncModels upserts the catalog snapshot. Rows absent from the snapshot
+// keep their history untouched (last_seen_ts stops advancing). Cheap no-op
+// while the catalog hash is unchanged.
+func (s *Store) SyncModels(facts []ModelFact, now time.Time) {
+	if len(facts) == 0 {
+		return
+	}
+	hash := catalogHash(facts)
+	s.catalogMu.Lock()
+	if hash == s.catalogHash {
+		s.catalogMu.Unlock()
+		return
+	}
+	s.catalogMu.Unlock()
+
+	nowSec := now.Unix()
+	levels := func(v []string) string {
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		s.logger.Warn("usage: sync models", "error", err)
+		return
+	}
+	stmt, err := tx.Prepare(`INSERT INTO models
+		(provider, name, display_name, context_window, reasoning_levels, visible, first_seen_ts, last_seen_ts)
+		VALUES (?,?,?,?,?,?,?,?)
+		ON CONFLICT(provider, name) DO UPDATE SET
+		  display_name = excluded.display_name,
+		  context_window = excluded.context_window,
+		  reasoning_levels = excluded.reasoning_levels,
+		  visible = excluded.visible,
+		  last_seen_ts = excluded.last_seen_ts`)
+	if err != nil {
+		_ = tx.Rollback()
+		s.logger.Warn("usage: sync models", "error", err)
+		return
+	}
+	for _, f := range facts {
+		vis := 0
+		if f.Visible {
+			vis = 1
+		}
+		if _, err := stmt.Exec(f.Provider, f.Name, f.DisplayName, f.ContextWindow,
+			levels(f.ReasoningLevels), vis, nowSec, nowSec); err != nil {
+			_ = stmt.Close()
+			_ = tx.Rollback()
+			s.logger.Warn("usage: sync models", "error", err)
+			return
+		}
+	}
+	_ = stmt.Close()
+	if err := tx.Commit(); err != nil {
+		s.logger.Warn("usage: sync models", "error", err)
+		return
+	}
+	s.catalogMu.Lock()
+	s.catalogHash = hash
+	s.catalogMu.Unlock()
+}
+
+func catalogHash(facts []ModelFact) string {
+	sorted := make([]ModelFact, len(facts))
+	copy(sorted, facts)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Provider != sorted[j].Provider {
+			return sorted[i].Provider < sorted[j].Provider
+		}
+		return sorted[i].Name < sorted[j].Name
+	})
+	h := sha256.New()
+	for _, f := range sorted {
+		fmt.Fprintf(h, "%s\x1f%s\x1f%s\x1f%d\x1f%v\n",
+			f.Provider, f.Name, f.DisplayName, f.ContextWindow, f.ReasoningLevels)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // Record implements Sink. It normalizes the event, fans it out to live-feed
@@ -288,8 +434,9 @@ func (s *Store) insertBatch(batch []Event) error {
 	stmt, err := tx.Prepare(`INSERT INTO requests
 		(ts, account, provider, model, key_name, face, stream, status,
 		 latency_ms, ttft_ms, input_tokens, output_tokens, cached_tokens,
-		 error_kind, error)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		 reasoning_tokens, cache_write_tokens, finish, bytes_in, bytes_out,
+		 attempts, session, user_agent, error_kind, error)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
@@ -298,7 +445,9 @@ func (s *Store) insertBatch(batch []Event) error {
 		if _, err := stmt.Exec(
 			e.Time.UnixMilli(), e.AccountID, e.Provider, e.Model, e.KeyName,
 			e.Face, boolInt(e.Stream), e.Status, e.LatencyMS, e.TTFTMS,
-			e.InputTok, e.OutputTok, e.CachedTok, e.ErrorKind, e.Error,
+			e.InputTok, e.OutputTok, e.CachedTok, e.ReasoningTok, e.CacheWriteTok,
+			e.Finish, e.BytesIn, e.BytesOut, e.Attempts, e.Session, e.UserAgent,
+			e.ErrorKind, e.Error,
 		); err != nil {
 			return err
 		}
@@ -337,7 +486,8 @@ func (s *Store) Close() error {
 
 const eventCols = `ts, account, provider, model, key_name, face, stream,
 	status, latency_ms, ttft_ms, input_tokens, output_tokens, cached_tokens,
-	error_kind, error`
+	reasoning_tokens, cache_write_tokens, finish, bytes_in, bytes_out,
+	attempts, session, user_agent, error_kind, error`
 
 func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 	var (
@@ -347,7 +497,9 @@ func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 	)
 	err := row.Scan(&millis, &e.AccountID, &e.Provider, &e.Model, &e.KeyName,
 		&e.Face, &stream, &e.Status, &e.LatencyMS, &e.TTFTMS,
-		&e.InputTok, &e.OutputTok, &e.CachedTok, &e.ErrorKind, &e.Error)
+		&e.InputTok, &e.OutputTok, &e.CachedTok, &e.ReasoningTok, &e.CacheWriteTok,
+		&e.Finish, &e.BytesIn, &e.BytesOut, &e.Attempts, &e.Session, &e.UserAgent,
+		&e.ErrorKind, &e.Error)
 	if err != nil {
 		return Event{}, err
 	}

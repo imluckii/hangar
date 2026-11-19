@@ -107,8 +107,15 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		Face:      string(provider.FaceMessages),
 		Stream:    stream,
 		Status:    http.StatusOK,
-		LatencyMS: time.Since(started).Milliseconds(),
+		BytesIn:   int64(len(body)),
+		Session:   sessionKey,
+		UserAgent: r.UserAgent(),
+		Attempts:  len(res.Attempts),
 	}
+	if ev.Attempts < 1 {
+		ev.Attempts = 1
+	}
+	ev.LatencyMS = time.Since(started).Milliseconds()
 	if err != nil {
 		ev.Status = errorStatus(err)
 		ev.ErrorKind = provider.Classify(err).String()
@@ -123,6 +130,8 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	stats := s.copyResponse(w, r, res.Value)
 	ev.Status, ev.LatencyMS, ev.TTFTMS = stats.status, time.Since(started).Milliseconds(), stats.ttftMS
 	ev.InputTok, ev.OutputTok, ev.CachedTok = stats.tokens.Input, stats.tokens.Output, stats.tokens.Cached
+	ev.ReasoningTok, ev.CacheWriteTok = stats.tokens.Reasoning, stats.tokens.CacheWrite
+	ev.Finish, ev.BytesOut = stats.finish, stats.bytesOut
 	if stats.err != nil {
 		ev.Error, ev.ErrorKind = stats.err.Error(), "stream"
 		s.pool.Report(res.Account.ID, stats.err)

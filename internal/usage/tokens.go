@@ -5,17 +5,21 @@ import (
 	"encoding/json"
 )
 
-// Tokens is the normalized token triple extracted from a provider reply.
+// Tokens is the normalized token tuple extracted from a provider reply.
 type Tokens struct {
-	Input  int64
-	Output int64
-	Cached int64
+	Input      int64
+	Output     int64
+	Cached     int64
+	Reasoning  int64 // the thinking share of output, when the face reports it
+	CacheWrite int64 // anthropic-style cache_creation_input_tokens
 }
 
 // rawUsage covers the field spellings seen across faces: OpenAI
 // chat/completions (prompt_tokens/completion_tokens,
-// prompt_tokens_details.cached_tokens) and the responses dialect
-// (input_tokens/output_tokens, input_tokens_details.cached_tokens).
+// prompt_tokens_details.cached_tokens), the responses dialect
+// (input_tokens/output_tokens, input_tokens_details.cached_tokens,
+// output_tokens_details.reasoning_tokens), and the Anthropic face
+// (cache_read_input_tokens/cache_creation_input_tokens).
 type rawUsage struct {
 	PromptTokens        int64 `json:"prompt_tokens"`
 	CompletionTokens    int64 `json:"completion_tokens"`
@@ -29,6 +33,12 @@ type rawUsage struct {
 	InputDetails *struct {
 		CachedTokens int64 `json:"cached_tokens"`
 	} `json:"input_tokens_details"`
+	CompletionDetails *struct {
+		ReasoningTokens int64 `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
+	OutputDetails *struct {
+		ReasoningTokens int64 `json:"reasoning_tokens"`
+	} `json:"output_tokens_details"`
 }
 
 func (u *rawUsage) tokens() (Tokens, bool) {
@@ -46,11 +56,19 @@ func (u *rawUsage) tokens() (Tokens, bool) {
 	if cached == 0 && u.InputDetails != nil {
 		cached = u.InputDetails.CachedTokens
 	}
-	if u.CacheReadTokens > 0 || u.CacheCreationTokens > 0 {
-		in += u.CacheReadTokens + u.CacheCreationTokens
-		cached = u.CacheReadTokens
+	t := Tokens{Input: in, Output: out, Cached: cached}
+	if u.CompletionDetails != nil {
+		t.Reasoning = u.CompletionDetails.ReasoningTokens
 	}
-	return Tokens{Input: in, Output: out, Cached: cached}, true
+	if t.Reasoning == 0 && u.OutputDetails != nil {
+		t.Reasoning = u.OutputDetails.ReasoningTokens
+	}
+	if u.CacheReadTokens > 0 || u.CacheCreationTokens > 0 {
+		t.Input += u.CacheReadTokens + u.CacheCreationTokens
+		t.Cached = u.CacheReadTokens
+		t.CacheWrite = u.CacheCreationTokens
+	}
+	return t, true
 }
 
 // ParseUsage pulls token counts out of a client-face JSON document or SSE

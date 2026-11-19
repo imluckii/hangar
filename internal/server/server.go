@@ -67,6 +67,11 @@ type Options struct {
 	Version  string
 	Logger   *slog.Logger
 	Usage    usage.Sink // optional; nil disables event recording
+	// ModelSync receives the full provider catalog snapshot on a cadence.
+	// Nil disables catalog syncing.
+	ModelSync interface {
+		SyncModels(facts []usage.ModelFact, now time.Time)
+	}
 }
 
 // Server is the Hangar HTTP handler plus lifecycle helpers.
@@ -85,8 +90,11 @@ type Server struct {
 	version     string
 	logger      *slog.Logger
 	usage       usage.Sink
-	handler     http.Handler
-	startedAt   time.Time
+	modelSync   interface {
+		SyncModels(facts []usage.ModelFact, now time.Time)
+	}
+	handler   http.Handler
+	startedAt time.Time
 
 	// Latest usage-window snapshot per account id, captured from upstream
 	// response headers on each served request. Deliberately in-memory: the
@@ -130,6 +138,7 @@ func New(opts Options) *Server {
 		version:     opts.Version,
 		logger:      opts.Logger,
 		usage:       opts.Usage,
+		modelSync:   opts.ModelSync,
 		startedAt:   time.Now(),
 		limits:      make(map[string]*provider.RateLimitSnapshot),
 		logins:      make(map[string]*loginSession),
@@ -190,6 +199,10 @@ func (s *Server) Run(ctx context.Context, bind string) error {
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 
+	if s.modelSync != nil {
+		go s.modelSyncLoop(ctx)
+	}
+
 	ln, err := net.Listen("tcp", bind)
 	if err != nil {
 		return fmt.Errorf("server: listen %s: %w", bind, err)
@@ -231,6 +244,65 @@ func (s *Server) Run(ctx context.Context, bind string) error {
 }
 
 // ---- shared handlers ----
+
+// modelSyncLoop snapshots the full provider catalog into the usage store:
+// once shortly after boot, then every 15 minutes. The store no-ops while
+// the snapshot is unchanged, so this is free between catalog rotations.
+func (s *Server) modelSyncLoop(ctx context.Context) {
+	boot := time.NewTimer(8 * time.Second)
+	defer boot.Stop()
+	tick := time.NewTicker(15 * time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-boot.C:
+			s.syncModelCatalog(ctx)
+		case <-tick.C:
+			s.syncModelCatalog(ctx)
+		}
+	}
+}
+
+func (s *Server) syncModelCatalog(ctx context.Context) {
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	catalog, err := s.providerCatalog(cctx)
+	if err != nil {
+		s.logger.Warn("model catalog sync skipped", "error", err)
+		return
+	}
+	hidden := s.modelVisibility()
+	facts := make([]usage.ModelFact, 0, len(catalog))
+	for _, m := range catalog {
+		f := usage.ModelFact{
+			Provider: m.Provider,
+			Name:     m.ID,
+			Visible:  !hidden.rowHidden(m.Provider, m.ID),
+		}
+		if len(m.Raw) > 0 {
+			var meta struct {
+				DisplayName    string `json:"display_name"`
+				Name           string `json:"name"`
+				ContextWindow  int64  `json:"context_window"`
+				MaxInputTokens int64  `json:"max_input_tokens"`
+			}
+			if json.Unmarshal(m.Raw, &meta) == nil {
+				f.DisplayName = meta.DisplayName
+				if f.DisplayName == "" {
+					f.DisplayName = meta.Name
+				}
+				f.ContextWindow = meta.ContextWindow
+				if f.ContextWindow == 0 {
+					f.ContextWindow = meta.MaxInputTokens
+				}
+			}
+		}
+		facts = append(facts, f)
+	}
+	s.modelSync.SyncModels(facts, time.Now())
+}
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -632,6 +704,13 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		Face:      string(face),
 		Stream:    stream,
 		Status:    http.StatusOK,
+		BytesIn:   int64(len(body)),
+		Session:   sessionKey,
+		UserAgent: r.UserAgent(),
+		Attempts:  len(res.Attempts),
+	}
+	if ev.Attempts < 1 {
+		ev.Attempts = 1
 	}
 	if err != nil {
 		ev.Status = errorStatus(err)
@@ -656,6 +735,10 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	ev.InputTok = stats.tokens.Input
 	ev.OutputTok = stats.tokens.Output
 	ev.CachedTok = stats.tokens.Cached
+	ev.ReasoningTok = stats.tokens.Reasoning
+	ev.CacheWriteTok = stats.tokens.CacheWrite
+	ev.Finish = stats.finish
+	ev.BytesOut = stats.bytesOut
 	if stats.err != nil {
 		ev.Error, ev.ErrorKind = stats.err.Error(), "stream"
 		s.pool.Report(res.Account.ID, stats.err)
@@ -873,10 +956,12 @@ func ensureNonEmpty(resp *provider.Response) (*provider.Response, error) {
 
 // copyStats captures what the usage event needs from the streamed reply.
 type copyStats struct {
-	status int
-	ttftMS int64
-	tokens usage.Tokens
-	err    error
+	status   int
+	ttftMS   int64
+	tokens   usage.Tokens
+	finish   string
+	bytesOut int64
+	err      error
 }
 
 // copyResponse streams provider bytes to the client, flushing SSE chunks as
@@ -912,9 +997,11 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 			if tokens, ok := usage.ParseUsage(body); ok {
 				stats.tokens = tokens
 			}
+			stats.finish = usage.ParseFinish(body)
 			if len(body) > 0 {
 				_, _ = w.Write(body)
 				stats.ttftMS = time.Since(started).Milliseconds()
+				stats.bytesOut = int64(len(body))
 			}
 		}
 		return stats
@@ -929,12 +1016,14 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 	for {
 		n, err := sniffer.Read(buf)
 		if n > 0 {
+			stats.bytesOut += int64(n)
 			if stats.ttftMS == 0 {
 				stats.ttftMS = time.Since(started).Milliseconds()
 			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				stats.status, stats.err = 499, werr
 				stats.tokens = sniffer.tokens
+				stats.finish = sniffer.finish
 				return stats // client gone; usage so far still counts
 			}
 			if flusher != nil {
@@ -968,6 +1057,7 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 		}
 	}
 	stats.tokens = sniffer.tokens
+	stats.finish = sniffer.finish
 	return stats
 }
 
@@ -977,6 +1067,7 @@ type sseSniffer struct {
 	inner  io.Reader
 	line   []byte
 	tokens usage.Tokens
+	finish string
 }
 
 func (s *sseSniffer) Read(p []byte) (int, error) {
@@ -1015,12 +1106,22 @@ func (s *sseSniffer) process(line []byte) {
 	if !bytes.HasPrefix(line, []byte("data:")) {
 		return
 	}
-	if tokens, ok := usage.ParseUsage(bytes.TrimSpace(line[5:])); ok {
+	payload := bytes.TrimSpace(line[5:])
+	if tokens, ok := usage.ParseUsage(payload); ok {
 		// Native message streams split input and output totals across
 		// message_start/message_delta rather than repeating both fields.
 		s.tokens.Input = max(s.tokens.Input, tokens.Input)
 		s.tokens.Output = max(s.tokens.Output, tokens.Output)
 		s.tokens.Cached = max(s.tokens.Cached, tokens.Cached)
+		s.tokens.Reasoning = max(s.tokens.Reasoning, tokens.Reasoning)
+		s.tokens.CacheWrite = max(s.tokens.CacheWrite, tokens.CacheWrite)
+	}
+	if bytes.Contains(payload, []byte("finish_reason")) ||
+		bytes.Contains(payload, []byte("stop_reason")) ||
+		bytes.Contains(payload, []byte(`"status"`)) {
+		if f := usage.ParseFinish(payload); f != "" {
+			s.finish = f
+		}
 	}
 }
 

@@ -24,8 +24,17 @@ type Event struct {
 	OutputTok int64     `json:"output_tokens"`
 	TotalTok  int64     `json:"total_tokens"`
 	CachedTok int64     `json:"cached_tokens"`
-	ErrorKind string    `json:"error_kind,omitempty"` // transient|quota|auth|client|unknown
-	Error     string    `json:"error,omitempty"`
+	// Deep capture (v2 schema): the rest of what the relay sees.
+	ReasoningTok  int64  `json:"reasoning_tokens,omitempty"`
+	CacheWriteTok int64  `json:"cache_write_tokens,omitempty"`
+	Finish        string `json:"finish,omitempty"` // stop|length|tool_calls|...
+	BytesIn       int64  `json:"bytes_in,omitempty"`
+	BytesOut      int64  `json:"bytes_out,omitempty"`
+	Attempts      int    `json:"attempts,omitempty"` // pool failover attempts (1 = clean)
+	Session       string `json:"session,omitempty"`  // affinity/session key
+	UserAgent     string `json:"user_agent,omitempty"`
+	ErrorKind     string `json:"error_kind,omitempty"` // transient|quota|auth|client|unknown
+	Error         string `json:"error,omitempty"`
 }
 
 // Sink receives events. Record must not block: implementations buffer.

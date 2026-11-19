@@ -128,6 +128,7 @@ func cmdServe(args []string) error {
 		UsageQuery: store,
 		QuotaStore: store,
 		EnvStore:   store,
+		ModelSync:  store,
 		// Model-ownership hooks for chat routing: which pool serves a
 		// given model id (both are cached in-process, no per-request
 		// upstream round-trips).
