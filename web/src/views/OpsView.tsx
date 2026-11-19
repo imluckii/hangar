@@ -33,7 +33,7 @@ export default function OpsView() {
 
   return (
     <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise space-y-10">
-      <h1 className="text-lead font-semibold tracking-tight leading-none">Ops</h1>
+      <h1 className="text-lead font-semibold tracking-tight leading-none">Manage</h1>
 
       <PoolSection accounts={accounts} reload={reloadPool} />
       <KeysSection keys={keys} reload={reloadPool} />
@@ -60,7 +60,7 @@ function PoolSection({ accounts, reload }: { accounts: Account[] | null; reload:
   };
 
   return (
-    <Section icon="boxes" title="Pool" desc="Accounts serving the pool right now">
+    <Section icon="boxes" title="Pool">
       {accounts === null ? (
         <Skeleton h={140} />
       ) : accounts.length === 0 ? (
@@ -209,7 +209,7 @@ function KeysSection({ keys, reload }: { keys: ApiKey[] | null; reload: () => vo
   };
 
   return (
-    <Section icon="wrench" title="API keys" desc="Consumer keys and their last use"
+    <Section icon="wrench" title="API keys"
       right={
         <OpButton onClick={() => setMinting((v) => !v)}>
           {minting ? "Cancel" : "Mint key"}
@@ -294,7 +294,7 @@ function KeysSection({ keys, reload }: { keys: ApiKey[] | null; reload: () => vo
 function EnvironmentsSection({ envs, reload }: { envs: Environment[] | null; reload: () => void }) {
   const toast = useToast();
   return (
-    <Section icon="tower" title="Environments" desc="Machines enrolled on the connect flow">
+    <Section icon="tower" title="Environments">
       {envs === null ? (
         <Skeleton h={80} />
       ) : envs.length === 0 ? (
@@ -340,7 +340,7 @@ function ModelsSection({ models, reload }: { models: ModelInfo[] | null; reload:
 
   if (models === null) {
     return (
-      <Section icon="layers" title="Models" desc="What every picker is allowed to show">
+      <Section icon="layers" title="Models">
         <Skeleton h={80} />
       </Section>
     );
@@ -380,7 +380,7 @@ function ModelsSection({ models, reload }: { models: ModelInfo[] | null; reload:
   }
 
   return (
-    <Section icon="layers" title={`Models · ${visibleCount}/${models.length} visible`} desc="What every picker is allowed to show"
+    <Section icon="layers" title={`Models · ${visibleCount}/${models.length} visible`}
       right={
         <span className="flex gap-1.5">
           <OpButton onClick={() => setOpen((v) => !v)}>{open ? "Close" : "Manage"}</OpButton>
@@ -426,7 +426,7 @@ function RoutingSection({ routing, setRouting }: { routing: Routing | null; setR
   const toast = useToast();
   if (!routing) {
     return (
-      <Section icon="trend" title="Routing" desc="How a request picks an account">
+      <Section icon="trend" title="Routing">
         <Skeleton h={60} />
       </Section>
     );
@@ -441,7 +441,7 @@ function RoutingSection({ routing, setRouting }: { routing: Routing | null; setR
     }
   };
   return (
-    <Section icon="trend" title="Routing" desc="How a request picks an account"
+    <Section icon="trend" title="Routing"
       right={<OpButton onClick={save}>Save</OpButton>}>
       <div className="flex flex-wrap items-end gap-x-8 gap-y-4 py-2">
         <label className="block">
@@ -526,14 +526,14 @@ function SettingsSection({
 
   if (!settings) {
     return (
-      <Section icon="gauge" title="Settings" desc="Auth, bind and secrets">
+      <Section icon="gauge" title="Settings">
         <Skeleton h={60} />
       </Section>
     );
   }
 
   return (
-    <Section icon="gauge" title="Settings" desc="Auth, bind and secrets">
+    <Section icon="gauge" title="Settings">
       <div className="flex flex-wrap items-center gap-x-8 gap-y-3 py-2">
         <span className="font-mono text-tiny text-mid">
           auth <span className="text-hi">{settings.auth.auth_mode}</span>

@@ -39,7 +39,7 @@ export default function TowerView() {
     <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise">
       <div className="flex items-center justify-between gap-4 mb-5">
         <div className="flex items-center gap-2.5">
-          <h1 className="text-lead font-semibold tracking-tight leading-none">Tower</h1>
+          <h1 className="text-lead font-semibold tracking-tight leading-none">Live</h1>
           <span
             className="font-mono text-tiny flex items-center gap-1.5"
             style={{ color: live ? "var(--color-ok)" : "var(--color-low)" }}

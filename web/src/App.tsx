@@ -85,8 +85,8 @@ function TopBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
           {(
             [
               ["usage", "Usage"],
-              ["ops", "Ops"],
-              ["tower", "Tower"],
+              ["ops", "Manage"],
+              ["tower", "Live"],
             ] as [Shell, string][]
           ).map(([id, label]) => (
             <button key={id} aria-pressed={view === id} onClick={() => setView(id)}>
@@ -108,8 +108,8 @@ function MobileTabs({ view, setView }: { view: Shell; setView: (v: Shell) => voi
       {(
         [
           ["usage", "Usage"],
-          ["ops", "Ops"],
-          ["tower", "Tower"],
+          ["ops", "Manage"],
+          ["tower", "Live"],
         ] as [Shell, string][]
       ).map(([id, label]) => (
         <button

@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { AggRow, ViewId, Window } from "../lib/ranges";
+import type { AggRow, Totals, ViewId, Window } from "../lib/ranges";
 import { resolveWindow, splitCurrent, sumRows, groupByMonth, groupByWeek, VIEW_TABS } from "../lib/ranges";
 import type { AggRow as WireRow, Account } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
+import { LineChart } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import {
   addDays, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, shortDuration,
   firstOfMonth, fromDateInput, isoMonday, utcMidnight, toDateInput,
 } from "../lib/format";
-import { Empty, RankRow, Section, StatCard } from "../components/ui";
+import { Empty, RankRow, Section, StatCard, StatCardText } from "../components/ui";
 
 type Metric = "tokens" | "requests";
 
@@ -18,6 +19,12 @@ interface Loaded {
   model: WireRow[];
   key: WireRow[];
 }
+
+const DELTA_LABEL: Partial<Record<ViewId, string>> = {
+  daily: "vs prev 30d",
+  weekly: "vs prev 8w",
+  custom: "vs prev period",
+};
 
 export default function UsageView({ view, setView }: { view: ViewId; setView: (v: ViewId) => void }) {
   const now = useMemo(() => new Date(), []);
@@ -34,10 +41,33 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [prevTotals, setPrevTotals] = useState<Totals | null>(null);
 
   useEffect(() => {
     api.accounts().then(setAccounts).catch(() => setAccounts([]));
   }, []);
+
+  // the window immediately before the viewed one — the delta baseline for
+  // daily / weekly / custom (current + monthly compare inside their own rows)
+  useEffect(() => {
+    if (view === "current" || view === "monthly") {
+      setPrevTotals(null);
+      return;
+    }
+    const len = win.to.getTime() - win.from.getTime();
+    let dead = false;
+    api
+      .usage({ from: new Date(win.from.getTime() - len), to: win.from, bucket: "day", group_by: "none" })
+      .then((r) => {
+        if (!dead) setPrevTotals(sumRows(r.rows));
+      })
+      .catch(() => {
+        if (!dead) setPrevTotals(null);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [win, view]);
 
   useEffect(() => {
     let dead = false;
@@ -113,15 +143,24 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
         <Empty note="The engine didn't answer — try again in a moment" />
       ) : loading || !data ? (
         <div className="space-y-5">
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-            {Array.from({ length: 5 }).map((_, i) => (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {Array.from({ length: 4 }).map((_, i) => (
               <div key={i} className="skeleton h-[104px] rounded-[14px]" />
             ))}
           </div>
           <div className="skeleton h-[330px] rounded-2xl" />
         </div>
       ) : (
-        <Body win={win} view={view} metric={metric} setMetric={setMetric} data={data} now={now} accounts={accounts} />
+        <Body
+          win={win}
+          view={view}
+          metric={metric}
+          setMetric={setMetric}
+          data={data}
+          now={now}
+          accounts={accounts}
+          prevTotals={prevTotals}
+        />
       )}
     </div>
   );
@@ -137,6 +176,7 @@ function Body({
   data,
   now,
   accounts,
+  prevTotals,
 }: {
   win: Window;
   view: ViewId;
@@ -145,6 +185,7 @@ function Body({
   data: Loaded;
   now: Date;
   accounts: Account[] | null;
+  prevTotals: Totals | null;
 }) {
   /* --- chart geometry --- */
   const isCompare = view === "current";
@@ -186,8 +227,39 @@ function Body({
   }
 
   const totals = sumRows(pickRowsForTotals(data.provider, view, now));
-  const cmp = view === "current" ? compareTotals(data.provider, now) : null;
 
+  /* --- delta vs the previous period, on every tab --- */
+  const delta = useMemo(() => {
+    if (view === "current") {
+      const c = compareTotals(data.provider, now);
+      if (!c) return null;
+      return {
+        req: { cur: c.cur.requests, prev: c.prev.requests },
+        tok: { cur: toks(c.cur), prev: toks(c.prev) },
+        label: c.prevLabel,
+      };
+    }
+    if (view === "monthly") {
+      const months = groupByMonth(data.provider);
+      if (months.length < 2) return null;
+      const cur = sumRows(months[months.length - 1].rows.map(wireToAgg));
+      const prev = sumRows(months[months.length - 2].rows.map(wireToAgg));
+      const mon = months[months.length - 2].label.split(" ")[0];
+      return {
+        req: { cur: cur.requests, prev: prev.requests },
+        tok: { cur: cur.in + cur.out, prev: prev.in + prev.out },
+        label: `vs ${mon}`,
+      };
+    }
+    if (!prevTotals) return null;
+    return {
+      req: { cur: totals.requests, prev: prevTotals.requests },
+      tok: { cur: totals.in + totals.out, prev: prevTotals.in + prevTotals.out },
+      label: DELTA_LABEL[view] ?? "vs prev period",
+    };
+  }, [view, data.provider, now, prevTotals, totals]);
+
+  /* --- boards --- */
   const modelBoard = useMemo(() => {
     const map = new Map<string, WireRow>();
     for (const r of data.model) {
@@ -207,6 +279,7 @@ function Body({
     return [...map.values()].filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   }, [data.model]);
   const modelTokensSum = modelBoard.reduce((s, r) => s + tok(r), 0);
+  const fav = modelBoard[0];
 
   const keyBoard = useMemo(() => {
     const map = new Map<string, WireRow>();
@@ -240,28 +313,69 @@ function Body({
   }, [data.provider]);
   const providerSum = providerBoard.reduce((s, r) => s + tok(r), 0);
 
+  /* --- model speed lines: avg latency per bucket, top 3 models --- */
+  const speedLines = useMemo(() => {
+    if (totals.requests === 0 || groups.length < 2) return [];
+    const keyOf = (bucket: string): string => {
+      if (isCompare) return String(new Date(bucket).getUTCDate());
+      if (view === "weekly") return weekKeyOf(bucket);
+      if (view === "monthly") return bucket.slice(0, 7);
+      return win.bucket === "hour" ? bucket.slice(0, 13) : bucket.slice(0, 10);
+    };
+    return modelBoard.slice(0, 3).map((m) => {
+      const rows = data.model.filter((r) => r.group === m.group);
+      const values = groups.map((g) => {
+        let lat = 0;
+        let req = 0;
+        for (const r of rows) {
+          if (keyOf(r.bucket) === g.key) {
+            lat += r.latency_ms_sum;
+            req += r.requests;
+          }
+        }
+        return req > 0 ? lat / req : null;
+      });
+      return {
+        key: m.group,
+        label: tailCode(m.group) || m.group || "unknown",
+        color: providerColor(modelProvider(m.group)),
+        values,
+      };
+    });
+  }, [modelBoard, data.model, groups, isCompare, view, win.bucket, totals.requests]);
+
   const chartStacks = metric === "tokens" ? stacks : requestsStacks(stacks, data, view, win, now, isCompare);
+  const ttftAvg = totals.requests ? totals.ttftSum / totals.requests : 0;
 
   return (
     <div>
-      {/* 1 · overview — one number per card */}
-      <Section icon="activity" title="Overview" desc="The period in five numbers">
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+      {/* 1 · overview — four cards, clean 2×2 on mobile, delta on every tab */}
+      <Section icon="activity" title="Overview">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <StatCard label="Requests" value={totals.requests} fmt={fmtInt}
-            sub={cmp ? <Delta cur={cmp.cur.requests} prev={cmp.prev.requests} what="requests" label={cmp.prevLabel} /> : undefined} />
+            sub={delta ? <Delta cur={delta.req.cur} prev={delta.req.prev} label={delta.label} /> : undefined} />
           <StatCard label="Tokens" value={totals.in + totals.out} fmt={fmtCompact}
-            sub={cmp ? <Delta cur={toks(cmp.cur)} prev={toks(cmp.prev)} what="tokens" label={cmp.prevLabel} /> : <span>{fmtCompact(totals.cached)} cached</span>} />
-          <StatCard label="Cached read" value={totals.cached} fmt={fmtCompact}
-            sub={<span>{fmtPct(totals.cached, totals.in)} of input</span>} />
-          <StatCard label="Avg latency" value={totals.requests ? totals.latencySum / totals.requests : 0} fmt={fmtMs}
-            sub={<span>to last byte</span>} />
-          <StatCard label="Errors" value={totals.errors} fmt={fmtInt}
-            sub={<span>{fmtPct(totals.errors, totals.requests)} of calls</span>} />
+            sub={delta ? <Delta cur={delta.tok.cur} prev={delta.tok.prev} label={delta.label} /> : <span>{fmtCompact(totals.cached)} cached</span>} />
+          {fav ? (
+            <StatCardText
+              label="Top model"
+              text={tailCode(fav.group) || fav.group || "—"}
+              sub={<span>{fmtCompact(tok(fav))} · {fmtPct(tok(fav), modelTokensSum, 0)}</span>}
+            />
+          ) : (
+            <StatCard label="Top model" value={0} fmt={() => "—"} />
+          )}
+          <StatCard
+            label="Avg speed"
+            value={totals.requests ? totals.latencySum / totals.requests : 0}
+            fmt={fmtMs}
+            sub={<span>ttft {fmtMs(ttftAvg)}</span>}
+          />
         </div>
       </Section>
 
-      {/* 2 · trend — the chart owns a full-width panel */}
-      <Section icon="trend" title="Trend" desc="Tokens and requests over time" className="mt-8"
+      {/* 2 · usage — smooth area over time, month compare stays bars */}
+      <Section icon="trend" title="Usage" className="mt-8"
         right={
           <nav className="seg" aria-label="Metric">
             <button aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>Tokens</button>
@@ -295,9 +409,27 @@ function Body({
         </div>
       </Section>
 
-      {/* 3-6 · models left, providers / pool / clients right */}
+      {/* 3 · speed — top models' average latency across the window */}
+      {speedLines.length > 0 && (
+        <Section icon="gauge" title="Speed" className="mt-8">
+          <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
+            <LineChart groups={groups} lines={speedLines} height={170} valueFmt={fmtMs}
+              ariaLabel="Average latency per model over the window" />
+            <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2">
+              {speedLines.map((l) => (
+                <span key={l.key} className="flex items-center gap-1.5 font-mono text-tiny text-mid">
+                  <i className="w-[7px] h-[7px] rounded-full" style={{ background: l.color }} />
+                  {l.label}
+                </span>
+              ))}
+            </div>
+          </div>
+        </Section>
+      )}
+
+      {/* 4-7 · models left, providers / quota / keys right */}
       <div className="grid gap-8 md:grid-cols-12 mt-8">
-        <Section icon="layers" title="Models" desc="Where the tokens went" className="md:col-span-7 min-w-0">
+        <Section icon="layers" title="Models" className="md:col-span-7 min-w-0">
           <div className="bg-bg1 border border-line rounded-2xl px-4 md:px-5 py-2">
             {modelBoard.length === 0 ? (
               <Empty note="No traffic in this window" />
@@ -328,7 +460,7 @@ function Body({
         </Section>
 
         <div className="md:col-span-5 space-y-8 min-w-0">
-          <Section icon="boxes" title="Providers" desc="Which pool served them">
+          <Section icon="boxes" title="Providers">
             <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
               {providerBoard.length === 0 ? (
                 <Empty note="No traffic in this window" />
@@ -355,11 +487,11 @@ function Body({
             </div>
           </Section>
 
-          <Section icon="gauge" title="Pool status" desc="Codex plan windows, live">
+          <Section icon="gauge" title="Quota">
             <PoolWindows accounts={accounts} />
           </Section>
 
-          <Section icon="users" title="Clients" desc="Who is calling">
+          <Section icon="users" title="Keys">
             <div className="bg-bg1 border border-line rounded-2xl px-4 md:px-5 py-2">
               {keyBoard.length === 0 ? (
                 <Empty note="No traffic in this window" />
@@ -390,7 +522,7 @@ function Body({
   );
 }
 
-/* ---------- pool windows (codex quota, live) ---------- */
+/* ---------- quota (codex windows, live) ---------- */
 
 function PoolWindows({ accounts }: { accounts: Account[] | null }) {
   if (!accounts) return null;
@@ -398,7 +530,7 @@ function PoolWindows({ accounts }: { accounts: Account[] | null }) {
   if (withLimits.length === 0) {
     return (
       <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
-        <Empty note="No window data yet — it appears after the first served request" />
+        <Empty note="Appears after the first served request" />
       </div>
     );
   }
@@ -589,8 +721,6 @@ function compareTotals(rows: WireRow[], now: Date): {
 } | null {
   const { current, previous } = splitCurrent(rows, now);
   const c = sumRows(current.map(wireToAgg));
-  // The pool's history starts mid-month; compare against the whole of last
-  // month and say so, rather than a same-day window that can be empty.
   const p = sumRows(previous.map(wireToAgg));
   const prevLabel = previous.length
     ? MONTHS_SHORT[Number(previous[0].bucket.slice(5, 7)) - 1] + " full"
@@ -600,14 +730,14 @@ function compareTotals(rows: WireRow[], now: Date): {
 
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-function Delta({ cur, prev, what, label }: { cur: number; prev: number; what: string; label: string }) {
-  if (!prev) return <span>no {what} last month</span>;
+function Delta({ cur, prev, label }: { cur: number; prev: number; label: string }) {
+  if (!prev) return <span>—</span>;
   const pct = ((cur - prev) / prev) * 100;
   // usage growth is not a "good" state — deltas stay ink, never green
   return (
     <span className="text-mid">
       {pct >= 0 ? "+" : ""}
-      {pct.toFixed(0)}% vs {label}
+      {pct.toFixed(0)}% {label}
     </span>
   );
 }

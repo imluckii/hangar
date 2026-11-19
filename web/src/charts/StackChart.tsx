@@ -14,8 +14,10 @@ interface Props {
   stacks: Stack[];
   height?: number;
   valueFmt: (n: number) => string;
-  /** "stack" = segments piled; "compare" = first two stacks side by side */
-  mode?: "stack" | "compare";
+  /** "stack" = smooth stacked area; "bars" = stacked bars; "compare" = two series side by side */
+  mode?: "stack" | "bars" | "compare";
+  /** force bar rendering even in stack mode */
+  barMode?: boolean;
   /** change to replay the grow-in */
   animKey?: string | number;
   ariaLabel?: string;
@@ -40,12 +42,27 @@ function barPath(x: number, y: number, w: number, h: number, r: number): string 
   return `M${x},${yb} L${x},${y + rr} Q${x},${y} ${x + rr},${y} L${x2 - rr},${y} Q${x2},${y} ${x2},${y + rr} L${x2},${yb} Z`;
 }
 
+/** Gentle S-curve through the points (vertical control points — no overshoot). */
+function smoothPath(pts: { x: number; y: number }[]): string {
+  if (pts.length === 0) return "";
+  if (pts.length === 1) return `M${pts[0].x},${pts[0].y}`;
+  let d = `M${pts[0].x},${pts[0].y}`;
+  for (let i = 1; i < pts.length; i++) {
+    const p0 = pts[i - 1];
+    const p1 = pts[i];
+    const mx = (p0.x + p1.x) / 2;
+    d += ` C${mx},${p0.y} ${mx},${p1.y} ${p1.x},${p1.y}`;
+  }
+  return d;
+}
+
 export function StackChart({
   groups,
   stacks,
   height = 250,
   valueFmt,
   mode = "stack",
+  barMode = false,
   animKey,
   ariaLabel,
 }: Props) {
@@ -137,55 +154,88 @@ export function StackChart({
             </g>
           ))}
 
-          {/* bars */}
-          {groups.map((g, gi) => {
-            const cx = m.left + band * (gi + 0.5);
-            const delay = Math.min(gi * 10, 400);
-            return (
-              <g key={`${animKey}-${g.key}`} className="grow" style={{ animationDelay: `${delay}ms` }}>
-                {(() => {
-                  if (mode === "compare") {
-                    const a = stacks[0]?.values[gi] ?? 0;
-                    const b = stacks[1]?.values[gi] ?? 0;
-                    const gap = 2;
-                    const w = pairWidth;
-                    return (
-                      <>
-                        <path d={barPath(cx - gap / 2 - w, y(a), w, Math.max(0, y(0) - y(a)), 2.5)} fill={stacks[0].color} opacity={active != null && active !== gi ? 0.35 : 1} />
-                        <path d={barPath(cx + gap / 2, y(b), w, Math.max(0, y(0) - y(b)), 2.5)} fill={stacks[1].color} opacity={active != null && active !== gi ? 0.35 : 1} />
-                      </>
-                    );
-                  }
-                  let acc = 0;
-                  const segs = stacks
-                    .map((st) => ({ st, v: st.values[gi] ?? 0 }))
-                    .filter((s) => s.v > 0)
-                    .sort((a, b) => (a.st.key === stacks[0].key ? -1 : b.st.key === stacks[0].key ? 1 : b.v - a.v));
-                  return segs.map((s, si) => {
-                    const y0 = y(acc);
-                    acc += s.v;
-                    const y1 = y(acc);
-                    const hgt = y0 - y1;
-                    const isTop = si === segs.length - 1;
-                    const gap = si > 0 ? 1.5 : 0;
-                    const dim = leadKey != null && s.st.key !== leadKey && active == null;
-                    return (
-                      <path
-                        key={s.st.key}
-                        d={
-                          isTop
-                            ? barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), 3)
-                            : barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), 0)
-                        }
-                        fill={s.st.color}
-                        opacity={active != null && active !== gi ? 0.35 : dim ? 0.62 : 0.95}
-                      />
-                    );
+          {/* bars (compare) or smooth stacked area (stack) */}
+          {mode === "compare" || barMode ? (
+            groups.map((g, gi) => {
+              const cx = m.left + band * (gi + 0.5);
+              const delay = Math.min(gi * 10, 400);
+              return (
+                <g key={`${animKey}-${g.key}`} className="grow" style={{ animationDelay: `${delay}ms` }}>
+                  {(() => {
+                    if (mode === "compare") {
+                      const a = stacks[0]?.values[gi] ?? 0;
+                      const b = stacks[1]?.values[gi] ?? 0;
+                      const gap = 2;
+                      const w = pairWidth;
+                      return (
+                        <>
+                          <path d={barPath(cx - gap / 2 - w, y(a), w, Math.max(0, y(0) - y(a)), 2.5)} fill={stacks[0].color} opacity={active != null && active !== gi ? 0.35 : 1} />
+                          <path d={barPath(cx + gap / 2, y(b), w, Math.max(0, y(0) - y(b)), 2.5)} fill={stacks[1].color} opacity={active != null && active !== gi ? 0.35 : 1} />
+                        </>
+                      );
+                    }
+                    let acc = 0;
+                    const segs = stacks
+                      .map((st) => ({ st, v: st.values[gi] ?? 0 }))
+                      .filter((s) => s.v > 0)
+                      .sort((a, b) => (a.st.key === stacks[0].key ? -1 : b.st.key === stacks[0].key ? 1 : b.v - a.v));
+                    return segs.map((s, si) => {
+                      const y0 = y(acc);
+                      acc += s.v;
+                      const y1 = y(acc);
+                      const hgt = y0 - y1;
+                      const isTop = si === segs.length - 1;
+                      const gap = si > 0 ? 1.5 : 0;
+                      const dim = leadKey != null && s.st.key !== leadKey && active == null;
+                      return (
+                        <path
+                          key={s.st.key}
+                          d={
+                            isTop
+                              ? barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), 3)
+                              : barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), 0)
+                          }
+                          fill={s.st.color}
+                          opacity={active != null && active !== gi ? 0.35 : dim ? 0.62 : 0.95}
+                        />
+                      );
+                    });
+                  })()}
+                </g>
+              );
+            })
+          ) : (
+            /* smooth stacked areas, lead series at the base */
+            <g key={`area-${animKey}`}>
+              {(() => {
+                const ordered = [...stacks].sort((a, b) =>
+                  a.key === leadKey ? -1 : b.key === leadKey ? 1 : 0);
+                const cum = new Array(groups.length).fill(0);
+                const layers: { key: string; color: string; top: { x: number; y: number }[]; base: { x: number; y: number }[] }[] = [];
+                for (const st of ordered) {
+                  const top = groups.map((_, gi) => {
+                    cum[gi] += st.values[gi] ?? 0;
+                    return { x: m.left + band * (gi + 0.5), y: y(cum[gi]) };
                   });
-                })()}
-              </g>
-            );
-          })}
+                  const base = groups.map((_, gi) => ({ x: m.left + band * (gi + 0.5), y: y(cum[gi] - (st.values[gi] ?? 0)) }));
+                  layers.push({ key: st.key, color: st.color, top, base });
+                }
+                return layers.map((l) => {
+                  const topD = smoothPath(l.top);
+                  const baseBack = [...l.base].reverse();
+                  const d = `${topD} L${baseBack[0]?.x ?? 0},${baseBack[0]?.y ?? y(0)} ${baseBack.slice(1).map((p) => `L${p.x},${p.y}`).join(" ")} Z`;
+                  const isLead = l.key === leadKey;
+                  return (
+                    <g key={l.key}>
+                      <path d={d} fill={l.color} opacity={isLead ? 0.22 : 0.13} style={{ transition: "opacity .15s" }} />
+                      <path d={topD} fill="none" stroke={l.color} strokeWidth={isLead ? 1.75 : 1.25}
+                        opacity={active == null ? 0.95 : 0.5} style={{ transition: "opacity .15s" }} />
+                    </g>
+                  );
+                });
+              })()}
+            </g>
+          )}
 
           {/* x labels */}
           {groups.map((g, gi) =>

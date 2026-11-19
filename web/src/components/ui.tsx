@@ -31,27 +31,22 @@ function Glyph({ name }: { name: IconName }) {
 export function Section({
   icon,
   title,
-  desc,
   right,
   className = "",
   children,
 }: {
   icon: IconName;
   title: string;
-  desc: string;
   right?: ReactNode;
   className?: string;
   children: ReactNode;
 }) {
   return (
     <section className={className}>
-      <div className="flex items-end justify-between gap-4 mb-3">
+      <div className="flex items-center justify-between gap-4 mb-3">
         <div className="flex items-center gap-3 min-w-0">
           <span className="text-low flex items-center"><Glyph name={icon} /></span>
-          <div className="min-w-0">
-            <h2 className="text-[15px] font-semibold text-hi leading-tight">{title}</h2>
-            <p className="text-caption text-low leading-tight mt-0.5">{desc}</p>
-          </div>
+          <h2 className="text-[15px] font-semibold text-hi leading-tight truncate">{title}</h2>
         </div>
         {right}
       </div>
@@ -76,8 +71,27 @@ export function StatCard({
   return (
     <div className="bg-bg1 border border-line rounded-[14px] p-[18px] min-h-[104px] flex flex-col">
       <div className="text-tiny font-mono text-low mb-2">{label}</div>
-      <div className="font-mono text-[28px] md:text-[30px] leading-none text-hi tabular mt-auto">{fmt(v)}</div>
-      <div className="text-tiny font-mono text-mid mt-2 min-h-[14px]">{sub ?? ""}</div>
+      <div className="font-mono text-[28px] md:text-[30px] leading-none text-hi tabular mt-auto truncate">{fmt(v)}</div>
+      <div className="text-tiny font-mono text-mid mt-2 min-h-[14px] truncate">{sub ?? ""}</div>
+    </div>
+  );
+}
+
+/** Card whose headline is a short text (favourite model) instead of a number. */
+export function StatCardText({
+  label,
+  text,
+  sub,
+}: {
+  label: string;
+  text: string;
+  sub?: ReactNode;
+}) {
+  return (
+    <div className="bg-bg1 border border-line rounded-[14px] p-[18px] min-h-[104px] flex flex-col">
+      <div className="text-tiny font-mono text-low mb-2">{label}</div>
+      <div className="font-mono text-[22px] leading-none text-hi mt-auto truncate">{text}</div>
+      <div className="text-tiny font-mono text-mid mt-2 min-h-[14px] truncate">{sub ?? ""}</div>
     </div>
   );
 }
