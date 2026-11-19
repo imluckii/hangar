@@ -3,13 +3,14 @@ import { api } from "../api/client";
 import type { AggRow, ViewId, Window } from "../lib/ranges";
 import { resolveWindow, splitCurrent, sumRows, groupByMonth, groupByWeek, VIEW_TABS } from "../lib/ranges";
 import type { AggRow as WireRow } from "../api/types";
+import type { Account } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
-import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
+import { providerColor, providerLabel, providerOrder } from "../lib/palette";
 import {
-  addDays, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct,
+  addDays, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, shortDuration,
   firstOfMonth, fromDateInput, isoMonday, utcMidnight, toDateInput,
 } from "../lib/format";
-import { Empty, RankRow, SectionHead, Skeleton, Stat } from "../components/ui";
+import { Empty, RankRow, SectionHead, Skeleton, Stat, Tail } from "../components/ui";
 
 type Metric = "tokens" | "requests";
 
@@ -33,6 +34,11 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
   const [data, setData] = useState<Loaded | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [accounts, setAccounts] = useState<Account[] | null>(null);
+
+  useEffect(() => {
+    api.accounts().then(setAccounts).catch(() => setAccounts([]));
+  }, []);
 
   useEffect(() => {
     let dead = false;
@@ -112,7 +118,7 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
           <Skeleton h={280} />
         </div>
       ) : (
-        <Body win={win} view={view} metric={metric} setMetric={setMetric} data={data} now={now} />
+        <Body win={win} view={view} metric={metric} setMetric={setMetric} data={data} now={now} accounts={accounts} />
       )}
     </div>
   );
@@ -164,6 +170,7 @@ function Body({
   setMetric,
   data,
   now,
+  accounts,
 }: {
   win: Window;
   view: ViewId;
@@ -171,6 +178,7 @@ function Body({
   setMetric: (m: Metric) => void;
   data: Loaded;
   now: Date;
+  accounts: Account[] | null;
 }) {
   /* --- chart geometry --- */
   const isCompare = view === "current";
@@ -376,6 +384,9 @@ function Body({
               </div>
             </>
           )}
+          <div className="mt-6">
+            <PoolWindows accounts={accounts} />
+          </div>
         </section>
 
         {/* models */}
@@ -393,7 +404,7 @@ function Body({
                     color={providerColor(prov)}
                     title={
                       <span className="flex items-center gap-2 min-w-0">
-                        <span className="tail">{tailCode(r.group)}</span>
+                        <Tail model={r.group} color={providerColor(prov)} />
                         <span className="text-mid text-caption truncate">{r.group || "unknown"}</span>
                       </span>
                     }
@@ -433,6 +444,56 @@ function Body({
           )}
         </section>
       </div>
+    </div>
+  );
+}
+
+/* ---------- pool windows (codex quota, live) ---------- */
+
+function PoolWindows({ accounts }: { accounts: Account[] | null }) {
+  if (!accounts) return null;
+  const withLimits = accounts.filter((a) => a.limits?.primary || a.limits?.secondary);
+  if (withLimits.length === 0) return null;
+  return (
+    <div>
+      <SectionHead title="Pool windows" />
+      {withLimits.map((a) => (
+        <div key={a.id} className="py-2 border-b border-line last:border-0">
+          <div className="flex items-center justify-between gap-3 mb-1.5">
+            <span className="text-caption text-hi truncate">{a.label}</span>
+            <span className="font-mono text-tiny text-low shrink-0">
+              {a.limits?.primary && `5h resets ${shortDuration(a.limits.primary.resets_in_seconds)}`}
+              {a.limits?.primary && a.limits?.secondary && " · "}
+              {a.limits?.secondary && `wk ${shortDuration(a.limits.secondary.resets_in_seconds)}`}
+            </span>
+          </div>
+          {a.limits?.primary && (
+            <QuotaBar label="5h" pct={a.limits.primary.percent_used} color={providerColor(a.provider)} />
+          )}
+          {a.limits?.secondary && (
+            <QuotaBar label="Week" pct={a.limits.secondary.percent_used} color={providerColor(a.provider)} />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function QuotaBar({ label, pct, color }: { label: string; pct: number; color: string }) {
+  const clamped = Math.max(0, Math.min(100, pct));
+  return (
+    <div className="flex items-center gap-2 py-[3px]">
+      <span className="font-mono text-tiny text-low w-8 shrink-0">{label}</span>
+      <div className="flex-1 h-1 rounded-full bg-line overflow-hidden">
+        <i
+          className="block h-full rounded-full transition-[width] duration-500"
+          style={{
+            width: `${Math.max(clamped, 1.5)}%`,
+            background: clamped >= 90 ? "var(--color-err)" : color,
+          }}
+        />
+      </div>
+      <span className="font-mono text-tiny text-mid tabular w-9 text-right">{Math.round(clamped)}%</span>
     </div>
   );
 }
@@ -600,10 +661,10 @@ const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "S
 function Delta({ cur, prev, what, label }: { cur: number; prev: number; what: string; label: string }) {
   if (!prev) return <span>no {what} last month</span>;
   const pct = ((cur - prev) / prev) * 100;
-  const good = pct >= 0;
+  // usage growth is not a "good" state — deltas stay ink, never green
   return (
-    <span style={{ color: good ? "var(--color-ok)" : "var(--color-mid)" }}>
-      {good ? "+" : ""}
+    <span className="text-mid">
+      {pct >= 0 ? "+" : ""}
       {pct.toFixed(0)}% vs {label}
     </span>
   );

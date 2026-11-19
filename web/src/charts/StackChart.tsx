@@ -72,6 +72,21 @@ export function StackChart({
 
   const pairWidth = mode === "compare" ? Math.min(band * 0.36, 16) : Math.min(band * 0.66, 34);
 
+  // in stack mode the lead series carries the chart; the rest step back
+  const leadKey = useMemo(() => {
+    if (mode === "compare") return null;
+    let best = "";
+    let bestSum = -1;
+    for (const st of stacks) {
+      const s = st.values.reduce((a, b) => a + b, 0);
+      if (s > bestSum) {
+        bestSum = s;
+        best = st.key;
+      }
+    }
+    return best;
+  }, [stacks, mode]);
+
   const labelEvery = useMemo(() => {
     const n = groups.length;
     if (n <= 10) return 1;
@@ -153,6 +168,7 @@ export function StackChart({
                     const hgt = y0 - y1;
                     const isTop = si === segs.length - 1;
                     const gap = si > 0 ? 1.5 : 0;
+                    const dim = leadKey != null && s.st.key !== leadKey && active == null;
                     return (
                       <path
                         key={s.st.key}
@@ -162,7 +178,7 @@ export function StackChart({
                             : barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), 0)
                         }
                         fill={s.st.color}
-                        opacity={active != null && active !== gi ? 0.35 : 0.92}
+                        opacity={active != null && active !== gi ? 0.35 : dim ? 0.62 : 0.95}
                       />
                     );
                   });

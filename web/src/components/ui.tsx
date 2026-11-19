@@ -20,7 +20,7 @@ export function Stat({
   return (
     <div className={align === "right" ? "text-right" : ""}>
       <div className="text-tiny font-mono text-low mb-1">{label}</div>
-      <div className="font-mono text-kpi leading-none text-hi tabular tracking-tight">{fmt(v)}</div>
+      <div className="font-mono text-kpi leading-none text-hi tabular">{fmt(v)}</div>
       {sub != null && <div className="mt-1.5 text-tiny font-mono text-mid">{sub}</div>}
     </div>
   );
