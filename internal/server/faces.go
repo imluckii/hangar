@@ -8,7 +8,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -65,7 +64,8 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		writeMessagesError(w, http.StatusBadRequest, "invalid_request_error", "empty request body")
 		return
 	}
-	model, stream := probeModelStream(body)
+	probe := probeBody(body)
+	model, stream := probe.Model, probe.Stream
 
 	req := &provider.Request{
 		Face:   provider.FaceMessages,
@@ -75,7 +75,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		Header: r.Header,
 	}
 
-	sessionKey := messagesSessionKey(r, body)
+	sessionKey := messagesSessionKey(r, probe)
 	scope, scopeErr := s.messagesScope(r, model)
 	if scopeErr != "" {
 		writeMessagesError(w, http.StatusServiceUnavailable, "overloaded_error", scopeErr)
@@ -111,12 +111,18 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		Session:   sessionKey,
 		UserAgent: r.UserAgent(),
 		Attempts:  len(res.Attempts),
+		Effort:    probe.requestEffort(),
 	}
 	if ev.Attempts < 1 {
 		ev.Attempts = 1
 	}
 	ev.LatencyMS = time.Since(started).Milliseconds()
 	if err != nil {
+		if isClientCancel(r, err) {
+			ev.Status, ev.Error, ev.ErrorKind = statusClientClosed, "client canceled", "cancel"
+			s.usage.Record(ev)
+			return
+		}
 		ev.Status = errorStatus(err)
 		ev.ErrorKind = provider.Classify(err).String()
 		ev.Error = err.Error()
@@ -132,7 +138,10 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	ev.InputTok, ev.OutputTok, ev.CachedTok = stats.tokens.Input, stats.tokens.Output, stats.tokens.Cached
 	ev.ReasoningTok, ev.CacheWriteTok = stats.tokens.Reasoning, stats.tokens.CacheWrite
 	ev.Finish, ev.BytesOut = stats.finish, stats.bytesOut
-	if stats.err != nil {
+	switch {
+	case stats.cancelled:
+		ev.Status, ev.Error, ev.ErrorKind = statusClientClosed, "client canceled", "cancel"
+	case stats.err != nil:
 		ev.Error, ev.ErrorKind = stats.err.Error(), "stream"
 		s.pool.Report(res.Account.ID, stats.err)
 	}
@@ -199,28 +208,18 @@ func (s *Server) messagesScope(r *http.Request, model string) ([]string, string)
 
 // messagesSessionKey extracts the affinity key for anthropic traffic:
 // explicit session headers first, then metadata.user_id (claude code's
-// per-conversation id), then prompt_cache_key.
-func messagesSessionKey(r *http.Request, body []byte) string {
+// per-conversation id), then prompt_cache_key. It reads the shared probe so
+// the body is decoded once per request.
+func messagesSessionKey(r *http.Request, probe probeRequest) string {
 	for _, h := range []string{"X-Session-Id", "Session-Id", "X-Hangar-Session", "Conversation-Id"} {
 		if v := r.Header.Get(h); v != "" {
 			return v
 		}
 	}
-	var probe struct {
-		Metadata struct {
-			UserID string `json:"user_id"`
-		} `json:"metadata"`
-		PromptCacheKey string `json:"prompt_cache_key"`
+	if probe.Metadata != nil && probe.Metadata.UserID != "" {
+		return probe.Metadata.UserID
 	}
-	if err := json.Unmarshal(body, &probe); err == nil {
-		if probe.Metadata.UserID != "" {
-			return probe.Metadata.UserID
-		}
-		if probe.PromptCacheKey != "" {
-			return probe.PromptCacheKey
-		}
-	}
-	return ""
+	return probe.PromptCacheKey
 }
 
 // writeMessagesUpstreamError shapes provider failures as anthropic errors.

@@ -68,10 +68,14 @@ export function StatCard({
   sub?: ReactNode;
 }) {
   const v = useTween(value);
+  const text = fmt(v);
+  // A 7-digit figure with thousands separators is 9 characters, which clips at
+  // 28px in a two-column phone card (~137px of usable width). Step down first.
+  const size = text.length > 8 ? "text-[20px] md:text-[24px]" : "text-[28px] md:text-[30px]";
   return (
     <div className="bg-bg1 border border-line rounded-[14px] p-[18px] min-h-[104px] flex flex-col">
       <div className="text-tiny font-mono text-low mb-2">{label}</div>
-      <div className="font-mono text-[28px] md:text-[30px] leading-none text-hi tabular mt-auto truncate">{fmt(v)}</div>
+      <div className={`font-mono ${size} leading-none text-hi tabular mt-auto truncate`}>{text}</div>
       <div className="text-tiny font-mono text-mid mt-2 min-h-[14px] truncate">{sub ?? ""}</div>
     </div>
   );
@@ -96,7 +100,8 @@ export function StatCardText({
   );
 }
 
-/** Ranked row: name on the left, figure right, share bar underneath. 44px touch target. */
+/** Ranked row: name on the left, figure right, share bar underneath. Rows are
+ *  read-only — nothing here is tappable, the height just keeps the row calm. */
 export function RankRow({
   color,
   title,
@@ -120,7 +125,8 @@ export function RankRow({
         <span className="flex items-center gap-2.5 min-w-0">
           {color && <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: color }} />}
           <span className="truncate text-small text-hi">{title}</span>
-          {meta && <span className="font-mono text-tiny text-low shrink-0 hidden sm:inline">{meta}</span>}
+          {/* request counts stay readable on phones — they are the point of the row */}
+          {meta && <span className="font-mono text-tiny text-low shrink-0">{meta}</span>}
         </span>
         <span className="flex items-baseline gap-2.5 shrink-0">
           {pct != null && <span className="font-mono text-tiny text-low tabular">{Math.round(pct * 100)}%</span>}
@@ -136,10 +142,11 @@ export function RankRow({
   );
 }
 
-export function Empty({ note }: { note: string }) {
+export function Empty({ note, action }: { note: string; action?: ReactNode }) {
   return (
-    <div className="flex items-center justify-center py-14 px-4 text-center">
+    <div className="flex flex-col items-center justify-center gap-3 py-14 px-4 text-center">
       <p className="text-caption text-low leading-relaxed max-w-xs">{note}</p>
+      {action}
     </div>
   );
 }

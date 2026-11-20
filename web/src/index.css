@@ -81,90 +81,146 @@
   input[type="date"]::-webkit-calendar-picker-indicator {
     filter: invert(0.7);
   }
+
+  /*
+     Safe-area insets. App.tsx owns the shell markup, so the chrome's insets
+     are attached to the classes it already uses: the sticky header and the
+     fixed bottom tab bar. Without this the header sits under the notch in
+     landscape and the tabs sit under the home indicator.
+  */
+  header.sticky {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+  nav.fixed[aria-label="Views"] {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
 }
 
 @utility tabular {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- shared primitives ---- */
+/*
+   Shared primitives live in @layer components so Tailwind utilities can
+   override them. Unlayered rules beat every layer, which is why `.seg`
+   (display:inline-flex) used to defeat `hidden md:inline-flex` and render
+   the desktop tab bar on phones.
+*/
+@layer components {
+  /* Segmented control: one quiet rail, the active cell steps forward. */
+  .seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 10px;
+    border: 1px solid var(--color-line);
+    background: var(--color-bg1);
+  }
+  .seg > button {
+    padding: 5px 12px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--color-mid);
+    transition: color 0.15s var(--ease-out), background-color 0.15s var(--ease-out);
+    white-space: nowrap;
+  }
+  .seg > button:hover {
+    color: var(--color-hi);
+  }
+  .seg > button[aria-pressed="true"] {
+    background: var(--color-bg3);
+    color: var(--color-hi);
+    box-shadow: inset 0 0 0 1px var(--color-line2);
+  }
 
-/* Segmented control: one quiet rail, the active cell steps forward. */
-.seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 10px;
-  border: 1px solid var(--color-line);
-  background: var(--color-bg1);
-}
-.seg > button {
-  padding: 5px 12px;
-  border-radius: 7px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--color-mid);
-  transition: color 0.15s var(--ease-out), background-color 0.15s var(--ease-out);
-  white-space: nowrap;
-}
-.seg > button:hover {
-  color: var(--color-hi);
-}
-.seg > button[aria-pressed="true"] {
-  background: var(--color-bg3);
-  color: var(--color-hi);
-  box-shadow: inset 0 0 0 1px var(--color-line2);
+  /* Tail-number chip — the model's registration mark. */
+  .tail {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    color: var(--color-mid);
+    border: 1px solid var(--color-line2);
+    border-radius: var(--radius-chip);
+    padding: 1.5px 6px;
+    white-space: nowrap;
+  }
+
+  /* Ranked-row share bar */
+  .sharebar {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--color-line);
+    overflow: hidden;
+  }
+  .sharebar > i {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    transition: width 0.5s var(--ease-out);
+  }
+
+  /* Panel-free section: hairline ledger blocks, not boxes-in-boxes */
+  .ledger {
+    border-top: 1px solid var(--color-line);
+  }
+
+  .beacon {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--color-ok);
+    position: relative;
+  }
+  .beacon.live::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: 999px;
+    border: 1px solid var(--color-ok);
+    opacity: 0;
+    animation: beacon-ping 1.6s var(--ease-out) 1;
+  }
+
+  /* loading skeleton — one quiet sweep, only while a fetch is in flight */
+  .skeleton {
+    background: linear-gradient(
+      100deg,
+      var(--color-line) 40%,
+      rgb(186 214 235 / 0.14) 50%,
+      var(--color-line) 60%
+    );
+    background-size: 200% 100%;
+    animation: skeleton-sweep 1.4s linear infinite;
+    border-radius: 6px;
+  }
+
+  /* chart bar grow-in. Named chart-* so it cannot collide with Tailwind's
+     own `grow` (flex-grow) utility. */
+  .chart-grow {
+    transform-origin: bottom;
+    transform-box: fill-box;
+    animation: grow 0.45s var(--ease-out) backwards;
+  }
+
+  /* tooltip card */
+  .tip {
+    background: var(--color-bg3);
+    border: 1px solid var(--color-line2);
+    border-radius: 10px;
+    padding: 10px 12px;
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+    pointer-events: none;
+    z-index: 30;
+  }
 }
 
-/* Tail-number chip — the model's registration mark. */
-.tail {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  color: var(--color-mid);
-  border: 1px solid var(--color-line2);
-  border-radius: var(--radius-chip);
-  padding: 1.5px 6px;
-  white-space: nowrap;
-}
-
-/* Ranked-row share bar */
-.sharebar {
-  height: 3px;
-  border-radius: 2px;
-  background: var(--color-line);
-  overflow: hidden;
-}
-.sharebar > i {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  transition: width 0.5s var(--ease-out);
-}
-
-/* Panel-free section: hairline ledger blocks, not boxes-in-boxes */
-.ledger {
-  border-top: 1px solid var(--color-line);
-}
-
-.beacon {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--color-ok);
-  position: relative;
-}
-.beacon.live::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: 999px;
-  border: 1px solid var(--color-ok);
-  opacity: 0;
-  animation: beacon-ping 1.6s var(--ease-out) 1;
-}
 @keyframes beacon-ping {
   0% {
     transform: scale(0.6);
@@ -175,35 +231,15 @@
     opacity: 0;
   }
 }
-
-/* loading skeleton — one quiet sweep, only while a fetch is in flight */
-.skeleton {
-  background: linear-gradient(
-    100deg,
-    var(--color-line) 40%,
-    rgb(186 214 235 / 0.14) 50%,
-    var(--color-line) 60%
-  );
-  background-size: 200% 100%;
-  animation: skeleton-sweep 1.4s linear infinite;
-  border-radius: 6px;
-}
 @keyframes skeleton-sweep {
   to {
     background-position: -200% 0;
   }
 }
-
-/* chart bar grow-in */
 @keyframes grow {
   from {
     transform: scaleY(0);
   }
-}
-.grow {
-  transform-origin: bottom;
-  transform-box: fill-box;
-  animation: grow 0.45s var(--ease-out) backwards;
 }
 
 /* view enter */
@@ -217,17 +253,6 @@
   animation: rise 0.3s var(--ease-out) backwards;
 }
 
-/* tooltip card */
-.tip {
-  background: var(--color-bg3);
-  border: 1px solid var(--color-line2);
-  border-radius: 10px;
-  padding: 10px 12px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
-  pointer-events: none;
-  z-index: 30;
-}
-
 /* toast */
 .toast-in {
   animation: rise 0.25s var(--ease-out);
@@ -238,7 +263,37 @@
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  /* Staggered bar grow-in: no animation at all, bars sit at full height. */
+  .chart-grow {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+/*
+   Phones. Unlayered on purpose: App.tsx and the views carry their own
+   Tailwind text/padding utilities, and these are accessibility floors
+   (44px targets, 16px fields so iOS stops zooming) that must win.
+*/
+@media (max-width: 639px) {
+  :root {
+    --text-tiny: 0.75rem; /* 12px floor — 11px mono is unreadable on a phone */
+  }
+  .seg > button {
+    min-height: 44px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+  /* the registration mark is the model's only readable name on a phone */
+  .tail {
+    font-size: 12px;
+  }
+  input,
+  select {
+    font-size: 16px; /* under 16px Safari zooms the page on focus and stays */
   }
 }

@@ -1,4 +1,8 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
+import { XLabels, YGrid } from "./axis";
+import { axisMax, clampHover, niceCeil } from "./scale";
+import { areaPath, smoothPath } from "./smooth";
+import { CHART_MARGIN, seriesColor, tipPlacement } from "./theme";
 import { useMeasure } from "./useMeasure";
 
 export interface Stack {
@@ -16,23 +20,14 @@ interface Props {
   valueFmt: (n: number) => string;
   /** "stack" = smooth stacked area; "bars" = stacked bars; "compare" = two series side by side */
   mode?: "stack" | "bars" | "compare";
-  /** force bar rendering even in stack mode */
-  barMode?: boolean;
   /** change to replay the grow-in */
   animKey?: string | number;
   ariaLabel?: string;
 }
 
-/** Highest "nice" ceiling: 1/2/2.5/5 × 10^k. */
-function niceCeil(v: number): number {
-  if (v <= 0) return 1;
-  const exp = Math.floor(Math.log10(v));
-  const base = Math.pow(10, exp);
-  for (const m of [1, 2, 2.5, 5, 10]) {
-    if (m * base >= v) return m * base;
-  }
-  return 10 * base;
-}
+/** A finite, non-negative bucket value; anything else counts as empty. */
+const pos = (v: number | undefined): number =>
+  typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
 
 /** Rounded-top bar path. */
 function barPath(x: number, y: number, w: number, h: number, r: number): string {
@@ -42,52 +37,44 @@ function barPath(x: number, y: number, w: number, h: number, r: number): string 
   return `M${x},${yb} L${x},${y + rr} Q${x},${y} ${x + rr},${y} L${x2 - rr},${y} Q${x2},${y} ${x2},${y + rr} L${x2},${yb} Z`;
 }
 
-/** Gentle S-curve through the points (vertical control points — no overshoot). */
-function smoothPath(pts: { x: number; y: number }[]): string {
-  if (pts.length === 0) return "";
-  if (pts.length === 1) return `M${pts[0].x},${pts[0].y}`;
-  let d = `M${pts[0].x},${pts[0].y}`;
-  for (let i = 1; i < pts.length; i++) {
-    const p0 = pts[i - 1];
-    const p1 = pts[i];
-    const mx = (p0.x + p1.x) / 2;
-    d += ` C${mx},${p0.y} ${mx},${p1.y} ${p1.x},${p1.y}`;
-  }
-  return d;
-}
-
 export function StackChart({
   groups,
   stacks,
   height = 250,
   valueFmt,
   mode = "stack",
-  barMode = false,
   animKey,
   ariaLabel,
 }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
-  const [hover, setHover] = useState<number | null>(null);
+  const hintId = useId();
 
-  const m = { left: 46, right: 6, top: 12, bottom: 24 };
+  const m = CHART_MARGIN;
   const plotW = Math.max(0, width - m.left - m.right);
-  const plotH = height - m.top - m.bottom;
+  const plotH = Math.max(1, height - m.top - m.bottom);
+  const band = groups.length ? plotW / groups.length : plotW;
+
+  // a single bucket, or bar modes, always draw bars — a lone area has no width
+  const asBars = mode !== "stack" || groups.length <= 1;
 
   const totals = useMemo(
-    () => groups.map((_, gi) => stacks.reduce((s, st) => s + (st.values[gi] ?? 0), 0)),
+    () => groups.map((_, gi) => stacks.reduce((s, st) => s + pos(st.values[gi]), 0)),
     [groups, stacks],
   );
-  const maxTotal = Math.max(...totals, 0);
-  const yMax = niceCeil(maxTotal * 1.05);
-  const gridYs = useMemo(() => {
-    const lines = 4;
-    return Array.from({ length: lines + 1 }, (_, i) => (yMax * i) / lines);
-  }, [yMax]);
 
-  const band = groups.length ? plotW / groups.length : plotW;
-  const y = (v: number) => m.top + plotH - (v / yMax) * plotH;
+  // compare: the tallest single bar sets the scale; stack: the tallest total
+  const yMax = useMemo(
+    () =>
+      mode === "compare"
+        ? axisMax(stacks.flatMap((st) => st.values))
+        : niceCeil(Math.max(...totals, 0) * 1.05),
+    [mode, stacks, totals],
+  );
 
+  const y = (v: number) => m.top + plotH - (pos(v) / yMax) * plotH;
+  const xAt = (i: number) => m.left + band * (i + 0.5);
   const pairWidth = mode === "compare" ? Math.min(band * 0.36, 16) : Math.min(band * 0.66, 34);
+  const barGap = Math.min(2, pairWidth * 0.15);
 
   // in stack mode the lead series carries the chart; the rest step back
   const leadKey = useMemo(() => {
@@ -95,7 +82,7 @@ export function StackChart({
     let best = "";
     let bestSum = -1;
     for (const st of stacks) {
-      const s = st.values.reduce((a, b) => a + b, 0);
+      const s = st.values.reduce((a, b) => a + pos(b), 0);
       if (s > bestSum) {
         bestSum = s;
         best = st.key;
@@ -104,161 +91,216 @@ export function StackChart({
     return best;
   }, [stacks, mode]);
 
-  const labelEvery = useMemo(() => {
-    const n = groups.length;
-    if (n <= 10) return 1;
-    if (n <= 16) return 2;
-    if (n <= 32) return 5;
-    return Math.ceil(n / 7);
-  }, [groups.length]);
+  // stale hover after a data change (31 → 30 buckets) would point off-canvas,
+  // so the index is tagged with the bucket signature and discarded on change
+  const groupSig = `${groups.length}|${groups[0]?.key ?? ""}|${groups[groups.length - 1]?.key ?? ""}`;
+  const [hoverState, setHoverState] = useState<{ sig: string; index: number | null }>({
+    sig: groupSig,
+    index: null,
+  });
+  const hover = hoverState.sig === groupSig ? hoverState.index : null;
+  const setHover = (index: number | null) => setHoverState({ sig: groupSig, index });
+  const active = clampHover(hover, groups.length);
 
-  const active = hover != null ? hover : null;
-  const tipLeft =
-    active != null && plotW > 0
-      ? Math.min(Math.max(m.left + band * (active + 0.5), 70), width - 70)
-      : 0;
-  const flip = tipLeft > width * 0.62;
+  const tip = tipPlacement(active != null ? xAt(active) : null, width);
 
-  const onMove = (e: React.PointerEvent<SVGRectElement>) => {
+  // area geometry depends on data, not on the crosshair — rebuild only then
+  const layers = useMemo(() => {
+    if (asBars || groups.length === 0) return [];
+    const ordered = [...stacks].sort((a, b) =>
+      a.key === leadKey ? -1 : b.key === leadKey ? 1 : 0,
+    );
+    const cum = new Array<number>(groups.length).fill(0);
+    const yy = (v: number) => m.top + plotH - (v / yMax) * plotH;
+    const xa = (i: number) => m.left + band * (i + 0.5);
+    const out: { key: string; color: string; d: string; topD: string }[] = [];
+    for (const st of ordered) {
+      // base is read before adding this layer, so it is bit-for-bit the
+      // previous layer's top curve — the shared boundary cannot drift
+      const base = groups.map((_, gi) => ({ x: xa(gi), y: yy(cum[gi]) }));
+      const top = groups.map((_, gi) => {
+        cum[gi] += pos(st.values[gi]);
+        return { x: xa(gi), y: yy(cum[gi]) };
+      });
+      out.push({
+        key: st.key,
+        color: seriesColor(st.color),
+        d: areaPath(top, base),
+        topD: smoothPath(top),
+      });
+    }
+    return out;
+  }, [asBars, stacks, groups, leadKey, yMax, plotH, band, m.left, m.top]);
+
+  const pick = (e: React.PointerEvent<SVGRectElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const idx = Math.floor(px / band);
-    setHover(Math.max(0, Math.min(groups.length - 1, idx)));
+    if (!rect.width || !band) return;
+    const idx = Math.floor((e.clientX - rect.left) / band);
+    setHover(clampHover(idx, groups.length));
   };
 
-  return (
-    <div ref={wrapRef} className="relative select-none" style={{ height }}>
-      {width > 0 && (
-        <svg width={width} height={height} role="img" aria-label={ariaLabel}>
-          {/* grid */}
-          {gridYs.map((v, i) => (
-            <g key={i}>
-              <line
-                x1={m.left}
-                x2={width - m.right}
-                y1={y(v)}
-                y2={y(v)}
-                stroke={i === 0 ? "var(--color-line2)" : "var(--color-line)"}
-                strokeWidth={1}
-              />
-              <text
-                x={m.left - 8}
-                y={y(v) + 3}
-                textAnchor="end"
-                fontSize="10.5"
-                fill="var(--color-low)"
-                fontFamily="var(--font-mono)"
-              >
-                {valueFmt(v)}
-              </text>
-            </g>
-          ))}
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const n = groups.length;
+    if (n === 0) return;
+    const cur = active ?? -1;
+    let next: number;
+    switch (e.key) {
+      case "ArrowRight":
+      case "ArrowDown":
+        next = Math.min(n - 1, cur + 1);
+        break;
+      case "ArrowLeft":
+      case "ArrowUp":
+        next = cur < 0 ? n - 1 : Math.max(0, cur - 1);
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = n - 1;
+        break;
+      case "Escape":
+        setHover(null);
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    setHover(next);
+  };
 
-          {/* bars (compare) or smooth stacked area (stack) */}
-          {mode === "compare" || barMode ? (
+  const s0 = stacks[0];
+  const s1 = stacks[1];
+  const singleSeries = Boolean(s0) !== Boolean(s1);
+  const barHeight = (v: number) => Math.max(0, y(0) - y(v));
+
+  return (
+    <div
+      ref={wrapRef}
+      className="relative select-none"
+      style={{ height }}
+      tabIndex={0}
+      role="group"
+      aria-label={ariaLabel}
+      aria-describedby={hintId}
+      onKeyDown={onKeyDown}
+      onBlur={() => setHover(null)}
+    >
+      {width > 0 && (
+        <svg width={width} height={height} aria-hidden="true" focusable="false">
+          <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} fmt={valueFmt} />
+
+          {/* bars (compare / single bucket) or smooth stacked area (stack) */}
+          {asBars ? (
             groups.map((g, gi) => {
-              const cx = m.left + band * (gi + 0.5);
+              const cx = xAt(gi);
               const delay = Math.min(gi * 10, 400);
+              const dimmed = active != null && active !== gi;
               return (
-                <g key={`${animKey}-${g.key}`} className="grow" style={{ animationDelay: `${delay}ms` }}>
-                  {(() => {
-                    if (mode === "compare") {
-                      const a = stacks[0]?.values[gi] ?? 0;
-                      const b = stacks[1]?.values[gi] ?? 0;
-                      const gap = 2;
-                      const w = pairWidth;
-                      return (
-                        <>
-                          <path d={barPath(cx - gap / 2 - w, y(a), w, Math.max(0, y(0) - y(a)), 2.5)} fill={stacks[0].color} opacity={active != null && active !== gi ? 0.35 : 1} />
-                          <path d={barPath(cx + gap / 2, y(b), w, Math.max(0, y(0) - y(b)), 2.5)} fill={stacks[1].color} opacity={active != null && active !== gi ? 0.35 : 1} />
-                        </>
-                      );
-                    }
-                    let acc = 0;
-                    const segs = stacks
-                      .map((st) => ({ st, v: st.values[gi] ?? 0 }))
-                      .filter((s) => s.v > 0)
-                      .sort((a, b) => (a.st.key === stacks[0].key ? -1 : b.st.key === stacks[0].key ? 1 : b.v - a.v));
-                    return segs.map((s, si) => {
-                      const y0 = y(acc);
-                      acc += s.v;
-                      const y1 = y(acc);
-                      const hgt = y0 - y1;
-                      const isTop = si === segs.length - 1;
-                      const gap = si > 0 ? 1.5 : 0;
-                      const dim = leadKey != null && s.st.key !== leadKey && active == null;
-                      return (
+                <g
+                  key={`${animKey}-${g.key}`}
+                  className="chart-grow"
+                  style={{ animationDelay: `${delay}ms` }}
+                >
+                  {mode === "compare" ? (
+                    <>
+                      {s0 && (
                         <path
-                          key={s.st.key}
-                          d={
-                            isTop
-                              ? barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), 3)
-                              : barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), 0)
-                          }
-                          fill={s.st.color}
-                          opacity={active != null && active !== gi ? 0.35 : dim ? 0.62 : 0.95}
+                          d={barPath(
+                            singleSeries ? cx - pairWidth / 2 : cx - barGap / 2 - pairWidth,
+                            y(s0.values[gi]),
+                            pairWidth,
+                            barHeight(s0.values[gi]),
+                            2.5,
+                          )}
+                          fill={seriesColor(s0.color)}
+                          opacity={dimmed ? 0.35 : 1}
                         />
-                      );
-                    });
-                  })()}
+                      )}
+                      {s1 && (
+                        <path
+                          d={barPath(
+                            singleSeries ? cx - pairWidth / 2 : cx + barGap / 2,
+                            y(s1.values[gi]),
+                            pairWidth,
+                            barHeight(s1.values[gi]),
+                            2.5,
+                          )}
+                          fill={seriesColor(s1.color)}
+                          opacity={dimmed ? 0.35 : 1}
+                        />
+                      )}
+                    </>
+                  ) : (
+                    (() => {
+                      let acc = 0;
+                      const segs = stacks
+                        .map((st) => ({ st, v: pos(st.values[gi]) }))
+                        .filter((s) => s.v > 0)
+                        .sort((a, b) =>
+                          a.st.key === leadKey ? -1 : b.st.key === leadKey ? 1 : b.v - a.v,
+                        );
+                      return segs.map((s, si) => {
+                        const y0 = y(acc);
+                        acc += s.v;
+                        const y1 = y(acc);
+                        const hgt = y0 - y1;
+                        const isTop = si === segs.length - 1;
+                        const gap = si > 0 ? 1.5 : 0;
+                        const dim = leadKey != null && s.st.key !== leadKey && active == null;
+                        return (
+                          <path
+                            key={s.st.key}
+                            d={
+                              isTop
+                                ? barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), 3)
+                                : barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), 0)
+                            }
+                            fill={seriesColor(s.st.color)}
+                            opacity={active != null && active !== gi ? 0.35 : dim ? 0.62 : 0.95}
+                          />
+                        );
+                      });
+                    })()
+                  )}
                 </g>
               );
             })
           ) : (
             /* smooth stacked areas, lead series at the base */
             <g key={`area-${animKey}`}>
-              {(() => {
-                const ordered = [...stacks].sort((a, b) =>
-                  a.key === leadKey ? -1 : b.key === leadKey ? 1 : 0);
-                const cum = new Array(groups.length).fill(0);
-                const layers: { key: string; color: string; top: { x: number; y: number }[]; base: { x: number; y: number }[] }[] = [];
-                for (const st of ordered) {
-                  const top = groups.map((_, gi) => {
-                    cum[gi] += st.values[gi] ?? 0;
-                    return { x: m.left + band * (gi + 0.5), y: y(cum[gi]) };
-                  });
-                  const base = groups.map((_, gi) => ({ x: m.left + band * (gi + 0.5), y: y(cum[gi] - (st.values[gi] ?? 0)) }));
-                  layers.push({ key: st.key, color: st.color, top, base });
-                }
-                return layers.map((l) => {
-                  const topD = smoothPath(l.top);
-                  const baseBack = [...l.base].reverse();
-                  const d = `${topD} L${baseBack[0]?.x ?? 0},${baseBack[0]?.y ?? y(0)} ${baseBack.slice(1).map((p) => `L${p.x},${p.y}`).join(" ")} Z`;
-                  const isLead = l.key === leadKey;
-                  return (
-                    <g key={l.key}>
-                      <path d={d} fill={l.color} opacity={isLead ? 0.22 : 0.13} style={{ transition: "opacity .15s" }} />
-                      <path d={topD} fill="none" stroke={l.color} strokeWidth={isLead ? 1.75 : 1.25}
-                        opacity={active == null ? 0.95 : 0.5} style={{ transition: "opacity .15s" }} />
-                    </g>
-                  );
-                });
-              })()}
+              {layers.map((l, li) => (
+                <g
+                  key={l.key}
+                  className="chart-grow"
+                  style={{ animationDelay: `${Math.min(li * 40, 240)}ms` }}
+                >
+                  <path
+                    d={l.d}
+                    fill={l.color}
+                    opacity={l.key === leadKey ? 0.22 : 0.13}
+                    style={{ transition: "opacity .15s" }}
+                  />
+                  <path
+                    d={l.topD}
+                    fill="none"
+                    stroke={l.color}
+                    strokeWidth={l.key === leadKey ? 1.75 : 1.25}
+                    opacity={active == null ? 0.95 : 0.5}
+                    style={{ transition: "opacity .15s" }}
+                  />
+                </g>
+              ))}
             </g>
           )}
 
-          {/* x labels */}
-          {groups.map((g, gi) =>
-            gi % labelEvery === 0 ? (
-              <text
-                key={`x-${g.key}`}
-                x={m.left + band * (gi + 0.5)}
-                y={height - 7}
-                textAnchor="middle"
-                fontSize="10.5"
-                fill="var(--color-low)"
-                fontFamily="var(--font-mono)"
-              >
-                {g.label}
-              </text>
-            ) : null,
-          )}
+          <XLabels groups={groups} band={band} left={m.left} y={height - 7} />
 
           {/* crosshair */}
           {active != null && (
             <line
-              x1={m.left + band * (active + 0.5)}
-              x2={m.left + band * (active + 0.5)}
+              x1={xAt(active)}
+              x2={xAt(active)}
               y1={m.top}
               y2={m.top + plotH}
               stroke="var(--color-line2)"
@@ -273,7 +315,18 @@ export function StackChart({
             width={plotW}
             height={plotH}
             fill="transparent"
-            onPointerMove={onMove}
+            style={{ touchAction: "pan-y", cursor: "crosshair" }}
+            onPointerDown={(e) => {
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                /* pointer already gone — scrubbing still works */
+              }
+              pick(e);
+            }}
+            onPointerMove={pick}
+            onPointerUp={() => setHover(null)}
+            onPointerCancel={() => setHover(null)}
             onPointerLeave={() => setHover(null)}
           />
         </svg>
@@ -284,28 +337,29 @@ export function StackChart({
         <div
           className="tip absolute top-0"
           style={{
-            left: tipLeft,
-            transform: flip ? "translateX(calc(-100% - 12px))" : "translateX(12px)",
+            left: tip.left,
+            transform: tip.transform,
+            maxWidth: tip.width,
           }}
         >
           <div className="font-mono text-[11px] text-mid mb-1.5">{groups[active].label}</div>
           {mode === "compare" ? (
             <>
-              {stacks[0] && (
-                <TipRow color={stacks[0].color} label={stacks[0].label} value={stacks[0].values[active] ?? 0} fmt={valueFmt} />
+              {s0 && (
+                <TipRow color={seriesColor(s0.color)} label={s0.label} value={pos(s0.values[active])} fmt={valueFmt} />
               )}
-              {stacks[1] && (
-                <TipRow color={stacks[1].color} label={stacks[1].label} value={stacks[1].values[active] ?? 0} fmt={valueFmt} />
+              {s1 && (
+                <TipRow color={seriesColor(s1.color)} label={s1.label} value={pos(s1.values[active])} fmt={valueFmt} />
               )}
             </>
           ) : (
             <>
               {[...stacks]
-                .map((st) => ({ st, v: st.values[active] ?? 0 }))
+                .map((st) => ({ st, v: pos(st.values[active]) }))
                 .filter((s) => s.v > 0)
                 .sort((a, b) => b.v - a.v)
                 .map(({ st, v }) => (
-                  <TipRow key={st.key} color={st.color} label={st.label} value={v} fmt={valueFmt} />
+                  <TipRow key={st.key} color={seriesColor(st.color)} label={st.label} value={v} fmt={valueFmt} />
                 ))}
               <div className="mt-1.5 pt-1.5 border-t border-line flex items-center justify-between gap-6">
                 <span className="text-tiny font-mono text-low">Total</span>
@@ -315,8 +369,43 @@ export function StackChart({
           )}
         </div>
       )}
+
+      <span id={hintId} className="sr-only">
+        Use the left and right arrow keys to inspect each bucket.
+      </span>
+      <table className="sr-only">
+        <caption>{ariaLabel ?? "Chart data"}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Bucket</th>
+            {tableCols(mode, s0, s1, stacks).map((st) => (
+              <th key={st.key} scope="col">
+                {st.label}
+              </th>
+            ))}
+            {mode !== "compare" && <th scope="col">Total</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {groups.map((g, gi) => (
+            <tr key={g.key}>
+              <th scope="row">{g.label}</th>
+              {tableCols(mode, s0, s1, stacks).map((st) => (
+                <td key={st.key}>{valueFmt(pos(st.values[gi]))}</td>
+              ))}
+              {mode !== "compare" && <td>{valueFmt(totals[gi] ?? 0)}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
+}
+
+/** Columns in the AT table: the compared pair, or every stacked series. */
+function tableCols(mode: string, s0: Stack | undefined, s1: Stack | undefined, stacks: Stack[]): Stack[] {
+  if (mode !== "compare") return stacks;
+  return [s0, s1].filter((s): s is Stack => Boolean(s));
 }
 
 function TipRow({

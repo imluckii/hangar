@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -214,14 +215,28 @@ func TestAdminSettingsRoundTrip(t *testing.T) {
 			Host string `json:"host"`
 			Port int    `json:"port"`
 		} `json:"bind"`
+		Auth struct {
+			AuthMode      string `json:"auth_mode"`
+			HasSecret     bool   `json:"has_secret"`
+			GatewaySecret string `json:"gateway_secret"`
+		} `json:"auth"`
 		ConfigYaml string `json:"config_yaml"`
 		FirstRun   bool   `json:"first_run"`
 	}
 	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/settings", "", &got); code != 200 {
 		t.Fatal("settings GET failed")
 	}
-	if got.FirstRun || !strings.Contains(got.ConfigYaml, "server:") {
+	diskYAML, err := os.ReadFile(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.FirstRun || !strings.Contains(string(diskYAML), "server:") {
 		t.Errorf("settings = %+v", got)
+	}
+	// The GET must not carry the raw file or the gateway secret: both are
+	// credentials-adjacent and the panel only needs has_secret.
+	if got.ConfigYaml != "" || got.Auth.GatewaySecret != "" {
+		t.Errorf("settings leaked config_yaml=%q gateway_secret=%q", got.ConfigYaml, got.Auth.GatewaySecret)
 	}
 
 	// Bind write-back lands in config.yaml.
@@ -235,7 +250,7 @@ func TestAdminSettingsRoundTrip(t *testing.T) {
 	}
 
 	// Raw YAML write-back: valid doc persists + goes live, invalid rejected.
-	raw := strings.Replace(got.ConfigYaml, "fill-first", "round-robin", 1)
+	raw := strings.Replace(string(diskYAML), "fill-first", "round-robin", 1)
 	var put struct {
 		ConfigYaml string `json:"config_yaml"`
 	}
@@ -520,4 +535,55 @@ func newHTTPServer(t *testing.T, handler http.Handler) *httptest.Server {
 	hs := httptest.NewServer(handler)
 	t.Cleanup(hs.Close)
 	return hs
+}
+
+// instantFailProvider fails Login before ever showing a code (bad key, a
+// provider that refuses device authorization outright).
+type instantFailProvider struct{}
+
+func (instantFailProvider) Name() string { return "instant" }
+func (instantFailProvider) Login(context.Context, provider.LoginUI, provider.LoginOptions) (*provider.LoginResult, error) {
+	return nil, errors.New("device authorization failed: invalid client")
+}
+func (instantFailProvider) Refresh(context.Context, provider.Account) error { return nil }
+func (instantFailProvider) Models(context.Context, provider.Account) ([]provider.Model, error) {
+	return nil, nil
+}
+func (instantFailProvider) Execute(context.Context, provider.Account, *provider.Request) (*provider.Response, error) {
+	return nil, nil
+}
+
+// TestAdminLoginStartReportsImmediateFailure: when the provider returns
+// before producing a code, start returns its real reason as a 400 at once
+// instead of waiting out the prompt timeout and then reporting a 504.
+func TestAdminLoginStartReportsImmediateFailure(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Server.Bind = "127.0.0.1:0"
+	cfg.DataDir = filepath.Join(dir, "data")
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := config.NewManager(cfgPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov := instantFailProvider{}
+	s := server.New(server.Options{
+		Config:    mgr,
+		Pool:      pool.New(mgr, map[string]provider.Provider{"instant": prov}, nil),
+		Providers: map[string]provider.Provider{"instant": prov},
+	})
+	hs := newHTTPServer(t, s)
+
+	started := time.Now()
+	code, body := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/login/start",
+		`{"provider":"instant"}`, nil)
+	if code != 400 || !strings.Contains(body, "device authorization failed") {
+		t.Fatalf("immediate failure = %d %s, want 400 with the provider's reason", code, body)
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("immediate failure took %v (waited out the prompt timeout?)", elapsed)
+	}
 }

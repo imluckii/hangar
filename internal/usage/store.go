@@ -12,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go driver: static binaries, no cgo
@@ -23,7 +25,8 @@ import (
 // and a fan-out tap for the live feed. Record never blocks: inserts are
 // buffered and written by a background goroutine.
 type Store struct {
-	db     *sql.DB
+	db     *sql.DB // single write connection (MaxOpenConns 1)
+	readDB *sql.DB // read-only pool for admin queries; never touched by the writer
 	logger *slog.Logger
 	now    func() time.Time
 
@@ -34,12 +37,39 @@ type Store struct {
 	done    chan struct{}
 	wg      sync.WaitGroup
 
+	// chMu guards closed and the queue sends: Record may not send on a
+	// closed channel, and Close may not close one under a live sender.
+	chMu   sync.RWMutex
+	closed bool
+
+	closeOnce sync.Once
+	closeErr  error
+
 	subsMu  sync.Mutex
 	nextSub int
 	subs    map[int]func(Event)
 
+	// catalogMu serializes SyncModels end to end (single-flight) and guards
+	// catalogHash.
 	catalogMu   sync.Mutex
 	catalogHash string
+
+	// Health counters, exposed through Stats().
+	droppedEvents  atomic.Int64
+	droppedQuota   atomic.Int64
+	droppedRows    atomic.Int64
+	retriedBatches atomic.Int64
+	lastDropLog    atomic.Int64 // unix nanos of the last rate-limited drop log
+}
+
+// StoreStats is a snapshot of the store's loss counters. Non-zero drop
+// counts mean events reached the live feed but not the database (queue full)
+// or a batch failed twice and was discarded.
+type StoreStats struct {
+	DroppedEvents  int64 `json:"dropped_events"`
+	DroppedQuota   int64 `json:"dropped_quota"`
+	DroppedRows    int64 `json:"dropped_rows"`
+	RetriedBatches int64 `json:"retried_batches"`
 }
 
 // Options configures Open.
@@ -59,6 +89,14 @@ type Query interface {
 	Aggregate(ctx context.Context, q AggregateQuery) ([]AggRow, error)
 	StatsSince(ctx context.Context, since time.Time) (TimeStats, error)
 	Subscribe(fn func(Event)) (cancel func())
+	// DataStart returns the timestamp of the oldest retained event (the
+	// horizon a window can honestly claim to cover). Zero time when empty.
+	DataStart(ctx context.Context) (time.Time, error)
+	// DataStartMS is DataStart as unix milliseconds, 0 when empty: the
+	// data_start value the usage reply carries.
+	DataStartMS(ctx context.Context) (int64, error)
+	// Stats reports the store's loss counters.
+	Stats() StoreStats
 }
 
 // writeQueueSize bounds buffered events; beyond that events are counted and
@@ -108,6 +146,25 @@ func Open(path string, opts Options) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Admin reads get their own read-only pool: with a single shared
+	// connection a slow aggregate stalls the usage writer (queue fills,
+	// events drop). WAL lets readers run beside the writer; query_only keeps
+	// the pool honest, busy_timeout rides in the DSN so every pooled
+	// connection gets it.
+	readDSN := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=query_only(1)"
+	readDB, err := sql.Open("sqlite", readDSN)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("usage: open read pool %s: %w", path, err)
+	}
+	readDB.SetMaxOpenConns(4)
+	readDB.SetMaxIdleConns(4)
+	if err := readDB.Ping(); err != nil {
+		_ = readDB.Close()
+		db.Close()
+		return nil, fmt.Errorf("usage: read pool %s: %w", path, err)
+	}
+	s.readDB = readDB
 	if s.retention > 0 {
 		if n, err := s.Sweep(context.Background()); err != nil {
 			s.logger.Warn("usage retention sweep failed", "error", err)
@@ -166,21 +223,65 @@ CREATE INDEX IF NOT EXISTS idx_requests_account ON requests (account, ts);
 	if err := s.migrateV3(); err != nil {
 		return fmt.Errorf("usage: migrate v3: %w", err)
 	}
+	if err := s.migrateV4(); err != nil {
+		return fmt.Errorf("usage: migrate v4: %w", err)
+	}
 	return nil
+}
+
+// userVersion reads PRAGMA user_version.
+func (s *Store) userVersion() (int, error) {
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return 0, err
+	}
+	return version, nil
+}
+
+// applyMigration runs one version's steps in a single transaction and bumps
+// user_version inside it, so a crash either leaves the previous version
+// intact or lands the whole step group. A step that fails with "duplicate
+// column name" is a half-applied migration from an older boot: the column is
+// already there, so keep going and still bump the version. That is what made
+// such databases unbootable.
+func (s *Store) applyMigration(version int, steps []string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, stmt := range steps {
+		if _, err := tx.Exec(stmt); err != nil {
+			if isDuplicateColumn(err) {
+				continue
+			}
+			return fmt.Errorf("step: %w (%s)", err, stmt)
+		}
+	}
+	// PRAGMA cannot be parameterized; version is an int literal we control.
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
+		return fmt.Errorf("bump user_version: %w", err)
+	}
+	return tx.Commit()
+}
+
+// isDuplicateColumn reports the "already applied" form of a failed ADD COLUMN.
+func isDuplicateColumn(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "duplicate column name")
 }
 
 // migrateV2 adds the deep-capture columns and the models dimension table.
 // Versioned with PRAGMA user_version so each step runs once; fresh databases
 // walk every step and end in the same shape.
 func (s *Store) migrateV2() error {
-	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+	version, err := s.userVersion()
+	if err != nil {
 		return err
 	}
 	if version >= 2 {
 		return nil
 	}
-	steps := []string{
+	return s.applyMigration(2, []string{
 		`ALTER TABLE requests ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE requests ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE requests ADD COLUMN finish TEXT NOT NULL DEFAULT ''`,
@@ -204,38 +305,46 @@ func (s *Store) migrateV2() error {
 		 )`,
 		`CREATE INDEX IF NOT EXISTS idx_requests_key      ON requests (key_name, ts)`,
 		`CREATE INDEX IF NOT EXISTS idx_requests_provider ON requests (provider, ts)`,
-	}
-	for _, stmt := range steps {
-		if _, err := s.db.Exec(stmt); err != nil {
-			return fmt.Errorf("step: %w (%s)", err, stmt)
-		}
-	}
-	if _, err := s.db.Exec(`PRAGMA user_version = 2`); err != nil {
-		return err
-	}
-	return nil
+	})
 }
 
 // migrateV3 tracks the reasoning effort a request asked for (low/medium/
 // high/xhigh/max/ultra — the knob that decides cost and speed).
 func (s *Store) migrateV3() error {
-	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+	version, err := s.userVersion()
+	if err != nil {
 		return err
 	}
 	if version >= 3 {
 		return nil
 	}
-	if _, err := s.db.Exec(`ALTER TABLE requests ADD COLUMN effort TEXT NOT NULL DEFAULT ''`); err != nil {
+	return s.applyMigration(3, []string{
+		`ALTER TABLE requests ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_requests_effort ON requests (effort, ts) WHERE effort != ''`,
+	})
+}
+
+// migrateV4 repairs capture-layer lies already in the table:
+//   - client cancels were recorded as 502 stream errors (status=499 in the
+//     rest of the system), which inflated the error rate ~8x;
+//   - effort was stored raw, so "HIGH", " high" and "high" were three groups
+//     and a client could store an arbitrarily long string.
+func (s *Store) migrateV4() error {
+	version, err := s.userVersion()
+	if err != nil {
 		return err
 	}
-	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_requests_effort ON requests (effort, ts) WHERE effort != ''`); err != nil {
-		return err
+	if version >= 4 {
+		return nil
 	}
-	if _, err := s.db.Exec(`PRAGMA user_version = 3`); err != nil {
-		return err
-	}
-	return nil
+	return s.applyMigration(4, []string{
+		`UPDATE requests SET status = 499, error_kind = 'cancel'
+		   WHERE status = 502 AND error LIKE '%context canceled%'`,
+		`UPDATE requests SET effort = lower(trim(effort))
+		   WHERE effort <> lower(trim(effort))`,
+		`UPDATE requests SET effort = substr(effort, 1, 16)
+		   WHERE length(effort) > 16`,
+	})
 }
 
 // ModelFact is one catalog row the server syncs into the models table.
@@ -250,18 +359,19 @@ type ModelFact struct {
 
 // SyncModels upserts the catalog snapshot. Rows absent from the snapshot
 // keep their history untouched (last_seen_ts stops advancing). Cheap no-op
-// while the catalog hash is unchanged.
+// while the catalog hash is unchanged. The whole check-then-write is
+// single-flight: a second concurrent call waits, sees the updated hash and
+// returns, so two syncs can never interleave inserts.
 func (s *Store) SyncModels(facts []ModelFact, now time.Time) {
 	if len(facts) == 0 {
 		return
 	}
 	hash := catalogHash(facts)
 	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
 	if hash == s.catalogHash {
-		s.catalogMu.Unlock()
 		return
 	}
-	s.catalogMu.Unlock()
 
 	nowSec := now.Unix()
 	levels := func(v []string) string {
@@ -305,9 +415,7 @@ func (s *Store) SyncModels(facts []ModelFact, now time.Time) {
 		s.logger.Warn("usage: sync models", "error", err)
 		return
 	}
-	s.catalogMu.Lock()
 	s.catalogHash = hash
-	s.catalogMu.Unlock()
 }
 
 func catalogHash(facts []ModelFact) string {
@@ -321,15 +429,21 @@ func catalogHash(facts []ModelFact) string {
 	})
 	h := sha256.New()
 	for _, f := range sorted {
-		fmt.Fprintf(h, "%s\x1f%s\x1f%s\x1f%d\x1f%v\n",
-			f.Provider, f.Name, f.DisplayName, f.ContextWindow, f.ReasoningLevels)
+		// Join list elements with \x1f rather than %v: %v renders ["a b"]
+		// and ["a","b"] identically, so a catalog whose levels changed
+		// shape would hash the same and never be written.
+		fmt.Fprintf(h, "%s\x1f%s\x1f%s\x1f%d\x1f%t\x1f%s\n",
+			f.Provider, f.Name, f.DisplayName, f.ContextWindow, f.Visible,
+			strings.Join(f.ReasoningLevels, "\x1f"))
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// Record implements Sink. It normalizes the event, fans it out to live-feed
-// subscribers and queues the insert; it never blocks. Events older than the
-// retention window are dropped (and not fanned out).
+// Record implements Sink. It normalizes the event, queues the insert and
+// fans it out to live-feed subscribers; it never blocks. Events older than
+// the retention window are dropped (and not fanned out). The fan-out happens
+// only after the event is accepted by the queue: a dropped event must not
+// appear on the live stream while missing from the database.
 func (s *Store) Record(e Event) {
 	if e.Time.IsZero() {
 		e.Time = s.now()
@@ -340,12 +454,63 @@ func (s *Store) Record(e Event) {
 	if e.TotalTok == 0 {
 		e.TotalTok = e.InputTok + e.OutputTok
 	}
-	s.broadcast(e)
-	select {
-	case s.writeCh <- e:
-	default:
-		s.logger.Warn("usage write queue full; dropping event",
+	e.Effort = normalizeEffort(e.Effort)
+
+	enqueued := false
+	s.chMu.RLock()
+	if !s.closed {
+		select {
+		case s.writeCh <- e:
+			enqueued = true
+		default:
+		}
+	}
+	s.chMu.RUnlock()
+	if !enqueued {
+		s.droppedEvents.Add(1)
+		s.logDrop("usage write queue full; dropping event",
 			"account", e.AccountID, "model", e.Model)
+		return
+	}
+	s.broadcast(e)
+}
+
+// normalizeEffort folds the spellings clients send into one value: lower
+// case, trimmed, at most 16 characters. Matches the v4 migration's backfill.
+func normalizeEffort(effort string) string {
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if len([]rune(effort)) > 16 {
+		effort = string([]rune(effort)[:16])
+	}
+	return effort
+}
+
+// logDrop logs a loss warning at most once per second across the process, so
+// a full queue or a failing disk cannot flood the log. The counters in
+// Stats() stay exact regardless.
+func (s *Store) logDrop(msg string, args ...any) {
+	now := time.Now().UnixNano()
+	last := s.lastDropLog.Load()
+	if now-last < int64(time.Second) {
+		return
+	}
+	if !s.lastDropLog.CompareAndSwap(last, now) {
+		return
+	}
+	st := s.Stats()
+	s.logger.Warn(msg, append(args,
+		"dropped_events", st.DroppedEvents,
+		"dropped_quota", st.DroppedQuota,
+		"dropped_rows", st.DroppedRows)...)
+}
+
+// Stats reports the store's loss counters.
+func (s *Store) Stats() StoreStats {
+	return StoreStats{
+		DroppedEvents:  s.droppedEvents.Load(),
+		DroppedQuota:   s.droppedQuota.Load(),
+		DroppedRows:    s.droppedRows.Load(),
+		RetriedBatches: s.retriedBatches.Load(),
 	}
 }
 
@@ -450,7 +615,29 @@ func (s *Store) writeLoop() {
 	}
 }
 
+// insertBatch writes one batch, retrying once on a transient failure (busy,
+// short I/O hiccup) before giving up on the batch. Discarded rows are counted
+// in Stats().DroppedRows and logged at most once per second.
 func (s *Store) insertBatch(batch []Event) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	err := s.insertBatchOnce(batch)
+	if err == nil {
+		return nil
+	}
+	time.Sleep(10 * time.Millisecond)
+	if retryErr := s.insertBatchOnce(batch); retryErr == nil {
+		s.retriedBatches.Add(1)
+		s.logger.Info("usage insert retried", "count", len(batch))
+		return nil
+	} else {
+		s.droppedRows.Add(int64(len(batch)))
+		return retryErr
+	}
+}
+
+func (s *Store) insertBatchOnce(batch []Event) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -487,26 +674,63 @@ func boolInt(b bool) int {
 	return 0
 }
 
+// sweepChunk bounds how many rows one DELETE removes, so retention never
+// holds the single writer connection for a multi-second delete.
+const sweepChunk = 5000
+
 // Sweep deletes rows older than the configured retention and returns the
-// count. A no-op with no retention configured.
+// count. Deletes run in bounded chunks. A no-op with no retention configured.
 func (s *Store) Sweep(ctx context.Context) (int64, error) {
 	if s.retention <= 0 {
 		return 0, nil
 	}
 	cutoff := s.now().Add(-s.retention).UnixMilli()
-	res, err := s.db.ExecContext(ctx,
-		"DELETE FROM requests WHERE ts < ?", cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("usage: sweep: %w", err)
+	var total int64
+	for {
+		res, err := s.db.ExecContext(ctx,
+			`DELETE FROM requests WHERE rowid IN (
+			   SELECT rowid FROM requests WHERE ts < ? LIMIT ?)`,
+			cutoff, sweepChunk)
+		if err != nil {
+			return total, fmt.Errorf("usage: sweep: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("usage: sweep: %w", err)
+		}
+		total += n
+		if n < sweepChunk || ctx.Err() != nil {
+			return total, nil
+		}
 	}
-	return res.RowsAffected()
 }
 
-// Close stops the writer, drains queued events and closes the database.
+// Close stops the writer, drains queued events, closes the queues and the
+// database handles. Safe to call more than once.
 func (s *Store) Close() error {
-	close(s.done)
-	s.wg.Wait()
-	return s.db.Close()
+	s.closeOnce.Do(func() {
+		s.chMu.Lock()
+		s.closed = true
+		s.chMu.Unlock()
+
+		close(s.done)
+		s.wg.Wait()
+
+		// Nothing can enqueue any more (closed is set under chMu), so the
+		// queues can be closed without racing a sender.
+		close(s.writeCh)
+		close(s.quotaCh)
+
+		if s.readDB != nil {
+			if err := s.readDB.Close(); err != nil {
+				s.closeErr = err
+			}
+		}
+		if err := s.db.Close(); err != nil && s.closeErr == nil {
+			s.closeErr = err
+		}
+	})
+	return s.closeErr
 }
 
 const eventCols = `ts, account, provider, model, key_name, face, stream,
@@ -542,16 +766,23 @@ func (s *Store) FlushNow() {
 	// the writer (visible via the DB), everything recorded before it is
 	// committed in the same or an earlier batch.
 	sentinel := Event{Time: time.Unix(0, 0), AccountID: "\x00flush"}
-	s.writeCh <- sentinel
 	quotaSentinel := QuotaSnapshot{TS: s.now(), AccountID: "\x00flush"}
+	s.chMu.RLock()
+	if s.closed {
+		s.chMu.RUnlock()
+		return
+	}
+	s.writeCh <- sentinel
 	s.quotaCh <- quotaSentinel
+	s.chMu.RUnlock()
+
 	deadline := time.Now().Add(5 * time.Second)
 	eventsDone := false
 	quotaDone := false
 	for time.Now().Before(deadline) && !(eventsDone && quotaDone) {
 		var one int
 		if !eventsDone {
-			if err := s.db.QueryRow(
+			if err := s.reader().QueryRow(
 				"SELECT COUNT(*) FROM requests WHERE account = ?", sentinel.AccountID,
 			).Scan(&one); err == nil && one > 0 {
 				_, _ = s.db.Exec("DELETE FROM requests WHERE account = ?", sentinel.AccountID)
@@ -559,7 +790,7 @@ func (s *Store) FlushNow() {
 			}
 		}
 		if !quotaDone {
-			if err := s.db.QueryRow(
+			if err := s.reader().QueryRow(
 				"SELECT COUNT(*) FROM quota_snapshots WHERE account_id = ?", quotaSentinel.AccountID,
 			).Scan(&one); err == nil && one > 0 {
 				_, _ = s.db.Exec("DELETE FROM quota_snapshots WHERE account_id = ?", quotaSentinel.AccountID)
@@ -568,6 +799,15 @@ func (s *Store) FlushNow() {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// reader returns the read-only pool, falling back to the write connection
+// when Open could not create one (defensive; Open fails instead).
+func (s *Store) reader() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
 }
 
 // Recent returns the last limit events, oldest first. limit is clamped to
@@ -579,13 +819,13 @@ func (s *Store) Recent(ctx context.Context, limit int) ([]Event, error) {
 	if limit > 1000 {
 		limit = 1000
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		"SELECT "+eventCols+" FROM requests ORDER BY id DESC LIMIT ?", limit)
 	if err != nil {
 		return nil, fmt.Errorf("usage: recent: %w", err)
 	}
 	defer rows.Close()
-	var out []Event
+	out := make([]Event, 0, limit)
 	for rows.Next() {
 		e, err := scanEvent(rows)
 		if err != nil {
@@ -616,11 +856,13 @@ const (
 type GroupBy string
 
 const (
-	GroupNone     GroupBy = "none"
-	GroupProvider GroupBy = "provider"
-	GroupAccount  GroupBy = "account"
-	GroupModel    GroupBy = "model"
-	GroupKey      GroupBy = "key"
+	GroupNone      GroupBy = "none"
+	GroupProvider  GroupBy = "provider"
+	GroupAccount   GroupBy = "account"
+	GroupModel     GroupBy = "model"
+	GroupKey       GroupBy = "key"
+	GroupEffort    GroupBy = "effort"     // requested reasoning effort
+	GroupErrorKind GroupBy = "error_kind" // why a request failed
 )
 
 // AggregateQuery describes one aggregation.
@@ -642,6 +884,10 @@ type AggRow struct {
 	CachedTokens int64     `json:"cached_tokens"`
 	LatencyMsSum int64     `json:"latency_ms_sum"`
 	TtftMsSum    int64     `json:"ttft_ms_sum"`
+	// TtftCount is how many rows in the bucket actually reported time to
+	// first token (ttft_ms > 0). TtftMsSum covers only those rows, so the
+	// average is TtftMsSum/TtftCount, never /Requests.
+	TtftCount int64 `json:"ttft_count"`
 }
 
 // bucketFormat maps a Bucket to the SQLite strftime layout (UTC).
@@ -658,6 +904,14 @@ func bucketFormat(b Bucket) (string, error) {
 	}
 }
 
+// ValidBucket reports whether b is a supported aggregation resolution. The
+// admin API validates with this before querying, so a bad value is a 400 and
+// never reaches SQL.
+func ValidBucket(b Bucket) bool {
+	_, err := bucketFormat(b)
+	return err == nil
+}
+
 // groupColumn maps a GroupBy to its column, whitelisted (never user input
 // in SQL).
 func groupColumn(g GroupBy) (string, string, error) {
@@ -672,13 +926,28 @@ func groupColumn(g GroupBy) (string, string, error) {
 		return "model", "model", nil
 	case GroupKey:
 		return "key_name", "key", nil
+	case GroupEffort:
+		return "effort", "effort", nil
+	case GroupErrorKind:
+		return "error_kind", "error_kind", nil
 	default:
 		return "", "", fmt.Errorf("usage: unknown group_by %q", g)
 	}
 }
 
+// ValidGroupBy reports whether g is a supported grouping dimension.
+func ValidGroupBy(g GroupBy) bool {
+	_, _, err := groupColumn(g)
+	return err == nil
+}
+
+// cancelPredicate drops client cancels, which are not failures: they were
+// recorded as 502 stream errors before v4 (see migrateV4) and are 499 today.
+const cancelPredicate = `status != 499 AND error_kind != 'cancel'`
+
 // Aggregate buckets requests since q.Since by q.Bucket (and q.GroupBy when
-// not none). Rows come back ordered by bucket, then group.
+// not none). Rows come back ordered by bucket, then group. Cancelled
+// requests are excluded from both the counts and the error count.
 func (s *Store) Aggregate(ctx context.Context, q AggregateQuery) ([]AggRow, error) {
 	fmtStr, err := bucketFormat(q.Bucket)
 	if err != nil {
@@ -688,7 +957,7 @@ func (s *Store) Aggregate(ctx context.Context, q AggregateQuery) ([]AggRow, erro
 	if err != nil {
 		return nil, err
 	}
-	condition := "ts >= ?"
+	condition := "ts >= ? AND " + cancelPredicate
 	args := []any{fmtStr, q.Since.UnixMilli()}
 	if !q.Until.IsZero() {
 		condition += " AND ts < ?"
@@ -698,28 +967,29 @@ func (s *Store) Aggregate(ctx context.Context, q AggregateQuery) ([]AggRow, erro
 		SELECT strftime(?, ts/1000, 'unixepoch') AS bucket,
 		       %s AS grp,
 		       COUNT(*),
-		       COALESCE(SUM(status >= 400 OR error_kind != ''), 0),
+		       COALESCE(SUM(CASE WHEN status >= 400 OR error_kind != '' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(input_tokens), 0),
 		       COALESCE(SUM(output_tokens), 0),
 		       COALESCE(SUM(cached_tokens), 0),
 		       COALESCE(SUM(latency_ms), 0),
-		       COALESCE(SUM(ttft_ms), 0)
+		       COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN ttft_ms ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN 1 ELSE 0 END), 0)
 		FROM requests
 		WHERE %s
 		GROUP BY bucket, grp
 		ORDER BY bucket, grp`, col, condition)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("usage: aggregate: %w", err)
 	}
 	defer rows.Close()
-	var out []AggRow
+	out := make([]AggRow, 0, 32)
 	for rows.Next() {
 		var r AggRow
 		var bucket string
 		if err := rows.Scan(&bucket, &r.Group, &r.Requests, &r.Errors,
 			&r.InputTokens, &r.OutputTokens, &r.CachedTokens,
-			&r.LatencyMsSum, &r.TtftMsSum); err != nil {
+			&r.LatencyMsSum, &r.TtftMsSum, &r.TtftCount); err != nil {
 			return nil, err
 		}
 		t, err := time.Parse("2006-01-02T15:04", bucket)
@@ -738,18 +1008,47 @@ type TimeStats struct {
 	Errors   int64 `json:"errors"`
 }
 
-// StatsSince counts requests and errors since the given time.
+// StatsSince counts requests and errors since the given time. Cancels are
+// excluded from both: a client hanging up is not a failure.
 func (s *Store) StatsSince(ctx context.Context, since time.Time) (TimeStats, error) {
 	var st TimeStats
-	err := s.db.QueryRowContext(ctx, `
+	err := s.reader().QueryRowContext(ctx, `
 		SELECT COUNT(*),
-		       COALESCE(SUM(status >= 400 OR error_kind != ''), 0)
-		FROM requests WHERE ts >= ?`, since.UnixMilli(),
+		       COALESCE(SUM(CASE WHEN status >= 400 OR error_kind != '' THEN 1 ELSE 0 END), 0)
+		FROM requests WHERE ts >= ? AND `+cancelPredicate, since.UnixMilli(),
 	).Scan(&st.Requests, &st.Errors)
 	if err != nil {
 		return TimeStats{}, fmt.Errorf("usage: stats: %w", err)
 	}
 	return st, nil
+}
+
+// DataStart returns the timestamp of the oldest retained request. The admin
+// usage reply echoes it as data_start (unix ms) so the panel can size its
+// windows to what the database can actually cover instead of comparing a
+// full month against the few days retention kept. Zero time when empty.
+func (s *Store) DataStart(ctx context.Context) (time.Time, error) {
+	var ms int64
+	if err := s.reader().QueryRowContext(ctx,
+		`SELECT COALESCE(MIN(ts), 0) FROM requests`).Scan(&ms); err != nil {
+		return time.Time{}, fmt.Errorf("usage: data start: %w", err)
+	}
+	if ms == 0 {
+		return time.Time{}, nil
+	}
+	return time.UnixMilli(ms).UTC(), nil
+}
+
+// DataStartMS is DataStart as unix milliseconds, 0 when the store holds no
+// events. Use this for the usage reply's data_start field: zero means "no
+// coverage", never the huge negative UnixMilli of a zero time.Time.
+func (s *Store) DataStartMS(ctx context.Context) (int64, error) {
+	var ms int64
+	if err := s.reader().QueryRowContext(ctx,
+		`SELECT COALESCE(MIN(ts), 0) FROM requests`).Scan(&ms); err != nil {
+		return 0, fmt.Errorf("usage: data start: %w", err)
+	}
+	return ms, nil
 }
 
 // Ping verifies the store is reachable (and WAL is on).

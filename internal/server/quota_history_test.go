@@ -18,8 +18,10 @@ func TestAdminQuotaHistoryEndpoint(t *testing.T) {
 	h.store.FlushNow()
 
 	var out struct {
-		Window string `json:"window"`
-		Series []struct {
+		Window     string `json:"window"`
+		SeriesFrom string `json:"series_from"`
+		Truncated  bool   `json:"truncated"`
+		Series     []struct {
 			TS           string   `json:"ts"`
 			RemainingPct float64  `json:"remaining_pct"`
 			DrainPerHour *float64 `json:"drain_per_hour"`
@@ -49,6 +51,15 @@ func TestAdminQuotaHistoryEndpoint(t *testing.T) {
 	}
 	if out.Window != "24h" {
 		t.Errorf("window = %q, want 24h", out.Window)
+	}
+	// series_from is the real start of the returned coverage; truncated says
+	// whether the store's cap stopped the scan early. A fresh harness holds
+	// one row, so the series covers the window and is not truncated.
+	if _, err := time.Parse(time.RFC3339, out.SeriesFrom); err != nil {
+		t.Errorf("series_from = %q: %v", out.SeriesFrom, err)
+	}
+	if out.Truncated {
+		t.Errorf("truncated = true for a one-row window")
 	}
 	if len(out.Series) == 0 {
 		t.Fatal("series empty: the captured snapshot should be folded in")

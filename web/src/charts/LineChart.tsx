@@ -1,4 +1,8 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
+import { XLabels, YGrid } from "./axis";
+import { axisMax, clampHover } from "./scale";
+import { runPath, type Point } from "./smooth";
+import { CHART_MARGIN, seriesColor, tipPlacement } from "./theme";
 import { useMeasure } from "./useMeasure";
 
 export interface Line {
@@ -17,128 +21,232 @@ interface Props {
   ariaLabel?: string;
 }
 
-function smoothPath(pts: { x: number; y: number }[]): string {
-  if (pts.length === 0) return "";
-  if (pts.length === 1) return `M${pts[0].x},${pts[0].y}`;
-  let d = `M${pts[0].x},${pts[0].y}`;
-  for (let i = 1; i < pts.length; i++) {
-    const p0 = pts[i - 1];
-    const p1 = pts[i];
-    const mx = (p0.x + p1.x) / 2;
-    d += ` C${mx},${p0.y} ${mx},${p1.y} ${p1.x},${p1.y}`;
-  }
-  return d;
-}
-
 /** Multi-line latency chart — model speed across the timeline. */
 export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
-  const [hover, setHover] = useState<number | null>(null);
+  const hintId = useId();
 
-  const m = { left: 46, right: 6, top: 10, bottom: 22 };
+  const m = CHART_MARGIN;
   const plotW = Math.max(0, width - m.left - m.right);
-  const plotH = height - m.top - m.bottom;
+  const plotH = Math.max(1, height - m.top - m.bottom);
+  const band = groups.length ? plotW / groups.length : plotW;
 
-  const flat = useMemo(
-    () => lines.flatMap((l) => l.values.filter((v): v is number => v != null)),
+  const yMax = useMemo(
+    () => axisMax(lines.flatMap((l) => l.values.filter((v): v is number => v != null))),
     [lines],
   );
-  const maxV = Math.max(...flat, 0);
-  const yMax = maxV <= 0 ? 1 : Math.ceil(maxV * 1.15);
 
-  const band = groups.length ? plotW / groups.length : plotW;
-  const x = (i: number) => m.left + band * (i + 0.5);
   const y = (v: number) => m.top + plotH - (v / yMax) * plotH;
+  const xAt = (i: number) => m.left + band * (i + 0.5);
 
-  const labelEvery = useMemo(() => {
+  // one path per contiguous run: a null is a real gap, never a bridge
+  const series = useMemo(() => {
+    const yy = (v: number) => m.top + plotH - (v / yMax) * plotH;
+    const xa = (i: number) => m.left + band * (i + 0.5);
+    return lines.map((l) => {
+      const runs: Point[][] = [];
+      let run: Point[] = [];
+      for (let i = 0; i < groups.length; i++) {
+        const v = l.values[i];
+        if (v == null || !Number.isFinite(v)) {
+          if (run.length) {
+            runs.push(run);
+            run = [];
+          }
+          continue;
+        }
+        run.push({ x: xa(i), y: yy(v) });
+      }
+      if (run.length) runs.push(run);
+      return { key: l.key, color: seriesColor(l.color), runs };
+    });
+  }, [lines, groups.length, band, yMax, plotH, m.left, m.top]);
+
+  // stale hover after a data change (31 → 30 buckets) would point off-canvas,
+  // so the index is tagged with the bucket signature and discarded on change
+  const groupSig = `${groups.length}|${groups[0]?.key ?? ""}|${groups[groups.length - 1]?.key ?? ""}`;
+  const [hoverState, setHoverState] = useState<{ sig: string; index: number | null }>({
+    sig: groupSig,
+    index: null,
+  });
+  const hover = hoverState.sig === groupSig ? hoverState.index : null;
+  const setHover = (index: number | null) => setHoverState({ sig: groupSig, index });
+  const active = clampHover(hover, groups.length);
+
+  const tip = tipPlacement(active != null ? xAt(active) : null, width);
+
+  const pick = (e: React.PointerEvent<SVGRectElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !band) return;
+    const idx = Math.floor((e.clientX - rect.left) / band);
+    setHover(clampHover(idx, groups.length));
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const n = groups.length;
-    if (n <= 8) return 1;
-    if (n <= 32) return 5;
-    return Math.ceil(n / 7);
-  }, [groups.length]);
-
-  const tipLeft = hover != null && width > 0
-    ? Math.min(Math.max(x(hover), 76), width - 76)
-    : 0;
-  const flip = tipLeft > width * 0.62;
+    if (n === 0) return;
+    const cur = active ?? -1;
+    let next: number;
+    switch (e.key) {
+      case "ArrowRight":
+      case "ArrowDown":
+        next = Math.min(n - 1, cur + 1);
+        break;
+      case "ArrowLeft":
+      case "ArrowUp":
+        next = cur < 0 ? n - 1 : Math.max(0, cur - 1);
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = n - 1;
+        break;
+      case "Escape":
+        setHover(null);
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    setHover(next);
+  };
 
   return (
-    <div ref={wrapRef} className="relative select-none" style={{ height }}>
+    <div
+      ref={wrapRef}
+      className="relative select-none"
+      style={{ height }}
+      tabIndex={0}
+      role="group"
+      aria-label={ariaLabel}
+      aria-describedby={hintId}
+      onKeyDown={onKeyDown}
+      onBlur={() => setHover(null)}
+    >
       {width > 0 && (
-        <svg width={width} height={height} role="img" aria-label={ariaLabel}>
-          {[0, 0.5, 1].map((f, i) => {
-            const v = yMax * (1 - f);
-            const yy = y(v);
-            return (
-              <g key={i}>
-                <line x1={m.left} x2={width - m.right} y1={yy} y2={yy}
-                  stroke={i === 0 ? "var(--color-line2)" : "var(--color-line)"} strokeWidth={1} />
-                <text x={m.left - 8} y={yy + 3} textAnchor="end" fontSize="10.5" fill="var(--color-low)"
-                  fontFamily="var(--font-mono)">{valueFmt(v)}</text>
-              </g>
-            );
-          })}
+        <svg width={width} height={height} aria-hidden="true" focusable="false">
+          <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} fmt={valueFmt} />
 
-          {lines.map((l) => {
-            const pts = l.values
-              .map((v, i) => (v == null ? null : { x: x(i), y: y(v) }))
-              .filter((p): p is { x: number; y: number } => p != null);
-            return (
-              <g key={l.key}>
-                <path d={smoothPath(pts)} fill="none" stroke={l.color} strokeWidth={1.75}
-                  strokeLinecap="round" opacity={hover != null ? 0.45 : 0.95}
-                  style={{ transition: "opacity .15s" }} />
-              </g>
-            );
-          })}
+          {series.map((l) => (
+            <g key={l.key}>
+              {l.runs.map((run, ri) => (
+                <path
+                  key={ri}
+                  d={runPath(run)}
+                  fill="none"
+                  stroke={l.color}
+                  strokeWidth={1.75}
+                  strokeLinecap="round"
+                  opacity={active != null ? 0.45 : 0.95}
+                  style={{ transition: "opacity .15s" }}
+                />
+              ))}
+            </g>
+          ))}
 
-          {hover != null && (
+          {active != null && (
             <>
-              <line x1={x(hover)} x2={x(hover)} y1={m.top} y2={m.top + plotH}
-                stroke="var(--color-line2)" strokeWidth={1} />
+              <line
+                x1={xAt(active)}
+                x2={xAt(active)}
+                y1={m.top}
+                y2={m.top + plotH}
+                stroke="var(--color-line2)"
+                strokeWidth={1}
+              />
               {lines.map((l) => {
-                const v = l.values[hover];
-                if (v == null) return null;
-                return <circle key={l.key} cx={x(hover)} cy={y(v)} r={3} fill={l.color} />;
+                const v = l.values[active];
+                if (v == null || !Number.isFinite(v)) return null;
+                return <circle key={l.key} cx={xAt(active)} cy={y(v)} r={3} fill={seriesColor(l.color)} />;
               })}
             </>
           )}
 
-          {groups.map((g, i) =>
-            i % labelEvery === 0 ? (
-              <text key={g.key} x={x(i)} y={height - 6} textAnchor="middle" fontSize="10.5"
-                fill="var(--color-low)" fontFamily="var(--font-mono)">{g.label}</text>
-            ) : null,
-          )}
+          <XLabels groups={groups} band={band} left={m.left} y={height - 7} />
 
-          <rect x={m.left} y={m.top} width={plotW} height={plotH} fill="transparent"
-            onPointerMove={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const idx = Math.floor((e.clientX - rect.left) / band);
-              setHover(Math.max(0, Math.min(groups.length - 1, idx)));
+          <rect
+            x={m.left}
+            y={m.top}
+            width={plotW}
+            height={plotH}
+            fill="transparent"
+            style={{ touchAction: "pan-y", cursor: "crosshair" }}
+            onPointerDown={(e) => {
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                /* pointer already gone — scrubbing still works */
+              }
+              pick(e);
             }}
-            onPointerLeave={() => setHover(null)} />
+            onPointerMove={pick}
+            onPointerUp={() => setHover(null)}
+            onPointerCancel={() => setHover(null)}
+            onPointerLeave={() => setHover(null)}
+          />
         </svg>
       )}
 
-      {hover != null && groups[hover] && (
-        <div className="tip absolute top-0"
-          style={{ left: tipLeft, transform: flip ? "translateX(calc(-100% - 12px))" : "translateX(12px)" }}>
-          <div className="font-mono text-[11px] text-mid mb-1.5">{groups[hover].label}</div>
+      {active != null && groups[active] && (
+        <div
+          className="tip absolute top-0"
+          style={{
+            left: tip.left,
+            transform: tip.transform,
+            maxWidth: tip.width,
+          }}
+        >
+          <div className="font-mono text-[11px] text-mid mb-1.5">{groups[active].label}</div>
           {lines.map((l) => {
-            const v = l.values[hover];
+            const v = l.values[active];
             return (
               <div key={l.key} className="flex items-center justify-between gap-6 leading-5">
                 <span className="flex items-center gap-1.5 text-tiny font-mono text-mid">
-                  <i className="inline-block w-[7px] h-[7px] rounded-full" style={{ background: l.color }} />
+                  <i
+                    className="inline-block w-[7px] h-[7px] rounded-full"
+                    style={{ background: seriesColor(l.color) }}
+                  />
                   {l.label}
                 </span>
-                <span className="font-mono text-[11px] text-hi tabular">{v == null ? "N/A" : valueFmt(v)}</span>
+                <span className="font-mono text-[11px] text-hi tabular">
+                  {v == null || !Number.isFinite(v) ? "N/A" : valueFmt(v)}
+                </span>
               </div>
             );
           })}
         </div>
       )}
+
+      <span id={hintId} className="sr-only">
+        Use the left and right arrow keys to inspect each bucket.
+      </span>
+      <table className="sr-only">
+        <caption>{ariaLabel ?? "Chart data"}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Bucket</th>
+            {lines.map((l) => (
+              <th key={l.key} scope="col">
+                {l.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {groups.map((g, gi) => (
+            <tr key={g.key}>
+              <th scope="row">{g.label}</th>
+              {lines.map((l) => {
+                const v = l.values[gi];
+                return (
+                  <td key={l.key}>{v == null || !Number.isFinite(v) ? "N/A" : valueFmt(v)}</td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

@@ -360,9 +360,10 @@ func TestAdminUsageFromToAndLatency(t *testing.T) {
 	now := time.Now().Add(2 * time.Hour)
 	from := now.Add(-24 * time.Hour)
 	var out struct {
-		From string `json:"from"`
-		To   string `json:"to"`
-		Rows []struct {
+		From      string `json:"from"`
+		To        string `json:"to"`
+		DataStart int64  `json:"data_start"`
+		Rows      []struct {
 			Group        string `json:"group"`
 			Requests     int64  `json:"requests"`
 			LatencyMsSum int64  `json:"latency_ms_sum"`
@@ -380,6 +381,11 @@ func TestAdminUsageFromToAndLatency(t *testing.T) {
 	if out.From == "" || out.To == "" {
 		t.Errorf("from/to echo missing: %+v", out)
 	}
+	// data_start is the oldest retained request in unix ms: the panel needs
+	// it to clamp compare windows to real coverage.
+	if out.DataStart <= 0 || time.UnixMilli(out.DataStart).After(time.Now().Add(time.Minute)) {
+		t.Errorf("data_start = %d, want a past unix-ms timestamp", out.DataStart)
+	}
 
 	// to before from is a 400; bad from is a 400.
 	bad := h.srv.URL + fmt.Sprintf("/api/admin/usage?from=%d&to=%d", now.Unix(), from.Unix())
@@ -388,6 +394,14 @@ func TestAdminUsageFromToAndLatency(t *testing.T) {
 	}
 	if code, _ := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/usage?from=nope", "", nil); code != 400 {
 		t.Errorf("bad from: %d", code)
+	}
+	// Implausible epochs: pre-2007 seconds and a millisecond stamp read as
+	// seconds both fail loudly instead of echoing a nonsense window.
+	if code, body := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/usage?from=0", "", nil); code != 400 {
+		t.Errorf("from=0: %d %s", code, body)
+	}
+	if code, body := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/usage?from=1700000000000", "", nil); code != 400 {
+		t.Errorf("ms from: %d %s", code, body)
 	}
 }
 
@@ -435,16 +449,29 @@ func TestAdminEventsStream(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	done := make(chan string, 1)
+	type sseFrame struct {
+		ID    string
+		Event string
+		Data  string
+	}
+	frames := make(chan sseFrame, 1)
 	go func() {
+		var frame sseFrame
 		for {
 			line, err := reader.ReadString('\n')
 			if err != nil {
-				done <- ""
 				return
 			}
-			if strings.HasPrefix(line, "data: ") {
-				done <- strings.TrimSpace(strings.TrimPrefix(line, "data: "))
+			line = strings.TrimRight(line, "\r\n")
+			switch {
+			case strings.HasPrefix(line, "id: "):
+				frame.ID = strings.TrimSpace(strings.TrimPrefix(line, "id: "))
+			case strings.HasPrefix(line, "event: "):
+				frame.Event = strings.TrimSpace(strings.TrimPrefix(line, "event: "))
+			case strings.HasPrefix(line, "data: "):
+				frame.Data = strings.TrimSpace(strings.TrimPrefix(line, "data: "))
+			case line == "" && frame.Data != "":
+				frames <- frame
 				return
 			}
 		}
@@ -453,20 +480,68 @@ func TestAdminEventsStream(t *testing.T) {
 	if code, _ := h.postChat(t, "", "", chatBody); code != 200 {
 		t.Fatal("request failed")
 	}
+	var first sseFrame
 	select {
-	case payload := <-done:
-		var ev struct {
-			AccountID string `json:"account_id"`
-			Model     string `json:"model"`
-		}
-		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
-			t.Fatalf("payload not JSON: %q", payload)
-		}
-		if ev.AccountID != "a" || ev.Model != "gpt-5.5" {
-			t.Errorf("stream event = %+v", ev)
-		}
+	case first = <-frames:
 	case <-time.After(5 * time.Second):
 		t.Fatal("live feed never delivered the event")
+	}
+	if first.ID == "" {
+		t.Fatal("stream event has no id: (Last-Event-ID replay needs it)")
+	}
+	if first.Event != "request" {
+		t.Errorf("event name = %q, want request", first.Event)
+	}
+	var ev struct {
+		AccountID   string `json:"account_id"`
+		Model       string `json:"model"`
+		CompletedAt string `json:"completed_at"`
+	}
+	if err := json.Unmarshal([]byte(first.Data), &ev); err != nil {
+		t.Fatalf("payload not JSON: %q", first.Data)
+	}
+	if ev.AccountID != "a" || ev.Model != "gpt-5.5" {
+		t.Errorf("stream event = %+v", ev)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, ev.CompletedAt); err != nil {
+		t.Errorf("completed_at = %q: %v", ev.CompletedAt, err)
+	}
+
+	// A second request gives the replay test a fresh sequence id, then a
+	// reconnect with Last-Event-ID=first.ID must replay it from the hub ring
+	// without touching the database.
+	if code, _ := h.postChat(t, "", "", chatBody); code != 200 {
+		t.Fatal("second request failed")
+	}
+	replayReq, _ := http.NewRequest("GET", h.srv.URL+"/api/admin/events/stream", nil)
+	replayReq.Header.Set("Last-Event-ID", first.ID)
+	replay, err := http.DefaultClient.Do(replayReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Body.Close()
+	replayReader := bufio.NewReader(replay.Body)
+	var replayed sseFrame
+	for {
+		line, err := replayReader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("replay stream ended: %v", err)
+		}
+		line = strings.TrimRight(line, "\r\n")
+		switch {
+		case strings.HasPrefix(line, "id: "):
+			replayed.ID = strings.TrimSpace(strings.TrimPrefix(line, "id: "))
+		case strings.HasPrefix(line, "data: "):
+			replayed.Data = strings.TrimSpace(strings.TrimPrefix(line, "data: "))
+		case line == "" && replayed.Data != "":
+			if replayed.ID == first.ID || replayed.ID == "" {
+				t.Fatalf("replayed id = %q, want the event after %q", replayed.ID, first.ID)
+			}
+			if !strings.Contains(replayed.Data, `"account_id"`) {
+				t.Fatalf("replayed payload = %q", replayed.Data)
+			}
+			return
+		}
 	}
 }
 
@@ -486,5 +561,60 @@ func TestRoutingSavePreservesOmittedOverrides(t *testing.T) {
 	}
 	if len(h.cfgMgr.Current().Routing.ModelProviders) != 0 {
 		t.Fatal("explicit override clear ignored")
+	}
+}
+
+// TestAdminJSONNoStore: admin JSON is live per-session state; no proxy or
+// browser may cache it.
+func TestAdminJSONNoStore(t *testing.T) {
+	h := newHarness(t, nil)
+	resp, err := http.Get(h.srv.URL + "/api/admin/auth/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", cc)
+	}
+}
+
+// TestAdminSessionCookieSecureBehindProxy: the session cookie is Secure
+// whenever the client leg is HTTPS, whether terminated here or by the
+// reverse proxy (X-Forwarded-Proto), and stays usable on plain-HTTP first
+// runs.
+func TestAdminSessionCookieSecureBehindProxy(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Admin.PasswordHash = mustHash(t, "correct-horse")
+	})
+	for _, tc := range []struct {
+		proto string
+		want  bool
+	}{
+		{"https", true},
+		{"http", false},
+		{"", false},
+	} {
+		req, _ := http.NewRequest("POST", h.srv.URL+"/api/admin/login", strings.NewReader(`{"password":"correct-horse"}`))
+		req.Header.Set("Content-Type", "application/json")
+		if tc.proto != "" {
+			req.Header.Set("X-Forwarded-Proto", tc.proto)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var session *http.Cookie
+		for _, c := range resp.Cookies() {
+			if c.Name == auth.AdminSessionCookie {
+				session = c
+			}
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 || session == nil {
+			t.Fatalf("proto %q login = %d cookie=%v", tc.proto, resp.StatusCode, session)
+		}
+		if session.Secure != tc.want {
+			t.Errorf("proto %q cookie Secure = %v, want %v", tc.proto, session.Secure, tc.want)
+		}
 	}
 }

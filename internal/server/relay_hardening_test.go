@@ -161,8 +161,8 @@ func TestTruncatedJSONDoesNotReturnEmptySuccess(t *testing.T) {
 
 type brokenQuotaStore struct{ usage.QuotaStore }
 
-func (brokenQuotaStore) QuotaRows(context.Context, time.Time, int) ([]usage.QuotaSnapshot, error) {
-	return nil, errors.New("database unavailable")
+func (brokenQuotaStore) QuotaSeries(context.Context, time.Time) ([]usage.QuotaSnapshot, time.Time, bool, error) {
+	return nil, time.Time{}, false, errors.New("database unavailable")
 }
 func TestQuotaHistoryDatabaseFailureIsVisible(t *testing.T) {
 	s, _ := relayHarness(t, "codex", nil)
@@ -171,5 +171,23 @@ func TestQuotaHistoryDatabaseFailureIsVisible(t *testing.T) {
 	s.handleAdminQuotaHistory(w, httptest.NewRequest("GET", "/api/admin/quota-history", nil))
 	if w.Code != 500 || !strings.Contains(w.Body.String(), "retry") {
 		t.Fatalf("DB failure hidden: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestClientCancelRecords499 pins the cancel contract: a caller who walked
+// away is recorded as 499 / error_kind=cancel, never as an upstream 502 or
+// a stream error (the upstream did not fail).
+func TestClientCancelRecords499(t *testing.T) {
+	s, sink := relayHarness(t, "codex", func(provider.Account, *provider.Request) (*provider.Response, error) {
+		return nil, context.Canceled
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"m","input":"hi"}`)).WithContext(ctx))
+	ev := sink.Snapshot()[0]
+	if ev.Status != 499 || ev.ErrorKind != "cancel" {
+		t.Fatalf("client cancel recorded as %d/%q, want 499/cancel (%+v)", ev.Status, ev.ErrorKind, ev)
 	}
 }

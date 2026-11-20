@@ -176,12 +176,14 @@ func TestGatewayAuthModeFlipFlow(t *testing.T) {
 		t.Fatalf("gateway auth status with header = %s", raw)
 	}
 
-	// Settings (via the trust header) expose the current secret.
+	// Settings (via the trust header) report that a secret exists but must
+	// not return it: the secret is disclosed exactly once, on mint/rotate.
 	var settings authSettingsReply
-	if code, _ := doAuth(t, base, "GET", "/api/admin/settings", "", secret, ""); code != 200 {
+	if code, raw := doAuth(t, base, "GET", "/api/admin/settings", "", secret, ""); code != 200 {
 		t.Fatal("settings GET via header failed")
+	} else if json.Unmarshal([]byte(raw), &settings) != nil || settings.Auth.GatewaySecret != "" || !settings.Auth.HasSecret {
+		t.Fatalf("settings GET leaked or hid the secret state: %s", raw)
 	}
-	_ = settings
 
 	// Regenerating rotates the secret; the old one stops working.
 	var regen authSettingsReply
@@ -236,4 +238,40 @@ func TestGatewayFlipRequiresAuthEvenFirstRun(t *testing.T) {
 	if h.cfgMgr.Current().Admin.AuthMode != config.AuthModePassword {
 		t.Errorf("mode changed despite refusal: %+v", h.cfgMgr.Current().Admin)
 	}
+}
+
+// TestGatewayFlipToPasswordRequiresPassword covers the first-run gateway
+// instance (gateway mode, no password hash at all): flipping to password
+// mode without a password would leave auth.go's "no hash = open" rule in
+// force behind the password screen, so the API refuses it — and accepts the
+// same request when it carries a password, setting mode + hash in one write.
+func TestGatewayFlipToPasswordRequiresPassword(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Admin.AuthMode = config.AuthModeGateway
+		c.Admin.GatewaySecret = gatewayTestSecret
+	})
+	base := h.srv.URL
+
+	code, body := doAuth(t, base, "POST", "/api/admin/settings/auth", "", gatewayTestSecret, `{"auth_mode":"password"}`)
+	if code != 400 || !strings.Contains(body, "password") {
+		t.Fatalf("password-less flip = %d %s, want 400 naming the password", code, body)
+	}
+	if h.cfgMgr.Current().Admin.AuthMode != config.AuthModeGateway {
+		t.Fatalf("mode changed despite refusal: %+v", h.cfgMgr.Current().Admin)
+	}
+
+	code, body = doAuth(t, base, "POST", "/api/admin/settings/auth", "", gatewayTestSecret,
+		`{"auth_mode":"password","password":"new-password-1"}`)
+	if code != 200 {
+		t.Fatalf("flip with password = %d %s", code, body)
+	}
+	disk, err := config.Load(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk.Admin.AuthMode != config.AuthModePassword || !strings.HasPrefix(disk.Admin.PasswordHash, "$2") {
+		t.Fatalf("disk after flip = mode %q hash %q", disk.Admin.AuthMode, disk.Admin.PasswordHash)
+	}
+	// The password from that same request is live immediately.
+	adminSession(t, base, "new-password-1")
 }

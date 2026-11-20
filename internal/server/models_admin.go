@@ -5,10 +5,12 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/imluckii/hangar/internal/config"
 )
@@ -41,55 +43,142 @@ func (s *Server) handleAdminModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.modelsState(rows))
 }
 
-// handleAdminModelsVisibility answers PUT /api/admin/models/visibility:
-// {"hidden": [...]} replaces the whole hidden set (atomic, idempotent —
-// the checkbox UI just sends what it shows). Entries are qualified
-// "provider/model"; bare ids are accepted for hand-written configs.
+// validateHiddenEntries checks one hidden-entry list (qualified
+// "provider/model" or bare id) before anything is written.
+func validateHiddenEntries(field string, entries []string) string {
+	for i, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return fmt.Sprintf("%s[%d]: must not be empty", field, i)
+		}
+		if prov, id, ok := strings.Cut(entry, "/"); ok {
+			if id == "" {
+				return fmt.Sprintf("%s[%d]: missing model id after %q", field, i, prov)
+			}
+			if !config.IsKnownProvider(prov) {
+				return fmt.Sprintf("%s[%d]: unknown provider %q (want codex, claude, grok, opencode-go or zai)", field, i, prov)
+			}
+		}
+	}
+	return ""
+}
+
+// handleAdminModelsVisibility answers PUT /api/admin/models/visibility.
+//
+// Two body shapes are accepted:
+//
+//	{"hidden": [...]}          full-set replace (the checkbox UI's contract)
+//	{"hide": [...], "show": [...}]  merge: un-hide the listed rows, hide the
+//	                           rest, leaving every other entry untouched.
+//
+// The merge shape exists so "hide one model" cannot silently un-hide rows
+// the browser never loaded. The config write happens FIRST (Edit validates
+// and persists atomically); the catalog fetch only feeds the reply, so a
+// provider catalog being down no longer blocks an un-hide, and rows that
+// could not be confirmed come back as unknown_hidden instead of vanishing.
 func (s *Server) handleAdminModelsVisibility(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Hidden []string `json:"hidden"`
+		Hidden *[]string `json:"hidden"`
+		Hide   []string  `json:"hide"`
+		Show   []string  `json:"show"`
 	}
 	if err := decodeJSON(w, r, io.LimitReader(r.Body, 64<<10), &in); err != nil {
 		return
 	}
-	for i, entry := range in.Hidden {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("hidden[%d]: must not be empty", i), "invalid_request_error")
+
+	var applied []string
+	replace := in.Hidden != nil
+	if replace {
+		if msg := validateHiddenEntries("hidden", *in.Hidden); msg != "" {
+			writeError(w, http.StatusBadRequest, msg, "invalid_request_error")
 			return
 		}
-		if prov, id, ok := strings.Cut(entry, "/"); ok {
-			if id == "" {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("hidden[%d]: missing model id after %q", i, prov), "invalid_request_error")
-				return
-			}
-			if !config.IsKnownProvider(prov) {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("hidden[%d]: unknown provider %q (want codex, claude, grok or opencode-go)", i, prov), "invalid_request_error")
-				return
-			}
+		applied = *in.Hidden
+	} else {
+		if msg := validateHiddenEntries("hide", in.Hide); msg != "" {
+			writeError(w, http.StatusBadRequest, msg, "invalid_request_error")
+			return
 		}
-	}
-
-	rows, err := s.providerCatalog(r.Context())
-	if err != nil {
-		s.writeUpstreamError(w, r, err)
-		return
+		if msg := validateHiddenEntries("show", in.Show); msg != "" {
+			writeError(w, http.StatusBadRequest, msg, "invalid_request_error")
+			return
+		}
+		if in.Hide == nil && in.Show == nil {
+			writeError(w, http.StatusBadRequest,
+				`send {"hidden": [...]} for a full replace, or {"hide": [...], "show": [...]} to merge`,
+				"invalid_request_error")
+			return
+		}
+		applied = mergeHidden(s.cfg.Current().HiddenModels(), in.Hide, in.Show)
 	}
 
 	// Full-set replace: an empty list drops the models block. Edit
 	// normalizes (trim, dedupe, sort) and validates before the atomic
 	// write, so a bad entry never reaches config.yaml.
 	if _, err := s.cfg.Edit(func(c *config.Config) {
-		if len(in.Hidden) == 0 {
+		if len(applied) == 0 {
 			c.Models = nil
 			return
 		}
-		c.Models = &config.Models{Hidden: in.Hidden}
+		c.Models = &config.Models{Hidden: applied}
 	}); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 		return
 	}
+
+	// Best-effort catalog for the reply: the persisted write stands even
+	// when a provider is unreachable; the state then reports the confirmed
+	// (visible) rows it could fetch and every other hidden entry as
+	// unknown_hidden.
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	rows, err := s.providerCatalog(ctx)
+	if err != nil {
+		s.logger.Warn("models visibility saved; catalog unavailable for the reply", "error", err)
+		writeJSON(w, http.StatusOK, s.modelsState(nil))
+		return
+	}
 	writeJSON(w, http.StatusOK, s.modelsState(rows))
+}
+
+// mergeHidden applies a hide/show delta to the current hidden set. A "show"
+// entry removes the exact entry; a bare id also removes every qualified
+// "provider/id" entry for that id. Entries not named by show stay hidden.
+func mergeHidden(current, hide, show []string) []string {
+	kept := make([]string, 0, len(current)+len(hide))
+	for _, entry := range current {
+		removed := false
+		for _, target := range show {
+			if hiddenEntryMatches(entry, strings.TrimSpace(target)) {
+				removed = true
+				break
+			}
+		}
+		if !removed {
+			kept = append(kept, entry)
+		}
+	}
+	for _, entry := range hide {
+		kept = append(kept, strings.TrimSpace(entry))
+	}
+	return kept
+}
+
+// hiddenEntryMatches reports whether a stored hidden entry is the one a
+// show request names.
+func hiddenEntryMatches(entry, target string) bool {
+	if target == "" {
+		return false
+	}
+	if entry == target {
+		return true
+	}
+	if !strings.Contains(target, "/") {
+		if _, id, ok := strings.Cut(entry, "/"); ok && id == target {
+			return true
+		}
+	}
+	return false
 }
 
 // modelsState joins catalog rows with the live hidden set. Entries that

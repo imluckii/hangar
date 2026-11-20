@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -68,8 +70,76 @@ func (s *Server) handleAdminVersion(w http.ResponseWriter, r *http.Request) {
 
 // ---- auth ----
 
-// failedLoginDelay blunts brute force on the single admin password.
-const failedLoginDelay = 500 * time.Millisecond
+// clientAddr is the rate-limit key: the transport peer address only (no
+// forwarded-for header — it is spoofable and behind the fleet gateway every
+// request shares the gateway's peer anyway).
+func clientAddr(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// requestIsHTTPS reports whether the client's leg is TLS: either terminated
+// here or by the reverse proxy in front (X-Forwarded-Proto).
+func requestIsHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if i := strings.IndexByte(proto, ','); i >= 0 {
+		proto = proto[:i]
+	}
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
+}
+
+// setAdminSessionCookie mints the panel cookie. Secure is set whenever the
+// client leg is HTTPS (direct TLS or the reverse proxy's X-Forwarded-Proto),
+// so a plain-HTTP first run still works while a proxied deployment gets a
+// cookie that never leaks over cleartext.
+func setAdminSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     auth.AdminSessionCookie,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   requestIsHTTPS(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int((24 * time.Hour).Seconds()),
+	})
+}
+
+// clearAdminSessionCookie expires the panel cookie.
+func clearAdminSessionCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     auth.AdminSessionCookie,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   requestIsHTTPS(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+}
+
+// loginThrottled answers a rate-limited auth attempt and reports true when
+// the caller should stop.
+func (s *Server) loginThrottled(w http.ResponseWriter, r *http.Request) bool {
+	wait, ok := s.loginLimit.Allow(clientAddr(r))
+	if ok {
+		return false
+	}
+	secs := int(wait.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeError(w, http.StatusTooManyRequests,
+		fmt.Sprintf("too many failed attempts; try again in %ds", secs),
+		"authentication_error")
+	return true
+}
 
 func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfg.Current()
@@ -77,6 +147,9 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		// A reverse proxy owns human auth in this mode; the panel shows
 		// this message as a notice instead of the password form.
 		writeError(w, http.StatusForbidden, "admin sign-in is handled by the reverse proxy in front of the panel", "authentication_error")
+		return
+	}
+	if s.loginThrottled(w, r) {
 		return
 	}
 	var body struct {
@@ -90,22 +163,17 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !auth.VerifyAdminPassword(cfg, body.Password) {
-		time.Sleep(failedLoginDelay)
+		s.loginLimit.Fail(clientAddr(r))
 		writeError(w, http.StatusUnauthorized, "invalid password", "authentication_error")
 		return
 	}
+	s.loginLimit.Reset(clientAddr(r))
 	token, err := s.sessions.Create()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not create session", "server_error")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     auth.AdminSessionCookie,
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	setAdminSessionCookie(w, r, token)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -113,14 +181,7 @@ func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(auth.AdminSessionCookie); err == nil {
 		s.sessions.Revoke(cookie.Value)
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     auth.AdminSessionCookie,
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	})
+	clearAdminSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -184,12 +245,16 @@ func (s *Server) handleAdminPassword(w http.ResponseWriter, r *http.Request) {
 	bootstrap := cfg.Admin.PasswordHash == ""
 	next := body.Password
 	if !bootstrap {
+		if s.loginThrottled(w, r) {
+			return
+		}
 		next = body.Next
 		if !auth.VerifyAdminPassword(cfg, body.Current) {
-			time.Sleep(failedLoginDelay)
+			s.loginLimit.Fail(clientAddr(r))
 			writeError(w, http.StatusUnauthorized, "current password is wrong", "authentication_error")
 			return
 		}
+		s.loginLimit.Reset(clientAddr(r))
 	}
 	if len(next) < minAdminPassword {
 		writeError(w, http.StatusBadRequest,
@@ -208,7 +273,14 @@ func (s *Server) handleAdminPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if bootstrap {
 		s.logger.Info("admin password set; panel and admin API now require it")
-		writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "bootstrap": true})
+		// Mint the session right here: the setup screen walks straight into
+		// the panel instead of bouncing through the login form.
+		if token, err := s.sessions.Create(); err == nil {
+			setAdminSessionCookie(w, r, token)
+		} else {
+			s.logger.Warn("admin password set but session mint failed", "error", err)
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "bootstrap": true, "authed": true})
 		return
 	}
 	// Rotation: keep this browser signed in, drop every other session.
@@ -606,6 +678,36 @@ func autoBucket(window time.Duration) usage.Bucket {
 	}
 }
 
+// usageQueryTimeout bounds one admin aggregate: it shares the sqlite
+// connection with the usage writer, so a pathological range must fail
+// instead of starving request recording.
+const usageQueryTimeout = 10 * time.Second
+
+// maxUsageRows is the hard row cap on one aggregate reply. The panel never
+// plots more; anything past this is truncated and flagged.
+const maxUsageRows = 50000
+
+// dataStarter is the store extension that reports the oldest retained
+// request timestamp, which is what tells the panel how much of a requested
+// window actually exists. The reply carries it as unix milliseconds
+// (0 = empty store), matching the requests table's ts unit.
+type dataStarter interface {
+	DataStartMS(ctx context.Context) (int64, error)
+}
+
+// plausibleTime rejects epochs a client almost certainly sent in the wrong
+// unit: before 2007-01-01 (all pre-Hangar history) or beyond 1e11 seconds
+// (a millisecond timestamp read as seconds lands past year 5000).
+func plausibleTime(name string, t time.Time) (int, string) {
+	switch {
+	case t.Before(time.Date(2007, 1, 1, 0, 0, 0, 0, time.UTC)):
+		return http.StatusBadRequest, fmt.Sprintf("%s: %s is before 2007; use unix seconds or RFC3339", name, t.UTC().Format(time.RFC3339))
+	case t.Unix() > 100_000_000_000:
+		return http.StatusBadRequest, fmt.Sprintf("%s: %d looks like unix milliseconds; use unix seconds", name, t.Unix())
+	}
+	return 0, ""
+}
+
 func (s *Server) handleAdminUsage(w http.ResponseWriter, r *http.Request) {
 	if s.usageQ == nil {
 		writeError(w, http.StatusServiceUnavailable, "usage store not configured", "server_error")
@@ -620,6 +722,10 @@ func (s *Server) handleAdminUsage(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "from: must be unix seconds or RFC3339", "invalid_request_error")
 			return
 		}
+		if code, msg := plausibleTime("from", t); code != 0 {
+			writeError(w, code, msg, "invalid_request_error")
+			return
+		}
 		since = t
 	}
 	if v := strings.TrimSpace(q.Get("to")); v != "" {
@@ -628,28 +734,44 @@ func (s *Server) handleAdminUsage(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "to: must be unix seconds or RFC3339", "invalid_request_error")
 			return
 		}
+		if code, msg := plausibleTime("to", t); code != 0 {
+			writeError(w, code, msg, "invalid_request_error")
+			return
+		}
 		until = t
 	}
+
+	// Clamp BEFORE validating: a future "to" means "through now", which is
+	// what every panel poll actually wants. Only a range that is still
+	// inverted after the clamp is a genuine client error.
+	now := time.Now().UTC()
+	if until.IsZero() || until.After(now) {
+		until = now
+	}
 	if since.IsZero() {
-		window, err := time.ParseDuration(strings.TrimSpace(q.Get("window")))
-		if err != nil || window <= 0 {
+		window, err := parseWindow(q.Get("window"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
+			return
+		}
+		if window <= 0 {
 			window = 24 * time.Hour
 		}
 		if window > 366*24*time.Hour {
 			window = 366 * 24 * time.Hour
 		}
-		since = time.Now().Add(-window)
+		since = until.Add(-window)
 	}
-	if !until.IsZero() && until.Before(since) {
-		writeError(w, http.StatusBadRequest, "to: must not be before from", "invalid_request_error")
+	if !since.Before(until) {
+		writeError(w, http.StatusBadRequest,
+			fmt.Sprintf("empty range: from (%s) must be before to (%s)", since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)),
+			"invalid_request_error")
 		return
 	}
-	if time.Since(since) > 366*24*time.Hour {
-		since = time.Now().Add(-366 * 24 * time.Hour)
+	if until.Sub(since) > 366*24*time.Hour {
+		since = until.Add(-366 * 24 * time.Hour)
 	}
-	if until.IsZero() {
-		until = time.Now()
-	}
+
 	groupBy := usage.GroupBy(strings.TrimSpace(q.Get("group_by")))
 	if groupBy == "" {
 		groupBy = usage.GroupNone
@@ -658,24 +780,114 @@ func (s *Server) handleAdminUsage(w http.ResponseWriter, r *http.Request) {
 	if bucket == "" {
 		bucket = autoBucket(until.Sub(since))
 	}
-	rows, err := s.usageQ.Aggregate(r.Context(), usage.AggregateQuery{
+	if !usage.ValidBucket(bucket) {
+		writeError(w, http.StatusBadRequest,
+			fmt.Sprintf("bucket: unknown resolution %q (want minute, hour or day)", bucket),
+			"invalid_request_error")
+		return
+	}
+	if !usage.ValidGroupBy(groupBy) {
+		writeError(w, http.StatusBadRequest,
+			fmt.Sprintf("group_by: unknown dimension %q", groupBy),
+			"invalid_request_error")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), usageQueryTimeout)
+	defer cancel()
+	rows, err := s.usageQ.Aggregate(ctx, usage.AggregateQuery{
 		Since:   since,
 		Until:   until,
 		Bucket:  bucket,
 		GroupBy: groupBy,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
+		// Validation was done above; anything left (SQLITE_BUSY, I/O) is a
+		// server fault, not an invalid request.
+		if ctx.Err() != nil {
+			writeError(w, http.StatusGatewayTimeout, "usage query timed out; narrow the range or raise bucket", "server_error")
+			return
+		}
+		s.logger.Warn("admin usage aggregate failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "couldn’t read usage; retry", "server_error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"window":   until.Sub(since).Round(time.Second).String(),
-		"from":     since.UTC().Format(time.RFC3339),
-		"to":       until.UTC().Format(time.RFC3339),
-		"bucket":   string(bucket),
-		"group_by": string(groupBy),
-		"rows":     rows,
-	})
+	truncated := false
+	if len(rows) > maxUsageRows {
+		rows = rows[:maxUsageRows]
+		truncated = true
+	}
+	if rows == nil {
+		rows = []usage.AggRow{} // never `rows: null`
+	}
+	resp := map[string]any{
+		"window":    until.Sub(since).Round(time.Second).String(),
+		"from":      since.UTC().Format(time.RFC3339),
+		"to":        until.UTC().Format(time.RFC3339),
+		"bucket":    string(bucket),
+		"group_by":  string(groupBy),
+		"rows":      rows,
+		"truncated": truncated,
+	}
+	// data_start is the oldest retained request in unix milliseconds (0 on
+	// an empty store): the panel clamps compare windows to real coverage
+	// instead of comparing a full month against a few retained days.
+	resp["data_start"] = s.usageDataStartMS(ctx)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// usageDataStartMS reports the oldest retained request time as unix ms, 0
+// when the store is empty or unreadable.
+func (s *Server) usageDataStartMS(ctx context.Context) int64 {
+	if s.usageQ == nil {
+		return 0
+	}
+	ds, ok := s.usageQ.(dataStarter)
+	if !ok {
+		return 0
+	}
+	ms, err := ds.DataStartMS(ctx)
+	if err != nil || ms < 0 {
+		return 0
+	}
+	return ms
+}
+
+// parseWindow parses the window hint: Go durations plus the d/w suffixes
+// the panel sends ("30d", "8w").
+func parseWindow(v string) (time.Duration, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, nil
+	}
+	if d, err := time.ParseDuration(v); err == nil {
+		return d, nil
+	}
+	if n, suffix, ok := cutDurationSuffix(v); ok {
+		switch suffix {
+		case "d":
+			return time.Duration(n) * 24 * time.Hour, nil
+		case "w":
+			return time.Duration(n) * 7 * 24 * time.Hour, nil
+		}
+	}
+	return 0, fmt.Errorf("window: must be a duration (24h, 30d, 8w)")
+}
+
+// cutDurationSuffix splits "30d"/"8w" into (30, "d").
+func cutDurationSuffix(v string) (int, string, bool) {
+	if len(v) < 2 {
+		return 0, "", false
+	}
+	suffix := v[len(v)-1:]
+	if suffix != "d" && suffix != "w" {
+		return 0, "", false
+	}
+	n, err := strconv.Atoi(v[:len(v)-1])
+	if err != nil {
+		return 0, "", false
+	}
+	return n, suffix, true
 }
 
 // parseTimeParam accepts unix seconds or RFC3339.
@@ -693,23 +905,48 @@ func (s *Server) handleAdminEventsRecent(w http.ResponseWriter, r *http.Request)
 	}
 	limit := 50
 	if v := strings.TrimSpace(r.URL.Query().Get("limit")); v != "" {
-		if n, err := fmt.Sscanf(v, "%d", &limit); err != nil || n != 1 {
+		n, err := strconv.Atoi(v)
+		if err != nil {
 			writeError(w, http.StatusBadRequest, "limit: must be an integer", "invalid_request_error")
 			return
 		}
+		if n < 1 || n > 1000 {
+			writeError(w, http.StatusBadRequest, "limit: must be 1-1000", "invalid_request_error")
+			return
+		}
+		limit = n
 	}
 	events, err := s.usageQ.Recent(r.Context(), limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": events})
+	// Recent stays ascending (oldest first, the store's contract); every
+	// row gains its completion timestamp without touching the schema.
+	out := make([]eventWire, 0, len(events))
+	for _, e := range events {
+		out = append(out, wireEvent(e))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": out})
 }
 
-// handleAdminEventsStream is the live feed: one SSE line per served
-// request, plus heartbeats so proxies keep the connection open.
+// sseEventBuffer is the per-connection queue depth: a burst of traffic must
+// not drop rows a browser could still render.
+const sseEventBuffer = 256
+
+// ssePingInterval keeps proxies and load balancers from closing an idle
+// feed. Pings are named events (not SSE comments), so JS sees a liveness
+// signal it can act on.
+const ssePingInterval = 15 * time.Second
+
+// handleAdminEventsStream is the live feed: one SSE event per served
+// request, numbered with a server-wide sequence id. A reconnecting client
+// sends Last-Event-ID and is replayed from the hub's ring; a slow client
+// gets an explicit `gap` event instead of silently missing rows. Pings are
+// named `ping` events every 15s. The loop also exits on server shutdown so
+// a graceful drain never waits for an open panel tab.
 func (s *Server) handleAdminEventsStream(w http.ResponseWriter, r *http.Request) {
-	if s.usageQ == nil {
+	if s.usageQ == nil || s.hub == nil {
 		writeError(w, http.StatusServiceUnavailable, "usage store not configured", "server_error")
 		return
 	}
@@ -720,43 +957,104 @@ func (s *Server) handleAdminEventsStream(w http.ResponseWriter, r *http.Request)
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
-	events := make(chan usage.Event, 16)
-	cancel := s.usageQ.Subscribe(func(e usage.Event) {
-		select {
-		case events <- e:
-		default: // slow consumer: drop rather than block request serving
-		}
-	})
-	defer cancel()
+	// Subscribe before replaying so no event can fall between the ring
+	// snapshot and the live tap; the sequence filter drops the overlap.
+	sub, unsubscribe := s.hub.subscribe()
+	defer unsubscribe()
 
-	heartbeat := time.NewTicker(20 * time.Second)
-	defer heartbeat.Stop()
 	fmt.Fprint(w, ": connected\n\n")
 	flusher.Flush()
 
+	lastID := lastEventID(r)
+	if lastID > 0 {
+		events, complete := s.hub.replay(lastID)
+		if !complete {
+			if err := writeSSEGap(w, flusher, "replay_window_exceeded", -1, lastID); err != nil {
+				return
+			}
+		}
+		for _, ev := range events {
+			if err := writeSSEEvent(w, flusher, ev); err != nil {
+				return
+			}
+			lastID = ev.Seq
+		}
+	}
+
 	ctx := r.Context()
+	ping := time.NewTicker(ssePingInterval)
+	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-heartbeat.C:
-			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+		case <-s.sseDone:
+			return
+		case <-ping.C:
+			payload := fmt.Sprintf(`{"t":%q}`, time.Now().UTC().Format(time.RFC3339))
+			if _, err := fmt.Fprintf(w, "event: ping\ndata: %s\n\n", payload); err != nil {
 				return
 			}
 			flusher.Flush()
-		case e := <-events:
-			payload, err := json.Marshal(e)
-			if err != nil {
-				continue
+		case ev := <-sub.ch:
+			if ev.Seq <= lastID {
+				continue // already replayed
 			}
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
+			if dropped := sub.dropped.Swap(0); dropped > 0 {
+				if err := writeSSEGap(w, flusher, "slow_consumer", dropped, lastID); err != nil {
+					return
+				}
+			}
+			if err := writeSSEEvent(w, flusher, ev); err != nil {
 				return
 			}
-			flusher.Flush()
+			lastID = ev.Seq
 		}
 	}
+}
+
+// lastEventID reads the SSE reconnect cursor: the standard header, with a
+// query parameter fallback for clients that cannot set headers.
+func lastEventID(r *http.Request) uint64 {
+	v := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+	if v == "" {
+		v = strings.TrimSpace(r.URL.Query().Get("last_event_id"))
+	}
+	if v == "" {
+		return 0
+	}
+	id, err := strconv.ParseUint(v, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
+}
+
+// writeSSEEvent emits one numbered event.
+func writeSSEEvent(w http.ResponseWriter, flusher http.Flusher, ev liveEvent) error {
+	payload, err := json.Marshal(wireEvent(ev.Event))
+	if err != nil {
+		return nil // skip an unmarshalable row, keep the stream alive
+	}
+	if _, err := fmt.Fprintf(w, "id: %d\nevent: request\ndata: %s\n\n", ev.Seq, payload); err != nil {
+		return err
+	}
+	flusher.Flush()
+	return nil
+}
+
+// writeSSEGap tells the client that events were lost: it must re-fetch the
+// backlog. dropped < 0 means "more than this buffer holds".
+func writeSSEGap(w http.ResponseWriter, flusher http.Flusher, reason string, dropped int64, lastID uint64) error {
+	payload := fmt.Sprintf(`{"reason":%q,"dropped":%d,"last_id":%d}`, reason, dropped, lastID)
+	if _, err := fmt.Fprintf(w, "event: gap\ndata: %s\n\n", payload); err != nil {
+		return err
+	}
+	flusher.Flush()
+	return nil
 }
 
 // decodeJSON reads at most limit bytes and decodes into v, answering the

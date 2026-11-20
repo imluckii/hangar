@@ -157,8 +157,9 @@ func (s *Server) relayWebsocket(r *http.Request, client, up *websocket.Conn, pic
 	defer cancel()
 
 	done := make(chan wsResult, 2)
-	go func() { done <- pumpWebsocket(ctx, up, client, nil) }()            // upstream -> client
-	go func() { done <- pumpWebsocket(ctx, client, up, s.checkWSModel) }() // client -> upstream
+	capture := &wsCapture{hidden: func(model string) bool { return s.modelVisibility().rowHidden("codex", model) }}
+	go func() { done <- pumpWebsocket(ctx, up, client, nil) }()           // upstream -> client
+	go func() { done <- pumpWebsocket(ctx, client, up, capture.check) }() // client -> upstream
 
 	// Whatever finishes first closes both ends so the other direction's
 	// blocked read unblocks; then collect its result for the close code.
@@ -177,10 +178,16 @@ func (s *Server) relayWebsocket(r *http.Request, client, up *websocket.Conn, pic
 		Face:      "responses-ws",
 		Stream:    true,
 		Status:    http.StatusOK,
+		Model:     capture.modelName(),
+		Effort:    capture.effortValue(),
 	}
 	status, cerr := wsEventStatus(first, second)
 	ev.Status = status
-	if cerr != nil {
+	switch {
+	case cerr == nil:
+	case isClientCancel(r, cerr) || r.Context().Err() != nil:
+		ev.Status, ev.Error, ev.ErrorKind = statusClientClosed, "client canceled", "cancel"
+	default:
 		ev.Error = cerr.Error()
 		ev.ErrorKind = "transient"
 	}
@@ -197,22 +204,29 @@ func wsCloseOf(res wsResult) (websocket.StatusCode, string) {
 	return websocket.StatusInternalError, res.err.Error()
 }
 
-// wsEventStatus folds the two pipe outcomes into the usage event status:
-// the close status code when one was observed (1000/1001 stay < 400 and
-// count as clean; 1005/1006/1011/4xxx land in the error band naturally),
-// else 502 with the first error attached.
+// wsEventStatus folds the two pipe outcomes into the usage event status.
+// A clean close (1000 normal, 1001 going away) is a success no matter what
+// the read error attached to it says — the read returns an error carrying
+// the close code, and comparing codes numerically would put 1000 in the
+// >=400 error band. Any other observed code is reported as-is; no code at
+// all means 502 with the first transport error attached.
 func wsEventStatus(a, b wsResult) (int, error) {
 	for _, res := range []wsResult{a, b} {
-		if res.err == nil {
-			continue
-		}
-		if res.closeCode != 0 && res.closeCode != websocket.StatusNormalClosure && res.closeCode != websocket.StatusGoingAway {
-			return int(res.closeCode), errors.New(res.reason)
+		if res.closeCode == websocket.StatusNormalClosure || res.closeCode == websocket.StatusGoingAway {
+			continue // clean close: the attached read error is the close itself
 		}
 		if res.closeCode != 0 {
-			return int(res.closeCode), nil // clean-ish close with a code
+			if res.reason != "" {
+				return int(res.closeCode), errors.New(res.reason)
+			}
+			if res.err != nil {
+				return int(res.closeCode), res.err
+			}
+			return int(res.closeCode), fmt.Errorf("websocket closed with status %d", res.closeCode)
 		}
-		return http.StatusBadGateway, res.err
+		if res.err != nil {
+			return http.StatusBadGateway, res.err
+		}
 	}
 	return http.StatusOK, nil
 }
@@ -243,18 +257,63 @@ func pumpWebsocket(ctx context.Context, src, dst *websocket.Conn, check func([]b
 	}
 }
 
-// checkWSModel applies the same provider-qualified visibility as the HTTP
-// responses face without changing allowed frame bytes.
-func (s *Server) checkWSModel(data []byte) error {
+// wsCapture reads the first client response.create frame: it applies the
+// same provider-qualified visibility as the HTTP responses face (without
+// changing allowed frame bytes) and records the model + requested reasoning
+// effort for the usage event. The websocket handshake carries no body, so
+// this frame is the only place the relay ever learns what was asked for.
+// Only the client->upstream pump calls check, and the relay reads the
+// captured values after both pumps finish (channel-ordered).
+type wsCapture struct {
+	model  string
+	effort string
+	// hidden reports whether codex's row for the model is hidden; nil
+	// disables the check (unit tests).
+	hidden func(model string) bool
+}
+
+func (c *wsCapture) check(data []byte) error {
 	var frame struct {
-		Type  string `json:"type"`
-		Model string `json:"model"`
+		Type      string `json:"type"`
+		Model     string `json:"model"`
+		Effort    string `json:"reasoning_effort"`
+		Reasoning *struct {
+			Effort string `json:"effort"`
+		} `json:"reasoning"`
 	}
-	if json.Unmarshal(data, &frame) == nil && frame.Type == "response.create" && frame.Model != "" && s.modelVisibility().rowHidden("codex", frame.Model) {
+	if json.Unmarshal(data, &frame) != nil || frame.Type != "response.create" {
+		return nil
+	}
+	if c.model == "" {
+		c.model = frame.Model
+		effort := frame.Effort
+		if effort == "" && frame.Reasoning != nil {
+			effort = frame.Reasoning.Effort
+		}
+		c.effort = normalizeEffort(effort)
+	}
+	if frame.Model != "" && c.rowHiddenModel(frame.Model) {
 		return fmt.Errorf("model is hidden; choose a visible model")
 	}
 	return nil
 }
+
+// rowHiddenModel is bound to the server via wsCaptureFor; see checkWSModel
+// below. The indirection keeps the per-frame parse allocation-free.
+func (c *wsCapture) rowHiddenModel(model string) bool { return c.hidden != nil && c.hidden(model) }
+
+// modelName is the recorded model, "unknown" when the client never sent a
+// response.create (a bare probe or an immediately-closed socket): the DB
+// must not grow a phantom empty-model group.
+func (c *wsCapture) modelName() string {
+	if c.model == "" {
+		return "unknown"
+	}
+	return c.model
+}
+
+// effortValue is the normalized effort captured from the first frame.
+func (c *wsCapture) effortValue() string { return c.effort }
 
 // classifyWsErr normalizes a websocket error into a close code + reason.
 func classifyWsErr(err error) wsResult {

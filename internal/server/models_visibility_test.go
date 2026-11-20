@@ -420,3 +420,49 @@ func TestAdminModelsEmptyPoolIsEmptyCatalog(t *testing.T) {
 		t.Fatalf("empty admin catalog = %d %s", resp.StatusCode, body)
 	}
 }
+
+// TestAdminModelsVisibilityMergeKeepsUnnamedEntries pins the merge contract:
+// {"hide":[...],"show":[...]} changes only the named rows, so hiding one
+// model from the panel cannot silently un-hide entries the browser never
+// loaded (a full-set replace still does exactly that, by design).
+func TestAdminModelsVisibilityMergeKeepsUnnamedEntries(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Admin.AuthMode = config.AuthModeGateway
+		c.Admin.GatewaySecret = gatewayTestSecret
+		c.Models = &config.Models{Hidden: []string{"claude/keep-me-hidden"}}
+	})
+	put := func(body string) (int, string) {
+		return doAuth(t, h.srv.URL, "PUT", "/api/admin/models/visibility", "", gatewayTestSecret, body)
+	}
+
+	// Merge-hide adds one row and leaves the unrelated entry alone.
+	if code, body := put(`{"hide":["codex/gpt-5.5"]}`); code != 200 {
+		t.Fatalf("merge hide = %d %s", code, body)
+	} else if !strings.Contains(body, `"unknown_hidden"`) {
+		t.Errorf("merge reply missing unknown_hidden: %s", body)
+	}
+	hidden := h.cfgMgr.Current().HiddenModels()
+	if len(hidden) != 2 {
+		t.Fatalf("hidden after merge hide = %v", hidden)
+	}
+
+	// Merge-show removes the named row (bare id matching every provider
+	// qualifier), still leaving the unrelated entry.
+	if code, body := put(`{"show":["gpt-5.5"]}`); code != 200 {
+		t.Fatalf("merge show = %d %s", code, body)
+	}
+	hidden = h.cfgMgr.Current().HiddenModels()
+	if len(hidden) != 1 || hidden[0] != "claude/keep-me-hidden" {
+		t.Fatalf("hidden after merge show = %v, want only the unrelated entry", hidden)
+	}
+
+	// A body with neither shape is refused with both contracts named.
+	if code, body := put(`{}`); code != 400 || !strings.Contains(body, "hidden") || !strings.Contains(body, "hide") {
+		t.Errorf("shape-less body = %d %s", code, body)
+	}
+
+	// Unknown provider names are refused (zai is in the accepted set).
+	if code, body := put(`{"hide":["nope/model"]}`); code != 400 || !strings.Contains(body, "zai") {
+		t.Errorf("unknown provider = %d %s", code, body)
+	}
+}

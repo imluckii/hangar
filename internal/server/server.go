@@ -104,6 +104,18 @@ type Server struct {
 
 	loginsMu sync.Mutex
 	logins   map[string]*loginSession // in-panel login wizard sessions
+
+	// loginLimit is the shared admin-password attempt limiter (per remote
+	// address), so parallel guesses cannot amplify past the backoff.
+	loginLimit *auth.LoginLimiter
+
+	// hub fans the usage store's live tap out to the feed connections.
+	hub *eventHub
+
+	// sseDone is closed on graceful shutdown so open SSE loops exit instead
+	// of holding Shutdown for its whole timeout.
+	sseDone     chan struct{}
+	sseDoneOnce sync.Once
 }
 
 // New builds the server (an http.Handler).
@@ -142,6 +154,13 @@ func New(opts Options) *Server {
 		startedAt:   time.Now(),
 		limits:      make(map[string]*provider.RateLimitSnapshot),
 		logins:      make(map[string]*loginSession),
+		loginLimit:  auth.NewLoginLimiter(),
+		sseDone:     make(chan struct{}),
+	}
+	// One store subscription feeds every feed connection (sequence ids +
+	// Last-Event-ID replay live in the hub).
+	if opts.UsageQuery != nil {
+		s.hub = newEventHub(opts.UsageQuery, opts.Logger)
 	}
 
 	mux := http.NewServeMux()
@@ -198,6 +217,9 @@ func (s *Server) Run(ctx context.Context, bind string) error {
 		Handler:           s.handler,
 		ReadHeaderTimeout: 30 * time.Second,
 	}
+	// Shutdown does not cancel request contexts; SSE loops would otherwise
+	// hold the drain open for its full timeout.
+	httpServer.RegisterOnShutdown(s.closeSSESubscribers)
 
 	if s.modelSync != nil {
 		go s.modelSyncLoop(ctx)
@@ -657,7 +679,8 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		writeError(w, http.StatusBadRequest, "empty request body", "invalid_request_error")
 		return
 	}
-	model, stream := probeModelStream(body)
+	probe := probeBody(body)
+	model, stream := probe.Model, probe.Stream
 
 	req := &provider.Request{
 		Face:   face,
@@ -667,7 +690,7 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		Header: r.Header,
 	}
 
-	sessionKey := sessionKeyFor(r, body)
+	sessionKey := probe.sessionKey(r)
 	scope, scopeErr := s.completionScope(r, face, model)
 	if scopeErr != "" {
 		if len(auth.KeyScope(r)) > 0 {
@@ -708,12 +731,22 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		Session:   sessionKey,
 		UserAgent: r.UserAgent(),
 		Attempts:  len(res.Attempts),
-		Effort:    probeEffort(body),
+		Effort:    probe.requestEffort(),
 	}
 	if ev.Attempts < 1 {
 		ev.Attempts = 1
 	}
 	if err != nil {
+		// A caller who walked away is not an upstream error: the pool's
+		// failure was our own canceled context.
+		if isClientCancel(r, err) {
+			ev.Status = statusClientClosed
+			ev.ErrorKind = "cancel"
+			ev.Error = "client canceled"
+			ev.LatencyMS = time.Since(started).Milliseconds()
+			s.usage.Record(ev)
+			return
+		}
 		ev.Status = errorStatus(err)
 		ev.ErrorKind = provider.Classify(err).String()
 		ev.Error = err.Error()
@@ -740,7 +773,10 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	ev.CacheWriteTok = stats.tokens.CacheWrite
 	ev.Finish = stats.finish
 	ev.BytesOut = stats.bytesOut
-	if stats.err != nil {
+	switch {
+	case stats.cancelled:
+		ev.Status, ev.Error, ev.ErrorKind = statusClientClosed, "client canceled", "cancel"
+	case stats.err != nil:
 		ev.Error, ev.ErrorKind = stats.err.Error(), "stream"
 		s.pool.Report(res.Account.ID, stats.err)
 	}
@@ -957,12 +993,24 @@ func ensureNonEmpty(resp *provider.Response) (*provider.Response, error) {
 
 // copyStats captures what the usage event needs from the streamed reply.
 type copyStats struct {
-	status   int
-	ttftMS   int64
-	tokens   usage.Tokens
-	finish   string
-	bytesOut int64
-	err      error
+	status    int
+	ttftMS    int64
+	tokens    usage.Tokens
+	finish    string
+	bytesOut  int64
+	err       error
+	cancelled bool // the client went away mid-stream: a cancel, not a failure
+}
+
+// isClientCancel reports whether a relay error is really the caller hanging
+// up: either the request context is already done, or the transport reported
+// context.Canceled. It must be checked before mapping an error to an
+// upstream status.
+func isClientCancel(r *http.Request, err error) bool {
+	if r != nil && r.Context().Err() != nil {
+		return true
+	}
+	return errors.Is(err, context.Canceled)
 }
 
 // copyResponse streams provider bytes to the client, flushing SSE chunks as
@@ -990,6 +1038,12 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 		}
 		if err != nil {
 			stats.status, stats.err = http.StatusBadGateway, err
+			if isClientCancel(r, err) {
+				// The caller hung up while the upstream document was in
+				// flight: a cancel, not an upstream failure.
+				stats.status, stats.err, stats.cancelled = statusClientClosed, nil, true
+				return stats
+			}
 			s.writeUpstreamError(w, r, fmt.Errorf("read upstream response: %w", err))
 			return stats
 		}
@@ -1022,10 +1076,11 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 				stats.ttftMS = time.Since(started).Milliseconds()
 			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
-				stats.status, stats.err = 499, werr
+				// The client is gone; usage so far still counts, as a cancel.
+				stats.status, stats.err, stats.cancelled = statusClientClosed, nil, true
 				stats.tokens = sniffer.tokens
 				stats.finish = sniffer.finish
-				return stats // client gone; usage so far still counts
+				return stats
 			}
 			if flusher != nil {
 				flusher.Flush()
@@ -1033,6 +1088,14 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
+				if isClientCancel(r, err) {
+					// r.Context() is canceled when the caller disconnects:
+					// the upstream read fails with context.Canceled before
+					// anything else. Record a cancel (499), not a 502 stream
+					// error, and never invent an SSE error for a dead client.
+					stats.status, stats.err, stats.cancelled = statusClientClosed, nil, true
+					break
+				}
 				stats.status, stats.err = errorStatus(err), err
 				s.logger.Warn("upstream stream interrupted", "path", r.URL.Path, "error", err)
 				if resp.Native {
@@ -1126,100 +1189,144 @@ func (s *sseSniffer) process(line []byte) {
 	}
 }
 
-// sessionKeyFor extracts the affinity key: explicit session headers first,
-// then body fields (prompt_cache_key, session_id, metadata.user_id), then a
-// derived identity (model + first user message) so cacheless clients still
-// pin to one account for one conversation.
-// probeEffort pulls the requested reasoning effort out of the request body:
-// snake_case reasoning_effort (chat faces / zen) or reasoning.effort
-// (responses dialect). Empty when the request carries none.
-func probeEffort(body []byte) string {
-	if !bytes.Contains(body, []byte("effort")) {
-		return ""
-	}
-	var probe struct {
-		ReasoningEffort string `json:"reasoning_effort"`
-		Reasoning       *struct {
-			Effort string `json:"effort"`
-		} `json:"reasoning"`
-	}
-	if json.Unmarshal(body, &probe) != nil {
-		return ""
-	}
-	if probe.ReasoningEffort != "" {
-		return probe.ReasoningEffort
-	}
-	if probe.Reasoning != nil {
-		return probe.Reasoning.Effort
-	}
-	return ""
+// probeRequest is the one decoded view of a proxy request body. Every probe
+// the relay needs (model, stream, session key, reasoning effort) reads from
+// this single decode: the body can be up to maxProxyBody (128 MB), and four
+// independent full-document scans per request were measured as several
+// milliseconds of avoidable CPU each at that size.
+type probeRequest struct {
+	Model           string `json:"model"`
+	Stream          bool   `json:"stream"`
+	PromptCacheKey  string `json:"prompt_cache_key"`
+	SessionID       string `json:"session_id"`
+	ReasoningEffort string `json:"reasoning_effort"`
+	Reasoning       *struct {
+		Effort string `json:"effort"`
+	} `json:"reasoning"`
+	Metadata *struct {
+		UserID string `json:"user_id"`
+	} `json:"metadata"`
+	Messages []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	} `json:"messages"`
+	Input json.RawMessage `json:"input"`
 }
 
-// sessionKeyFor extracts the affinity key: explicit session headers first,
-// then body fields (prompt_cache_key, session_id, metadata.user_id), then a
-// derived identity (model + first user message) so cacheless clients still
-// pin to one account for one conversation.
-func sessionKeyFor(r *http.Request, body []byte) string {
+// probeBody decodes body once into probeRequest. A body whose types are not
+// what the strict struct expects (e.g. "stream":"true" from a sloppy client)
+// falls back to a tolerant field-by-field read instead of yielding a blank
+// probe — the old silent-unmarshal-error path routed mistyped requests with
+// model="" across the whole pool.
+func probeBody(body []byte) probeRequest {
+	var p probeRequest
+	if err := json.Unmarshal(body, &p); err == nil {
+		return p
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(body, &raw) != nil {
+		return probeRequest{}
+	}
+	_ = json.Unmarshal(raw["model"], &p.Model)
+	p.Stream = probeBool(raw["stream"])
+	_ = json.Unmarshal(raw["prompt_cache_key"], &p.PromptCacheKey)
+	_ = json.Unmarshal(raw["session_id"], &p.SessionID)
+	_ = json.Unmarshal(raw["reasoning_effort"], &p.ReasoningEffort)
+	if v, ok := raw["reasoning"]; ok {
+		var reasoning struct {
+			Effort string `json:"effort"`
+		}
+		if json.Unmarshal(v, &reasoning) == nil {
+			p.Reasoning = &reasoning
+		}
+	}
+	p.Input = raw["input"]
+	if v, ok := raw["messages"]; ok && json.Valid(v) {
+		_ = json.Unmarshal(v, &p.Messages)
+	}
+	return p
+}
+
+// probeBool accepts the JSON boolean and its string spellings.
+func probeBool(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var b bool
+	if err := json.Unmarshal(raw, &b); err == nil {
+		return b
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.EqualFold(strings.TrimSpace(s), "true")
+	}
+	return false
+}
+
+// requestEffort is the requested reasoning effort: snake_case
+// reasoning_effort (chat faces / zen) or reasoning.effort (responses
+// dialect), normalized so "HIGH", " high" and "high" are one group and a
+// hostile 128 MB string becomes one short column value.
+func (p probeRequest) requestEffort() string {
+	effort := p.ReasoningEffort
+	if effort == "" && p.Reasoning != nil {
+		effort = p.Reasoning.Effort
+	}
+	return normalizeEffort(effort)
+}
+
+// maxEffortLen bounds the stored reasoning effort.
+const maxEffortLen = 16
+
+// normalizeEffort lowercases, trims and truncates a client-supplied effort.
+func normalizeEffort(effort string) string {
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if len(effort) > maxEffortLen {
+		effort = effort[:maxEffortLen]
+	}
+	return effort
+}
+
+// sessionKey resolves the affinity key from the already-decoded probe:
+// explicit session headers first, then body fields (prompt_cache_key,
+// session_id, metadata.user_id), then a derived identity (model + first
+// user message) so cacheless clients still pin to one account.
+func (p probeRequest) sessionKey(r *http.Request) string {
 	for _, h := range []string{"X-Session-Id", "Session-Id", "X-Hangar-Session", "Conversation-Id"} {
 		if v := r.Header.Get(h); v != "" {
 			return v
 		}
 	}
-	var probe struct {
-		PromptCacheKey string `json:"prompt_cache_key"`
-		SessionID      string `json:"session_id"`
-		Metadata       *struct {
-			UserID string `json:"user_id"`
-		} `json:"metadata"`
+	if p.PromptCacheKey != "" {
+		return p.PromptCacheKey
 	}
-	if err := json.Unmarshal(body, &probe); err == nil {
-		if probe.PromptCacheKey != "" {
-			return probe.PromptCacheKey
-		}
-		if probe.SessionID != "" {
-			return probe.SessionID
-		}
-		if probe.Metadata != nil && probe.Metadata.UserID != "" {
-			return probe.Metadata.UserID
-		}
+	if p.SessionID != "" {
+		return p.SessionID
 	}
-	if key := derivedSessionKey(body); key != "" {
-		return key
-	}
-	return ""
-}
-
-// derivedSessionKey hashes the first user message of a chat-shaped body:
-// a stable conversation anchor for clients that send neither session
-// headers nor prompt_cache_key.
-func derivedSessionKey(body []byte) string {
-	var probe struct {
-		Model    string `json:"model"`
-		Messages []struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
-		} `json:"messages"`
-		Input json.RawMessage `json:"input"`
-	}
-	if err := json.Unmarshal(body, &probe); err != nil {
-		return ""
+	if p.Metadata != nil && p.Metadata.UserID != "" {
+		return p.Metadata.UserID
 	}
 	text := ""
-	for _, m := range probe.Messages {
+	for _, m := range p.Messages {
 		if m.Role != "user" {
 			continue
 		}
 		text = firstText(m.Content)
 		break
 	}
-	if text == "" && len(probe.Input) > 0 {
-		text = firstText(probe.Input)
+	if text == "" && len(p.Input) > 0 {
+		text = firstText(p.Input)
 	}
 	if text == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(probe.Model + "\x00" + text))
+	sum := sha256.Sum256([]byte(p.Model + "\x00" + text))
 	return "derived:" + hex.EncodeToString(sum[:8])
+}
+
+// sessionKeyFor is the single-shot form, kept for callers holding raw bytes.
+func sessionKeyFor(r *http.Request, body []byte) string {
+	return probeBody(body).sessionKey(r)
 }
 
 // firstText pulls readable text out of a content field that may be a plain
@@ -1245,24 +1352,30 @@ func firstText(raw json.RawMessage) string {
 	return ""
 }
 
-// probeModelStream pulls model + stream cheaply from the client body.
+// probeModelStream pulls model + stream from a raw body (kept for tests);
+// the relay path shares one probeRequest decode instead.
 func probeModelStream(body []byte) (model string, stream bool) {
-	var probe struct {
-		Model  string `json:"model"`
-		Stream bool   `json:"stream"`
-	}
-	_ = json.Unmarshal(body, &probe)
-	return probe.Model, probe.Stream
+	p := probeBody(body)
+	return p.Model, p.Stream
 }
 
-// errorStatus maps upstream failures to client statuses for events.
+// errorStatus maps upstream failures to client statuses for events. A
+// client-canceled request is reported as the conventional 499 rather than a
+// 502: the upstream did not fail, the caller walked away.
 func errorStatus(err error) int {
 	var se *provider.StatusError
 	if errors.As(err, &se) {
 		return se.Code
 	}
+	if errors.Is(err, context.Canceled) {
+		return statusClientClosed
+	}
 	return http.StatusBadGateway
 }
+
+// statusClientClosed is the non-standard nginx convention for "client closed
+// request"; it keeps cancels out of the error band.
+const statusClientClosed = 499
 
 // forwardRateLimitHeaders copies the usage-window header set the upstream
 // sent onto the client-facing head. Clients like the codex driver parse
@@ -1296,6 +1409,10 @@ func (s *Server) writeUpstreamError(w http.ResponseWriter, r *http.Request, err 
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	// Every JSON reply here is live, per-session state (admin reads, session
+	// probes, usage slices). Caching one behind a proxy would serve another
+	// operator's data; browsers must not keep these either.
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }

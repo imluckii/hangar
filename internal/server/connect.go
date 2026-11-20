@@ -334,8 +334,10 @@ func (s *Server) handleAdminEnvironmentsList(w http.ResponseWriter, r *http.Requ
 }
 
 // handleAdminEnvironmentDelete revokes the environment's consumer key and
-// drops the row. Live effect, no restart: the key vanishes from config.yaml
-// (hot reload) and /v1 refuses it immediately.
+// then drops the row. Order matters: a row deleted before its key leaves a
+// live consumer key nobody can find to revoke if the config write fails.
+// The key removal is rolled back when the row delete fails, so a retry
+// starts from the same state.
 func (s *Server) handleAdminEnvironmentDelete(w http.ResponseWriter, r *http.Request) {
 	if s.envs == nil {
 		writeError(w, http.StatusServiceUnavailable, "environment store not configured", "server_error")
@@ -345,21 +347,35 @@ func (s *Server) handleAdminEnvironmentDelete(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	env, err := s.envs.DeleteEnvironment(r.Context(), id)
+	// Resolve the row first (its KeyName is the revocation target); an
+	// unknown id must 404 before anything is touched.
+	rows, err := s.envs.ListEnvironments(r.Context())
 	if err != nil {
-		if errors.Is(err, usage.ErrEnvNotFound) {
-			writeError(w, http.StatusNotFound, "unknown environment", "invalid_request_error")
-			return
-		}
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 		return
 	}
+	var env usage.Environment
 	found := false
+	for _, row := range rows {
+		if row.ID == id {
+			env, found = row.Environment, true
+			break
+		}
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "unknown environment", "invalid_request_error")
+		return
+	}
+
+	// Revoke the consumer key BEFORE the row: /v1 refuses it immediately
+	// (hot reload) and the row is still there if this fails.
+	var revoked config.APIKey
+	keyRevoked := false
 	if _, err := s.cfg.Edit(func(c *config.Config) {
 		out := c.APIKeys[:0]
 		for _, k := range c.APIKeys {
 			if k.Name == env.KeyName {
-				found = true
+				revoked, keyRevoked = k, true
 				continue
 			}
 			out = append(out, k)
@@ -369,6 +385,26 @@ func (s *Server) handleAdminEnvironmentDelete(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 		return
 	}
-	s.logger.Info("environment removed", "name", env.Name, "key", env.KeyName, "key_revoked", found)
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": env.Name, "key_revoked": found})
+
+	deleted, err := s.envs.DeleteEnvironment(r.Context(), id)
+	if err != nil {
+		if keyRevoked {
+			// Put the key back: the environment row still exists, so the
+			// environment must still be reachable.
+			if _, rerr := s.cfg.Edit(func(c *config.Config) {
+				c.APIKeys = append(c.APIKeys, revoked)
+			}); rerr != nil {
+				s.logger.Error("environment delete failed and the key rollback failed",
+					"key", env.KeyName, "error", rerr)
+			}
+		}
+		if errors.Is(err, usage.ErrEnvNotFound) {
+			writeError(w, http.StatusNotFound, "unknown environment", "invalid_request_error")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
+		return
+	}
+	s.logger.Info("environment removed", "name", deleted.Name, "key", env.KeyName, "key_revoked", keyRevoked)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted.Name, "key_revoked": keyRevoked})
 }

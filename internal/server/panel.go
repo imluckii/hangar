@@ -182,28 +182,32 @@ func (s *Server) handleAdminAccountRemove(w http.ResponseWriter, r *http.Request
 
 // ---- settings ----
 
+// settingsDTO is the panel's settings read: bind, the admin-auth state and
+// whether config.yaml exists yet. The raw config file and the gateway
+// secret are deliberately absent: the route is admin-gated, but the file
+// carries every consumer key hash and the secret, and neither belongs in a
+// browser payload. `gateway_secret` appears once, in the rotate reply
+// (POST /api/admin/settings/auth), which is the only moment an operator can
+// learn the new value.
 type settingsDTO struct {
-	Bind       bindDTO         `json:"bind"`
-	Auth       authSettingsDTO `json:"auth"`
-	ConfigYaml string          `json:"config_yaml"`
-	FirstRun   bool            `json:"first_run"` // config.yaml does not exist on disk yet
+	Bind     bindDTO         `json:"bind"`
+	Auth     authSettingsDTO `json:"auth"`
+	FirstRun bool            `json:"first_run"` // config.yaml does not exist on disk yet
 }
 
-// authSettingsDTO is the admin-auth section: the active mode plus the
-// gateway shared secret (present when gateway mode is on — the route is
-// admin-gated and the secret lives in config.yaml anyway, so the Settings
-// page can show it with a copy button).
+// authSettingsDTO is the admin-auth section: the active mode, whether a
+// gateway secret exists, and — only on the mint/rotate reply — the secret
+// itself so the panel can show it exactly once.
 type authSettingsDTO struct {
 	AuthMode      string `json:"auth_mode"`
-	GatewaySecret string `json:"gateway_secret,omitempty"`
 	HasSecret     bool   `json:"has_secret"`
+	GatewaySecret string `json:"gateway_secret,omitempty"`
 }
 
 func authToDTO(a config.Admin) authSettingsDTO {
 	return authSettingsDTO{
-		AuthMode:      a.AuthMode,
-		GatewaySecret: a.GatewaySecret,
-		HasSecret:     a.GatewaySecret != "",
+		AuthMode:  a.AuthMode,
+		HasSecret: a.GatewaySecret != "",
 	}
 }
 
@@ -223,25 +227,19 @@ func splitBind(bind string) bindDTO {
 
 func (s *Server) settingsSnapshot() settingsDTO {
 	cfg := s.cfg.Current()
-	raw, err := os.ReadFile(s.cfg.Path())
 	firstRun := false
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			firstRun = true
-		} else {
-			s.logger.Warn("settings: read config file", "error", err)
-		}
+	if _, err := os.Stat(s.cfg.Path()); err != nil && errors.Is(err, os.ErrNotExist) {
+		firstRun = true
 	}
 	return settingsDTO{
-		Bind:       splitBind(cfg.Server.Bind),
-		Auth:       authToDTO(cfg.Admin),
-		ConfigYaml: string(raw),
-		FirstRun:   firstRun,
+		Bind:     splitBind(cfg.Server.Bind),
+		Auth:     authToDTO(cfg.Admin),
+		FirstRun: firstRun,
 	}
 }
 
-// handleAdminSettingsGet serves bind + the raw config.yaml (the file is the
-// truth, so the panel edits the file itself, not a projection).
+// handleAdminSettingsGet serves bind + the auth state. No config.yaml, no
+// secret: has_secret is the only thing the page needs.
 func (s *Server) handleAdminSettingsGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.settingsSnapshot())
 }
@@ -301,8 +299,12 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 // enough in the open first-run state): the API must never let an
 // unauthenticated caller lock the owner out. Flipping to gateway always
 // mints a fresh secret; regenerate_secret rotates it in place; flipping
-// back to password clears it. The response carries the settings snapshot,
-// so the secret is available exactly at mint time.
+// back to password clears it.
+//
+// Switching to password mode while no password hash exists is refused
+// unless the same request carries one: accepting the flip alone would leave
+// the instance in first-run "open" state behind the password screen.
+// The response carries the new secret once (rotate/mint only).
 func (s *Server) handleAdminSettingsAuthPost(w http.ResponseWriter, r *http.Request) {
 	if !s.adminAuthenticated(r) {
 		writeError(w, http.StatusForbidden,
@@ -313,19 +315,21 @@ func (s *Server) handleAdminSettingsAuthPost(w http.ResponseWriter, r *http.Requ
 	var in struct {
 		AuthMode         string `json:"auth_mode"`
 		RegenerateSecret bool   `json:"regenerate_secret"`
+		Password         string `json:"password"`
 	}
-	if err := decodeJSON(w, r, io.LimitReader(r.Body, 4<<10), &in); err != nil {
+	if err := decodeJSON(w, r, io.LimitReader(r.Body, 16<<10), &in); err != nil {
 		return
 	}
 	mode := strings.TrimSpace(in.AuthMode)
+	cur := s.cfg.Current()
 
 	// Decide the secret rotation before touching config so generation
 	// failures never half-apply.
 	var newSecret string
 	rotate := false
+	var newHash string
 	switch mode {
 	case config.AuthModeGateway:
-		cur := s.cfg.Current()
 		if cur.Admin.AuthMode != config.AuthModeGateway || in.RegenerateSecret {
 			secret, err := auth.GenerateGatewaySecret()
 			if err != nil {
@@ -335,6 +339,26 @@ func (s *Server) handleAdminSettingsAuthPost(w http.ResponseWriter, r *http.Requ
 			newSecret, rotate = secret, true
 		}
 	case config.AuthModePassword:
+		if in.Password == "" && cur.Admin.PasswordHash == "" {
+			writeError(w, http.StatusBadRequest,
+				fmt.Sprintf("auth_mode=password needs a password: this instance has none yet, so send {\"auth_mode\":\"password\",\"password\":\"...\"} (at least %d characters)", minAdminPassword),
+				"invalid_request_error")
+			return
+		}
+		if in.Password != "" {
+			if len(in.Password) < minAdminPassword {
+				writeError(w, http.StatusBadRequest,
+					fmt.Sprintf("password must be at least %d characters", minAdminPassword),
+					"invalid_request_error")
+				return
+			}
+			hash, err := auth.HashPassword(in.Password)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "could not hash password", "server_error")
+				return
+			}
+			newHash = hash
+		}
 	default:
 		writeError(w, http.StatusBadRequest,
 			fmt.Sprintf("auth_mode: unknown mode %q (want %q or %q)", mode, config.AuthModePassword, config.AuthModeGateway),
@@ -348,9 +372,12 @@ func (s *Server) handleAdminSettingsAuthPost(w http.ResponseWriter, r *http.Requ
 				c.Admin.GatewaySecret = newSecret
 			}
 			c.Admin.AuthMode = config.AuthModeGateway
-		} else {
-			c.Admin.AuthMode = config.AuthModePassword
-			c.Admin.GatewaySecret = "" // no dormant credential in the file
+			return
+		}
+		c.Admin.AuthMode = config.AuthModePassword
+		c.Admin.GatewaySecret = "" // no dormant credential in the file
+		if newHash != "" {
+			c.Admin.PasswordHash = newHash // same atomic write as the mode
 		}
 	}); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
@@ -361,9 +388,13 @@ func (s *Server) handleAdminSettingsAuthPost(w http.ResponseWriter, r *http.Requ
 	} else {
 		s.logger.Info("admin auth mode set to password; gateway secret cleared")
 	}
-	// The snapshot carries the new secret in auth.gateway_secret (once, at
-	// mint time) — same shape as GET /api/admin/settings.
-	writeJSON(w, http.StatusOK, s.settingsSnapshot())
+	reply := s.settingsSnapshot()
+	if rotate {
+		// One-time disclosure: this is the only place the new secret is
+		// returned, exactly as GET no longer returns it.
+		reply.Auth.GatewaySecret = newSecret
+	}
+	writeJSON(w, http.StatusOK, reply)
 }
 
 // ---- in-panel login wizard ----
@@ -381,10 +412,14 @@ type loginSession struct {
 	verifyURL string
 	progress  string
 	ready     chan struct{}
-	done      bool
-	result    *provider.LoginResult
-	err       error
-	expires   time.Time
+	// finished is closed when the provider's Login goroutine returns
+	// (success, failure or panic), so waiters wake on a pre-code failure
+	// instead of sitting out the prompt timeout.
+	finished chan struct{}
+	done     bool
+	result   *provider.LoginResult
+	err      error
+	expires  time.Time
 }
 
 // loginUI adapts a provider's LoginUI callbacks into the wizard state.
@@ -420,13 +455,15 @@ func (s *Server) startLogin(provName, label string) (*loginSession, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	sess := &loginSession{
-		id:      hex.EncodeToString(idBuf[:]),
-		cancel:  cancel,
-		ready:   make(chan struct{}),
-		expires: time.Now().Add(loginSessionTTL),
+		id:       hex.EncodeToString(idBuf[:]),
+		cancel:   cancel,
+		ready:    make(chan struct{}),
+		finished: make(chan struct{}),
+		expires:  time.Now().Add(loginSessionTTL),
 	}
 	ui := &loginUI{s: sess}
 	go func() {
+		defer close(sess.finished)
 		defer func() {
 			if rec := recover(); rec != nil {
 				sess.mu.Lock()
@@ -497,17 +534,32 @@ func (s *Server) handleAdminLoginStart(w http.ResponseWriter, r *http.Request) {
 
 	select {
 	case <-sess.ready:
+	case <-sess.finished:
+		// The provider returned before it ever showed a code (bad key,
+		// stdin logins, immediate auth failure). Fall through to the
+		// shared check below rather than waiting out the timeout.
 	case <-time.After(loginPromptTimeout):
-		writeError(w, http.StatusGatewayTimeout, "provider did not provide a login prompt in time", "upstream_error")
 		s.cancelLogin(sess.id)
+		writeError(w, http.StatusGatewayTimeout, "provider did not provide a login prompt in time", "upstream_error")
 		return
 	case <-r.Context().Done():
 		s.cancelLogin(sess.id)
 		return
 	}
 	sess.mu.Lock()
-	userCode, verifyURL := sess.userCode, sess.verifyURL
+	userCode, verifyURL, loginErr := sess.userCode, sess.verifyURL, sess.err
 	sess.mu.Unlock()
+	if userCode == "" && verifyURL == "" {
+		// A failed login reports its real reason (400), not a 504: the
+		// wizard renders this text.
+		s.cancelLogin(sess.id)
+		msg := "provider login ended before it produced a code"
+		if loginErr != nil && !errors.Is(loginErr, context.Canceled) {
+			msg = loginErr.Error()
+		}
+		writeError(w, http.StatusBadRequest, msg, "upstream_error")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device_code":      sess.id,
 		"user_code":        userCode,
@@ -518,7 +570,10 @@ func (s *Server) handleAdminLoginStart(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAdminLoginPoll reports wizard progress: pending, complete (with the
-// registered account) or expired.
+// registered account) or expired. The status spelling stays "complete" (the
+// client's existing contract, covered by tests); "message" and "error" are
+// always present so a client can render the provider's own text instead of a
+// generic toast.
 func (s *Server) handleAdminLoginPoll(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		DeviceCode string `json:"device_code"`
@@ -530,7 +585,11 @@ func (s *Server) handleAdminLoginPoll(w http.ResponseWriter, r *http.Request) {
 	sess := s.logins[in.DeviceCode]
 	s.loginsMu.Unlock()
 	if sess == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "expired"})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "expired",
+			"message": "login session not found (expired or already completed)",
+			"error":   "",
+		})
 		return
 	}
 	sess.mu.Lock()
@@ -538,21 +597,27 @@ func (s *Server) handleAdminLoginPoll(w http.ResponseWriter, r *http.Request) {
 	sess.mu.Unlock()
 	if time.Now().After(sess.expires) && !done {
 		s.cancelLogin(in.DeviceCode)
-		writeJSON(w, http.StatusOK, map[string]any{"status": "expired"})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "expired",
+			"message": "login expired before it completed",
+			"error":   "",
+		})
 		return
 	}
 	if !done {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":  "pending",
 			"message": progress,
+			"error":   "",
 		})
 		return
 	}
 	if err != nil {
 		s.cancelLogin(in.DeviceCode)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status": "expired",
-			"error":  err.Error(),
+			"status":  "expired",
+			"message": "login did not finish",
+			"error":   err.Error(),
 		})
 		return
 	}
@@ -565,7 +630,12 @@ func (s *Server) handleAdminLoginPoll(w http.ResponseWriter, r *http.Request) {
 		"state":    "active",
 	}
 	s.cancelLogin(in.DeviceCode)
-	writeJSON(w, http.StatusOK, map[string]any{"status": "complete", "account": account})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "complete",
+		"message": "account added",
+		"error":   "",
+		"account": account,
+	})
 }
 
 // handleAdminLoginCancel aborts a running wizard login (dialog closed).

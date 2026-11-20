@@ -254,14 +254,26 @@ func (s *Server) handleAdminQuotaHistory(w http.ResponseWriter, r *http.Request)
 
 	var rows []usage.QuotaSnapshot
 	var latest map[string]usage.QuotaSnapshot
+	var seriesFrom time.Time
+	truncated := false
 	if s.quota != nil {
+		since := time.Now().Add(-window)
 		var err error
-		rows, err = s.quota.QuotaRows(r.Context(), time.Now().Add(-window), 5000)
+		// QuotaSeries pages by (ts, rowid) cursor over the whole window and
+		// reports the real first timestamp plus whether its cap cut the scan
+		// short. QuotaRows would downsample to a payload cap and leave the
+		// reply unable to say where the series actually starts.
+		rows, seriesFrom, truncated, err = s.quota.QuotaSeries(r.Context(), since)
 		if err != nil {
 			s.logger.Warn("quota-history: rows", "error", err)
 			writeError(w, http.StatusInternalServerError, "couldn’t read quota history; retry or check the usage database", "server_error")
 			return
 		}
+		if seriesFrom.IsZero() {
+			seriesFrom = since
+		}
+	} else {
+		seriesFrom = time.Now().Add(-window)
 	}
 	pts, latestFolded := quotaFold(rows, accounts, 480)
 	latest = latestFolded
@@ -323,6 +335,12 @@ func (s *Server) handleAdminQuotaHistory(w http.ResponseWriter, r *http.Request)
 		"accounts":      accountPts,
 		"pooled":        pooled,
 		"pooled_weekly": weekly,
+		// series_from is the timestamp of the first row actually present
+		// (the requested window start when the store is empty), and
+		// truncated says the store's row cap stopped the scan early. The
+		// panel labels coverage from these instead of trusting the window.
+		"series_from": seriesFrom.UTC().Format(time.RFC3339),
+		"truncated":   truncated,
 	})
 }
 
