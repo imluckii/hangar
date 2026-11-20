@@ -39,6 +39,14 @@ export function fmtDay(d: Date): string {
   return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
 }
 
+/** A date span: "Oct 27–31" inside one month, "Sep 28 – Oct 20" across two. */
+export function fmtSpan(from: Date, to: Date): string {
+  if (from.getUTCFullYear() === to.getUTCFullYear() && from.getUTCMonth() === to.getUTCMonth()) {
+    return `${MONTHS[from.getUTCMonth()]} ${from.getUTCDate()}–${to.getUTCDate()}`;
+  }
+  return `${fmtDay(from)} – ${fmtDay(to)}`;
+}
+
 export function fmtMonth(d: Date): string {
   return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
@@ -89,9 +97,47 @@ export function toDateTimeInput(d: Date): string {
   return d.toISOString().slice(0, 16);
 }
 
+/**
+ * Parse a datetime-local / date string as UTC. Returns null for anything that
+ * is not a real calendar value — a half-typed "2026-11-" or "2026-02-31" must
+ * never become Oct 31 or Mar 3 and silently move the window.
+ */
+export function parseDateTimeInput(s: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(s.trim());
+  if (!m) return null;
+  const [, ys, mos, ds, hs, mis, ss] = m;
+  const y = Number(ys);
+  const mo = Number(mos);
+  const d = Number(ds);
+  const h = hs == null ? 0 : Number(hs);
+  const mi = mis == null ? 0 : Number(mis);
+  const sec = ss == null ? 0 : Number(ss);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  if (h > 23 || mi > 59 || sec > 59) return null;
+  const out = new Date(Date.UTC(y, mo - 1, d, h, mi, sec));
+  // reject rollovers such as 2026-02-31 -> Mar 3
+  if (out.getUTCMonth() !== mo - 1 || out.getUTCDate() !== d) return null;
+  return out;
+}
+
+/** Lenient variant: unparseable input becomes an Invalid Date, never a throw. */
 export function fromDateTimeInput(s: string): Date {
-  if (s.length <= 10) return fromDateInput(s);
-  return new Date(s + (s.length === 16 ? ":00" : "") + "Z");
+  return parseDateTimeInput(s) ?? new Date(NaN);
+}
+
+/** Whole hour containing d — preset ranges align to it (no 25-bar days). */
+export function startOfHour(d: Date): Date {
+  return new Date(Math.floor(d.getTime() / 3600_000) * 3600_000);
+}
+
+/** Freshness label: "just now", "42s ago", "3m ago", "2h ago". */
+export function fmtAgo(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 5) return "just now";
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  return `${Math.floor(m / 60)}h ago`;
 }
 
 export function shortDuration(seconds: number): string {

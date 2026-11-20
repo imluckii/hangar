@@ -1,73 +1,174 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { Account, ApiKey, Environment, ModelInfo, Routing, Settings } from "../api/types";
+import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings } from "../api/types";
 import { fmtCompact, fmtInt, shortDuration } from "../lib/format";
 import { providerColor, providerLabel } from "../lib/palette";
 import { Empty, Section, Skeleton, statusColor } from "../components/ui";
 import { useToast } from "../components/Toast";
 
-/** Ops — pool, keys, environments, models, routing, settings in one place. */
+/**
+ * Manage — accounts, API keys, environments, models, routing and settings in
+ * one page. Every section owns its load state, so a single failing endpoint
+ * says "broken" instead of pretending the fleet is empty.
+ */
 export default function OpsView() {
-  const toast = useToast();
-  const [accounts, setAccounts] = useState<Account[] | null>(null);
-  const [keys, setKeys] = useState<ApiKey[] | null>(null);
-  const [envs, setEnvs] = useState<Environment[] | null>(null);
-  const [models, setModels] = useState<ModelInfo[] | null>(null);
-  const [routing, setRouting] = useState<Routing | null>(null);
-  const [settings, setSettings] = useState<Settings | null>(null);
+  const [uptime, setUptime] = useState<number | null>(null);
 
-  const reloadPool = useCallback(() => {
-    api.accounts().then(setAccounts).catch(() => setAccounts([]));
-    api.keys().then(setKeys).catch(() => setKeys([]));
-    api.environments().then(setEnvs).catch(() => setEnvs([]));
-  }, []);
+  const accounts = useResource(useCallback(() => api.accounts(), []));
+  const keys = useResource(useCallback(() => api.keys(), []));
+  const envs = useResource(useCallback(() => api.environments(), []));
+  const models = useResource(useCallback(() => api.modelsState(), []));
+  const routing = useResource(useCallback(() => api.routing(), []));
+  const settings = useResource(useCallback(() => api.settings(), []));
+  const status = useResource(useCallback(() => api.authStatus(), []));
+
+  // The loaders are stable (useCallback inside useResource); pulling them out
+  // keeps the poll interval and the mount kick-off dependency-free.
+  const loadAccounts = accounts.load;
+  const loadKeys = keys.load;
+  const loadEnvs = envs.load;
+  const loadModels = models.load;
+  const loadRouting = routing.load;
+  const loadSettings = settings.load;
+  const loadStatus = status.load;
+
+  const poll = useCallback(() => {
+    void loadAccounts();
+    void loadKeys();
+    void loadEnvs();
+  }, [loadAccounts, loadKeys, loadEnvs]);
 
   useEffect(() => {
-    reloadPool();
-    api.models().then(setModels).catch(() => setModels([]));
-    api.routing().then(setRouting).catch(() => null);
-    api.settings().then(setSettings).catch(() => setSettings(null));
-    const poll = setInterval(reloadPool, 30_000);
-    return () => clearInterval(poll);
-  }, [reloadPool]);
+    void loadAccounts();
+    void loadKeys();
+    void loadEnvs();
+    void loadModels();
+    void loadRouting();
+    void loadSettings();
+    void loadStatus();
+    api
+      .summary()
+      .then((s) => {
+        // uptime lives on the summary, not on auth/status.
+        const up = (s as unknown as { uptime_seconds?: number }).uptime_seconds;
+        if (typeof up === "number" && Number.isFinite(up)) setUptime(up);
+      })
+      .catch(() => {
+        /* version still shows; uptime is a nicety */
+      });
+    const timer = setInterval(poll, 30_000);
+    return () => clearInterval(timer);
+  }, [loadAccounts, loadKeys, loadEnvs, loadModels, loadRouting, loadSettings, loadStatus, poll]);
 
   return (
     <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise space-y-10">
       <h1 className="text-lead font-semibold tracking-tight leading-none">Manage</h1>
 
-      <PoolSection accounts={accounts} reload={reloadPool} />
-      <KeysSection keys={keys} reload={reloadPool} />
-      <EnvironmentsSection envs={envs} reload={reloadPool} />
-      <ModelsSection models={models} reload={() => api.models().then(setModels)} />
-      <RoutingSection routing={routing} setRouting={setRouting} />
-      <SettingsSection settings={settings} reload={() => api.settings().then(setSettings)} toast={toast} />
+      <AccountsSection res={accounts} reload={loadAccounts} />
+      <KeysSection res={keys} reload={loadKeys} />
+      <EnvironmentsSection
+        res={envs}
+        onRemoved={() => {
+          void loadEnvs();
+          void loadKeys(); // the machine's consumer key went with it
+        }}
+      />
+      <ModelsSection res={models} />
+      <RoutingSection res={routing} />
+      <SettingsSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
     </div>
   );
 }
 
-/* ---------- pool ---------- */
+/* ---------- load state ---------- */
 
-function PoolSection({ accounts, reload }: { accounts: Account[] | null; reload: () => void }) {
+interface Resource<T> {
+  data: T | null;
+  error: string | null;
+  busy: boolean;
+  /** Replace the value without a round trip (a reply that already carries it). */
+  set: (v: T | null) => void;
+  load: () => Promise<void>;
+}
+
+/**
+ * One remote value with its own error slot. Loads are generation-counted: the
+ * 30s poll issues `load()`, and a reply that lands after an action's reload is
+ * dropped instead of painting the pre-action world back over the new one.
+ */
+function useResource<T>(loader: () => Promise<T>): Resource<T> {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const generation = useRef(0);
+  const loaderRef = useRef(loader);
+  useEffect(() => {
+    loaderRef.current = loader;
+  });
+
+  const set = useCallback((v: T | null) => {
+    setData(v);
+    if (v !== null) setError(null);
+  }, []);
+
+  const load = useCallback(async () => {
+    const mine = ++generation.current;
+    setBusy(true);
+    try {
+      const value = await loaderRef.current();
+      if (mine !== generation.current) return; // a newer load is in flight
+      setData(value);
+      setError(null);
+    } catch (e) {
+      if (mine !== generation.current) return;
+      setError(errText(e, "Could not reach the engine"));
+    } finally {
+      if (mine === generation.current) setBusy(false);
+    }
+  }, []);
+
+  return { data, error, busy, set, load };
+}
+
+function errText(e: unknown, fallback: string): string {
+  if (e instanceof Error && e.message) return e.message;
+  return fallback;
+}
+
+function count(n: number, one: string, many = `${one}s`): string {
+  return `${fmtInt(n)} ${n === 1 ? one : many}`;
+}
+
+/* ---------- accounts ---------- */
+
+function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: () => void }) {
   const toast = useToast();
-  const act = async (label: string, fn: () => Promise<unknown>) => {
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+
+  const act = async (id: string, done: string, fn: () => Promise<unknown>) => {
+    setBusyId(id);
     try {
       await fn();
-      toast("ok", label);
+      toast("ok", done);
       reload();
     } catch (e) {
-      toast("err", e instanceof Error ? e.message : "Failed");
+      toast("err", errText(e, "That did not go through"));
+    } finally {
+      setBusyId(null);
     }
   };
 
   return (
-    <Section icon="boxes" title="Pool">
-      {accounts === null ? (
-        <Skeleton h={140} />
-      ) : accounts.length === 0 ? (
-        <Empty note="No accounts — add one below" />
+    <Section icon="boxes" title="Accounts">
+      {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
+      {res.data === null ? (
+        !res.error && <Skeleton h={140} />
+      ) : res.data.length === 0 ? (
+        <Empty note="No accounts yet — sign in below to add one." />
       ) : (
         <div className="ledger">
-          {accounts.map((a) => (
+          {res.data.map((a) => (
             <div key={a.id} className="flex flex-wrap md:flex-nowrap items-center gap-x-5 gap-y-1 py-3 border-b border-line">
               <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: statusColor(a.state) }} />
               <span className="w-40 truncate text-small text-hi" title={a.id}>
@@ -75,9 +176,7 @@ function PoolSection({ accounts, reload }: { accounts: Account[] | null; reload:
               </span>
               <span className="w-28 font-mono text-tiny text-mid">{providerLabel(a.provider)}</span>
               {a.plan && <span className="font-mono text-tiny text-low">{a.plan}</span>}
-              <span className="font-mono text-tiny text-mid tabular md:w-28">
-                {fmtInt(a.requests_24h ?? 0)} req 24h
-              </span>
+              <span className="font-mono text-tiny text-mid tabular md:w-28">{fmtInt(a.requests_24h ?? 0)} req 24h</span>
               <span className="font-mono text-tiny text-mid tabular md:w-32">
                 {fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0))} tok 24h
               </span>
@@ -92,20 +191,40 @@ function PoolSection({ accounts, reload }: { accounts: Account[] | null; reload:
                 </span>
               )}
               <span className="flex-1" />
-              <span className="flex gap-1.5">
-                <OpButton
-                  onClick={() =>
-                    act(a.state === "paused" ? "Resumed" : "Paused", () =>
-                      a.state === "paused" ? api.resumeAccount(a.id) : api.pauseAccount(a.id),
-                    )
-                  }
-                >
-                  {a.state === "paused" ? "Resume" : "Pause"}
-                </OpButton>
-                <OpButton danger onClick={() => act("Account removed", () => api.deleteAccount(a.id))}>
-                  Remove
-                </OpButton>
-              </span>
+              {confirmId === a.id ? (
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-tiny text-mid">Remove {a.label}? Its traffic stops now.</span>
+                  <OpButton onClick={() => setConfirmId(null)} disabled={busyId !== null}>
+                    Keep
+                  </OpButton>
+                  <OpButton
+                    danger
+                    disabled={busyId !== null}
+                    onClick={() => {
+                      setConfirmId(null);
+                      void act(a.id, "Account removed", () => api.deleteAccount(a.id));
+                    }}
+                  >
+                    {busyId === a.id ? "Removing…" : "Remove"}
+                  </OpButton>
+                </span>
+              ) : (
+                <span className="flex gap-1.5">
+                  <OpButton
+                    disabled={busyId !== null}
+                    onClick={() =>
+                      act(a.id, a.state === "paused" ? "Resumed" : "Paused", () =>
+                        a.state === "paused" ? api.resumeAccount(a.id) : api.pauseAccount(a.id),
+                      )
+                    }
+                  >
+                    {a.state === "paused" ? "Resume" : "Pause"}
+                  </OpButton>
+                  <OpButton danger disabled={busyId !== null} onClick={() => setConfirmId(a.id)}>
+                    Remove
+                  </OpButton>
+                </span>
+              )}
             </div>
           ))}
         </div>
@@ -115,44 +234,126 @@ function PoolSection({ accounts, reload }: { accounts: Account[] | null; reload:
   );
 }
 
+/** Only providers whose login completes in a browser. zai and opencode-go ask
+ *  for a pasted key on the server's stdin, which no browser can supply — the
+ *  engine rejects them up front now, so offering them would be a trap. */
+const LOGIN_PROVIDERS: [string, string][] = [
+  ["codex", "Codex"],
+  ["grok", "Grok"],
+];
+
 function AddAccount({ onDone }: { onDone: () => void }) {
   const toast = useToast();
   const [provider, setProvider] = useState("codex");
-  const [busy, setBusy] = useState(false);
-  const [code, setCode] = useState<{ url: string; userCode: string } | null>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [phase, setPhase] = useState<"idle" | "starting" | "waiting">("idle");
+  const [prompt, setPrompt] = useState<{ url: string; code: string } | null>(null);
+  const [progress, setProgress] = useState("");
+  const [failure, setFailure] = useState("");
 
-  useEffect(() => () => {
-    if (pollRef.current) clearInterval(pollRef.current);
+  const codeRef = useRef<string | null>(null);
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const deadlineRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stop = useCallback(() => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+    if (deadlineRef.current) {
+      clearTimeout(deadlineRef.current);
+      deadlineRef.current = null;
+    }
   }, []);
 
+  const finish = useCallback(
+    (text: string) => {
+      stop();
+      codeRef.current = null;
+      setPrompt(null);
+      setProgress("");
+      setFailure(text);
+      setPhase("idle");
+    },
+    [stop],
+  );
+
+  const cancel = useCallback(async () => {
+    stop();
+    const deviceCode = codeRef.current;
+    codeRef.current = null;
+    if (deviceCode) {
+      try {
+        await api.deviceLoginCancel(deviceCode);
+      } catch {
+        /* the session may already be gone */
+      }
+    }
+    setPrompt(null);
+    setProgress("");
+    setFailure("");
+    setPhase("idle");
+  }, [stop]);
+
+  // Unmount: abort the server-side login. Without this the provider keeps
+  // polling from the engine until the 15-minute TTL runs out.
+  useEffect(() => {
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current);
+      if (deadlineRef.current) clearTimeout(deadlineRef.current);
+      const deviceCode = codeRef.current;
+      codeRef.current = null;
+      if (deviceCode) void api.deviceLoginCancel(deviceCode).catch(() => undefined);
+    };
+  }, []);
+
+  const poll = async (deviceCode: string) => {
+    try {
+      const p = await api.deviceLoginPoll(deviceCode);
+      if (codeRef.current !== deviceCode) return; // cancelled or superseded
+      if (p.status === "complete") {
+        stop();
+        codeRef.current = null;
+        setPrompt(null);
+        setProgress("");
+        setFailure("");
+        setPhase("idle");
+        toast("ok", p.message || "Account added");
+        onDone();
+        return;
+      }
+      if (p.status === "expired") {
+        finish(p.error || p.message || "The sign-in did not finish — start again.");
+        return;
+      }
+      setProgress(p.message ?? "");
+    } catch (e) {
+      // A hiccup mid-flow is not a verdict; the next tick retries. The
+      // deadline timer and the expired status are the real end states.
+      setProgress(errText(e, "Still waiting for the provider…"));
+    }
+  };
+
   const start = async () => {
-    setBusy(true);
+    setFailure("");
+    setProgress("");
+    setPhase("starting");
+    stop();
     try {
       const d = await api.deviceLoginStart(provider);
-      setCode({ url: d.verification_url ?? "", userCode: d.user_code ?? "" });
-      pollRef.current = setInterval(async () => {
-        try {
-          const p = await api.deviceLoginPoll(d.device_code);
-          if (p.status === "completed") {
-            if (pollRef.current) clearInterval(pollRef.current);
-            setCode(null);
-            setBusy(false);
-            toast("ok", "Account added");
-            onDone();
-          } else if (p.status === "expired" || p.status === "failed") {
-            if (pollRef.current) clearInterval(pollRef.current);
-            setCode(null);
-            setBusy(false);
-            toast("err", "Login didn't finish");
-          }
-        } catch {
-          /* keep polling */
-        }
-      }, (d.interval_sec ?? 5) * 1000);
+      codeRef.current = d.device_code;
+      setPrompt({ url: d.verification_url ?? "", code: d.user_code ?? "" });
+      setPhase("waiting");
+      pollRef.current = setInterval(() => void poll(d.device_code), (d.interval_sec ?? 5) * 1000);
+      const window = d.expires_at ? Date.parse(d.expires_at) - Date.now() : 0;
+      if (window > 0) {
+        deadlineRef.current = setTimeout(
+          () => finish("The sign-in window closed — start again."),
+          Math.min(window + 2000, 15 * 60_000),
+        );
+      }
     } catch (e) {
-      toast("err", e instanceof Error ? e.message : "Login failed to start");
-      setBusy(false);
+      setPhase("idle");
+      setFailure(errText(e, "Could not start the sign-in"));
     }
   };
 
@@ -162,125 +363,237 @@ function AddAccount({ onDone }: { onDone: () => void }) {
       <select
         value={provider}
         onChange={(e) => setProvider(e.target.value)}
-        className="bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi"
+        disabled={phase !== "idle"}
+        className={`${FIELD} w-32 disabled:opacity-40`}
+        aria-label="Provider"
       >
-        <option value="codex">codex</option>
-        <option value="grok">grok</option>
-        <option value="opencode-go">opencode-go</option>
-        <option value="zai">zai</option>
+        {LOGIN_PROVIDERS.map(([value, label]) => (
+          <option key={value} value={value}>
+            {label}
+          </option>
+        ))}
       </select>
-      <OpButton onClick={start} disabled={busy}>
-        {busy ? "Waiting…" : "Sign in"}
+      <OpButton onClick={() => void start()} disabled={phase !== "idle"}>
+        {phase === "idle" ? "Sign in" : phase === "starting" ? "Starting…" : "Waiting…"}
       </OpButton>
-      {code && (
+      {phase === "waiting" && <OpButton onClick={() => void cancel()}>Cancel</OpButton>}
+      {prompt && (prompt.url !== "" || prompt.code !== "") && (
         <span className="font-mono text-tiny text-mid">
-          {code.url && (
-            <a href={code.url} target="_blank" rel="noreferrer" className="underline underline-offset-2" style={{ color: "var(--color-ok)" }}>
-              open {code.url.replace(/^https?:\/\//, "")}
+          {prompt.url && (
+            <a
+              href={prompt.url}
+              target="_blank"
+              rel="noreferrer"
+              className="underline underline-offset-2"
+              style={{ color: "var(--color-ok)" }}
+            >
+              open {prompt.url.replace(/^https?:\/\//, "")}
             </a>
           )}
-          {code.userCode && <> · code {code.userCode}</>}
+          {prompt.code && <> · code {prompt.code}</>}
+        </span>
+      )}
+      {progress && <span className="font-mono text-tiny text-low">{progress}</span>}
+      {failure && (
+        <span className="font-mono text-tiny" style={{ color: "var(--color-err)" }}>
+          {failure}
         </span>
       )}
     </div>
   );
 }
 
-/* ---------- keys ---------- */
+/* ---------- api keys ---------- */
 
-function KeysSection({ keys, reload }: { keys: ApiKey[] | null; reload: () => void }) {
+function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => void }) {
   const toast = useToast();
-  const [minting, setMinting] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
-  const [minted, setMinted] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
+  const [minted, setMinted] = useState<{ raw: string; name: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [overwrite, setOverwrite] = useState(false);
 
-  const mint = async () => {
-    if (!name.trim()) return;
+  const dismissKey = () => {
+    setMinted(null);
+    setCopied(false);
+  };
+
+  // The raw key is a live credential sitting in the DOM; drop it after two
+  // minutes even if nobody pressed Done.
+  useEffect(() => {
+    if (!minted) return;
+    const timer = setTimeout(() => {
+      setMinted(null);
+      setCopied(false);
+    }, 120_000);
+    return () => clearTimeout(timer);
+  }, [minted]);
+
+  const create = async (force = false) => {
+    const wanted = name.trim();
+    if (!wanted) {
+      toast("err", "Give the key a name first");
+      return;
+    }
+    if (res.data?.some((k) => k.name === wanted)) {
+      toast("err", `A key named ${wanted} already exists — pick another name`);
+      return;
+    }
+    if (minted && !force) {
+      setOverwrite(true);
+      return;
+    }
+    setBusy(true);
     try {
-      const r = await api.mintKey(name.trim());
-      setMinted(r.raw);
+      const r = await api.mintKey(wanted);
+      setMinted({ raw: r.raw, name: wanted });
+      setCopied(false);
+      setOverwrite(false);
       setName("");
-      setMinting(false);
-      toast("ok", `Key ${name.trim()} minted`);
+      setCreating(false);
+      toast("ok", `Key ${wanted} created`);
       reload();
     } catch (e) {
-      toast("err", e instanceof Error ? e.message : "Mint failed");
+      const raw = errText(e, "Could not create the key");
+      toast("err", /duplicate name/i.test(raw) ? `A key named ${wanted} already exists — pick another name` : raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    if (!minted) return;
+    try {
+      await navigator.clipboard.writeText(minted.raw);
+      setCopied(true);
+    } catch {
+      toast("err", "Clipboard blocked — select the key and copy it by hand");
+    }
+  };
+
+  const act = async (keyName: string, done: string, fn: () => Promise<unknown>) => {
+    setBusyKey(keyName);
+    try {
+      await fn();
+      toast("ok", done);
+      reload();
+    } catch (e) {
+      toast("err", errText(e, "That did not go through"));
+    } finally {
+      setBusyKey(null);
+      setConfirmRevoke(null);
     }
   };
 
   return (
-    <Section icon="wrench" title="API keys"
+    <Section
+      icon="wrench"
+      title="API keys"
       right={
-        <OpButton onClick={() => setMinting((v) => !v)}>
-          {minting ? "Cancel" : "Mint key"}
+        <OpButton onClick={() => setCreating((v) => !v)} disabled={busy}>
+          {creating ? "Cancel" : "Create key"}
         </OpButton>
-      }>
-      {minting && (
+      }
+    >
+      {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
+      {creating && (
         <div className="flex flex-wrap items-center gap-2 pb-3">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="box-or-client"
-            className="bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi w-48"
-            onKeyDown={(e) => e.key === "Enter" && mint()}
+            disabled={busy}
+            className={`${FIELD} w-48`}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !busy) void create();
+            }}
           />
-          <OpButton onClick={mint}>Create</OpButton>
+          <OpButton onClick={() => void create()} disabled={busy}>
+            {busy ? "Creating…" : "Create"}
+          </OpButton>
+        </div>
+      )}
+      {overwrite && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <span className="text-caption" style={{ color: "var(--color-warn)" }}>
+            {minted ? `Key ${minted.name} hasn't been dismissed yet — creating another replaces it on screen.` : "Creating another key replaces the one on screen."}
+          </span>
+          <OpButton danger onClick={() => void create(true)} disabled={busy}>
+            Create anyway
+          </OpButton>
+          <OpButton onClick={() => setOverwrite(false)} disabled={busy}>
+            Cancel
+          </OpButton>
         </div>
       )}
       {minted && (
         <div className="mb-3 bg-bg2 border border-line2 rounded-panel p-3">
-          <p className="font-mono text-tiny text-low mb-1">Copy now — shown once</p>
-          <code className="font-mono text-[12px] break-all select-all" style={{ color: "var(--color-ok)" }}>
-            {minted}
+          <p className="font-mono text-tiny text-low mb-1">
+            Copy this key now — it is shown once and clears in two minutes.
+          </p>
+          <code className="block font-mono text-[12px] break-all select-all" style={{ color: "var(--color-ok)" }}>
+            {minted.raw}
           </code>
+          <div className="flex gap-1.5 mt-2.5">
+            <OpButton onClick={() => void copy()}>{copied ? "Copied" : "Copy key"}</OpButton>
+            <OpButton onClick={dismissKey}>Done</OpButton>
+          </div>
         </div>
       )}
-      {keys === null ? (
-        <Skeleton h={120} />
+      {res.data === null ? (
+        !res.error && <Skeleton h={120} />
+      ) : res.data.length === 0 ? (
+        <Empty note="No API keys yet — a machine needs one before it can send requests." />
       ) : (
         <div className="ledger">
-          {keys.map((k) => (
+          {res.data.map((k) => (
             <div key={k.name} className="flex flex-wrap md:flex-nowrap items-center gap-x-5 gap-y-1 py-3 border-b border-line">
-              <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: k.disabled ? "var(--color-low)" : "var(--color-ok)" }} />
+              <i
+                className="w-[7px] h-[7px] rounded-full shrink-0"
+                style={{ background: k.disabled ? "var(--color-low)" : "var(--color-ok)" }}
+              />
               <span className="w-44 truncate font-mono text-[13px] text-hi">{k.name}</span>
               <span className="font-mono text-tiny text-mid md:w-56">
                 last used {k.last_used ? k.last_used.slice(5, 16).replace("T", " ") : "never"}
               </span>
               {k.accounts && k.accounts.length > 0 && (
                 <span className="font-mono text-tiny text-low truncate md:max-w-52">
-                  scope {k.accounts.join(", ")}
+                  only {k.accounts.join(", ")}
                 </span>
               )}
               <span className="flex-1" />
-              <span className="flex gap-1.5">
-                <OpButton
-                  onClick={async () => {
-                    try {
-                      await api.setKeyDisabled(k.name, !k.disabled);
-                      toast("ok", k.disabled ? "Enabled" : "Disabled");
-                      reload();
-                    } catch (e) {
-                      toast("err", e instanceof Error ? e.message : "Failed");
+              {confirmRevoke === k.name ? (
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-tiny text-mid">Revoke {k.name}? Anything using it starts failing.</span>
+                  <OpButton onClick={() => setConfirmRevoke(null)} disabled={busyKey !== null}>
+                    Keep
+                  </OpButton>
+                  <OpButton
+                    danger
+                    disabled={busyKey !== null}
+                    onClick={() => void act(k.name, "Key revoked", () => api.revokeKey(k.name))}
+                  >
+                    {busyKey === k.name ? "Revoking…" : "Revoke"}
+                  </OpButton>
+                </span>
+              ) : (
+                <span className="flex gap-1.5">
+                  <OpButton
+                    disabled={busyKey !== null}
+                    onClick={() =>
+                      act(k.name, k.disabled ? "Enabled" : "Disabled", () => api.setKeyDisabled(k.name, !k.disabled))
                     }
-                  }}
-                >
-                  {k.disabled ? "Enable" : "Disable"}
-                </OpButton>
-                <OpButton
-                  danger
-                  onClick={async () => {
-                    try {
-                      await api.revokeKey(k.name);
-                      toast("ok", "Key revoked");
-                      reload();
-                    } catch (e) {
-                      toast("err", e instanceof Error ? e.message : "Failed");
-                    }
-                  }}
-                >
-                  Revoke
-                </OpButton>
-              </span>
+                  >
+                    {k.disabled ? "Enable" : "Disable"}
+                  </OpButton>
+                  <OpButton danger disabled={busyKey !== null} onClick={() => setConfirmRevoke(k.name)}>
+                    Revoke
+                  </OpButton>
+                </span>
+              )}
             </div>
           ))}
         </div>
@@ -291,38 +604,66 @@ function KeysSection({ keys, reload }: { keys: ApiKey[] | null; reload: () => vo
 
 /* ---------- environments ---------- */
 
-function EnvironmentsSection({ envs, reload }: { envs: Environment[] | null; reload: () => void }) {
+function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>; onRemoved: () => void }) {
   const toast = useToast();
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [confirmId, setConfirmId] = useState<number | null>(null);
+
+  const remove = async (env: Environment) => {
+    setBusyId(env.id);
+    try {
+      const reply = (await api.deleteEnvironment(env.id)) as { key_revoked?: boolean } | undefined;
+      toast("ok", reply?.key_revoked ? "Environment removed · its consumer key was revoked" : "Environment removed");
+      onRemoved();
+    } catch (e) {
+      toast("err", errText(e, "Could not remove the environment"));
+    } finally {
+      setBusyId(null);
+      setConfirmId(null);
+    }
+  };
+
   return (
     <Section icon="tower" title="Environments">
-      {envs === null ? (
-        <Skeleton h={80} />
-      ) : envs.length === 0 ? (
-        <Empty note="No machines enrolled — hand a box the connect one-liner" />
+      {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
+      {res.data === null ? (
+        !res.error && <Skeleton h={80} />
+      ) : res.data.length === 0 ? (
+        <Empty note="No environments yet — run the connect one-liner on a machine and it shows up here." />
       ) : (
         <div className="ledger">
-          {envs.map((e) => (
+          {res.data.map((e) => (
             <div key={e.id} className="flex flex-wrap md:flex-nowrap items-center gap-x-5 gap-y-1 py-3 border-b border-line">
-              <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: e.key_disabled ? "var(--color-low)" : "var(--color-ok)" }} />
+              <i
+                className="w-[7px] h-[7px] rounded-full shrink-0"
+                style={{ background: e.key_disabled ? "var(--color-low)" : "var(--color-ok)" }}
+              />
               <span className="w-36 text-small text-hi">{e.name}</span>
-              <span className="font-mono text-tiny text-mid md:w-40">{e.platform} · {e.client_version}</span>
-              <span className="font-mono text-tiny text-mid tabular md:w-40">{fmtInt(e.requests)} requests</span>
-              <span className="font-mono text-tiny text-low">seen {e.last_seen_at.slice(5, 16).replace("T", " ")}</span>
+              <span className="font-mono text-tiny text-mid md:w-40">
+                {e.platform} · {e.client_version}
+              </span>
+              <span className="font-mono text-tiny text-mid tabular md:w-40">{count(e.requests, "request")}</span>
+              <span className="font-mono text-tiny text-low">
+                seen {e.last_seen_at ? e.last_seen_at.slice(5, 16).replace("T", " ") : "never"}
+              </span>
               <span className="flex-1" />
-              <OpButton
-                danger
-                onClick={async () => {
-                  try {
-                    await api.deleteEnvironment(e.id);
-                    toast("ok", "Environment removed");
-                    reload();
-                  } catch (err) {
-                    toast("err", err instanceof Error ? err.message : "Failed");
-                  }
-                }}
-              >
-                Remove
-              </OpButton>
+              {confirmId === e.id ? (
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-tiny text-mid">
+                    Remove {e.name}? Its consumer key is revoked too, so that machine stops reporting.
+                  </span>
+                  <OpButton onClick={() => setConfirmId(null)} disabled={busyId !== null}>
+                    Keep
+                  </OpButton>
+                  <OpButton danger disabled={busyId !== null} onClick={() => void remove(e)}>
+                    {busyId === e.id ? "Removing…" : "Remove"}
+                  </OpButton>
+                </span>
+              ) : (
+                <OpButton danger disabled={busyId !== null} onClick={() => setConfirmId(e.id)}>
+                  Remove
+                </OpButton>
+              )}
             </div>
           ))}
         </div>
@@ -333,77 +674,135 @@ function EnvironmentsSection({ envs, reload }: { envs: Environment[] | null; rel
 
 /* ---------- models ---------- */
 
-function ModelsSection({ models, reload }: { models: ModelInfo[] | null; reload: () => void }) {
+const NO_MODELS: ModelInfo[] = [];
+const NO_IDS: string[] = [];
+
+function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Map<string, boolean>>(new Map());
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
-  if (models === null) {
-    return (
-      <Section icon="layers" title="Models">
-        <Skeleton h={80} />
-      </Section>
-    );
-  }
+  const catalog = res.data?.models ?? NO_MODELS;
+  const unknownHidden = res.data?.unknown_hidden ?? NO_IDS;
+  const visibleOf = (m: ModelInfo) => draft.get(qualified(m)) ?? m.visible;
+  // Counts the draft, so a toggle moves the header before anything is saved.
+  const visibleCount = catalog.filter(visibleOf).length;
 
-  const visibleCount = models.filter((m) => m.visible).length;
+  const byProvider = useMemo(() => {
+    const groups = new Map<string, ModelInfo[]>();
+    for (const m of catalog) {
+      const list = groups.get(m.provider) ?? [];
+      list.push(m);
+      groups.set(m.provider, list);
+    }
+    return groups;
+  }, [catalog]);
 
-  const toggle = (id: string) => {
+  const toggle = (id: string, current: boolean) => {
     setDraft((prev) => {
       const next = new Map(prev);
-      const cur = next.has(id) ? next.get(id)! : models.find((m) => qualified(m) === id)?.visible ?? false;
-      next.set(id, !cur);
+      next.set(id, !current);
       return next;
     });
   };
-  const visibleOf = (m: ModelInfo) => (draft.has(qualified(m)) ? draft.get(qualified(m))! : m.visible);
 
+  // Only the delta goes out: `hide`/`show` merge server-side, so a model the
+  // browser never loaded can never be un-hidden by this page.
   const save = async () => {
-    if (draft.size === 0) return;
-    const hidden = models
-      .filter((m) => (draft.has(qualified(m)) ? draft.get(qualified(m))! : m.visible) === false)
-      .map(qualified);
-    try {
-      await api.setModelsHidden(hidden);
-      toast("ok", "Visibility saved");
+    const hide = catalog.filter((m) => m.visible && visibleOf(m) === false).map(qualified);
+    const show = catalog.filter((m) => !m.visible && visibleOf(m) === true).map(qualified);
+    if (hide.length + show.length === 0) {
       setDraft(new Map());
-      reload();
+      toast("ok", "No visibility changes");
+      return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    try {
+      res.set(await api.setModelsVisibility({ hide, show }));
+      setDraft(new Map());
+      toast("ok", `${count(hide.length + show.length, "model")} updated`);
+      void res.load(); // refresh the catalog itself
     } catch (e) {
-      toast("err", e instanceof Error ? e.message : "Save failed");
+      setSaveError(errText(e, "Could not save visibility"));
+    } finally {
+      setSaving(false);
     }
   };
 
-  const byProvider = new Map<string, ModelInfo[]>();
-  for (const m of models) {
-    if (!byProvider.has(m.provider)) byProvider.set(m.provider, []);
-    byProvider.get(m.provider)!.push(m);
-  }
+  const unhide = async (id: string) => {
+    setSaving(true);
+    setSaveError(null);
+    try {
+      res.set(await api.setModelsVisibility({ hide: [], show: [id] }));
+      toast("ok", `${id} can be served again`);
+      void res.load();
+    } catch (e) {
+      setSaveError(errText(e, "Could not save visibility"));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
-    <Section icon="layers" title={`Models · ${visibleCount}/${models.length} visible`}
+    <Section
+      icon="layers"
+      title={res.data === null ? "Models" : `Models · ${visibleCount}/${catalog.length} visible`}
       right={
         <span className="flex gap-1.5">
-          <OpButton onClick={() => setOpen((v) => !v)}>{open ? "Close" : "Manage"}</OpButton>
-          {open && draft.size > 0 && <OpButton onClick={save}>Save</OpButton>}
+          <OpButton
+            onClick={() => {
+              setOpen((v) => !v);
+              setDraft(new Map()); // closing drops the draft — it must not ride along into a later save
+              setSaveError(null);
+            }}
+            disabled={saving}
+          >
+            {open ? "Close" : "Manage"}
+          </OpButton>
+          {open && draft.size > 0 && (
+            <OpButton onClick={() => void save()} disabled={saving}>
+              {saving ? "Saving…" : "Save"}
+            </OpButton>
+          )}
         </span>
-      }>
-      {!open ? (
-        <p className="font-mono text-tiny text-low">Hidden ids 404 on use and drop from every picker — manage with care</p>
+      }
+    >
+      {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
+      {saveError && (
+        <p className="font-mono text-tiny pb-2" style={{ color: "var(--color-err)" }}>
+          {saveError}
+        </p>
+      )}
+      {res.data === null ? (
+        !res.error && <Skeleton h={80} />
+      ) : catalog.length === 0 ? (
+        <Empty
+          note="No models listed — the provider catalogs returned nothing."
+          action={<OpButton onClick={() => void res.load()}>Retry</OpButton>}
+        />
+      ) : !open ? (
+        <p className="font-mono text-tiny text-low">
+          Hidden models 404 when used and drop out of every picker — manage with care.
+          {unknownHidden.length > 0 && ` ${count(unknownHidden.length, "hidden id")} no catalog lists.`}
+        </p>
       ) : (
         <div className="grid md:grid-cols-2 gap-x-10">
           {[...byProvider.entries()].map(([prov, list]) => (
             <div key={prov} className="mb-4">
               <div className="flex items-center gap-2 mb-1.5">
                 <i className="w-[7px] h-[7px] rounded-full" style={{ background: providerColor(prov) }} />
-                <span className="font-mono text-tiny text-mid">{prov}</span>
+                <span className="font-mono text-tiny text-mid">{providerLabel(prov)}</span>
               </div>
               <div className="ledger">
                 {list.map((m) => (
-                  <label key={qualified(m)} className="flex items-center gap-2.5 py-1.5 border-b border-line cursor-pointer">
+                  <label key={qualified(m)} className="flex items-center gap-2.5 py-1.5 border-b border-line cursor-pointer min-h-11 md:min-h-0">
                     <input
                       type="checkbox"
                       checked={visibleOf(m)}
-                      onChange={() => toggle(qualified(m))}
+                      onChange={() => toggle(qualified(m), visibleOf(m))}
                       className="accent-[#3fcf8e]"
                     />
                     <span className="font-mono text-[12px] text-mid truncate">{qualified(m)}</span>
@@ -412,6 +811,27 @@ function ModelsSection({ models, reload }: { models: ModelInfo[] | null; reload:
               </div>
             </div>
           ))}
+          {unknownHidden.length > 0 && (
+            <div className="mb-4">
+              <div className="flex items-center gap-2 mb-1.5">
+                <i className="w-[7px] h-[7px] rounded-full" style={{ background: "var(--color-low)" }} />
+                <span className="font-mono text-tiny text-mid">Hidden ids no catalog lists</span>
+              </div>
+              <div className="ledger">
+                {unknownHidden.map((id) => (
+                  <div
+                    key={id}
+                    className="flex items-center justify-between gap-2 py-1.5 border-b border-line min-h-11 md:min-h-0"
+                  >
+                    <span className="font-mono text-[12px] text-mid truncate">{id}</span>
+                    <OpButton onClick={() => void unhide(id)} disabled={saving}>
+                      Show
+                    </OpButton>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </Section>
@@ -422,62 +842,112 @@ const qualified = (m: ModelInfo) => `${m.provider}/${m.id}`;
 
 /* ---------- routing ---------- */
 
-function RoutingSection({ routing, setRouting }: { routing: Routing | null; setRouting: (r: Routing) => void }) {
+function RoutingSection({ res }: { res: Resource<Routing> }) {
   const toast = useToast();
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [cooldownEdit, setCooldownEdit] = useState<string | null>(null);
+
+  const routing = res.data;
+  // The engine's own spelling ("5m0s", "1h") is what goes back on save; a
+  // field nobody touched is never re-serialized. The local override only
+  // exists while the operator is typing.
+  const cooldown = cooldownEdit ?? routing?.failover.cooldown ?? "";
+
+  const save = async () => {
+    if (!routing) return;
+    if (!isDuration(cooldown)) {
+      setSaveError("Skip duration should look like 5m, 90s or 1h — not a bare number.");
+      return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const next = await api.updateRouting({ ...routing, failover: { ...routing.failover, cooldown } });
+      res.set(next);
+      setCooldownEdit(null); // show the engine's normalized spelling
+      toast("ok", "Routing saved");
+    } catch (e) {
+      setSaveError(errText(e, "Could not save routing"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   if (!routing) {
     return (
       <Section icon="trend" title="Routing">
-        <Skeleton h={60} />
+        {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
+        {!res.error && <Skeleton h={60} />}
       </Section>
     );
   }
-  const save = async () => {
-    try {
-      const next = await api.updateRouting(routing);
-      setRouting(next);
-      toast("ok", "Routing saved");
-    } catch (e) {
-      toast("err", e instanceof Error ? e.message : "Save failed");
-    }
-  };
+
+  const pins = Object.entries(routing.model_providers ?? {});
+
   return (
-    <Section icon="trend" title="Routing"
-      right={<OpButton onClick={save}>Save</OpButton>}>
+    <Section
+      icon="trend"
+      title="Routing"
+      right={
+        <OpButton onClick={() => void save()} disabled={saving}>
+          {saving ? "Saving…" : "Save"}
+        </OpButton>
+      }
+    >
+      {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
+      {saveError && (
+        <p className="font-mono text-tiny pb-2" style={{ color: "var(--color-err)" }}>
+          {saveError}
+        </p>
+      )}
       <div className="flex flex-wrap items-end gap-x-8 gap-y-4 py-2">
         <label className="block">
-          <span className="block font-mono text-tiny text-low mb-1.5">Strategy</span>
+          <span className="block font-mono text-tiny text-low mb-1.5">Account choice</span>
           <select
             value={routing.strategy}
-            onChange={(e) => setRouting({ ...routing, strategy: e.target.value })}
-            className="bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi"
+            onChange={(e) => res.set({ ...routing, strategy: e.target.value })}
+            className={FIELD}
           >
-            <option value="fill-first">fill-first</option>
-            <option value="round-robin">round-robin</option>
-            <option value="least-used">least-used</option>
+            <option value="fill-first">Use one account until it's full</option>
+            <option value="round-robin">Spread requests across accounts</option>
           </select>
         </label>
-        <label className="flex items-center gap-2 pb-1.5">
+        <label className="flex items-center gap-2 pb-1.5 min-h-11 md:min-h-0">
           <input
             type="checkbox"
             checked={routing.session_affinity}
-            onChange={(e) => setRouting({ ...routing, session_affinity: e.target.checked })}
+            onChange={(e) => res.set({ ...routing, session_affinity: e.target.checked })}
             className="accent-[#3fcf8e]"
           />
-          <span className="text-small text-mid">Session affinity</span>
+          <span className="text-small text-mid">Keep a conversation on one account</span>
         </label>
         <NumField
-          label="Failover attempts"
+          label="Retries before failing a request"
           value={routing.failover.max_attempts}
-          onChange={(v) => setRouting({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
+          min={1}
+          onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
         />
-        <NumField
-          label="Cooldown (s)"
-          value={durToSeconds(routing.failover.cooldown)}
-          onChange={(v) => setRouting({ ...routing, failover: { ...routing.failover, cooldown: `${v}s` } })}
-        />
-        {Object.keys(routing.model_providers).length > 0 && (
+        <label className="block">
+          <span className="block font-mono text-tiny text-low mb-1.5">Skip a failing account for</span>
+          <input
+            value={cooldown}
+            onChange={(e) => {
+              const text = e.target.value;
+              setCooldownEdit(text);
+              if (routing && isDuration(text)) res.set({ ...routing, failover: { ...routing.failover, cooldown: text } });
+            }}
+            placeholder="5m"
+            className={`${FIELD} w-24 tabular`}
+            style={isDuration(cooldown) ? undefined : { borderColor: "rgb(238 106 96 / 0.5)" }}
+          />
+          <span className="block font-mono text-tiny text-low mt-1">
+            {isDuration(cooldown) ? durationHint(cooldown) : "5m, 90s or 1h"}
+          </span>
+        </label>
+        {pins.length > 0 && (
           <span className="font-mono text-tiny text-low pb-1.5">
-            pinned {Object.entries(routing.model_providers).map(([m, p]) => `${m}→${p}`).join(" · ")}
+            pinned {pins.map(([m, p]) => `${m} → ${p}`).join(" · ")}
           </span>
         )}
       </div>
@@ -485,24 +955,69 @@ function RoutingSection({ routing, setRouting }: { routing: Routing | null; setR
   );
 }
 
-function durToSeconds(d: string): number {
-  const m = d.match(/^(\d+)m(\d+)?s?$/);
-  if (m) return Number(m[1]) * 60 + Number(m[2] ?? 0);
-  const s = d.match(/^(\d+)s$/);
-  if (s) return Number(s[1]);
-  return 300;
+const DURATION_RE = /^(\d+(?:\.\d+)?(?:ms|h|m|s))+$/;
+
+function isDuration(v: string): boolean {
+  return DURATION_RE.test(v.trim());
 }
 
-function NumField({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
+function durationSeconds(v: string): number {
+  let total = 0;
+  for (const part of v.matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/g)) {
+    const n = Number(part[1]);
+    total += part[2] === "h" ? n * 3600 : part[2] === "m" ? n * 60 : part[2] === "s" ? n : n / 1000;
+  }
+  return total;
+}
+
+function durationHint(v: string): string {
+  const seconds = durationSeconds(v);
+  if (seconds >= 3600) {
+    const h = Math.floor(seconds / 3600);
+    const m = Math.round((seconds % 3600) / 60);
+    return m ? `${h}h ${m}m` : `${h} hour${h === 1 ? "" : "s"}`;
+  }
+  if (seconds >= 60) {
+    const m = Math.floor(seconds / 60);
+    return `${m} minute${m === 1 ? "" : "s"}`;
+  }
+  return `${Math.round(seconds)} second${Math.round(seconds) === 1 ? "" : "s"}`;
+}
+
+/** Integer field that never turns a cleared box into a zero: an empty input
+ *  keeps the previous value (max_attempts 0 would silently kill failover). */
+function NumField({
+  label,
+  value,
+  min,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  onChange: (v: number) => void;
+}) {
+  // The visible text is only overridden while typing, so a cleared box keeps
+  // showing empty without ever writing 0 into the config.
+  const [edit, setEdit] = useState<string | null>(null);
+
   return (
     <label className="block">
       <span className="block font-mono text-tiny text-low mb-1.5">{label}</span>
       <input
         type="number"
-        value={value}
-        min={0}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi w-24 tabular"
+        inputMode="numeric"
+        min={min}
+        value={edit ?? String(value)}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setEdit(raw);
+          if (raw.trim() === "") return; // cleared: hold the previous value
+          const n = Number(raw);
+          if (Number.isFinite(n) && n >= min) onChange(Math.floor(n));
+        }}
+        onBlur={() => setEdit(null)} // snap back to the value that will be saved
+        className={`${FIELD} w-24 tabular`}
       />
     </label>
   );
@@ -511,119 +1026,255 @@ function NumField({ label, value, onChange }: { label: string; value: number; on
 /* ---------- settings ---------- */
 
 function SettingsSection({
-  settings,
-  reload,
-  toast,
+  res,
+  version,
+  uptime,
 }: {
-  settings: Settings | null;
-  reload: () => void;
-  toast: (kind: "ok" | "err", text: string) => void;
+  res: Resource<Settings>;
+  version: string;
+  uptime: number | null;
 }) {
+  const toast = useToast();
+  const [hasSecret, setHasSecret] = useState<boolean | null>(null);
   const [secret, setSecret] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [confirmRotate, setConfirmRotate] = useState(false);
+  const [rotating, setRotating] = useState(false);
+  const [rotated, setRotated] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
-  if (!settings) {
-    return (
-      <Section icon="gauge" title="Settings">
-        <Skeleton h={60} />
-      </Section>
-    );
-  }
+  const settings = res.data;
+  const secretSet = hasSecret ?? settings?.auth.has_secret ?? false;
+
+  const rotate = async () => {
+    setRotating(true);
+    try {
+      const reply = await api.updateAuth("gateway", true);
+      // The only moment the secret reaches a browser. Keep it in local state:
+      // asking settings() again would 401 in gateway mode and leave the page
+      // inert with the new secret already live on disk.
+      const minted = reply.auth.gateway_secret ?? "";
+      setSecret(minted);
+      setHasSecret(true);
+      setRotated(true);
+      setCopied(false);
+      setConfirmRotate(false);
+      toast(
+        minted ? "ok" : "err",
+        minted
+          ? "New gateway secret — paste it into the gateway now"
+          : "The engine rotated the secret but sent no value — read it from the config on the host",
+      );
+    } catch (e) {
+      toast("err", errText(e, "Could not rotate the secret"));
+      setConfirmRotate(false);
+    } finally {
+      setRotating(false);
+    }
+  };
+
+  const copySecret = async () => {
+    try {
+      await navigator.clipboard.writeText(secret);
+      setCopied(true);
+    } catch {
+      toast("err", "Clipboard blocked — select the secret and copy it by hand");
+    }
+  };
+
+  const savePassword = async () => {
+    if (!current || !next) {
+      toast("err", "Type the current and the new password");
+      return;
+    }
+    setPwBusy(true);
+    try {
+      await api.setPassword(current, next);
+      toast("ok", "Password changed");
+      setPwOpen(false);
+      setCurrent("");
+      setNext("");
+    } catch (e) {
+      toast("err", errText(e, "Could not change the password"));
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const signOut = async () => {
+    setSigningOut(true);
+    try {
+      await api.logout();
+    } catch {
+      /* leave anyway */
+    }
+    window.location.reload();
+  };
 
   return (
     <Section icon="gauge" title="Settings">
-      <div className="flex flex-wrap items-center gap-x-8 gap-y-3 py-2">
-        <span className="font-mono text-tiny text-mid">
-          auth <span className="text-hi">{settings.auth.auth_mode}</span>
-        </span>
-        <span className="font-mono text-tiny text-mid">
-          bind <span className="text-hi">{settings.bind.host}:{settings.bind.port}</span>
-        </span>
-        {settings.auth.auth_mode === "gateway" && (
-          <span className="flex items-center gap-2">
-            <OpButton
-              onClick={() => {
-                if (secret) {
-                  setSecret("");
-                  return;
-                }
-                api.settings().then((s) => setSecret(s.auth.gateway_secret ?? ""));
-              }}
-            >
-              {secret ? "Hide secret" : "Show secret"}
-            </OpButton>
-            <OpButton
-              onClick={async () => {
-                try {
-                  await api.updateAuth("gateway", true);
-                  const s = await api.settings();
-                  setSecret(s.auth.gateway_secret ?? "");
-                  toast("ok", "Secret regenerated — update the gateway .env");
-                  reload();
-                } catch (e) {
-                  toast("err", e instanceof Error ? e.message : "Failed");
-                }
-              }}
-            >
-              Regenerate
-            </OpButton>
-            {secret && (
-              <code className="font-mono text-[11px] text-mid break-all select-all max-w-72">{secret}</code>
+      {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
+      {settings === null ? (
+        !res.error && <Skeleton h={60} />
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-x-8 gap-y-3 py-2">
+            <span className="font-mono text-tiny text-mid">
+              Sign-in{" "}
+              <span className="text-hi">{settings.auth.auth_mode === "gateway" ? "gateway trust" : "password"}</span>
+            </span>
+            <span className="font-mono text-tiny text-mid">
+              Address{" "}
+              <span className="text-hi">
+                {settings.bind.host}:{settings.bind.port}
+              </span>
+            </span>
+            {(version !== "" || uptime !== null) && (
+              <span className="font-mono text-tiny text-mid">
+                {version !== "" && (
+                  <>
+                    version <span className="text-hi">{version}</span>
+                  </>
+                )}
+                {version !== "" && uptime !== null && " · "}
+                {uptime !== null && <>up {fmtUptime(uptime)}</>}
+              </span>
             )}
-          </span>
-        )}
-        <span className="flex-1" />
-        <OpButton onClick={() => setPwOpen((v) => !v)}>{pwOpen ? "Cancel" : "Change password"}</OpButton>
-        <OpButton
-          danger
-          onClick={async () => {
-            try {
-              await api.logout();
-              window.location.reload();
-            } catch {
-              window.location.reload();
-            }
-          }}
-        >
-          Sign out
-        </OpButton>
-      </div>
-      {pwOpen && (
-        <div className="flex flex-wrap items-center gap-2 pb-2">
-          <input
-            type="password"
-            value={current}
-            onChange={(e) => setCurrent(e.target.value)}
-            placeholder="current"
-            className="bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi w-44"
-          />
-          <input
-            type="password"
-            value={next}
-            onChange={(e) => setNext(e.target.value)}
-            placeholder="new"
-            className="bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi w-44"
-          />
-          <OpButton
-            onClick={async () => {
-              try {
-                await api.setPassword(current, next);
-                toast("ok", "Password changed");
-                setPwOpen(false);
-                setCurrent("");
-                setNext("");
-              } catch (e) {
-                toast("err", e instanceof Error ? e.message : "Change failed");
-              }
-            }}
-          >
-            Save
-          </OpButton>
-        </div>
+            {settings.first_run && (
+              <span className="font-mono text-tiny" style={{ color: "var(--color-warn)" }}>
+                no config.yaml yet — defaults are in use
+              </span>
+            )}
+            <span className="flex-1" />
+            <OpButton onClick={() => setPwOpen((v) => !v)} disabled={pwBusy}>
+              {pwOpen ? "Cancel" : "Change password"}
+            </OpButton>
+            <OpButton danger onClick={() => void signOut()} disabled={signingOut}>
+              {signingOut ? "Signing out…" : "Sign out"}
+            </OpButton>
+          </div>
+
+          {settings.auth.auth_mode === "gateway" && (
+            <div className="py-2 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-tiny text-mid">
+                  Gateway secret <span className="text-hi">{secretSet ? "set" : "not set"}</span>
+                </span>
+                {!confirmRotate && (
+                  <OpButton danger onClick={() => setConfirmRotate(true)} disabled={rotating}>
+                    Regenerate secret
+                  </OpButton>
+                )}
+              </div>
+
+              {confirmRotate && (
+                <div className="flex flex-wrap items-center gap-2 bg-bg2 border border-line2 rounded-panel px-3 py-2.5">
+                  <span className="text-caption text-mid max-w-xl">
+                    Rotate the gateway secret? The new value is shown once and the old one stops working at the
+                    gateway — until you paste the new one into the gateway's config, this panel and every machine
+                    behind it are locked out of admin.
+                  </span>
+                  <OpButton danger onClick={() => void rotate()} disabled={rotating}>
+                    {rotating ? "Rotating…" : "Yes, rotate"}
+                  </OpButton>
+                  <OpButton onClick={() => setConfirmRotate(false)} disabled={rotating}>
+                    Cancel
+                  </OpButton>
+                </div>
+              )}
+
+              {secret && (
+                <div className="bg-bg2 border border-line2 rounded-panel p-3">
+                  <p className="font-mono text-tiny text-low mb-1">
+                    Copy this now — the engine will not show it again. Paste it into the gateway before leaving this
+                    page.
+                  </p>
+                  <code className="block font-mono text-[12px] break-all select-all" style={{ color: "var(--color-ok)" }}>
+                    {secret}
+                  </code>
+                  <div className="flex gap-1.5 mt-2.5">
+                    <OpButton onClick={() => void copySecret()}>{copied ? "Copied" : "Copy secret"}</OpButton>
+                    <OpButton
+                      onClick={() => {
+                        setSecret("");
+                        setCopied(false);
+                      }}
+                    >
+                      Done
+                    </OpButton>
+                  </div>
+                </div>
+              )}
+              {rotated && !secret && (
+                <p className="font-mono text-tiny text-low">
+                  Rotated — the gateway keeps the old value until you update it.
+                </p>
+              )}
+            </div>
+          )}
+
+          {pwOpen && (
+            <div className="flex flex-wrap items-center gap-2 pb-2">
+              <input
+                type="password"
+                value={current}
+                onChange={(e) => setCurrent(e.target.value)}
+                placeholder="current"
+                disabled={pwBusy}
+                className={`${FIELD} w-44`}
+              />
+              <input
+                type="password"
+                value={next}
+                onChange={(e) => setNext(e.target.value)}
+                placeholder="new"
+                disabled={pwBusy}
+                className={`${FIELD} w-44`}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !pwBusy) void savePassword();
+                }}
+              />
+              <OpButton onClick={() => void savePassword()} disabled={pwBusy}>
+                {pwBusy ? "Saving…" : "Save"}
+              </OpButton>
+            </div>
+          )}
+        </>
       )}
     </Section>
+  );
+}
+
+function fmtUptime(seconds: number): string {
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  return `${Math.max(minutes, 1)}m`;
+}
+
+/* ---------- primitives ---------- */
+
+/** Field chrome. 44px tall on phones (the CSS layer already floors the font
+ *  at 16px there, which is what stops Safari zooming). */
+const FIELD =
+  "bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi min-h-11 md:min-h-[26px] disabled:opacity-40";
+
+function ErrorStrip({ text, onRetry, busy }: { text: string; onRetry: () => void; busy: boolean }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 py-2.5">
+      <span className="text-caption" style={{ color: "var(--color-err)" }}>
+        {text}
+      </span>
+      <OpButton onClick={onRetry} disabled={busy}>
+        {busy ? "Retrying…" : "Retry"}
+      </OpButton>
+    </div>
   );
 }
 
@@ -640,9 +1291,10 @@ function OpButton({
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       disabled={disabled}
-      className="px-2.5 py-1 rounded-ctrl border text-[12px] font-medium transition-colors duration-150 disabled:opacity-40"
+      className="px-3 py-1.5 md:px-2.5 md:py-1 rounded-ctrl border text-[12px] font-medium transition-colors duration-150 disabled:opacity-40 disabled:cursor-not-allowed min-h-11 md:min-h-[26px]"
       style={{
         borderColor: danger ? "rgb(238 106 96 / 0.35)" : "var(--color-line2)",
         color: danger ? "var(--color-err)" : "var(--color-mid)",

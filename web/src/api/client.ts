@@ -1,19 +1,28 @@
 /**
  * One fetch layer for the whole panel. Errors carry the engine's message;
- * a 401 dispatches `hangar:unauthed` so the shell can gate the UI.
+ * a 401 dispatches `hangar:unauthed` so the shell can gate the UI — except
+ * on auth endpoints, where a 401 is an answer ("wrong password"), not a
+ * session drop.
  */
 import type {
   Account,
   ApiKey,
   AuthStatus,
+  AuthUpdateReply,
+  DeviceLoginPoll,
+  DeviceLoginStart,
   Environment,
-  ModelInfo,
-  RequestEvent,
+  ModelsReply,
+  PasswordReply,
   QuotaHistory,
+  RequestEvent,
   Routing,
   Settings,
+  StreamEvent,
+  StreamGap,
   Summary,
   UsageReply,
+  VisibilityUpdate,
 } from "./types";
 import type { Bucket } from "../lib/ranges";
 
@@ -21,38 +30,103 @@ export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
     super(message);
+    this.name = "ApiError";
     this.status = status;
   }
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+/** The engine's own budget; a slow aggregation over a month overruns it. */
+export const DEFAULT_TIMEOUT_MS = 20_000;
+/** Usage aggregation scans the store — give it room, not three times. */
+export const USAGE_TIMEOUT_MS = 60_000;
+
+/**
+ * Endpoints whose 401 is part of the conversation. A wrong current password
+ * or a wrong login must not tear the shell down; the form shows the error.
+ */
+const AUTH_ENDPOINTS = [
+  "/api/admin/login",
+  "/api/admin/logout",
+  "/api/admin/password",
+  "/api/admin/settings/auth",
+];
+
+function isAuthEndpoint(path: string): boolean {
+  const p = path.split("?")[0];
+  return AUTH_ENDPOINTS.some((a) => p === a || p.startsWith(a + "/"));
+}
+
+/** Several parallel calls fail at once on an expired session; one event is enough. */
+const UNAUTHED_DEDUPE_MS = 250;
+let lastUnauthedAt = 0;
+
+function dispatchUnauthed(path: string): void {
+  const now = Date.now();
+  if (now - lastUnauthedAt < UNAUTHED_DEDUPE_MS) return;
+  lastUnauthedAt = now;
+  window.dispatchEvent(new CustomEvent("hangar:unauthed", { detail: { path } }));
+}
+
+/** The server sends JSON errors, but a gateway 502 is text/plain and a CF
+ *  error page is HTML; both must still produce a readable toast. */
+async function errorMessage(res: Response): Promise<string> {
+  const fallback = res.statusText || `HTTP ${res.status}`;
+  let text = "";
+  try {
+    text = await res.text();
+  } catch {
+    return fallback;
+  }
+  if (!text.trim()) return fallback;
+  try {
+    const body = JSON.parse(text) as {
+      error?: { message?: string } | string;
+      message?: string;
+    };
+    const nested = typeof body?.error === "object" ? body.error?.message : undefined;
+    const flat = typeof body?.error === "string" ? body.error : undefined;
+    const m = nested ?? flat ?? (typeof body?.message === "string" ? body.message : undefined);
+    if (m) return m;
+  } catch {
+    /* not JSON — plain text or an HTML error page */
+  }
+  if (/^\s*</.test(text)) return fallback;
+  return text.trim().slice(0, 300) || fallback;
+}
+
+async function req<T>(path: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(path, {
-      signal: controller.signal,
       ...init,
+      signal: controller.signal,
       headers: { "Content-Type": "application/json", ...init?.headers },
     });
     if (!res.ok) {
-      let message = res.statusText;
-      try {
-        const body = await res.json();
-        message = body?.error?.message ?? message;
-      } catch {
-        /* keep statusText */
-      }
-      if (res.status === 401) window.dispatchEvent(new CustomEvent("hangar:unauthed"));
+      const message = await errorMessage(res);
+      if (res.status === 401 && !isAuthEndpoint(path)) dispatchUnauthed(path);
       throw new ApiError(res.status, message);
     }
     if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+    const text = await res.text();
+    if (text.trim() === "") return undefined as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new ApiError(res.status, "the engine's reply was not JSON");
+    }
+  } catch (err) {
+    if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+      throw new ApiError(0, `engine did not answer in ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }
 }
 
-const get = <T,>(path: string) => req<T>(path);
+const get = <T,>(path: string, timeoutMs?: number) => req<T>(path, undefined, timeoutMs);
 const post = <T,>(path: string, body?: unknown) =>
   req<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 const put = <T,>(path: string, body: unknown) =>
@@ -60,24 +134,175 @@ const put = <T,>(path: string, body: unknown) =>
 const del = <T,>(path: string) => req<T>(path, { method: "DELETE" });
 
 export interface UsageQuery {
-  from: Date;
-  to: Date;
-  bucket: Bucket;
+  from?: Date;
+  to?: Date;
+  bucket?: Bucket;
   group_by?: "none" | "provider" | "model" | "key" | "account";
+  /** Shorthand range: "24h" | "30d" | "8w". Wins over from/to. */
+  window?: string;
+}
+
+/** Auth changes broadcast to sibling tabs; a logout must not linger on
+ *  another tab's live feed. */
+const AUTH_CHANNEL = "hangar:auth";
+export type AuthSignal = "login" | "logout";
+
+export function broadcastAuth(signal: AuthSignal): void {
+  try {
+    if (typeof BroadcastChannel === "undefined") return;
+    const bc = new BroadcastChannel(AUTH_CHANNEL);
+    bc.postMessage(signal);
+    bc.close();
+  } catch {
+    /* the visibilitychange recheck still covers old browsers */
+  }
+}
+
+export function subscribeAuthSignal(cb: (signal: AuthSignal) => void): () => void {
+  if (typeof BroadcastChannel === "undefined") return () => {};
+  const bc = new BroadcastChannel(AUTH_CHANNEL);
+  bc.onmessage = (m: MessageEvent) => {
+    if (m.data === "login" || m.data === "logout") cb(m.data);
+  };
+  return () => bc.close();
+}
+
+/** A connected feed that says nothing for this long is probably stalled. */
+export const STREAM_STALL_MS = 45_000;
+
+export interface StreamHandlers {
+  /** Every decoded request, with the server sequence attached as `.seq`. */
+  onEvent?: (frame: StreamEvent) => void;
+  onState?: (state: "open" | "closed") => void;
+  /** Rows were lost (slow consumer or replay-window overrun): re-fetch the backlog. */
+  onGap?: (gap: StreamGap) => void;
+  onPing?: () => void;
+}
+
+export interface EventStreamHandle {
+  close(): void;
+  /** Sequence of the last frame seen; null before the first. */
+  lastEventId(): number | null;
+}
+
+/**
+ * The live feed, on the server's named events. `id:` is parsed into the
+ * frame's sequence (EventSource also re-sends it as Last-Event-ID on
+ * reconnect, which the server replays from its ring). Pings are real named
+ * events, so silence is detectable: 45s of nothing closes the stream and
+ * reports `closed` instead of pretending to be live forever.
+ */
+export function openEventStream(handlers: StreamHandlers): EventStreamHandle {
+  const es = new EventSource("/api/admin/events/stream");
+  let seq: number | null = null;
+  let timer: number | undefined;
+
+  const touch = () => {
+    if (timer !== undefined) window.clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      if (es.readyState === EventSource.CLOSED) return;
+      handlers.onState?.("closed");
+      es.close();
+    }, STREAM_STALL_MS);
+  };
+
+  const parseID = (raw: string | undefined, fallback: number | null): number | null => {
+    if (!raw) return fallback;
+    const n = Number.parseInt(raw, 10);
+    return Number.isFinite(n) ? n : fallback;
+  };
+
+  const emit = (raw: string, rawID: string | undefined) => {
+    let event: RequestEvent;
+    try {
+      event = JSON.parse(raw) as RequestEvent;
+    } catch {
+      return;
+    }
+    const id = parseID(rawID, seq);
+    seq = id;
+    if (id !== null) event.seq = id; // canonical dedupe key for the feed
+    handlers.onEvent?.({ seq: id, event });
+  };
+
+  es.onopen = () => {
+    touch();
+    handlers.onState?.("open");
+  };
+  es.onerror = () => {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+    // CONNECTING means the browser retries on its own; CLOSED is final.
+    handlers.onState?.("closed");
+    if (es.readyState === EventSource.CLOSED) es.close();
+  };
+
+  es.addEventListener("request", (m) => {
+    touch();
+    const msg = m as MessageEvent<string>;
+    emit(msg.data, msg.lastEventId);
+  });
+  es.addEventListener("gap", (m) => {
+    touch();
+    try {
+      handlers.onGap?.(JSON.parse((m as MessageEvent<string>).data) as StreamGap);
+    } catch {
+      handlers.onGap?.({ reason: "unknown", dropped: -1, last_id: seq ?? 0 });
+    }
+  });
+  es.addEventListener("ping", () => {
+    touch();
+    handlers.onPing?.();
+  });
+  // Named events never reach onmessage; only a proxy that strips event
+  // names lands here, and then the data is the same request payload.
+  es.onmessage = (m) => {
+    touch();
+    emit(m.data, m.lastEventId);
+  };
+  touch();
+
+  return {
+    close: () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      es.close();
+    },
+    lastEventId: () => seq,
+  };
+}
+
+export interface SubscribeOptions {
+  onGap?: (gap: StreamGap) => void;
+  onPing?: () => void;
 }
 
 export const api = {
   authStatus: () => get<AuthStatus>("/api/admin/auth/status"),
-  login: (password: string) => post("/api/admin/login", { password }),
-  logout: () => post("/api/admin/logout"),
-  setPassword: (current: string, next: string) => post("/api/admin/password", { current, next }),
-  setPasswordFirst: (password: string) => post("/api/admin/password", { password }),
+  login: (password: string) => post<{ ok?: boolean }>("/api/admin/login", { password }),
+  logout: async () => {
+    await post("/api/admin/logout");
+    broadcastAuth("logout");
+  },
+  setPassword: (current: string, next: string) =>
+    post<PasswordReply>("/api/admin/password", { current, next }),
+  /** First run: the reply is 201 {bootstrap:true, authed:true} plus the session cookie. */
+  setPasswordFirst: (password: string) =>
+    post<PasswordReply>("/api/admin/password", { password }),
 
-  usage: (q: UsageQuery) =>
-    get<UsageReply>(
-      `/api/admin/usage?from=${Math.floor(q.from.getTime() / 1000)}&to=${Math.floor(q.to.getTime() / 1000)}&bucket=${q.bucket}` +
-        (q.group_by ? `&group_by=${q.group_by}` : ""),
-    ),
+  usage: (q: UsageQuery) => {
+    const p = new URLSearchParams();
+    if (q.window) {
+      p.set("window", q.window);
+    } else {
+      if (q.from) p.set("from", String(Math.floor(q.from.getTime() / 1000)));
+      if (q.to) p.set("to", String(Math.floor(q.to.getTime() / 1000)));
+    }
+    if (q.bucket) p.set("bucket", q.bucket);
+    if (q.group_by) p.set("group_by", q.group_by);
+    return req<UsageReply>(`/api/admin/usage?${p.toString()}`, undefined, USAGE_TIMEOUT_MS);
+  },
 
   summary: () => get<Summary>("/api/admin/summary"),
   accounts: () => get<{ accounts: Account[] }>("/api/admin/accounts").then((r) => r.accounts),
@@ -85,14 +310,9 @@ export const api = {
   resumeAccount: (id: string) => post(`/api/admin/accounts/${encodeURIComponent(id)}/resume`),
   deleteAccount: (id: string) => del(`/api/admin/accounts/${encodeURIComponent(id)}`),
   deviceLoginStart: (provider: string, label?: string) =>
-    post<{ device_code: string; user_code?: string; verification_url?: string; interval_sec?: number }>(
-      "/api/admin/accounts/login/start",
-      { provider, label },
-    ),
+    post<DeviceLoginStart>("/api/admin/accounts/login/start", { provider, label }),
   deviceLoginPoll: (deviceCode: string) =>
-    post<{ status: string; account?: Account }>("/api/admin/accounts/login/poll", {
-      device_code: deviceCode,
-    }),
+    post<DeviceLoginPoll>("/api/admin/accounts/login/poll", { device_code: deviceCode }),
   deviceLoginCancel: (deviceCode: string) =>
     post("/api/admin/accounts/login/cancel", { device_code: deviceCode }),
 
@@ -110,10 +330,15 @@ export const api = {
     get<{ environments: Environment[] }>("/api/admin/environments").then((r) => r.environments),
   deleteEnvironment: (id: number) => del(`/api/admin/environments/${id}`),
 
-  models: () => get<{ models: ModelInfo[] }>("/api/admin/models").then((r) => r.models),
+  /** The full catalog reply, including hidden entries the catalog lost. */
+  modelsState: () => get<ModelsReply>("/api/admin/models"),
+  models: () => get<ModelsReply>("/api/admin/models").then((r) => r.models),
   /** Full-set replace of the hidden list (qualified "provider/model" ids). */
   setModelsHidden: (hidden: string[]) =>
-    put("/api/admin/models/visibility", { hidden }),
+    put<ModelsReply>("/api/admin/models/visibility", { hidden }),
+  /** Merge delta: hide these, show those, leave the rest untouched. */
+  setModelsVisibility: (change: VisibilityUpdate) =>
+    put<ModelsReply>("/api/admin/models/visibility", change),
 
   routing: () => get<Routing>("/api/admin/routing"),
   updateRouting: (r: Routing) =>
@@ -125,31 +350,38 @@ export const api = {
       failover: r.failover,
     }),
 
+  /** No config_yaml and no gateway secret here — the write-only contract. */
   settings: () => get<Settings>("/api/admin/settings"),
-  updateAuth: (auth_mode: string, regenerate_secret: boolean) =>
-    post<{ auth: { auth_mode: string; gateway_secret?: string } }>("/api/admin/settings/auth", {
+  /** Mint/rotate reply carries the new secret exactly once. */
+  updateAuth: (auth_mode: string, regenerate_secret: boolean, password?: string) =>
+    post<AuthUpdateReply>("/api/admin/settings/auth", {
       auth_mode,
       regenerate_secret,
+      ...(password ? { password } : {}),
     }),
 
-  quotaHistory: (window: "6h" | "24h" | "7d") =>
-    get<QuotaHistory>(`/api/admin/quota-history?window=${window}`),
+  quotaHistory: (window: "6h" | "24h" | "7d" | "30d" | string) =>
+    get<QuotaHistory>(`/api/admin/quota-history?window=${encodeURIComponent(window)}`),
 
   eventsRecent: (limit = 60) =>
     get<{ events: RequestEvent[] }>(`/api/admin/events/recent?limit=${limit}`).then((r) => r.events),
 
-  /** Live feed — returns a closer. */
-  subscribeEvents(cb: (e: RequestEvent) => void, onState?: (s: "open" | "closed") => void): () => void {
-    const es = new EventSource("/api/admin/events/stream");
-    es.onopen = () => onState?.("open");
-    es.onerror = () => onState?.("closed");
-    es.onmessage = (m) => {
-      try {
-        cb(JSON.parse(m.data) as RequestEvent);
-      } catch {
-        /* heartbeat line */
-      }
-    };
-    return () => es.close();
+  /**
+   * Live feed — returns a closer. The callback gets each request with the
+   * server sequence attached, so the feed's dedupe key survives reconnects
+   * and replays. `lastEventId` is reachable through openEventStream.
+   */
+  subscribeEvents(
+    cb: (e: RequestEvent) => void,
+    onState?: (s: "open" | "closed") => void,
+    opts?: SubscribeOptions,
+  ): () => void {
+    const handle = openEventStream({
+      onEvent: (frame) => cb(frame.event),
+      onState,
+      onGap: opts?.onGap,
+      onPing: opts?.onPing,
+    });
+    return handle.close;
   },
 };

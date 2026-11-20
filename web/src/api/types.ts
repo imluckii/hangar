@@ -1,5 +1,10 @@
 /** Wire shapes — the engine's admin API, typed. */
 
+/**
+ * One aggregate bucket row. The engine omits `group` when it is empty
+ * (pre-v3 rows can lack a model or key), so readers normalize with
+ * `r.group ?? ""`; the type stays a plain string to match the chart layer.
+ */
 export interface AggRow {
   bucket: string;
   group: string;
@@ -10,6 +15,12 @@ export interface AggRow {
   cached_tokens: number;
   latency_ms_sum: number;
   ttft_ms_sum: number;
+  /**
+   * Rows in the bucket that actually reported a first token. The ttft
+   * average is ttft_ms_sum / ttft_count — never / requests, which would
+   * read every non-streamed row as instantaneous.
+   */
+  ttft_count: number;
 }
 
 export interface UsageReply {
@@ -19,6 +30,10 @@ export interface UsageReply {
   bucket: string;
   group_by: string;
   rows: AggRow[];
+  /** The store's row cap cut the result short: totals are partial. */
+  truncated: boolean;
+  /** Oldest retained request, unix ms; 0 = empty store. */
+  data_start: number;
 }
 
 export interface LimitWindow {
@@ -76,6 +91,20 @@ export interface ModelInfo {
   reasoning_levels?: string[];
 }
 
+/** GET /api/admin/models and the visibility reply: the catalog plus hidden
+ *  entries that no longer match any catalog row (kept so they can be
+ *  un-hidden instead of lost). */
+export interface ModelsReply {
+  models: ModelInfo[];
+  unknown_hidden: string[];
+}
+
+/**
+ * PUT /api/admin/models/visibility accepts either a full replace
+ * (`{hidden:[...]}`) or a merge delta (`{hide:[],show:[]}`).
+ */
+export type VisibilityUpdate = { hidden: string[] } | { hide: string[]; show: string[] };
+
 export interface Routing {
   strategy: string;
   session_affinity: boolean;
@@ -84,10 +113,26 @@ export interface Routing {
   model_providers: Record<string, string>;
 }
 
+export interface Bind {
+  host: string;
+  port: number;
+}
+
+/** GET /api/admin/settings. Deliberately carries no raw config and no
+ *  gateway secret — the secret is minted/shown once by the auth POST. */
 export interface Settings {
-  bind: { host: string; port: number };
-  auth: { auth_mode: string; gateway_secret?: string; has_secret: boolean };
-  config_yaml: string;
+  bind: Bind;
+  auth: { auth_mode: string; has_secret: boolean };
+  /** config.yaml does not exist on disk yet */
+  first_run: boolean;
+}
+
+/** POST /api/admin/settings/auth — the GET shape plus the new secret, which
+ *  appears only on a mint/rotate reply. */
+export interface AuthUpdateReply {
+  bind: Bind;
+  auth: { auth_mode: string; has_secret: boolean; gateway_secret?: string };
+  first_run: boolean;
 }
 
 export interface AuthStatus {
@@ -99,10 +144,12 @@ export interface AuthStatus {
 
 export interface RequestEvent {
   time: string;
+  /** When the request finished (time + latency); the feed orders by this. */
+  completed_at?: string;
   account_id: string;
   provider: string;
   model: string;
-  key_name: string;
+  key_name?: string;
   face: string;
   stream: boolean;
   status: number;
@@ -112,11 +159,35 @@ export interface RequestEvent {
   output_tokens: number;
   total_tokens: number;
   cached_tokens: number;
-  error_kind: string;
-  error: string;
+  reasoning_tokens?: number;
+  /** Requested reasoning effort (low/medium/high/…). */
+  effort?: string;
+  /** Pool failover attempts; 1 (or absent) = clean. */
+  attempts?: number;
+  /** Affinity/session key the pool routed on. */
+  session?: string;
+  error_kind?: string;
+  error?: string;
+  /** Live-feed sequence id (SSE `id:`); absent on stored rows. */
+  seq?: number;
+}
+
+/** One frame off the live feed: the server sequence and the decoded event. */
+export interface StreamEvent {
+  seq: number | null;
+  event: RequestEvent;
+}
+
+/** `event: gap` payload — rows were lost, the backlog must be re-fetched. */
+export interface StreamGap {
+  reason: string;
+  /** Rows lost; negative means "more than the buffer holds". */
+  dropped: number;
+  last_id: number;
 }
 
 export interface QuotaHistory {
+  window?: string;
   accounts: {
     account_id: string;
     ts: string;
@@ -125,9 +196,13 @@ export interface QuotaHistory {
     secondary_used: number;
     secondary_resets_s: number;
   }[];
-  pooled?: { remaining_pct: number; accounts: number; drain_per_hour: number };
-  pooled_weekly?: { remaining_pct: number; accounts: number; drain_per_hour: number };
+  pooled?: { remaining_pct: number; total_pct?: number; accounts: number; drain_per_hour: number };
+  pooled_weekly?: { remaining_pct: number; total_pct?: number; accounts: number; drain_per_hour: number };
   series: { ts: string; remaining_pct: number; total_pct: number; drain_per_hour?: number }[];
+  /** First series point actually present (window start when the store is empty). */
+  series_from?: string;
+  /** The store's row cap stopped the scan early. */
+  truncated?: boolean;
 }
 
 export interface Summary {
@@ -142,4 +217,28 @@ export interface Summary {
     cooldown_accounts: number;
     error_accounts: number;
   };
+}
+
+/** POST /api/admin/password (bootstrap) — a session cookie rides along. */
+export interface PasswordReply {
+  ok: boolean;
+  bootstrap?: boolean;
+  authed?: boolean;
+}
+
+export interface DeviceLoginStart {
+  device_code: string;
+  user_code?: string;
+  verification_url?: string;
+  interval_sec?: number;
+  expires_at?: string;
+}
+
+/** POST /api/admin/accounts/login/poll. `message` and `error` are always
+ *  present so the wizard can show the provider's own text. */
+export interface DeviceLoginPoll {
+  status: "pending" | "complete" | "expired";
+  message?: string;
+  error?: string;
+  account?: Account;
 }
