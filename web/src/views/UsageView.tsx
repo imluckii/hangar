@@ -259,7 +259,7 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
             {updatedAt != null ? ` · updated ${fmtAgo((clock - updatedAt) / 1000)}` : ""}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
           {view === "custom" && (
             <>
               <span className="flex flex-wrap items-center gap-1.5">
@@ -298,7 +298,7 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
               </span>
             </>
           )}
-          <nav className="seg overflow-x-auto max-w-full" aria-label="Period">
+          <nav className="seg overflow-x-auto max-w-full min-w-0" aria-label="Period">
             {VIEW_TABS.map((t) => (
               <button key={t.id} aria-pressed={view === t.id} onClick={() => setView(t.id)}>
                 {t.label}
@@ -580,17 +580,21 @@ function Body({
             sub={<span>first token {ttftAvg == null ? "—" : fmtMs(ttftAvg)}</span>}
           />
           {fav ? (
-            <StatCardText
-              label="Top model"
-              text={fav.group ? tailCode(fav.group) : "Unknown"}
-              sub={
-                <span>
-                  {fmtCompact(tok(fav))} · {fmtPct(tok(fav), modelTokensSum, 0)}
-                </span>
-              }
-            />
+            <div className="max-md:col-span-2">
+              <StatCardText
+                label="Top model"
+                text={fav.group ? tailCode(fav.group) : "Unknown"}
+                sub={
+                  <span>
+                    {fmtCompact(tok(fav))} · {fmtPct(tok(fav), modelTokensSum, 0)}
+                  </span>
+                }
+              />
+            </div>
           ) : (
-            <StatCard label="Top model" value={0} fmt={() => "—"} />
+            <div className="max-md:col-span-2">
+              <StatCard label="Top model" value={0} fmt={() => "—"} />
+            </div>
           )}
         </div>
         {errorKinds.length > 0 && (

@@ -76,7 +76,7 @@ export function StatCard({
     <div className="bg-bg1 border border-line rounded-[14px] p-[18px] min-h-[104px] flex flex-col">
       <div className="text-tiny font-mono text-low mb-2">{label}</div>
       <div className={`font-mono ${size} leading-none text-hi tabular mt-auto truncate`}>{text}</div>
-      <div className="text-tiny font-mono text-mid mt-2 min-h-[14px] truncate">{sub ?? ""}</div>
+      <div className="text-tiny font-mono text-mid mt-2 min-h-[14px] leading-snug">{sub ?? ""}</div>
     </div>
   );
 }
@@ -95,7 +95,7 @@ export function StatCardText({
     <div className="bg-bg1 border border-line rounded-[14px] p-[18px] min-h-[104px] flex flex-col">
       <div className="text-tiny font-mono text-low mb-2">{label}</div>
       <div className="font-mono text-[22px] leading-none text-hi mt-auto truncate">{text}</div>
-      <div className="text-tiny font-mono text-mid mt-2 min-h-[14px] truncate">{sub ?? ""}</div>
+      <div className="text-tiny font-mono text-mid mt-2 min-h-[14px] leading-snug">{sub ?? ""}</div>
     </div>
   );
 }
