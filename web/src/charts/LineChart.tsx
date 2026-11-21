@@ -129,7 +129,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
           <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} fmt={valueFmt} />
 
           {series.map((l) => (
-            <g key={l.key}>
+            <g key={`${ariaLabel}-${l.key}`} className="chart-line">
               {l.runs.map((run, ri) => (
                 <path
                   key={ri}

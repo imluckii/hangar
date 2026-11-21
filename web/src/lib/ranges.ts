@@ -79,8 +79,8 @@ export function resolveWindow(view: ViewId, now: Date, custom: { from: Date; to:
         return { from, to: n, bucket: "day", title: rangeTitle(from, n) };
       }
       const from =
-        custom.from.getTime() < n.getTime() - MAX_WINDOW_MS
-          ? new Date(n.getTime() - MAX_WINDOW_MS)
+        custom.from.getTime() < custom.to.getTime() - MAX_WINDOW_MS
+          ? new Date(custom.to.getTime() - MAX_WINDOW_MS)
           : custom.from;
       const span = custom.to.getTime() - from.getTime();
       return {

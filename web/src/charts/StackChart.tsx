@@ -9,7 +9,7 @@ export interface Stack {
   key: string;
   label: string;
   color: string;
-  values: number[];
+  values: (number | null)[];
 }
 
 interface Props {
@@ -26,7 +26,7 @@ interface Props {
 }
 
 /** A finite, non-negative bucket value; anything else counts as empty. */
-const pos = (v: number | undefined): number =>
+const pos = (v: number | null | undefined): number =>
   typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
 
 /** Rounded-top bar path. */
@@ -66,12 +66,12 @@ export function StackChart({
   const yMax = useMemo(
     () =>
       mode === "compare"
-        ? axisMax(stacks.flatMap((st) => st.values))
+        ? axisMax(stacks.flatMap((st) => st.values).filter((v): v is number => v != null))
         : niceCeil(Math.max(...totals, 0) * 1.05),
     [mode, stacks, totals],
   );
 
-  const y = (v: number) => m.top + plotH - (pos(v) / yMax) * plotH;
+  const y = (v: number | null) => m.top + plotH - (pos(v) / yMax) * plotH;
   const xAt = (i: number) => m.left + band * (i + 0.5);
   const pairWidth = mode === "compare" ? Math.min(band * 0.36, 16) : Math.min(band * 0.66, 34);
   const barGap = Math.min(2, pairWidth * 0.15);
@@ -82,7 +82,7 @@ export function StackChart({
     let best = "";
     let bestSum = -1;
     for (const st of stacks) {
-      const s = st.values.reduce((a, b) => a + pos(b), 0);
+      const s = st.values.reduce<number>((a, b) => a + pos(b), 0);
       if (s > bestSum) {
         bestSum = s;
         best = st.key;
@@ -172,7 +172,7 @@ export function StackChart({
   const s0 = stacks[0];
   const s1 = stacks[1];
   const singleSeries = Boolean(s0) !== Boolean(s1);
-  const barHeight = (v: number) => Math.max(0, y(0) - y(v));
+  const barHeight = (v: number | null) => Math.max(0, y(0) - y(v));
 
   return (
     <div
@@ -346,10 +346,10 @@ export function StackChart({
           {mode === "compare" ? (
             <>
               {s0 && (
-                <TipRow color={seriesColor(s0.color)} label={s0.label} value={pos(s0.values[active])} fmt={valueFmt} />
+                <TipRow color={seriesColor(s0.color)} label={s0.label} value={s0.values[active] ?? null} fmt={valueFmt} />
               )}
               {s1 && (
-                <TipRow color={seriesColor(s1.color)} label={s1.label} value={pos(s1.values[active])} fmt={valueFmt} />
+                <TipRow color={seriesColor(s1.color)} label={s1.label} value={s1.values[active] ?? null} fmt={valueFmt} />
               )}
             </>
           ) : (
@@ -391,7 +391,7 @@ export function StackChart({
             <tr key={g.key}>
               <th scope="row">{g.label}</th>
               {tableCols(mode, s0, s1, stacks).map((st) => (
-                <td key={st.key}>{valueFmt(pos(st.values[gi]))}</td>
+                <td key={st.key}>{st.values[gi] == null ? "Unavailable" : valueFmt(pos(st.values[gi]))}</td>
               ))}
               {mode !== "compare" && <td>{valueFmt(totals[gi] ?? 0)}</td>}
             </tr>
@@ -416,7 +416,7 @@ function TipRow({
 }: {
   color: string;
   label: string;
-  value: number;
+  value: number | null;
   fmt: (n: number) => string;
 }) {
   return (
@@ -425,7 +425,7 @@ function TipRow({
         <i className="inline-block w-[7px] h-[7px] rounded-full" style={{ background: color }} />
         {label}
       </span>
-      <span className="font-mono text-[11px] text-hi tabular">{fmt(value)}</span>
+      <span className="font-mono text-[11px] text-hi tabular">{value == null ? "Unavailable" : fmt(value)}</span>
     </div>
   );
 }

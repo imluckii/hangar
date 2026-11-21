@@ -12,9 +12,9 @@ function prefersReducedMotion(): boolean {
 }
 
 /** Tween a figure when its value changes — numbers glide, they don't jump. */
-export function useTween(target: number, dur = 450): number {
-  const [value, setValue] = useState(target);
-  const fromRef = useRef(target);
+export function useTween(target: number, dur = 480): number {
+  const [value, setValue] = useState(() => prefersReducedMotion() ? target : 0);
+  const fromRef = useRef(value);
   const rafRef = useRef(0);
 
   useEffect(() => {

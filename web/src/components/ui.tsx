@@ -73,7 +73,7 @@ export function StatCard({
   // 28px in a two-column phone card (~137px of usable width). Step down first.
   const size = text.length > 8 ? "text-[20px] md:text-[24px]" : "text-[28px] md:text-[30px]";
   return (
-    <div className="bg-bg1 border border-line rounded-[14px] p-[18px] min-h-[104px] flex flex-col">
+    <div className="stat-card bg-bg1 border border-line rounded-[14px] p-[18px] min-h-[120px] h-full flex flex-col">
       <div className="text-tiny font-mono text-low mb-2">{label}</div>
       <div className={`font-mono ${size} leading-none text-hi tabular mt-auto truncate`}>{text}</div>
       <div className="text-tiny font-mono text-mid mt-2 min-h-[14px] leading-snug">{sub ?? ""}</div>
@@ -92,7 +92,7 @@ export function StatCardText({
   sub?: ReactNode;
 }) {
   return (
-    <div className="bg-bg1 border border-line rounded-[14px] p-[18px] min-h-[104px] flex flex-col">
+    <div className="stat-card bg-bg1 border border-line rounded-[14px] p-[18px] min-h-[120px] h-full flex flex-col">
       <div className="text-tiny font-mono text-low mb-2">{label}</div>
       <div className="font-mono text-[22px] leading-none text-hi mt-auto truncate">{text}</div>
       <div className="text-tiny font-mono text-mid mt-2 min-h-[14px] leading-snug">{sub ?? ""}</div>
@@ -120,7 +120,7 @@ export function RankRow({
   pct?: number;
 }) {
   return (
-    <div className="py-[10px] border-b border-line last:border-0 min-h-[44px]">
+    <div className="rank-row py-[12px] border-b border-line last:border-0 min-h-[44px]">
       <div className="flex items-baseline justify-between gap-4">
         <span className="flex items-center gap-2.5 min-w-0">
           {color && <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: color }} />}
@@ -129,13 +129,13 @@ export function RankRow({
           {meta && <span className="font-mono text-tiny text-low shrink-0">{meta}</span>}
         </span>
         <span className="flex items-baseline gap-2.5 shrink-0">
-          {pct != null && <span className="font-mono text-tiny text-low tabular">{Math.round(pct * 100)}%</span>}
+          {pct != null && <span className="font-mono text-tiny text-low tabular">{pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%</span>}
           {value != null && <span className="font-mono text-[13px] text-mid tabular">{value}</span>}
         </span>
       </div>
       {bar && (
         <div className="sharebar mt-2">
-          <i style={{ width: `${Math.max(share * 100, 1.5)}%`, background: color ?? "var(--color-mid)" }} />
+          <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: color ?? "var(--color-mid)" }} />
         </div>
       )}
     </div>

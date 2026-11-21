@@ -885,8 +885,9 @@ type AggRow struct {
 	LatencyMsSum int64     `json:"latency_ms_sum"`
 	TtftMsSum    int64     `json:"ttft_ms_sum"`
 	// TtftCount is how many rows in the bucket actually reported time to
-	// first token (ttft_ms > 0). TtftMsSum covers only those rows, so the
-	// average is TtftMsSum/TtftCount, never /Requests.
+	// first token (ttft_ms > 0 on a streamed row). TtftMsSum covers only
+	// those rows, so the average is TtftMsSum/TtftCount, never /Requests.
+	// Non-streamed rows carry meaningless 1-9ms values and are excluded.
 	TtftCount int64 `json:"ttft_count"`
 }
 
@@ -972,8 +973,8 @@ func (s *Store) Aggregate(ctx context.Context, q AggregateQuery) ([]AggRow, erro
 		       COALESCE(SUM(output_tokens), 0),
 		       COALESCE(SUM(cached_tokens), 0),
 		       COALESCE(SUM(latency_ms), 0),
-		       COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN ttft_ms ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN 1 ELSE 0 END), 0)
+		       COALESCE(SUM(CASE WHEN ttft_ms > 0 AND stream = 1 THEN ttft_ms ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN ttft_ms > 0 AND stream = 1 THEN 1 ELSE 0 END), 0)
 		FROM requests
 		WHERE %s
 		GROUP BY bucket, grp

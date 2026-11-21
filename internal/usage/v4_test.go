@@ -258,8 +258,10 @@ func TestAggregateTtftCount(t *testing.T) {
 	for _, e := range []Event{
 		{Time: base, Status: 200, TTFTMS: 0, LatencyMS: 10}, // non-stream: no TTFT
 		{Time: base.Add(time.Second), Status: 200, TTFTMS: 0, LatencyMS: 20},
-		{Time: base.Add(2 * time.Second), Status: 200, TTFTMS: 60, LatencyMS: 30},
-		{Time: base.Add(3 * time.Second), Status: 200, TTFTMS: 40, LatencyMS: 40},
+		{Time: base.Add(2 * time.Second), Status: 200, TTFTMS: 60, LatencyMS: 30, Stream: true},
+		{Time: base.Add(3 * time.Second), Status: 200, TTFTMS: 40, LatencyMS: 40, Stream: true},
+		// non-streamed rows can carry junk 1-9ms ttft values; excluded.
+		{Time: base.Add(4 * time.Second), Status: 200, TTFTMS: 5, LatencyMS: 50},
 	} {
 		s.Record(e)
 	}
@@ -278,11 +280,11 @@ func TestAggregateTtftCount(t *testing.T) {
 	if r.TtftCount != 2 || r.TtftMsSum != 100 {
 		t.Errorf("ttft count/sum = %d/%d, want 2/100", r.TtftCount, r.TtftMsSum)
 	}
-	if r.LatencyMsSum != 100 {
-		t.Errorf("latency sum = %d, want 100 (all rows, unchanged)", r.LatencyMsSum)
+	if r.LatencyMsSum != 150 {
+		t.Errorf("latency sum = %d, want 150 (all rows, unchanged)", r.LatencyMsSum)
 	}
-	if r.Requests != 4 {
-		t.Errorf("requests = %d, want 4", r.Requests)
+	if r.Requests != 5 {
+		t.Errorf("requests = %d, want 5", r.Requests)
 	}
 }
 

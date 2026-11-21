@@ -21,16 +21,11 @@ type ExtraFields = RequestEvent & {
 };
 
 /**
- * One row's identity: the server seq when present, else a canonical
- * time+model+key triple. The timestamp is normalized to milliseconds first —
- * the stream sends nanoseconds and the store milliseconds, so raw strings
- * never match. Dedupe and React keys share this, so a prepended row never
- * remounts the rows under it.
+ * Use the same time+model+key identity for persisted and streamed rows.
+ * The timestamp is normalized to milliseconds because the stream can send
+ * finer precision than the store. Dedupe and React keys share this identity.
  */
 function eventKey(e: RequestEvent): string {
-  const s = e as ExtraFields;
-  const seq = s.seq ?? s.id;
-  if (typeof seq === "number" || (typeof seq === "string" && seq !== "")) return `seq:${seq}`;
   const ms = Date.parse(e.time);
   return `${Number.isFinite(ms) ? ms : e.time}|${e.model}|${e.key_name ?? ""}`;
 }
@@ -75,7 +70,7 @@ function utcClock(iso: string): string {
   return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
 }
 
-const isFailure = (e: RequestEvent) => e.status >= 400 || !!e.error_kind;
+const isFailure = (e: RequestEvent) => e.status !== 499 && e.error_kind !== "cancel" && (e.status >= 400 || !!e.error_kind);
 
 /** The tower: every request the pool served, live. */
 export default function TowerView() {
@@ -151,6 +146,15 @@ export default function TowerView() {
           .catch(() => {
             if (!dead) setAuthNote("the panel could not reach the engine");
           });
+      },
+      {
+        onPing: () => { lastEvent.current = Date.now(); setStale(false); },
+        onGap: () => {
+          // Replay was incomplete; reconcile with the persisted recent log.
+          api.eventsRecent(CAP).then((rows) => {
+            if (!dead) setEvents((prev) => mergeEvents(prev ?? [], rows));
+          }).catch(() => { if (!dead) setStale(true); });
+        },
       },
     );
 
@@ -304,11 +308,11 @@ function TowerRow({ e }: { e: RequestEvent }) {
   const bad = isFailure(e);
   const tokens = e.total_tokens || e.input_tokens + e.output_tokens;
   const tokenText = tokens > 0 ? fmtCompact(tokens) : "—";
-  const firstToken = fmtMs(e.ttft_ms);
+  const firstToken = e.stream ? fmtMs(e.ttft_ms) : "—";
   const failText = e.error_kind || String(e.status);
 
   return (
-    <div className="border-b border-line hover:bg-bg1 transition-colors duration-100">
+    <div className={`feed-row border-b border-line hover:bg-bg1 transition-colors duration-100 ${e.seq != null ? "feed-arrival" : ""}`}>
       {/* md+: the ledger line */}
       <div className="hidden md:grid grid-cols-[72px_1fr_140px_130px_110px_80px] gap-4 items-center py-2 font-mono text-tiny">
         <span className="text-low tabular">{utcClock(eventClock(e))}</span>
@@ -316,8 +320,8 @@ function TowerRow({ e }: { e: RequestEvent }) {
           <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: providerColor(e.provider) }} />
           <span className="tail shrink-0">{tailCode(e.model)}</span>
           <span className="text-mid truncate">{e.model}</span>
-          {bad && (
-            <span className="truncate" style={{ color: "var(--color-err)" }} title={e.error}>
+          {(bad || e.error_kind === "cancel") && (
+            <span className="truncate" style={{ color: bad ? "var(--color-err)" : "var(--color-low)" }} title={e.error}>
               {failText}
             </span>
           )}
@@ -348,8 +352,8 @@ function TowerRow({ e }: { e: RequestEvent }) {
           <span className="shrink-0">{tokenText} tok</span>
           <span className="shrink-0">{fmtMs(e.latency_ms)}</span>
           <span className="shrink-0">1st {firstToken}</span>
-          {bad && (
-            <span className="truncate" style={{ color: "var(--color-err)" }} title={e.error}>
+          {(bad || e.error_kind === "cancel") && (
+            <span className="truncate" style={{ color: bad ? "var(--color-err)" : "var(--color-low)" }} title={e.error}>
               {failText}
             </span>
           )}

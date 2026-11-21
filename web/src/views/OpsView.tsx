@@ -171,7 +171,7 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
           {res.data.map((a) => (
             <div key={a.id} className="flex flex-wrap md:flex-nowrap items-center gap-x-5 gap-y-1 py-3 border-b border-line">
               <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: statusColor(a.state) }} />
-              <span className="w-40 truncate text-small text-hi" title={a.id}>
+              <span className="min-w-0 max-w-full break-all md:w-40 md:truncate text-small text-hi" title={a.id}>
                 {a.label}
               </span>
               <span className="w-28 font-mono text-tiny text-mid">{providerLabel(a.provider)}</span>
@@ -182,12 +182,12 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
               </span>
               {a.limits?.primary && (
                 <span className="font-mono text-tiny text-low tabular">
-                  5h {Math.round(a.limits.primary.percent_used)}% · resets {shortDuration(a.limits.primary.resets_in_seconds)}
+                  {shortDuration(a.limits.primary.window_seconds)} {Math.round(a.limits.primary.percent_used)}% · resets {shortDuration(a.limits.primary.resets_in_seconds)}
                 </span>
               )}
               {a.limits?.secondary && (
                 <span className="font-mono text-tiny text-low tabular">
-                  wk {Math.round(a.limits.secondary.percent_used)}%
+                  {shortDuration(a.limits.secondary.window_seconds)} {Math.round(a.limits.secondary.percent_used)}%
                 </span>
               )}
               <span className="flex-1" />
@@ -555,7 +555,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
                 className="w-[7px] h-[7px] rounded-full shrink-0"
                 style={{ background: k.disabled ? "var(--color-low)" : "var(--color-ok)" }}
               />
-              <span className="w-44 truncate font-mono text-[13px] text-hi">{k.name}</span>
+              <span className="min-w-0 max-w-full break-all md:w-44 md:truncate font-mono text-[13px] text-hi" title={k.name}>{k.name}</span>
               <span className="font-mono text-tiny text-mid md:w-56">
                 last used {k.last_used ? k.last_used.slice(5, 16).replace("T", " ") : "never"}
               </span>

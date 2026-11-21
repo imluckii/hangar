@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api/client";
 import type { AggRow, Baseline, ViewId, Window } from "../lib/ranges";
 import {
-  baselineForMonth, MIN_BASELINE_DAYS, monthAxis, resolveWindow, splitCurrent, sumRows, VIEW_TABS, weekAxis,
+  MIN_BASELINE_DAYS, monthAxis, resolveWindow, splitCurrent, sumRows, VIEW_TABS, weekAxis,
 } from "../lib/ranges";
 import type { Account, AggRow as WireRow, ApiKey, ModelInfo, Summary } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
@@ -11,7 +11,7 @@ import { PREV_SERIES_COLOR } from "../charts/theme";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import {
   addDays, firstOfMonth, fmtAgo, fmtCompact, fmtDay, fmtInt, fmtMs,
-  fmtPct, fmtSpan, isoMonday, parseDateTimeInput, shortDuration, startOfHour, toDateTimeInput, utcMidnight,
+  fmtPct, isoMonday, parseDateTimeInput, shortDuration, startOfHour, toDateTimeInput, utcMidnight,
 } from "../lib/format";
 import { Empty, RankRow, Section, StatCard, StatCardText } from "../components/ui";
 
@@ -43,12 +43,6 @@ interface Loaded {
 type SummaryX = Summary & {
   today?: { requests: number; errors: number; tokens_in: number; tokens_out: number; cached?: number };
   window_5m?: { requests: number; errors: number; error_rate: number } | null;
-};
-
-const DELTA_LABEL: Partial<Record<ViewId, string>> = {
-  daily: "vs prev 30d",
-  weekly: "vs prev 8w",
-  custom: "vs prev",
 };
 
 /** Shortest baseline that is still worth a percentage. */
@@ -92,12 +86,19 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
     const t = setTimeout(() => {
       const from = parseDateTimeInput(customInput.from);
       const to = parseDateTimeInput(customInput.to);
-      if (!from || !to || from.getTime() >= to.getTime()) return;
+      if (!from || !to || from.getTime() >= to.getTime() || to.getTime() > Date.now() || from.getUTCFullYear() < 2007 || to.getTime() - from.getTime() > 366 * DAY_MS) return;
       setCustom({ from, to });
     }, 400);
     return () => clearTimeout(t);
   }, [customInput]);
 
+  const inputFrom = parseDateTimeInput(customInput.from);
+  const inputTo = parseDateTimeInput(customInput.to);
+  const customError = !inputFrom || !inputTo ? "Enter valid UTC dates" :
+    inputFrom >= inputTo ? "The end must be after the start" :
+    inputFrom.getUTCFullYear() < 2007 ? "Choose a date in 2007 or later" :
+    inputTo > now ? "The end cannot be in the future" :
+    inputTo.getTime() - inputFrom.getTime() > 366 * DAY_MS ? "Choose a range of 366 days or less" : null;
   const win = useMemo(() => resolveWindow(view, now, custom), [view, now, custom]);
 
   const [data, setData] = useState<Loaded | null>(null);
@@ -107,9 +108,20 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
   const [error, setError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [nonce, setNonce] = useState(0);
+  const periodNav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = periodNav.current;
+    const active = nav?.querySelector<HTMLElement>('button[aria-pressed="true"]');
+    if (!nav || !active) return;
+    const rail = nav.getBoundingClientRect();
+    const tab = active.getBoundingClientRect();
+    if (tab.right > rail.right) nav.scrollLeft += tab.right - rail.right + 4;
+    else if (tab.left < rail.left) nav.scrollLeft -= rail.left - tab.left + 4;
+  }, [view]);
   const [metric, setMetric] = useState<Metric>("tokens");
   const [speedMetric, setSpeedMetric] = useState<SpeedMetric>("latency");
   const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [accountsError, setAccountsError] = useState(false);
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [summary, setSummary] = useState<SummaryX | null>(null);
@@ -117,10 +129,14 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
   const periodRef = useRef("");
 
   useEffect(() => {
-    api.accounts().then(setAccounts).catch(() => setAccounts([]));
+    let dead = false;
+    const loadAccounts = () => api.accounts().then((a) => { if (!dead) { setAccounts(a); setAccountsError(false); } }).catch(() => { if (!dead) setAccountsError(true); });
+    void loadAccounts();
+    const timer = window.setInterval(loadAccounts, 30_000);
     // null keeps the "revoked" tag honest: an unreadable key list is unknown
     api.keys().then(setKeys).catch(() => setKeys(null));
     api.models().then(setModels).catch(() => setModels([]));
+    return () => { dead = true; window.clearInterval(timer); };
   }, []);
 
   const reload = () => setNonce((n) => n + 1);
@@ -138,7 +154,7 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
     let dead = false;
     // A minute tick moves `to` but not the period: refresh quietly instead of
     // flashing a skeleton and dropping the delta baseline every 60 seconds.
-    const periodKey = `${view}|${win.bucket}|${win.from.getTime()}`;
+    const periodKey = `${view}|${win.bucket}|${win.from.getTime()}|${view === "custom" ? win.to.getTime() : ""}`;
     if (periodRef.current !== periodKey) {
       setLoading(true);
       // never carry a stale baseline under a newly selected period
@@ -198,43 +214,36 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
     };
   }, [win, nonce]);
 
-  // previous period for daily/weekly/custom, clamped to retained history and
-  // suppressed when it holds less than a few days of real data
+  // Compare equal windows only. A partial retention baseline is not a growth rate.
   useEffect(() => {
-    if (view === "current" || view === "monthly") return; // derived from the loaded rows
     setPrevTotals(null);
-    if (dataStart <= 0) return; // empty store: nothing to compare against
-    const len = win.to.getTime() - win.from.getTime();
-    const wanted = win.from.getTime() - len;
-    const from = Math.max(wanted, dataStart);
-    // Retention, not the clock, decides what the baseline holds. Under three
-    // days of coverage the percentage is noise, so the delta stays hidden —
-    // unless the requested baseline was itself that short and arrived complete.
-    const covered = win.from.getTime() - from;
-    if (covered < MIN_BASELINE_DAYS * DAY_MS && covered < 0.9 * len) return;
+    if (dataStart <= 0) return;
+    let start: number;
+    let end: number;
+    if (view === "current") {
+      const currentStart = firstOfMonth(now).getTime();
+      start = win.from.getTime();
+      end = start + (win.to.getTime() - currentStart);
+      if (end > currentStart) return;
+    } else {
+      end = win.from.getTime();
+      start = end - (win.to.getTime() - end);
+    }
+    // Even a small retained fragment changes the denominator and makes the
+    // percentage misleading, so omit it until the entire baseline is present.
+    if (dataStart > start || end <= start || end - start < MIN_BASELINE_DAYS * DAY_MS) return;
     let dead = false;
-    fetchUsage({ from: new Date(from), to: win.from, bucket: "day", group_by: "none" })
+    fetchUsage({ from: new Date(start), to: new Date(end), bucket: "day", group_by: "none" })
       .then((r) => {
-        if (dead) return;
+        if (dead || r.truncated) return;
         const t = sumRows(normalize(r.rows).map(toAgg));
         if (t.requests === 0) return;
-        setPrevTotals({
-          requests: t.requests,
-          tokens: t.in + t.out,
-          errors: t.errors,
-          label:
-            from > wanted
-              ? `vs ${fmtSpan(new Date(from), new Date(win.from.getTime() - DAY_MS))}`
-              : DELTA_LABEL[view] ?? "vs prev",
-        });
+        setPrevTotals({ requests: t.requests, tokens: t.in + t.out, errors: t.errors,
+          label: view === "current" ? "vs same days last month" : "vs previous period" });
       })
-      .catch(() => {
-        if (!dead) setPrevTotals(null);
-      });
-    return () => {
-      dead = true;
-    };
-  }, [win, view, dataStart, nonce]);
+      .catch(() => { if (!dead) setPrevTotals(null); });
+    return () => { dead = true; };
+  }, [win, view, dataStart, nonce, now]);
 
   const preset = (hours: number) => {
     // whole hours: 24H is 24 buckets, not 25 uneven ones
@@ -251,7 +260,7 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
         <div>
           <h1 className="text-lead font-semibold tracking-tight leading-tight">{win.title}</h1>
           <p className="font-mono text-tiny text-low mt-1">
-            {fmtDay(win.from)} – {fmtDay(win.to)} · UTC
+            {view === "custom" ? `${toDateTimeInput(win.from).replace("T", " ")} – ${toDateTimeInput(win.to).replace("T", " ")}` : `${fmtDay(win.from)} – ${fmtDay(win.to)}`} · UTC
             {dataStart > 0 && dataStart > win.from.getTime()
               ? ` · data from ${fmtDay(new Date(dataStart))}`
               : ""}
@@ -298,7 +307,7 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
               </span>
             </>
           )}
-          <nav className="seg overflow-x-auto max-w-full min-w-0" aria-label="Period">
+          <nav ref={periodNav} className="seg overflow-x-auto max-w-full min-w-0" aria-label="Period">
             {VIEW_TABS.map((t) => (
               <button key={t.id} aria-pressed={view === t.id} onClick={() => setView(t.id)}>
                 {t.label}
@@ -307,6 +316,8 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
           </nav>
         </div>
       </div>
+
+      {view === "custom" && customError && <p role="status" className="text-caption text-warn mb-4">{customError}. Showing the last valid range.</p>}
 
       {error && !data ? (
         <Empty
@@ -342,6 +353,7 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
             dataStart={dataStart}
             now={now}
             accounts={accounts}
+            accountsError={accountsError}
             keys={keys}
             models={models}
             summary={summary}
@@ -377,6 +389,7 @@ function Body({
   dataStart,
   now,
   accounts,
+  accountsError,
   keys,
   models,
   summary,
@@ -392,6 +405,7 @@ function Body({
   dataStart: number;
   now: Date;
   accounts: Account[] | null;
+  accountsError: boolean;
   keys: ApiKey[] | null;
   models: ModelInfo[] | null;
   summary: SummaryX | null;
@@ -420,9 +434,13 @@ function Body({
     const m = new Map<string, string>();
     for (const md of models ?? []) {
       if (!md?.id || !md.provider) continue;
-      m.set(md.id, md.provider);
+      const add = (id: string) => {
+        const existing = m.get(id);
+        m.set(id, existing && existing !== md.provider ? "other" : md.provider);
+      };
+      add(md.id);
       const tail = md.id.split("/").pop();
-      if (tail && !m.has(tail)) m.set(tail, md.provider);
+      if (tail && tail !== md.id) add(tail);
     }
     return m;
   }, [models]);
@@ -448,8 +466,7 @@ function Body({
 
   /* --- delta against a retention-honest baseline --- */
   const aggProvider = data.provider.map(toAgg);
-  const base =
-    view === "current" || view === "monthly" ? baselineForMonth(aggProvider, now, dataStart) : prevTotals;
+  const base = prevTotals;
 
   /* --- chart geometry --- */
   const split = isCompare ? splitCurrent(aggProvider, now) : null;
@@ -471,7 +488,10 @@ function Body({
     const prev = daySums(split.previous, pick);
     chartStacks = [
       { key: "cur", label: win.title.split(" vs ")[0], color: "#eaf2f8", values: split.days.map((d) => cur.get(d) ?? 0) },
-      { key: "prev", label: win.title.split(" vs ")[1], color: PREV_SERIES_COLOR, values: split.days.map((d) => prev.get(d) ?? 0) },
+      { key: "prev", label: win.title.split(" vs ")[1], color: PREV_SERIES_COLOR, values: split.days.map((d) => {
+        const dayStart = win.from.getTime() + (d - 1) * DAY_MS;
+        return dataStart === 0 || dayStart < dataStart ? null : prev.get(d) ?? 0;
+      }) },
     ];
   } else if (view === "weekly") {
     chartStacks = stackSet(data.provider, groups.map((g) => g.key), (r) => weekKeyOf(r.bucket), pick);
@@ -498,27 +518,25 @@ function Body({
         let req = 0;
         let ttft = 0;
         let ttftN = 0;
-        let latMeasured = 0;
-        let outMeasured = 0;
+        let output = 0;
         for (const r of rows) {
           if (keyOf(r.bucket) !== g.key) continue;
           lat += r.latency_ms_sum;
           req += r.requests;
+          output += r.output_tokens;
           const n = ttftCountOf(r);
           if (n > 0) {
             ttft += r.ttft_ms_sum;
             ttftN += n;
-            latMeasured += r.latency_ms_sum;
-            outMeasured += r.output_tokens;
           }
         }
         if (req === 0) return null;
         if (speedMetric === "latency") return lat / req;
         // both averages divide by the rows that actually measured, never by all
         if (speedMetric === "ttft") return ttftN > 0 ? ttft / ttftN : null;
-        if (ttftN === 0) return null;
-        const genMs = latMeasured - ttft;
-        return genMs > 0 ? outMeasured / (genMs / 1000) : null;
+        // The API does not provide output or latency for only TTFT-bearing
+        // requests. This is output per end-to-end second across all requests.
+        return lat > 0 ? output / (lat / 1000) : null;
       });
       return {
         key: m.group || "unknown",
@@ -577,7 +595,7 @@ function Body({
             label="Response time"
             value={latencyAvg}
             fmt={fmtMs}
-            sub={<span>first token {ttftAvg == null ? "—" : fmtMs(ttftAvg)}</span>}
+            sub={<span title="The engine may include non-streaming requests in first-token samples">first token {ttftAvg == null ? "—" : fmtMs(ttftAvg)}*</span>}
           />
           {fav ? (
             <div className="max-md:col-span-2">
@@ -597,6 +615,7 @@ function Body({
             </div>
           )}
         </div>
+        <p className="text-tiny text-low mt-3">* First-token figures may include non-streaming samples reported by the engine.</p>
         {errorKinds.length > 0 && (
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mt-3 font-mono text-tiny">
             <span className="text-low">Failures by kind</span>
@@ -629,7 +648,7 @@ function Body({
         }
       >
         <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
-          {totals.requests === 0 ? (
+          {chartStacks.every((st) => st.values.every((v) => v == null || v === 0)) ? (
             <Empty note="No traffic in this window" />
           ) : (
             <>
@@ -642,6 +661,7 @@ function Body({
                 animKey={`${view}-${metric}-${groups.length}-${groups[0]?.key ?? ""}`}
                 ariaLabel={`${metric} for ${win.title}`}
               />
+              {isCompare && data.provider.length > 0 && <p className="text-caption text-mid mt-3">Daily totals; today is partial. Days outside retained history have no recorded data.</p>}
               <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3">
                 {chartStacks.map((st) => (
                   <span key={st.key} className="flex items-center gap-1.5 font-mono text-tiny text-mid">
@@ -665,13 +685,15 @@ function Body({
             <nav className="seg" aria-label="Speed metric">
               {(["latency", "ttft", "tok/s"] as const).map((sm) => (
                 <button key={sm} aria-pressed={speedMetric === sm} onClick={() => setSpeedMetric(sm)}>
-                  {sm === "tok/s" ? "Tok/s" : sm === "ttft" ? "First token" : "Latency"}
+                  {sm === "tok/s" ? "Output/s" : sm === "ttft" ? "First token" : "Latency"}
                 </button>
               ))}
             </nav>
           }
         >
           <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
+            {speedMetric === "tok/s" && <p className="text-caption text-mid mb-3">Output tokens per end-to-end request second</p>}
+            {speedMetric === "ttft" && <p className="text-caption text-mid mb-3">First-token figures may include non-streaming samples reported by the engine.</p>}
             <LineChart
               groups={groups}
               lines={speedLines}
@@ -778,7 +800,7 @@ function Body({
           </Section>
 
           <Section icon="gauge" title="Quota">
-            <PoolWindows accounts={accounts} />
+            <PoolWindows accounts={accounts} error={accountsError} />
           </Section>
 
           <Section icon="wrench" title="API keys">
@@ -834,8 +856,8 @@ function TodayStrip({ summary }: { summary: SummaryX | null }) {
 
 /* ---------- quota (codex windows, live) ---------- */
 
-function PoolWindows({ accounts }: { accounts: Account[] | null }) {
-  if (!accounts) return null;
+function PoolWindows({ accounts, error }: { accounts: Account[] | null; error: boolean }) {
+  if (!accounts) return <div className="bg-bg1 border border-line rounded-2xl p-5 text-caption text-mid">{error ? "Quota unavailable. Retrying automatically." : "Loading quota…"}</div>;
   const withLimits = accounts.filter((a) => a.limits?.primary || a.limits?.secondary);
   if (withLimits.length === 0) {
     return (
@@ -846,6 +868,7 @@ function PoolWindows({ accounts }: { accounts: Account[] | null }) {
   }
   return (
     <div className="space-y-3">
+      {error && <p role="status" className="text-caption text-warn">Quota update failed; showing the last reading.</p>}
       {withLimits.map((a) => (
         <div key={a.id} className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
           <div className="flex items-center justify-between gap-3 mb-3">
@@ -855,7 +878,7 @@ function PoolWindows({ accounts }: { accounts: Account[] | null }) {
           <div className="grid grid-cols-2 gap-3">
             {a.limits?.primary && (
               <Gauge
-                label="5-hour"
+                label={shortDuration(a.limits.primary.window_seconds) + " window"}
                 pct={a.limits.primary.percent_used}
                 resets={a.limits.primary.resets_in_seconds}
                 color={providerColor(a.provider)}
@@ -863,7 +886,7 @@ function PoolWindows({ accounts }: { accounts: Account[] | null }) {
             )}
             {a.limits?.secondary && (
               <Gauge
-                label="Weekly"
+                label={shortDuration(a.limits.secondary.window_seconds) + " window"}
                 pct={a.limits.secondary.percent_used}
                 resets={a.limits.secondary.resets_in_seconds}
                 color={providerColor(a.provider)}
@@ -894,8 +917,8 @@ function Gauge({ label, pct, resets, color }: { label: string; pct: number; rese
       </div>
       <div className="h-1 rounded-full bg-line overflow-hidden my-2.5">
         <i
-          className="block h-full rounded-full transition-[width] duration-500"
-          style={{ width: `${Math.max(clamped, 1.5)}%`, background: clamped >= 90 ? "var(--color-err)" : color }}
+          className="quota-fill block h-full w-full rounded-full"
+          style={{ transform: `scaleX(${clamped / 100})`, background: clamped >= 90 ? "var(--color-err)" : color }}
         />
       </div>
       <div className="flex items-center justify-between gap-2">
@@ -927,7 +950,7 @@ function ttftCountOf(r: Row): number {
 
 function normalize(rows: Row[] | undefined): Row[] {
   // omitempty drops group on empty values; the page keys rows by it
-  return (rows ?? []).map((r) => ({ ...r, group: r.group ?? "", ttft_count: r.ttft_count ?? 0 }));
+  return (rows ?? []).map((r) => ({ ...r, group: r.group ?? "", ttft_count: r.ttft_count ?? (r.ttft_ms_sum > 0 ? r.requests : 0) }));
 }
 
 function toAgg(r: Row): AggRow {
