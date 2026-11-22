@@ -278,8 +278,8 @@ export function StackChart({
                   <path
                     d={l.d}
                     fill={l.color}
-                    opacity={l.key === leadKey ? 0.22 : 0.13}
-                    style={{ transition: "opacity .15s" }}
+                    opacity={l.key === leadKey ? 0.16 : 0.1}
+                    style={{ transition: `opacity var(--motion-fast) var(--motion-standard)` }}
                   />
                   <path
                     d={l.topD}
@@ -287,7 +287,7 @@ export function StackChart({
                     stroke={l.color}
                     strokeWidth={l.key === leadKey ? 1.75 : 1.25}
                     opacity={active == null ? 0.95 : 0.5}
-                    style={{ transition: "opacity .15s" }}
+                    style={{ transition: `opacity var(--motion-fast) var(--motion-standard)` }}
                   />
                 </g>
               ))}

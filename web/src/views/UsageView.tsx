@@ -13,7 +13,7 @@ import {
   addDays, firstOfMonth, fmtAgo, fmtCompact, fmtDay, fmtInt, fmtMs,
   fmtPct, isoMonday, parseDateTimeInput, shortDuration, startOfHour, toDateTimeInput, utcMidnight,
 } from "../lib/format";
-import { Empty, RankRow, Section, StatCard, StatCardText } from "../components/ui";
+import { Empty, Kpi, KpiText, RankRow, Section } from "../components/ui";
 
 type Metric = "tokens" | "requests";
 type SpeedMetric = "latency" | "ttft" | "tok/s";
@@ -255,17 +255,22 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
 
   return (
     <div className="px-4 md:px-7 pt-5 md:pt-8 pb-24 md:pb-14 max-w-[1400px] mx-auto rise">
-      {/* header */}
-      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 mb-7">
+      {/* header — the period is the title; the meta line carries only what the title cannot say */}
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 mb-8">
         <div>
-          <h1 className="text-lead font-semibold tracking-tight leading-tight">{win.title}</h1>
-          <p className="font-mono text-tiny text-low mt-1">
-            {view === "custom" ? `${toDateTimeInput(win.from).replace("T", " ")} – ${toDateTimeInput(win.to).replace("T", " ")}` : `${fmtDay(win.from)} – ${fmtDay(win.to)}`} · UTC
-            {dataStart > 0 && dataStart > win.from.getTime()
-              ? ` · data from ${fmtDay(new Date(dataStart))}`
-              : ""}
-            {truncated ? " · truncated" : ""}
-            {updatedAt != null ? ` · updated ${fmtAgo((clock - updatedAt) / 1000)}` : ""}
+          <h1 className="text-lead font-medium tracking-normal leading-tight">{win.title}</h1>
+          <p className="font-mono text-tiny text-low mt-1.5">
+            {[
+              view === "custom"
+                ? `${toDateTimeInput(win.from).replace("T", " ")} – ${toDateTimeInput(win.to).replace("T", " ")}`
+                : null,
+              "UTC",
+              dataStart > 0 && dataStart > win.from.getTime() ? `data from ${fmtDay(new Date(dataStart))}` : null,
+              truncated ? "truncated" : null,
+              updatedAt != null ? `updated ${fmtAgo((clock - updatedAt) / 1000)}` : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
@@ -325,19 +330,15 @@ export default function UsageView({ view, setView }: { view: ViewId; setView: (v
           action={<RetryButton onClick={reload} />}
         />
       ) : loading || !data ? (
-        <div className="space-y-5">
-          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
-            {Array.from({ length: 5 }).map((_, i) => (
-              <div key={i} className="skeleton h-[104px] rounded-[14px]" />
-            ))}
-          </div>
-          <div className="skeleton h-[330px] rounded-2xl" />
+        <div className="space-y-10">
+          <div className="skeleton h-[110px] rounded-[6px]" />
+          <div className="skeleton h-[330px] rounded-[6px]" />
         </div>
       ) : (
         <>
           {/* a failed refresh keeps the last good numbers on screen */}
           {error && (
-            <div className="flex items-center justify-between gap-4 bg-bg1 border border-line rounded-2xl px-4 py-3 mb-5">
+            <div className="flex items-center justify-between gap-4 border border-line rounded-ctrl px-4 py-2.5 mb-8">
               <span className="font-mono text-tiny text-mid truncate">{error}</span>
               <RetryButton onClick={reload} />
             </div>
@@ -487,7 +488,7 @@ function Body({
     const cur = daySums(split.current, pick);
     const prev = daySums(split.previous, pick);
     chartStacks = [
-      { key: "cur", label: win.title.split(" vs ")[0], color: "#eaf2f8", values: split.days.map((d) => cur.get(d) ?? 0) },
+      { key: "cur", label: win.title.split(" vs ")[0], color: "#f4f4f5", values: split.days.map((d) => cur.get(d) ?? 0) },
       { key: "prev", label: win.title.split(" vs ")[1], color: PREV_SERIES_COLOR, values: split.days.map((d) => {
         const dayStart = win.from.getTime() + (d - 1) * DAY_MS;
         return dataStart === 0 || dayStart < dataStart ? null : prev.get(d) ?? 0;
@@ -549,93 +550,78 @@ function Body({
 
   return (
     <div>
-      {/* 1 · overview — today strip, five cards, failures by kind */}
+      {/* 1 · overview — today strip, the KPI ledger, failures by kind */}
       <Section icon="activity" title="Overview">
         <TodayStrip summary={summary} />
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
-          <StatCard
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-x-6 gap-y-6 md:gap-x-0 border-y border-line py-5 md:py-6">
+          <Kpi
             label="Requests"
             value={totals.requests}
             fmt={fmtInt}
-            sub={base ? <Delta cur={totals.requests} prev={base.requests} label={base.label} /> : <span className="text-low">no comparable period</span>}
+            sub={base ? <Delta cur={totals.requests} prev={base.requests} vs={isCompare ? undefined : "vs prior period"} /> : undefined}
           />
-          <StatCard
+          <Kpi
             label="Tokens"
             value={tokenTotal}
             fmt={fmtCompact}
             sub={
               totals.cached > 0 ? (
-                <span>
-                  {fmtPct(totals.cached, tokenTotal, 1)} cached · {fmtCompact(freshTokens)} new
-                </span>
+                <span title={`${fmtCompact(freshTokens)} uncached`}>{fmtPct(totals.cached, tokenTotal, 1)} cached</span>
               ) : base ? (
-                <Delta cur={tokenTotal} prev={base.tokens} label={base.label} />
-              ) : (
-                <span className="text-low">—</span>
-              )
+                <Delta cur={tokenTotal} prev={base.tokens} vs={isCompare ? undefined : "vs prior period"} />
+              ) : undefined
             }
           />
-          <StatCard
-            label="Failures"
+          <Kpi
+            label="Errors"
             value={totals.errors}
             fmt={fmtInt}
             sub={
               <span>
-                {fmtPct(totals.errors, totals.requests, 1)} of requests
-                {base ? (
-                  <>
-                    {" · "}
-                    <Delta cur={totals.errors} prev={base.errors} label={base.label} />
-                  </>
-                ) : null}
+                {fmtPct(totals.errors, totals.requests, 1)}
+                {base ? " · " : ""}
+                {base ? <Delta cur={totals.errors} prev={base.errors} vs={isCompare ? undefined : "vs prior period"} /> : null}
               </span>
             }
           />
-          <StatCard
-            label="Response time"
+          <Kpi
+            label="Latency"
             value={latencyAvg}
             fmt={fmtMs}
-            sub={<span title="The engine may include non-streaming requests in first-token samples">first token {ttftAvg == null ? "—" : fmtMs(ttftAvg)}*</span>}
+            sub={<span title="Average time to first token; may include non-streaming samples">{ttftAvg == null ? "—" : `ttft ${fmtMs(ttftAvg)}`}</span>}
           />
           {fav ? (
             <div className="max-md:col-span-2">
-              <StatCardText
+              <KpiText
                 label="Top model"
                 text={fav.group ? tailCode(fav.group) : "Unknown"}
-                sub={
-                  <span>
-                    {fmtCompact(tok(fav))} · {fmtPct(tok(fav), modelTokensSum, 0)}
-                  </span>
-                }
+                sub={<span title={fav.group}>{fmtPct(tok(fav), modelTokensSum, 0)}</span>}
               />
             </div>
           ) : (
             <div className="max-md:col-span-2">
-              <StatCard label="Top model" value={0} fmt={() => "—"} />
+              <Kpi label="Top model" value={0} fmt={() => "—"} />
             </div>
           )}
         </div>
-        <p className="text-tiny text-low mt-3">* First-token figures may include non-streaming samples reported by the engine.</p>
         {errorKinds.length > 0 && (
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mt-3 font-mono text-tiny">
-            <span className="text-low">Failures by kind</span>
+            <span className="text-low">by kind</span>
             {errorKinds.slice(0, 4).map((r) => (
               <span key={r.group || "unknown"} className="text-mid">
                 {r.group || "unknown"} <span className="text-hi tabular">{fmtInt(r.errors)}</span>
               </span>
             ))}
-            {errorKinds.length > 4 && (
-              <span className="text-low">+{errorKinds.length - 4} more kinds</span>
-            )}
+            {errorKinds.length > 4 && <span className="text-low">+{errorKinds.length - 4}</span>}
           </div>
         )}
       </Section>
 
-      {/* 2 · usage — smooth area over time, month compare stays bars */}
+      {/* 2 · usage — the hero: the chart sits straight on the panel, no box */}
       <Section
         icon="trend"
         title="Usage"
-        className="mt-8"
+        className="mt-10"
         right={
           <nav className="seg" aria-label="Metric">
             <button aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>
@@ -647,32 +633,29 @@ function Body({
           </nav>
         }
       >
-        <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
-          {chartStacks.every((st) => st.values.every((v) => v == null || v === 0)) ? (
-            <Empty note="No traffic in this window" />
-          ) : (
-            <>
-              <StackChart
-                groups={groups}
-                stacks={chartStacks}
-                height={280}
-                valueFmt={metric === "tokens" ? fmtCompact : fmtInt}
-                mode={isCompare ? "compare" : "stack"}
-                animKey={`${view}-${metric}-${groups.length}-${groups[0]?.key ?? ""}`}
-                ariaLabel={`${metric} for ${win.title}`}
-              />
-              {isCompare && data.provider.length > 0 && <p className="text-caption text-mid mt-3">Daily totals; today is partial. Days outside retained history have no recorded data.</p>}
-              <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3">
-                {chartStacks.map((st) => (
-                  <span key={st.key} className="flex items-center gap-1.5 font-mono text-tiny text-mid">
-                    <i className="w-[7px] h-[7px] rounded-full" style={{ background: st.color }} />
-                    {st.label}
-                  </span>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
+        {chartStacks.every((st) => st.values.every((v) => v == null || v === 0)) ? (
+          <Empty note="No traffic in this window" />
+        ) : (
+          <>
+            <StackChart
+              groups={groups}
+              stacks={chartStacks}
+              height={300}
+              valueFmt={metric === "tokens" ? fmtCompact : fmtInt}
+              mode={isCompare ? "compare" : "stack"}
+              animKey={`${view}-${metric}-${groups.length}-${groups[0]?.key ?? ""}`}
+              ariaLabel={`${metric} for ${win.title}`}
+            />
+            <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2">
+              {chartStacks.map((st) => (
+                <span key={st.key} className="flex items-center gap-1.5 font-mono text-tiny text-mid">
+                  <i className="w-[7px] h-[7px] rounded-full" style={{ background: st.color }} />
+                  {st.label}
+                </span>
+              ))}
+            </div>
+          </>
+        )}
       </Section>
 
       {/* 3 · speed — response time / first token / throughput for the top models */}
@@ -680,7 +663,7 @@ function Body({
         <Section
           icon="gauge"
           title="Speed"
-          className="mt-8"
+          className="mt-10"
           right={
             <nav className="seg" aria-label="Speed metric">
               {(["latency", "ttft", "tok/s"] as const).map((sm) => (
@@ -691,36 +674,35 @@ function Body({
             </nav>
           }
         >
-          <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
-            {speedMetric === "tok/s" && <p className="text-caption text-mid mb-3">Output tokens per end-to-end request second</p>}
-            {speedMetric === "ttft" && <p className="text-caption text-mid mb-3">First-token figures may include non-streaming samples reported by the engine.</p>}
-            <LineChart
-              groups={groups}
-              lines={speedLines}
-              height={170}
-              valueFmt={speedFmt}
-              ariaLabel={`${speedMetric === "ttft" ? "first token" : speedMetric} per model over the window`}
-            />
-            <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2">
-              {speedLines.map((l) => (
-                <span key={l.key} className="flex items-center gap-1.5 font-mono text-tiny text-mid">
-                  <i className="w-[7px] h-[7px] rounded-full" style={{ background: l.color }} />
-                  {l.label}
-                </span>
-              ))}
-            </div>
+          {speedMetric === "ttft" && (
+            <p className="font-mono text-tiny text-low mb-2">may include non-streaming samples</p>
+          )}
+          <LineChart
+            groups={groups}
+            lines={speedLines}
+            height={170}
+            valueFmt={speedFmt}
+            ariaLabel={`${speedMetric === "ttft" ? "first token" : speedMetric} per model over the window`}
+          />
+          <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2">
+            {speedLines.map((l) => (
+              <span key={l.key} className="flex items-center gap-1.5 font-mono text-tiny text-mid">
+                <i className="w-[7px] h-[7px] rounded-full" style={{ background: l.color }} />
+                {l.label}
+              </span>
+            ))}
           </div>
         </Section>
       )}
 
       {/* 4-8 · models left, providers / accounts / quota / keys right */}
-      <div className="grid gap-8 md:grid-cols-12 mt-8">
+      <div className="grid gap-10 md:grid-cols-12 mt-10">
         <Section icon="layers" title="Models" className="md:col-span-7 min-w-0">
-          <div className="bg-bg1 border border-line rounded-2xl px-4 md:px-5 py-2">
-            {modelBoard.length === 0 ? (
-              <Empty note="No traffic in this window" />
-            ) : (
-              modelBoard.map((r) => {
+          {modelBoard.length === 0 ? (
+            <Empty note="No traffic in this window" />
+          ) : (
+            <div className="ledger">
+              {modelBoard.map((r) => {
                 const prov = modelProviderOf(r.group);
                 return (
                   <RankRow
@@ -740,26 +722,26 @@ function Body({
                     bar
                   />
                 );
-              })
-            )}
-          </div>
+              })}
+            </div>
+          )}
         </Section>
 
-        <div className="md:col-span-5 space-y-8 min-w-0">
+        <div className="md:col-span-5 space-y-10 min-w-0">
           <Section icon="boxes" title="Providers">
-            <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
-              {providerBoard.length === 0 ? (
-                <Empty note="No traffic in this window" />
-              ) : (
-                <>
-                  <div className="flex h-1.5 rounded-full overflow-hidden gap-px mb-4" aria-hidden>
-                    {providerBoard.map((r) => (
-                      <i
-                        key={r.group || "other"}
-                        style={{ width: `${(tok(r) / (providerSum || 1)) * 100}%`, background: providerColor(r.group) }}
-                      />
-                    ))}
-                  </div>
+            {providerBoard.length === 0 ? (
+              <Empty note="No traffic in this window" />
+            ) : (
+              <>
+                <div className="flex h-1.5 rounded-full overflow-hidden gap-px mb-4" aria-hidden>
+                  {providerBoard.map((r) => (
+                    <i
+                      key={r.group || "other"}
+                      style={{ width: `${(tok(r) / (providerSum || 1)) * 100}%`, background: providerColor(r.group) }}
+                    />
+                  ))}
+                </div>
+                <div className="ledger">
                   {providerBoard.map((r) => (
                     <RankRow
                       key={r.group || "other"}
@@ -771,17 +753,17 @@ function Body({
                       pct={providerSum ? tok(r) / providerSum : 0}
                     />
                   ))}
-                </>
-              )}
-            </div>
+                </div>
+              </>
+            )}
           </Section>
 
           <Section icon="users" title="Accounts">
-            <div className="bg-bg1 border border-line rounded-2xl px-4 md:px-5 py-2">
-              {accountBoard.length === 0 ? (
-                <Empty note="No traffic in this window" />
-              ) : (
-                accountBoard.map((r) => {
+            {accountBoard.length === 0 ? (
+              <Empty note="No traffic in this window" />
+            ) : (
+              <div className="ledger">
+                {accountBoard.map((r) => {
                   const acct = accountById.get(r.group);
                   return (
                     <RankRow
@@ -794,9 +776,9 @@ function Body({
                       bar
                     />
                   );
-                })
-              )}
-            </div>
+                })}
+              </div>
+            )}
           </Section>
 
           <Section icon="gauge" title="Quota">
@@ -804,11 +786,11 @@ function Body({
           </Section>
 
           <Section icon="wrench" title="API keys">
-            <div className="bg-bg1 border border-line rounded-2xl px-4 md:px-5 py-2">
-              {keyBoard.length === 0 ? (
-                <Empty note="No traffic in this window" />
-              ) : (
-                keyBoard.map((r) => {
+            {keyBoard.length === 0 ? (
+              <Empty note="No traffic in this window" />
+            ) : (
+              <div className="ledger">
+                {keyBoard.map((r) => {
                   const revoked = liveKeyNames !== null && !liveKeyNames.has(r.group);
                   return (
                     <RankRow
@@ -828,9 +810,9 @@ function Body({
                       bar
                     />
                   );
-                })
-              )}
-            </div>
+                })}
+              </div>
+            )}
           </Section>
         </div>
       </div>
@@ -844,12 +826,20 @@ function TodayStrip({ summary }: { summary: SummaryX | null }) {
   if (!summary?.today) return null;
   const t = summary.today;
   return (
-    <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 mb-3 font-mono text-tiny">
+    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mb-4 font-mono text-tiny">
       <span className="text-low">Today</span>
-      <span className="text-hi">{fmtInt(t.requests)} requests</span>
-      <span className="text-hi">{fmtCompact(t.tokens_in + t.tokens_out)} tokens</span>
-      <span className={t.errors > 0 ? "text-hi" : "text-low"}>{fmtInt(t.errors)} errors</span>
-      <span className="text-mid">{fmtInt(summary.requests_per_minute)} req/min</span>
+      <span className="text-hi tabular">
+        {fmtInt(t.requests)} <span className="text-low">req</span>
+      </span>
+      <span className="text-hi tabular">
+        {fmtCompact(t.tokens_in + t.tokens_out)} <span className="text-low">tok</span>
+      </span>
+      <span className={t.errors > 0 ? "text-hi tabular" : "text-low tabular"}>
+        {fmtInt(t.errors)} <span className="text-low">err</span>
+      </span>
+      <span className="text-mid tabular" title="Requests per minute, last few minutes">
+        {fmtInt(summary.requests_per_minute)}/min
+      </span>
     </div>
   );
 }
@@ -857,40 +847,33 @@ function TodayStrip({ summary }: { summary: SummaryX | null }) {
 /* ---------- quota (codex windows, live) ---------- */
 
 function PoolWindows({ accounts, error }: { accounts: Account[] | null; error: boolean }) {
-  if (!accounts) return <div className="bg-bg1 border border-line rounded-2xl p-5 text-caption text-mid">{error ? "Quota unavailable. Retrying automatically." : "Loading quota…"}</div>;
+  if (!accounts) {
+    return <p className="font-mono text-tiny text-low py-3">{error ? "Quota unavailable — retrying" : "Loading…"}</p>;
+  }
   const withLimits = accounts.filter((a) => a.limits?.primary || a.limits?.secondary);
   if (withLimits.length === 0) {
-    return (
-      <div className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
-        <Empty note="Appears after the first served request" />
-      </div>
-    );
+    return <p className="text-caption text-low py-3">Appears after the first served request</p>;
   }
   return (
-    <div className="space-y-3">
-      {error && <p role="status" className="text-caption text-warn">Quota update failed; showing the last reading.</p>}
+    <div className="space-y-6">
+      {error && <p role="status" className="font-mono text-tiny text-warn -mt-1">Stale reading — the last update failed</p>}
       {withLimits.map((a) => (
-        <div key={a.id} className="bg-bg1 border border-line rounded-2xl p-4 md:p-5">
-          <div className="flex items-center justify-between gap-3 mb-3">
+        <div key={a.id}>
+          <div className="flex items-baseline justify-between gap-3 mb-1">
             <span className="text-small text-hi truncate">{a.label}</span>
             <span className="font-mono text-tiny text-low shrink-0">{a.plan ?? a.provider}</span>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            {a.limits?.primary && (
-              <Gauge
-                label={shortDuration(a.limits.primary.window_seconds) + " window"}
-                pct={a.limits.primary.percent_used}
-                resets={a.limits.primary.resets_in_seconds}
-                color={providerColor(a.provider)}
-              />
-            )}
-            {a.limits?.secondary && (
-              <Gauge
-                label={shortDuration(a.limits.secondary.window_seconds) + " window"}
-                pct={a.limits.secondary.percent_used}
-                resets={a.limits.secondary.resets_in_seconds}
-                color={providerColor(a.provider)}
-              />
+          <div className="ledger">
+            {[a.limits?.primary, a.limits?.secondary].map((l, i) =>
+              l ? (
+                <QuotaRow
+                  key={i}
+                  label={shortDuration(l.window_seconds)}
+                  pct={l.percent_used}
+                  resets={l.resets_in_seconds}
+                  color={providerColor(a.provider)}
+                />
+              ) : null,
             )}
           </div>
         </div>
@@ -899,35 +882,26 @@ function PoolWindows({ accounts, error }: { accounts: Account[] | null; error: b
   );
 }
 
-function Gauge({ label, pct, resets, color }: { label: string; pct: number; resets: number; color: string }) {
+/** One window per ledger row: label, fill, percent, reset. The lamp color on
+ *  the fill and the percent carries the state — no words needed. */
+function QuotaRow({ label, pct, resets, color }: { label: string; pct: number; resets: number; color: string }) {
   const clamped = Math.max(0, Math.min(100, pct));
-  const state =
-    clamped >= 90
-      ? { word: "Nearly full", color: "var(--color-err)" }
-      : clamped >= 50
-        ? { word: "High", color: "var(--color-warn)" }
-        : { word: "OK", color: "var(--color-ok)" };
+  const lamp = clamped >= 90 ? "var(--color-err)" : clamped >= 50 ? "var(--color-warn)" : color;
   return (
-    <div className="bg-bg2 border border-line rounded-xl p-3.5">
-      <div className="font-mono text-tiny text-low mb-2">{label}</div>
-      <div className="font-mono text-[26px] leading-none text-hi tabular">
-        {Math.round(clamped)}
-        <span className="text-mid text-[15px]">%</span>
-        <span className="text-[11px] text-low ml-1.5">used</span>
-      </div>
-      <div className="h-1 rounded-full bg-line overflow-hidden my-2.5">
+    <div className="flex items-center gap-3 py-2.5 border-b border-line last:border-0 min-h-[36px]">
+      <span className="font-mono text-tiny text-low w-12 shrink-0 tabular">{label}</span>
+      <div className="h-1 flex-1 rounded-full bg-line overflow-hidden min-w-0" title={`${Math.round(clamped)}% used`}>
         <i
           className="quota-fill block h-full w-full rounded-full"
-          style={{ transform: `scaleX(${clamped / 100})`, background: clamped >= 90 ? "var(--color-err)" : color }}
+          style={{ transform: `scaleX(${clamped / 100})`, background: lamp }}
         />
       </div>
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-mono text-tiny flex items-center gap-1.5" style={{ color: state.color }}>
-          <i className="w-[6px] h-[6px] rounded-full" style={{ background: state.color }} />
-          {state.word}
-        </span>
-        <span className="font-mono text-tiny text-low tabular">resets {shortDuration(resets)}</span>
-      </div>
+      <span className="font-mono text-[13px] tabular text-right w-10 shrink-0" style={{ color: lamp }}>
+        {Math.round(clamped)}%
+      </span>
+      <span className="font-mono text-tiny text-low tabular shrink-0" title="Resets in">
+        resets {shortDuration(resets)}
+      </span>
     </div>
   );
 }
@@ -1053,13 +1027,16 @@ function daySums(rows: AggRow[], pick: (r: AggRow) => number): Map<number, numbe
   return m;
 }
 
-function Delta({ cur, prev, label }: { cur: number; prev: number; label: string }) {
-  if (!prev) return <span className="text-low">—</span>;
+/** One number per cell: the delta, the comparison only where the title
+ *  doesn't already say it. The baseline lives in the title attribute. */
+function Delta({ cur, prev, vs }: { cur: number; prev: number; vs?: string }) {
+  if (!prev) return null;
   const pct = ((cur - prev) / prev) * 100;
   return (
     <span className="text-mid" title={`baseline: ${fmtInt(Math.round(prev))}`}>
       {pct >= 0 ? "+" : ""}
-      {pct.toFixed(0)}% {label}
+      {pct.toFixed(0)}%
+      {vs ? ` ${vs}` : ""}
     </span>
   );
 }

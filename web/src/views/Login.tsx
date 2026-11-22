@@ -54,7 +54,7 @@ export default function LoginView({
       <form onSubmit={submit} className="w-full max-w-xs">
         <div className="flex items-center gap-2.5 mb-6 justify-center">
           <span className="beacon" aria-hidden />
-          <span className="font-semibold text-body">Hangar</span>
+          <span className="font-medium text-body">Hangar</span>
         </div>
         <p className="text-caption text-mid text-center mb-4">
           {note ??
@@ -68,7 +68,7 @@ export default function LoginView({
           autoFocus
           autoComplete={setting ? "new-password" : "current-password"}
           onChange={(e) => setPassword(e.target.value)}
-          placeholder={setting ? `New password (min ${MIN_PASSWORD} chars)` : "Password"}
+          placeholder={setting ? "New password" : "Password"}
           className="w-full bg-bg1 border border-line2 rounded-ctrl px-3.5 py-2.5 text-small text-hi mb-3"
         />
         {setting && (
@@ -102,7 +102,7 @@ export default function LoginView({
           className="w-full py-2.5 rounded-ctrl text-small font-medium text-bg0 transition-opacity duration-150 disabled:opacity-40"
           style={{ background: "var(--color-hi)" }}
         >
-          {busy ? (setting ? "Setting up…" : "Signing in…") : setting ? "Set password & continue" : "Sign in"}
+          {busy ? (setting ? "Setting up…" : "Signing in…") : setting ? "Set password" : "Sign in"}
         </button>
       </form>
     </div>

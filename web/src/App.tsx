@@ -215,7 +215,7 @@ function TopBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
       <div className="max-w-[1400px] mx-auto px-4 md:px-7 h-14 flex items-center gap-6">
         <span className="flex items-center gap-2.5">
           <span className="beacon" aria-hidden />
-          <span className="font-semibold text-body tracking-tight">Hangar</span>
+          <span className="font-medium text-body">Hangar</span>
         </span>
         <nav className="seg ml-auto hidden md:inline-flex" aria-label="Views">
           {(
@@ -268,7 +268,7 @@ function Splash({ note, retry }: { note: string; retry?: () => void }) {
       <div className="text-center">
         <div className="flex items-center justify-center gap-2.5 mb-3">
           <span className="beacon" aria-hidden />
-          <span className="font-semibold text-body">Hangar</span>
+          <span className="font-medium text-body">Hangar</span>
         </div>
         <p className="text-caption text-mid mb-3">{note}</p>
         {retry && (

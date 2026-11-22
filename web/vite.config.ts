@@ -1,24 +1,36 @@
-import { defineConfig } from "vite";
+import { defineConfig, type ProxyOptions } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+
+/**
+ * Local engine for dev/preview. The trust secret arrives through the
+ * environment (HANGAR_TRUST) — never through this file.
+ */
+const engine = "http://127.0.0.1:8080";
+
+type ProxyInstance = Parameters<NonNullable<ProxyOptions["configure"]>>[0];
+
+function engineProxy(): Record<string, ProxyOptions> {
+  const inject = (proxy: ProxyInstance) => {
+    proxy.on("proxyReq", (proxyReq) => {
+      if (process.env.HANGAR_TRUST) proxyReq.setHeader("X-Hangar-Trust", process.env.HANGAR_TRUST);
+    });
+  };
+  return {
+    "/api": { target: engine, changeOrigin: true, configure: inject },
+    "/v1": { target: engine, changeOrigin: true },
+    "/health": { target: engine, changeOrigin: true },
+  };
+}
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
-    proxy: {
-      // Dev only: the SPA runs on :5173 and talks to the isolated local engine on :8099.
-      "/api": "http://127.0.0.1:8099",
-      "/v1": "http://127.0.0.1:8099",
-      "/health": "http://127.0.0.1:8099",
-    },
+    proxy: engineProxy(),
   },
   preview: {
     // Pre-deploy verification: `npm run preview` serves the built SPA and
     // forwards API traffic to the engine, cookies included.
-    proxy: {
-      "/api": "http://127.0.0.1:8099",
-      "/v1": "http://127.0.0.1:8099",
-      "/health": "http://127.0.0.1:8099",
-    },
+    proxy: engineProxy(),
   },
 });

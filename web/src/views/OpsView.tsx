@@ -62,7 +62,7 @@ export default function OpsView() {
 
   return (
     <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise space-y-10">
-      <h1 className="text-lead font-semibold tracking-tight leading-none">Manage</h1>
+      <h1 className="text-lead font-medium tracking-normal leading-none">Manage</h1>
 
       <AccountsSection res={accounts} reload={loadAccounts} />
       <KeysSection res={keys} reload={loadKeys} />
@@ -160,12 +160,16 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
   };
 
   return (
-    <Section icon="boxes" title="Accounts">
+    <Section
+      icon="boxes"
+      title="Accounts"
+      right={<span className="font-mono text-tiny text-low">24h</span>}
+    >
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
         !res.error && <Skeleton h={140} />
       ) : res.data.length === 0 ? (
-        <Empty note="No accounts yet — sign in below to add one." />
+        <Empty note="No accounts yet — sign in below to add one" />
       ) : (
         <div className="ledger">
           {res.data.map((a) => (
@@ -176,17 +180,17 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
               </span>
               <span className="w-28 font-mono text-tiny text-mid">{providerLabel(a.provider)}</span>
               {a.plan && <span className="font-mono text-tiny text-low">{a.plan}</span>}
-              <span className="font-mono text-tiny text-mid tabular md:w-28">{fmtInt(a.requests_24h ?? 0)} req 24h</span>
-              <span className="font-mono text-tiny text-mid tabular md:w-32">
-                {fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0))} tok 24h
+              <span className="font-mono text-tiny text-mid tabular md:w-24">{fmtInt(a.requests_24h ?? 0)} req</span>
+              <span className="font-mono text-tiny text-mid tabular md:w-28">
+                {fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0))} tok
               </span>
               {a.limits?.primary && (
-                <span className="font-mono text-tiny text-low tabular">
+                <span className="font-mono text-tiny text-low tabular" title={`${shortDuration(a.limits.primary.window_seconds)} window`}>
                   {shortDuration(a.limits.primary.window_seconds)} {Math.round(a.limits.primary.percent_used)}% · resets {shortDuration(a.limits.primary.resets_in_seconds)}
                 </span>
               )}
               {a.limits?.secondary && (
-                <span className="font-mono text-tiny text-low tabular">
+                <span className="font-mono text-tiny text-low tabular" title={`${shortDuration(a.limits.secondary.window_seconds)} window`}>
                   {shortDuration(a.limits.secondary.window_seconds)} {Math.round(a.limits.secondary.percent_used)}%
                 </span>
               )}
@@ -519,7 +523,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
       {overwrite && (
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <span className="text-caption" style={{ color: "var(--color-warn)" }}>
-            {minted ? `Key ${minted.name} hasn't been dismissed yet — creating another replaces it on screen.` : "Creating another key replaces the one on screen."}
+            {minted ? `Key ${minted.name} is still on screen — creating another replaces it.` : "Creating another key replaces the one on screen."}
           </span>
           <OpButton danger onClick={() => void create(true)} disabled={busy}>
             Create anyway
@@ -546,7 +550,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
       {res.data === null ? (
         !res.error && <Skeleton h={120} />
       ) : res.data.length === 0 ? (
-        <Empty note="No API keys yet — a machine needs one before it can send requests." />
+        <Empty note="No API keys yet — a machine needs one before it can send requests" />
       ) : (
         <div className="ledger">
           {res.data.map((k) => (
@@ -557,7 +561,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
               />
               <span className="min-w-0 max-w-full break-all md:w-44 md:truncate font-mono text-[13px] text-hi" title={k.name}>{k.name}</span>
               <span className="font-mono text-tiny text-mid md:w-56">
-                last used {k.last_used ? k.last_used.slice(5, 16).replace("T", " ") : "never"}
+                used {k.last_used ? k.last_used.slice(5, 16).replace("T", " ") : "never"}
               </span>
               {k.accounts && k.accounts.length > 0 && (
                 <span className="font-mono text-tiny text-low truncate md:max-w-52">
@@ -629,7 +633,7 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
       {res.data === null ? (
         !res.error && <Skeleton h={80} />
       ) : res.data.length === 0 ? (
-        <Empty note="No environments yet — run the connect one-liner on a machine and it shows up here." />
+        <Empty note="No environments yet — run the connect one-liner on a machine" />
       ) : (
         <div className="ledger">
           {res.data.map((e) => (
@@ -642,7 +646,7 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
               <span className="font-mono text-tiny text-mid md:w-40">
                 {e.platform} · {e.client_version}
               </span>
-              <span className="font-mono text-tiny text-mid tabular md:w-40">{count(e.requests, "request")}</span>
+              <span className="font-mono text-tiny text-mid tabular md:w-40">{fmtInt(e.requests)} req</span>
               <span className="font-mono text-tiny text-low">
                 seen {e.last_seen_at ? e.last_seen_at.slice(5, 16).replace("T", " ") : "never"}
               </span>
@@ -650,7 +654,7 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
               {confirmId === e.id ? (
                 <span className="flex flex-wrap items-center gap-1.5">
                   <span className="text-tiny text-mid">
-                    Remove {e.name}? Its consumer key is revoked too, so that machine stops reporting.
+                    Remove {e.name}? Its consumer key is revoked — the machine stops reporting.
                   </span>
                   <OpButton onClick={() => setConfirmId(null)} disabled={busyId !== null}>
                     Keep
@@ -780,13 +784,13 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
         !res.error && <Skeleton h={80} />
       ) : catalog.length === 0 ? (
         <Empty
-          note="No models listed — the provider catalogs returned nothing."
+          note="No models listed — the provider catalogs returned nothing"
           action={<OpButton onClick={() => void res.load()}>Retry</OpButton>}
         />
       ) : !open ? (
         <p className="font-mono text-tiny text-low">
-          Hidden models 404 when used and drop out of every picker — manage with care.
-          {unknownHidden.length > 0 && ` ${count(unknownHidden.length, "hidden id")} no catalog lists.`}
+          Hidden models 404 when used
+          {unknownHidden.length > 0 && ` · ${count(unknownHidden.length, "hidden id")} not in any catalog`}.
         </p>
       ) : (
         <div className="grid md:grid-cols-2 gap-x-10">
@@ -903,7 +907,7 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
       )}
       <div className="flex flex-wrap items-end gap-x-8 gap-y-4 py-2">
         <label className="block">
-          <span className="block font-mono text-tiny text-low mb-1.5">Account choice</span>
+          <span className="block font-mono text-tiny text-low mb-1.5">Accounts</span>
           <select
             value={routing.strategy}
             onChange={(e) => res.set({ ...routing, strategy: e.target.value })}
@@ -920,16 +924,16 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
             onChange={(e) => res.set({ ...routing, session_affinity: e.target.checked })}
             className="accent-[#3fcf8e]"
           />
-          <span className="text-small text-mid">Keep a conversation on one account</span>
+          <span className="text-small text-mid">Keep sessions on one account</span>
         </label>
         <NumField
-          label="Retries before failing a request"
+          label="Retries"
           value={routing.failover.max_attempts}
           min={1}
           onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
         />
         <label className="block">
-          <span className="block font-mono text-tiny text-low mb-1.5">Skip a failing account for</span>
+          <span className="block font-mono text-tiny text-low mb-1.5">Cooldown</span>
           <input
             value={cooldown}
             onChange={(e) => {
@@ -1175,8 +1179,8 @@ function SettingsSection({
                 <div className="flex flex-wrap items-center gap-2 bg-bg2 border border-line2 rounded-panel px-3 py-2.5">
                   <span className="text-caption text-mid max-w-xl">
                     Rotate the gateway secret? The new value is shown once and the old one stops working at the
-                    gateway — until you paste the new one into the gateway's config, this panel and every machine
-                    behind it are locked out of admin.
+                    gateway — until you paste the new one in, this panel and every machine behind it are locked
+                    out of admin.
                   </span>
                   <OpButton danger onClick={() => void rotate()} disabled={rotating}>
                     {rotating ? "Rotating…" : "Yes, rotate"}
@@ -1294,7 +1298,7 @@ function OpButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="px-3 py-1.5 md:px-2.5 md:py-1 rounded-ctrl border text-[12px] font-medium transition-colors duration-150 disabled:opacity-40 disabled:cursor-not-allowed min-h-11 md:min-h-[26px]"
+      className="px-3 py-1.5 md:px-2.5 md:py-1 rounded-ctrl border text-[12px] font-medium disabled:opacity-40 disabled:cursor-not-allowed min-h-11 md:min-h-[26px]"
       style={{
         borderColor: danger ? "rgb(238 106 96 / 0.35)" : "var(--color-line2)",
         color: danger ? "var(--color-err)" : "var(--color-mid)",

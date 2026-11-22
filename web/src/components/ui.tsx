@@ -25,8 +25,8 @@ function Glyph({ name }: { name: IconName }) {
 }
 
 /**
- * A section with a clear label: icon, title, one plain line saying what it
- * shows. The reading path stays obvious down the page.
+ * A section label that whispers: a small mono line, icon in the muted role.
+ * The chrome stays quiet so the figures and the chart carry the screen.
  */
 export function Section({
   icon,
@@ -43,10 +43,10 @@ export function Section({
 }) {
   return (
     <section className={className}>
-      <div className="flex items-center justify-between gap-4 mb-3">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center justify-between gap-4 mb-4">
+        <div className="flex items-center gap-2.5 min-w-0">
           <span className="text-low flex items-center"><Glyph name={icon} /></span>
-          <h2 className="text-[15px] font-semibold text-hi leading-tight truncate">{title}</h2>
+          <h2 className="font-mono text-mono font-medium text-low leading-none">{title}</h2>
         </div>
         {right}
       </div>
@@ -55,8 +55,8 @@ export function Section({
   );
 }
 
-/** One number per card: label, big figure, change line. */
-export function StatCard({
+/** One KPI ledger cell: small label, big figure, one quiet annotation. */
+export function Kpi({
   label,
   value,
   fmt,
@@ -70,19 +70,19 @@ export function StatCard({
   const v = useTween(value);
   const text = fmt(v);
   // A 7-digit figure with thousands separators is 9 characters, which clips at
-  // 28px in a two-column phone card (~137px of usable width). Step down first.
+  // 28px in a two-column phone cell (~137px of usable width). Step down first.
   const size = text.length > 8 ? "text-[20px] md:text-[24px]" : "text-[28px] md:text-[30px]";
   return (
-    <div className="stat-card bg-bg1 border border-line rounded-[14px] p-[18px] min-h-[120px] h-full flex flex-col">
-      <div className="text-tiny font-mono text-low mb-2">{label}</div>
-      <div className={`font-mono ${size} leading-none text-hi tabular mt-auto truncate`}>{text}</div>
-      <div className="text-tiny font-mono text-mid mt-2 min-h-[14px] leading-snug">{sub ?? ""}</div>
+    <div className="kpi h-full flex flex-col">
+      <div className="font-mono text-tiny text-low">{label}</div>
+      <div className={`font-mono ${size} leading-none text-hi tabular mt-2.5 truncate`}>{text}</div>
+      <div className="font-mono text-tiny text-low mt-2 min-h-[14px] leading-snug">{sub ?? ""}</div>
     </div>
   );
 }
 
-/** Card whose headline is a short text (favourite model) instead of a number. */
-export function StatCardText({
+/** Ledger cell whose headline is a short text (favourite model) not a number. */
+export function KpiText({
   label,
   text,
   sub,
@@ -92,10 +92,10 @@ export function StatCardText({
   sub?: ReactNode;
 }) {
   return (
-    <div className="stat-card bg-bg1 border border-line rounded-[14px] p-[18px] min-h-[120px] h-full flex flex-col">
-      <div className="text-tiny font-mono text-low mb-2">{label}</div>
-      <div className="font-mono text-[22px] leading-none text-hi mt-auto truncate">{text}</div>
-      <div className="text-tiny font-mono text-mid mt-2 min-h-[14px] leading-snug">{sub ?? ""}</div>
+    <div className="kpi h-full flex flex-col">
+      <div className="font-mono text-tiny text-low">{label}</div>
+      <div className="font-mono text-[20px] md:text-[22px] leading-none text-hi tabular mt-2.5 truncate">{text}</div>
+      <div className="font-mono text-tiny text-low mt-2 min-h-[14px] leading-snug">{sub ?? ""}</div>
     </div>
   );
 }
@@ -130,7 +130,7 @@ export function RankRow({
         </span>
         <span className="flex items-baseline gap-2.5 shrink-0">
           {pct != null && <span className="font-mono text-tiny text-low tabular">{pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%</span>}
-          {value != null && <span className="font-mono text-[13px] text-mid tabular">{value}</span>}
+          {value != null && <span className="font-mono text-[13px] text-hi tabular">{value}</span>}
         </span>
       </div>
       {bar && (

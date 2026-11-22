@@ -130,14 +130,14 @@ export function startOfHour(d: Date): Date {
   return new Date(Math.floor(d.getTime() / 3600_000) * 3600_000);
 }
 
-/** Freshness label: "just now", "42s ago", "3m ago", "2h ago". */
+/** Freshness, in the smallest honest form: "now", "42s", "3m", "2h". */
 export function fmtAgo(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
-  if (s < 5) return "just now";
-  if (s < 60) return `${s}s ago`;
+  if (s < 5) return "now";
+  if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
-  return `${Math.floor(m / 60)}h ago`;
+  if (m < 60) return `${m}m`;
+  return `${Math.floor(m / 60)}h`;
 }
 
 export function shortDuration(seconds: number): string {
