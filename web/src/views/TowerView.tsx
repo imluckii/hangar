@@ -217,7 +217,7 @@ export default function TowerView() {
           <button
             onClick={togglePause}
             aria-pressed={paused}
-            className="rounded-[8px] border border-line px-3 py-1.5 text-caption text-mid hover:text-hi min-h-[44px] sm:min-h-0"
+            className="opbtn rounded-ctrl border px-3 py-1.5 text-caption font-medium min-h-[44px] sm:min-h-0"
           >
             {paused ? (buffered > 0 ? `Resume · ${buffered}` : "Resume") : "Pause"}
           </button>
@@ -297,7 +297,7 @@ function ReconnectButton({ onClick }: { onClick: () => void }) {
   return (
     <button
       onClick={onClick}
-      className="ml-auto rounded-[8px] border border-line2 px-3 py-1.5 text-caption text-hi hover:bg-bg2 min-h-[44px] sm:min-h-0"
+      className="opbtn rounded-ctrl border ml-auto px-3 py-1.5 text-caption font-medium text-hi min-h-[44px] sm:min-h-0"
     >
       Reconnect
     </button>

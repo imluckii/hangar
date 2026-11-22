@@ -131,6 +131,7 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
+    height: 34px;
     padding: 3px;
     border-radius: 10px;
     border: 1px solid var(--color-line);
@@ -250,9 +251,11 @@
     z-index: 30;
   }
 
-  /* KPI ledger: figures on calm space — no card boxes, hairline columns */
+  /* KPI ledger: figures on calm space — no card boxes, hairline columns.
+     Values render instantly and rise once, on mount; updates stay silent. */
   .kpi {
     min-width: 0;
+    animation: rise var(--motion-base) var(--motion-ease) backwards;
   }
   @media (min-width: 768px) {
     .kpi {
@@ -266,6 +269,165 @@
     .kpi:last-child {
       padding-right: 0;
     }
+  }
+
+  /* Desktop rail — the portal's side header: slim, hairline-edged, one
+     accent mark on the active item. */
+  .rail-btn {
+    position: relative;
+    width: 56px;
+    height: 52px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border-radius: 10px;
+    color: var(--color-low);
+    transition: color var(--motion-fast) var(--motion-standard),
+      background-color var(--motion-fast) var(--motion-standard);
+  }
+  .rail-btn:hover {
+    color: var(--color-mid);
+    background: rgb(255 255 255 / 0.04);
+  }
+  .rail-btn[aria-pressed="true"] {
+    color: var(--color-ok);
+  }
+  .rail-btn[aria-pressed="true"]::before {
+    content: "";
+    position: absolute;
+    left: -8px;
+    top: 10px;
+    bottom: 10px;
+    width: 1.5px;
+    border-radius: 1px;
+    background: var(--color-ok);
+  }
+  .rail-btn .rl {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 1;
+  }
+
+  /* Dropdown — the portal's `.dd`, translated to the ink tokens: mono face,
+     rotating caret, a quiet card menu with a lamp dot on the selection. */
+  .dd {
+    position: relative;
+  }
+  .dd-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 10px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--color-mid);
+    background: transparent;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-ctrl);
+    white-space: nowrap;
+  }
+  .dd-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* the one quiet action button — rows, section headers, retries */
+  .opbtn {
+    color: var(--color-mid);
+    border-color: var(--color-line2);
+    background: transparent;
+  }
+  .opbtn:hover:not(:disabled) {
+    color: var(--color-hi);
+    background: rgb(255 255 255 / 0.04);
+  }
+  .opbtn.danger {
+    color: var(--color-err);
+    border-color: rgb(238 106 96 / 0.35);
+  }
+  .opbtn.danger:hover:not(:disabled) {
+    border-color: rgb(238 106 96 / 0.6);
+    background: rgb(238 106 96 / 0.06);
+  }
+  .dd-btn:hover,
+  .dd.open .dd-btn {
+    border-color: var(--color-line2);
+    color: var(--color-hi);
+  }
+  .dd-caret {
+    transition: transform var(--motion-base) var(--motion-ease);
+  }
+  .dd.open .dd-caret {
+    transform: rotate(180deg);
+  }
+  .dd-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 8px);
+    z-index: 60;
+    min-width: 200px;
+    padding: 4px;
+    background: var(--color-bg3);
+    border: 1px solid var(--color-line2);
+    border-radius: 10px;
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+    transform-origin: top right;
+    pointer-events: none;
+    transition: opacity var(--motion-fast) var(--motion-standard),
+      transform var(--motion-base) var(--motion-ease);
+  }
+  .dd.open .dd-menu {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+  .dd-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--color-mid);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    text-align: left;
+  }
+  .dd-item:hover,
+  .dd-item:focus-visible {
+    background: rgb(255 255 255 / 0.06);
+    color: var(--color-hi);
+    outline: none;
+  }
+  .dd-item .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    flex: none;
+    background: var(--color-ok);
+    opacity: 0;
+    transform: scale(0.5);
+    transition: opacity var(--motion-fast) var(--motion-standard),
+      transform var(--motion-base) var(--motion-ease);
+  }
+  .dd-item[aria-selected="true"] .dot {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .dd-item .lbl {
+    flex: none;
+  }
+  .dd-item .n {
+    margin-left: auto;
+    color: var(--color-low);
+    font-size: 11px;
   }
 
   /* ranked ledger row */
@@ -359,6 +521,7 @@
   .feed-arrival,
   .rise,
   .toast-in,
+  .kpi,
   .skeleton {
     animation: none !important;
     transform: none !important;
@@ -378,6 +541,9 @@
     min-height: 44px;
     padding-top: 10px;
     padding-bottom: 10px;
+  }
+  .dd-btn {
+    min-height: 44px;
   }
   /* the registration mark is the model's only readable name on a phone */
   .tail {

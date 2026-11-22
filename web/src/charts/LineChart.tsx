@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useEffect, useMemo, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, clampHover } from "./scale";
 import { runPath, type Point } from "./smooth";
@@ -25,6 +25,17 @@ interface Props {
 export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
   const hintId = useId();
+
+  // Touch scrubbing: the chart owns the gesture — see StackChart.
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const stop = (e: TouchEvent) => {
+      if (e.touches.length === 1) e.preventDefault();
+    };
+    el.addEventListener("touchstart", stop, { passive: false });
+    return () => el.removeEventListener("touchstart", stop);
+  }, [wrapRef]);
 
   const m = CHART_MARGIN;
   const plotW = Math.max(0, width - m.left - m.right);
@@ -171,7 +182,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
             width={plotW}
             height={plotH}
             fill="transparent"
-            style={{ touchAction: "pan-y", cursor: "crosshair" }}
+            style={{ touchAction: "none", cursor: "crosshair" }}
             onPointerDown={(e) => {
               try {
                 e.currentTarget.setPointerCapture(e.pointerId);
@@ -181,9 +192,13 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
               pick(e);
             }}
             onPointerMove={pick}
-            onPointerUp={() => setHover(null)}
+            onPointerUp={(e) => {
+              if (e.pointerType !== "touch") setHover(null);
+            }}
             onPointerCancel={() => setHover(null)}
-            onPointerLeave={() => setHover(null)}
+            onPointerLeave={(e) => {
+              if (e.pointerType !== "touch") setHover(null);
+            }}
           />
         </svg>
       )}

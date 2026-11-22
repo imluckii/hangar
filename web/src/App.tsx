@@ -2,11 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
+import { Glyph, type IconName } from "./components/ui";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
 import OpsView from "./views/OpsView";
 import TowerView from "./views/TowerView";
-import type { ViewId } from "./lib/ranges";
 
 /**
  * The shell's gate. `offline` is only ever a starting state: once the engine
@@ -17,7 +17,29 @@ type Gate = "loading" | "ok" | "gateway" | "firstrun" | "password" | "offline";
 
 type Shell = "usage" | "ops" | "tower";
 
-const VIEWS: ViewId[] = ["current", "daily", "weekly", "monthly", "custom"];
+/** Rail + tabs share one vocabulary: id, icon, lowercase word. */
+const NAV: [Shell, IconName, string][] = [
+  ["usage", "activity", "usage"],
+  ["tower", "tower", "live"],
+  ["ops", "sliders", "settings"],
+];
+
+/**
+ * `#/` is Usage; `#/live` and `#/settings` are the other two views.
+ * The old hashes (#/ops, #/tower, #/usage/<tab>) land on their nearest view.
+ */
+function parseHash(): Shell {
+  const head = window.location.hash.replace(/^#\/?/, "").split("/")[0];
+  if (head === "ops" || head === "settings") return "ops";
+  if (head === "tower" || head === "live") return "tower";
+  return "usage";
+}
+
+function hashFor(shell: Shell): string {
+  if (shell === "ops") return "#/settings";
+  if (shell === "tower") return "#/live";
+  return "#/";
+}
 
 /**
  * Authed wins outright. A first-run instance must never be sent to the
@@ -30,23 +52,6 @@ function gateFor(s: AuthStatus): Gate {
   return s.auth_mode === "gateway" ? "gateway" : "password";
 }
 
-/** `#/ops`, `#/tower`, `#/usage/daily`; anything unknown is Usage. */
-function parseHash(): { shell: Shell; view: ViewId } {
-  const raw = window.location.hash.replace(/^#\/?/, "");
-  const [head, sub] = raw.split("/");
-  if (head === "ops") return { shell: "ops", view: "current" };
-  if (head === "tower") return { shell: "tower", view: "current" };
-  if (head === "usage" && sub && (VIEWS as string[]).includes(sub)) {
-    return { shell: "usage", view: sub as ViewId };
-  }
-  return { shell: "usage", view: "current" };
-}
-
-function hashFor(shell: Shell, view: ViewId): string {
-  if (shell !== "usage") return `#/${shell}`;
-  return view === "current" ? "#/" : `#/usage/${view}`;
-}
-
 /** Two auth probes in a quarter second (parallel 401s, focus + stream
  *  errors) are one probe. */
 const AUTH_RECHECK_MS = 250;
@@ -55,8 +60,7 @@ export default function App() {
   const [gate, setGate] = useState<Gate>("loading");
   const [stale, setStale] = useState(false);
   const initial = parseHash();
-  const [shell, setShell] = useState<Shell>(initial.shell);
-  const [view, setView] = useState<ViewId>(initial.view);
+  const [shell, setShell] = useState<Shell>(initial);
 
   // Listeners outlive renders; the gate must be readable without re-binding.
   const gateRef = useRef<Gate>("loading");
@@ -99,22 +103,18 @@ export default function App() {
 
   // Back/Forward must drive the UI, not just the address bar.
   useEffect(() => {
-    const onHash = () => {
-      const p = parseHash();
-      setShell(p.shell);
-      setView(p.view);
-    };
+    const onHash = () => setShell(parseHash());
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
   // Tab switches replace history: a click is not a navigation step.
   useEffect(() => {
-    const h = hashFor(shell, view);
+    const h = hashFor(shell);
     // Leave a bare URL alone; "#/" only appears when the view needs saying.
     if (h === "#/" && window.location.hash === "") return;
     if (window.location.hash !== h) window.history.replaceState(null, "", h);
-  }, [shell, view]);
+  }, [shell]);
 
   useEffect(() => {
     check(true);
@@ -137,7 +137,7 @@ export default function App() {
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.removeEventListener("hangar:unauthed", onUnauthed);
-      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("visibilitychange", onVisible);
       offAuth();
     };
   }, [check]);
@@ -152,27 +152,27 @@ export default function App() {
   const retry = () => check(true);
 
   if (gate === "loading") {
-    return <Splash note="Connecting" />;
+    return <Splash note="connecting" />;
   }
   if (gate === "offline") {
-    return <Splash note="Can’t reach the engine — check the service and retry" retry={retry} />;
+    return <Splash note="can’t reach the engine — check the service and retry" retry={retry} />;
   }
   if (gate === "firstrun") {
     return (
       <LoginView
         mode="set"
         onSuccess={onAuthed}
-        note="First run — set the admin password to finish setup"
+        note="first run — set the admin password to finish setup"
       />
     );
   }
   if (gate === "password") {
-    return <LoginView onSuccess={onAuthed} note="This instance uses password auth — sign in to continue" />;
+    return <LoginView onSuccess={onAuthed} note="this instance uses password auth — sign in to continue" />;
   }
   if (gate === "gateway") {
     return (
       <Splash
-        note="Not signed in through the gateway — open the panel via hangar.example.com"
+        note="not signed in through the gateway — open the panel via hangar.example.com"
         retry={retry}
       />
     );
@@ -180,56 +180,68 @@ export default function App() {
 
   return (
     <ToastHost>
-      <div className="min-h-screen flex flex-col">
-        <TopBar view={shell} setView={setShell} />
-        {stale && (
-          <div
-            role="status"
-            className="border-b px-4 md:px-7 py-1.5 text-caption flex items-center gap-3"
-            style={{ borderColor: "rgb(229 184 103 / 0.4)", background: "rgb(229 184 103 / 0.08)", color: "var(--color-warn)" }}
-          >
-            <span>Can’t reach the engine — showing the last known state</span>
-            <button onClick={retry} className="underline underline-offset-2">
-              Retry
-            </button>
-          </div>
-        )}
-        <main className="flex-1 min-h-0">
-          {shell === "usage" ? (
-            <UsageView view={view} setView={setView} />
-          ) : shell === "ops" ? (
-            <OpsView />
-          ) : (
-            <TowerView />
+      <div className="min-h-screen flex flex-col md:flex-row">
+        <Rail view={shell} setView={setShell} />
+        <div className="flex-1 min-w-0 min-h-screen flex flex-col">
+          <MobileBar />
+          {stale && (
+            <div
+              role="status"
+              className="border-b px-4 md:px-7 py-1.5 text-caption flex items-center gap-3"
+              style={{ borderColor: "rgb(229 184 103 / 0.4)", background: "rgb(229 184 103 / 0.08)", color: "var(--color-warn)" }}
+            >
+              <span>can’t reach the engine — showing the last known state</span>
+              <button onClick={retry} className="underline underline-offset-2">
+                retry
+              </button>
+            </div>
           )}
-        </main>
+          <main className="flex-1 min-h-0">
+            {shell === "usage" ? (
+              <UsageView />
+            ) : shell === "ops" ? (
+              <OpsView />
+            ) : (
+              <TowerView />
+            )}
+          </main>
+        </div>
         <MobileTabs view={shell} setView={setShell} />
       </div>
     </ToastHost>
   );
 }
 
-function TopBar({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
+/** Desktop: the portal's side rail — slim, hairline-edged, lowercase words. */
+function Rail({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
   return (
-    <header className="sticky top-0 z-40 bg-bg0/85 backdrop-blur border-b border-line">
-      <div className="max-w-[1400px] mx-auto px-4 md:px-7 h-14 flex items-center gap-6">
-        <span className="flex items-center gap-2.5">
-          <span className="beacon" aria-hidden />
-          <span className="font-medium text-body">Hangar</span>
-        </span>
-        <nav className="seg ml-auto hidden md:inline-flex" aria-label="Views">
-          {(
-            [
-              ["usage", "Usage"],
-              ["ops", "Manage"],
-              ["tower", "Live"],
-            ] as [Shell, string][]
-          ).map(([id, label]) => (
-            <button key={id} aria-pressed={view === id} onClick={() => setView(id)}>
-              {label}
-            </button>
-          ))}
-        </nav>
+    <aside
+      className="hidden md:flex sticky top-0 h-screen w-[72px] shrink-0 flex-col items-center border-r border-line pt-4"
+      aria-label="Views"
+    >
+      <div className="flex flex-col items-center gap-1.5 mb-6">
+        <span className="beacon" aria-hidden />
+        <span className="font-mono text-[10px] text-mid leading-none">hangar</span>
+      </div>
+      <nav className="flex flex-col gap-1.5" aria-label="Views">
+        {NAV.map(([id, icon, label]) => (
+          <button key={id} className="rail-btn" aria-pressed={view === id} onClick={() => setView(id)} title={label}>
+            <Glyph name={icon} size={17} />
+            <span className="rl">{label}</span>
+          </button>
+        ))}
+      </nav>
+    </aside>
+  );
+}
+
+/** Phones: a slim brand bar; the views sit under the bottom tab bar. */
+function MobileBar() {
+  return (
+    <header className="md:hidden sticky top-0 z-40 bg-bg0/85 backdrop-blur border-b border-line">
+      <div className="h-12 px-4 flex items-center gap-2.5">
+        <span className="beacon" aria-hidden />
+        <span className="font-medium text-body">hangar</span>
       </div>
     </header>
   );
@@ -241,21 +253,16 @@ function MobileTabs({ view, setView }: { view: Shell; setView: (v: Shell) => voi
       className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-bg0/90 backdrop-blur border-t border-line flex"
       aria-label="Views"
     >
-      {(
-        [
-          ["usage", "Usage"],
-          ["ops", "Manage"],
-          ["tower", "Live"],
-        ] as [Shell, string][]
-      ).map(([id, label]) => (
+      {NAV.map(([id, icon, label]) => (
         <button
           key={id}
           onClick={() => setView(id)}
           aria-pressed={view === id}
-          className="flex-1 py-3 text-caption font-medium transition-colors duration-150"
+          className="flex-1 min-h-[56px] flex flex-col items-center justify-center gap-1 transition-colors"
           style={{ color: view === id ? "var(--color-hi)" : "var(--color-low)" }}
         >
-          {label}
+          <Glyph name={icon} size={17} />
+          <span className="font-mono text-tiny leading-none">{label}</span>
         </button>
       ))}
     </nav>
@@ -268,12 +275,12 @@ function Splash({ note, retry }: { note: string; retry?: () => void }) {
       <div className="text-center">
         <div className="flex items-center justify-center gap-2.5 mb-3">
           <span className="beacon" aria-hidden />
-          <span className="font-medium text-body">Hangar</span>
+          <span className="font-medium text-body">hangar</span>
         </div>
         <p className="text-caption text-mid mb-3">{note}</p>
         {retry && (
           <button onClick={retry} className="text-caption underline underline-offset-2" style={{ color: "var(--color-ok)" }}>
-            Retry
+            retry
           </button>
         )}
       </div>

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useEffect, useMemo, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, clampHover, niceCeil } from "./scale";
 import { areaPath, smoothPath } from "./smooth";
@@ -48,6 +48,20 @@ export function StackChart({
 }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
   const hintId = useId();
+
+  // Touch scrubbing: Chrome's gesture detector starts tap/scroll disambiguation
+  // on touchstart and cancels the active pointer once the tooltip renders. The
+  // chart owns the gesture (touch-action: none + a non-passive preventDefault),
+  // which is how Chart.js and Plotly keep Android drags alive.
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const stop = (e: TouchEvent) => {
+      if (e.touches.length === 1) e.preventDefault();
+    };
+    el.addEventListener("touchstart", stop, { passive: false });
+    return () => el.removeEventListener("touchstart", stop);
+  }, [wrapRef]);
 
   const m = CHART_MARGIN;
   const plotW = Math.max(0, width - m.left - m.right);
@@ -315,7 +329,7 @@ export function StackChart({
             width={plotW}
             height={plotH}
             fill="transparent"
-            style={{ touchAction: "pan-y", cursor: "crosshair" }}
+            style={{ touchAction: "none", cursor: "crosshair" }}
             onPointerDown={(e) => {
               try {
                 e.currentTarget.setPointerCapture(e.pointerId);
@@ -325,9 +339,15 @@ export function StackChart({
               pick(e);
             }}
             onPointerMove={pick}
-            onPointerUp={() => setHover(null)}
+            // touch: the lift must not kill the tooltip — the pinned value
+            // stays until the finger taps elsewhere or the gesture is cancelled
+            onPointerUp={(e) => {
+              if (e.pointerType !== "touch") setHover(null);
+            }}
             onPointerCancel={() => setHover(null)}
-            onPointerLeave={() => setHover(null)}
+            onPointerLeave={(e) => {
+              if (e.pointerType !== "touch") setHover(null);
+            }}
           />
         </svg>
       )}

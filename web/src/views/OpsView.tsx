@@ -3,11 +3,12 @@ import { api } from "../api/client";
 import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings } from "../api/types";
 import { fmtCompact, fmtInt, shortDuration } from "../lib/format";
 import { providerColor, providerLabel } from "../lib/palette";
-import { Empty, Section, Skeleton, statusColor } from "../components/ui";
+import { Empty, OpButton, Section, Skeleton, statusColor } from "../components/ui";
+import { Dropdown } from "../components/Dropdown";
 import { useToast } from "../components/Toast";
 
 /**
- * Manage — accounts, API keys, environments, models, routing and settings in
+ * Settings — accounts, API keys, environments, models, routing and settings in
  * one page. Every section owns its load state, so a single failing endpoint
  * says "broken" instead of pretending the fleet is empty.
  */
@@ -62,7 +63,7 @@ export default function OpsView() {
 
   return (
     <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise space-y-10">
-      <h1 className="text-lead font-medium tracking-normal leading-none">Manage</h1>
+      <h1 className="text-lead font-medium tracking-normal leading-none">Settings</h1>
 
       <AccountsSection res={accounts} reload={loadAccounts} />
       <KeysSection res={keys} reload={loadKeys} />
@@ -364,19 +365,13 @@ function AddAccount({ onDone }: { onDone: () => void }) {
   return (
     <div className="flex flex-wrap items-center gap-2 pt-4">
       <span className="font-mono text-tiny text-low">Add account</span>
-      <select
+      <Dropdown
+        ariaLabel="Provider"
+        items={LOGIN_PROVIDERS.map(([value, label]) => ({ value, label }))}
         value={provider}
-        onChange={(e) => setProvider(e.target.value)}
+        onChange={(v) => setProvider(v)}
         disabled={phase !== "idle"}
-        className={`${FIELD} w-32 disabled:opacity-40`}
-        aria-label="Provider"
-      >
-        {LOGIN_PROVIDERS.map(([value, label]) => (
-          <option key={value} value={value}>
-            {label}
-          </option>
-        ))}
-      </select>
+      />
       <OpButton onClick={() => void start()} disabled={phase !== "idle"}>
         {phase === "idle" ? "Sign in" : phase === "starting" ? "Starting…" : "Waiting…"}
       </OpButton>
@@ -764,7 +759,7 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
             }}
             disabled={saving}
           >
-            {open ? "Close" : "Manage"}
+            {open ? "Close" : "Edit"}
           </OpButton>
           {open && draft.size > 0 && (
             <OpButton onClick={() => void save()} disabled={saving}>
@@ -807,7 +802,7 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
                       type="checkbox"
                       checked={visibleOf(m)}
                       onChange={() => toggle(qualified(m), visibleOf(m))}
-                      className="accent-[#3fcf8e]"
+                      className="accent-ok"
                     />
                     <span className="font-mono text-[12px] text-mid truncate">{qualified(m)}</span>
                   </label>
@@ -908,21 +903,22 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
       <div className="flex flex-wrap items-end gap-x-8 gap-y-4 py-2">
         <label className="block">
           <span className="block font-mono text-tiny text-low mb-1.5">Accounts</span>
-          <select
+          <Dropdown
+            ariaLabel="Accounts"
+            items={[
+              { value: "fill-first", label: "Use one account until it's full" },
+              { value: "round-robin", label: "Spread requests across accounts" },
+            ]}
             value={routing.strategy}
-            onChange={(e) => res.set({ ...routing, strategy: e.target.value })}
-            className={FIELD}
-          >
-            <option value="fill-first">Use one account until it's full</option>
-            <option value="round-robin">Spread requests across accounts</option>
-          </select>
+            onChange={(v) => res.set({ ...routing, strategy: v })}
+          />
         </label>
         <label className="flex items-center gap-2 pb-1.5 min-h-11 md:min-h-0">
           <input
             type="checkbox"
             checked={routing.session_affinity}
             onChange={(e) => res.set({ ...routing, session_affinity: e.target.checked })}
-            className="accent-[#3fcf8e]"
+            className="accent-ok"
           />
           <span className="text-small text-mid">Keep sessions on one account</span>
         </label>
@@ -1279,33 +1275,5 @@ function ErrorStrip({ text, onRetry, busy }: { text: string; onRetry: () => void
         {busy ? "Retrying…" : "Retry"}
       </OpButton>
     </div>
-  );
-}
-
-function OpButton({
-  children,
-  onClick,
-  danger,
-  disabled,
-}: {
-  children: React.ReactNode;
-  onClick?: () => void;
-  danger?: boolean;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className="px-3 py-1.5 md:px-2.5 md:py-1 rounded-ctrl border text-[12px] font-medium disabled:opacity-40 disabled:cursor-not-allowed min-h-11 md:min-h-[26px]"
-      style={{
-        borderColor: danger ? "rgb(238 106 96 / 0.35)" : "var(--color-line2)",
-        color: danger ? "var(--color-err)" : "var(--color-mid)",
-        background: "transparent",
-      }}
-    >
-      {children}
-    </button>
   );
 }

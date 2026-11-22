@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { useTween } from "../charts/useTween";
 
 /* lucide path data — one set, 16px, 1.5 stroke, muted color */
 const ICONS = {
@@ -11,18 +10,21 @@ const ICONS = {
   users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75",
   tower: "M5 22h14 M8 22V6l4-4 4 4v16 M11 10h2 M11 14h2",
   wrench: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z",
+  sliders: "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M2 14h4 M10 8h4 M18 16h4",
 } as const;
 
 export type IconName = keyof typeof ICONS;
 
-function Glyph({ name }: { name: IconName }) {
+function Glyph({ name, size = 16 }: { name: IconName; size?: number }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
       strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
       <path d={ICONS[name]} />
     </svg>
   );
 }
+
+export { Glyph };
 
 /**
  * A section label that whispers: a small mono line, icon in the muted role.
@@ -55,7 +57,11 @@ export function Section({
   );
 }
 
-/** One KPI ledger cell: small label, big figure, one quiet annotation. */
+/**
+ * One KPI ledger cell: small label, big figure, one quiet annotation.
+ * The figure renders instantly and animates once, on mount — updates
+ * land silently, no counting, no width jitter (tabular figures).
+ */
 export function Kpi({
   label,
   value,
@@ -67,15 +73,14 @@ export function Kpi({
   fmt: (n: number) => string;
   sub?: ReactNode;
 }) {
-  const v = useTween(value);
-  const text = fmt(v);
+  const text = fmt(value);
   // A 7-digit figure with thousands separators is 9 characters, which clips at
   // 28px in a two-column phone cell (~137px of usable width). Step down first.
   const size = text.length > 8 ? "text-[20px] md:text-[24px]" : "text-[28px] md:text-[30px]";
   return (
     <div className="kpi h-full flex flex-col">
       <div className="font-mono text-tiny text-low">{label}</div>
-      <div className={`font-mono ${size} leading-none text-hi tabular mt-2.5 truncate`}>{text}</div>
+      <div className={`kpi-num font-mono ${size} leading-none text-hi tabular mt-2.5 truncate`}>{text}</div>
       <div className="font-mono text-tiny text-low mt-2 min-h-[14px] leading-snug">{sub ?? ""}</div>
     </div>
   );
@@ -94,7 +99,7 @@ export function KpiText({
   return (
     <div className="kpi h-full flex flex-col">
       <div className="font-mono text-tiny text-low">{label}</div>
-      <div className="font-mono text-[20px] md:text-[22px] leading-none text-hi tabular mt-2.5 truncate">{text}</div>
+      <div className="kpi-num font-mono text-[20px] md:text-[22px] leading-none text-hi tabular mt-2.5 truncate">{text}</div>
       <div className="font-mono text-tiny text-low mt-2 min-h-[14px] leading-snug">{sub ?? ""}</div>
     </div>
   );
@@ -153,6 +158,35 @@ export function Empty({ note, action }: { note: string; action?: ReactNode }) {
 
 export function Skeleton({ h = 250 }: { h?: number }) {
   return <div className="skeleton w-full" style={{ height: h }} />;
+}
+
+/**
+ * The one quiet action button — Settings rows, section headers, retries.
+ * Hover steps the surface, press scales, focus ring comes from the base rule.
+ */
+export function OpButton({
+  children,
+  onClick,
+  danger,
+  disabled,
+  className = "",
+}: {
+  children: ReactNode;
+  onClick?: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`opbtn${danger ? " danger" : ""} px-3 py-1.5 md:px-2.5 md:py-1 rounded-ctrl border text-[12px] font-medium disabled:opacity-40 disabled:cursor-not-allowed min-h-11 md:min-h-[26px] ${className}`}
+    >
+      {children}
+    </button>
+  );
 }
 
 /** Status word with its lamp color. */
