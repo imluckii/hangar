@@ -310,6 +310,39 @@
     line-height: 1;
   }
 
+  /* live at the rail's foot: same vocabulary, quieter voice */
+  .rail-live {
+    width: 48px;
+    height: 44px;
+    gap: 3px;
+  }
+  .rail-live svg {
+    width: 15px;
+    height: 15px;
+  }
+  .rail-live .rl {
+    font-size: 9px;
+  }
+
+  /* the Settings page's in-page section anchors */
+  .anchor-btn {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 5px 10px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--color-low);
+    border-left: 1px solid var(--color-line);
+    border-radius: 0 6px 6px 0;
+    transition: color var(--motion-fast) var(--motion-standard),
+      background-color var(--motion-fast) var(--motion-standard);
+  }
+  .anchor-btn:hover {
+    color: var(--color-hi);
+    background: rgb(255 255 255 / 0.04);
+  }
+
   /* Dropdown — the portal's `.dd`, translated to the ink tokens: mono face,
      rotating caret, a quiet card menu with a lamp dot on the selection. */
   .dd {

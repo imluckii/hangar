@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings } from "../api/types";
-import { fmtCompact, fmtInt, shortDuration } from "../lib/format";
+import { fmtCompact, fmtInt, fmtStamp, shortDuration } from "../lib/format";
 import { providerColor, providerLabel } from "../lib/palette";
 import { Empty, OpButton, Section, Skeleton, statusColor } from "../components/ui";
 import { Dropdown } from "../components/Dropdown";
@@ -62,23 +62,62 @@ export default function OpsView() {
   }, [loadAccounts, loadKeys, loadEnvs, loadModels, loadRouting, loadSettings, loadStatus, poll]);
 
   return (
-    <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise space-y-10">
-      <h1 className="text-lead font-medium tracking-normal leading-none">Settings</h1>
-
-      <AccountsSection res={accounts} reload={loadAccounts} />
-      <KeysSection res={keys} reload={loadKeys} />
-      <EnvironmentsSection
-        res={envs}
-        onRemoved={() => {
-          void loadEnvs();
-          void loadKeys(); // the machine's consumer key went with it
-        }}
-      />
-      <ModelsSection res={models} />
-      <RoutingSection res={routing} />
-      <SettingsSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
+    <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise">
+      <h1 className="text-lead font-medium tracking-normal leading-none mb-8">Settings</h1>
+      <div className="lg:flex lg:gap-12">
+        <div className="min-w-0 flex-1 space-y-12">
+          <div id="sec-accounts" className="scroll-mt-6">
+            <AccountsSection res={accounts} reload={loadAccounts} />
+          </div>
+          <div id="sec-keys" className="scroll-mt-6">
+            <KeysSection res={keys} reload={loadKeys} />
+          </div>
+          <div id="sec-models" className="scroll-mt-6">
+            <ModelsSection res={models} />
+          </div>
+          <div id="sec-routing" className="scroll-mt-6">
+            <RoutingSection res={routing} />
+          </div>
+          <div id="sec-access" className="scroll-mt-6">
+            <AccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
+          </div>
+          <div id="sec-environments" className="scroll-mt-6">
+            <EnvironmentsSection
+              res={envs}
+              onRemoved={() => {
+                void loadEnvs();
+                void loadKeys(); // the machine's consumer key went with it
+              }}
+            />
+          </div>
+        </div>
+        {/* in-page anchors — the section list follows the page on desktop */}
+        <nav className="hidden lg:block w-36 shrink-0" aria-label="Settings sections">
+          <div className="sticky top-6 flex flex-col items-stretch gap-0.5">
+            {SECTIONS.map((s) => (
+              <button key={s.id} className="anchor-btn" onClick={() => scrollToSection(s.id)}>
+                {s.label}
+              </button>
+            ))}
+          </div>
+        </nav>
+      </div>
     </div>
   );
+}
+
+/** The section list, in reading order. */
+const SECTIONS = [
+  { id: "accounts", label: "accounts" },
+  { id: "keys", label: "keys" },
+  { id: "models", label: "models" },
+  { id: "routing", label: "routing" },
+  { id: "access", label: "access" },
+  { id: "environments", label: "environments" },
+] as const;
+
+function scrollToSection(id: string) {
+  document.getElementById(`sec-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 /* ---------- load state ---------- */
@@ -556,7 +595,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
               />
               <span className="min-w-0 max-w-full break-all md:w-44 md:truncate font-mono text-[13px] text-hi" title={k.name}>{k.name}</span>
               <span className="font-mono text-tiny text-mid md:w-56">
-                used {k.last_used ? k.last_used.slice(5, 16).replace("T", " ") : "never"}
+                used {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}
               </span>
               {k.accounts && k.accounts.length > 0 && (
                 <span className="font-mono text-tiny text-low truncate md:max-w-52">
@@ -643,7 +682,7 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
               </span>
               <span className="font-mono text-tiny text-mid tabular md:w-40">{fmtInt(e.requests)} req</span>
               <span className="font-mono text-tiny text-low">
-                seen {e.last_seen_at ? e.last_seen_at.slice(5, 16).replace("T", " ") : "never"}
+                seen {e.last_seen_at ? fmtStamp(new Date(e.last_seen_at)) : "never"}
               </span>
               <span className="flex-1" />
               {confirmId === e.id ? (
@@ -1025,7 +1064,7 @@ function NumField({
 
 /* ---------- settings ---------- */
 
-function SettingsSection({
+function AccessSection({
   res,
   version,
   uptime,
@@ -1116,7 +1155,7 @@ function SettingsSection({
   };
 
   return (
-    <Section icon="gauge" title="Settings">
+    <Section icon="sliders" title="Access">
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {settings === null ? (
         !res.error && <Skeleton h={60} />

@@ -17,12 +17,13 @@ type Gate = "loading" | "ok" | "gateway" | "firstrun" | "password" | "offline";
 
 type Shell = "usage" | "ops" | "tower";
 
-/** Rail + tabs share one vocabulary: id, icon, lowercase word. */
-const NAV: [Shell, IconName, string][] = [
+/** The working views, in rail order. */
+const NAV_MAIN: [Shell, IconName, string][] = [
   ["usage", "activity", "usage"],
-  ["tower", "tower", "live"],
   ["ops", "sliders", "settings"],
 ];
+/** Live is the passive feed — it sits at the bottom of the rail, quieter. */
+const NAV_LIVE: [Shell, IconName, string] = ["tower", "tower", "live"];
 
 /**
  * `#/` is Usage; `#/live` and `#/settings` are the other two views.
@@ -224,13 +225,20 @@ function Rail({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
         <span className="font-mono text-[10px] text-mid leading-none">hangar</span>
       </div>
       <nav className="flex flex-col gap-1.5" aria-label="Views">
-        {NAV.map(([id, icon, label]) => (
+        {NAV_MAIN.map(([id, icon, label]) => (
           <button key={id} className="rail-btn" aria-pressed={view === id} onClick={() => setView(id)} title={label}>
             <Glyph name={icon} size={17} />
             <span className="rl">{label}</span>
           </button>
         ))}
       </nav>
+      {/* live — the passive feed, parked at the rail's foot */}
+      <div className="mt-auto mb-4">
+        <button className="rail-btn rail-live" aria-pressed={view === "tower"} onClick={() => setView("tower")} title="live">
+          <Glyph name="tower" size={15} />
+          <span className="rl">live</span>
+        </button>
+      </div>
     </aside>
   );
 }
@@ -248,21 +256,25 @@ function MobileBar() {
 }
 
 function MobileTabs({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
+  const items: [Shell, IconName, string, boolean][] = [
+    ...NAV_MAIN.map((n) => [n[0], n[1], n[2], false] as [Shell, IconName, string, boolean]),
+    [NAV_LIVE[0], NAV_LIVE[1], NAV_LIVE[2], true], // live: last, quieter
+  ];
   return (
     <nav
       className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-bg0/90 backdrop-blur border-t border-line flex"
       aria-label="Views"
     >
-      {NAV.map(([id, icon, label]) => (
+      {items.map(([id, icon, label, quiet]) => (
         <button
           key={id}
           onClick={() => setView(id)}
           aria-pressed={view === id}
           className="flex-1 min-h-[56px] flex flex-col items-center justify-center gap-1 transition-colors"
-          style={{ color: view === id ? "var(--color-hi)" : "var(--color-low)" }}
+          style={{ color: view === id ? "var(--color-hi)" : quiet ? "var(--color-low)" : "var(--color-mid)" }}
         >
-          <Glyph name={icon} size={17} />
-          <span className="font-mono text-tiny leading-none">{label}</span>
+          <Glyph name={icon} size={quiet ? 15 : 17} />
+          <span className={`font-mono leading-none ${quiet ? "text-[10px]" : "text-tiny"}`}>{label}</span>
         </button>
       ))}
     </nav>

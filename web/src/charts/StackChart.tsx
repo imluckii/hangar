@@ -308,7 +308,7 @@ export function StackChart({
             </g>
           )}
 
-          <XLabels groups={groups} band={band} left={m.left} y={height - 7} />
+          <XLabels groups={groups} band={band} left={m.left} y={height - 7} width={width} />
 
           {/* crosshair */}
           {active != null && (

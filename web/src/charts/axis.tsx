@@ -1,5 +1,6 @@
 import { axisTicks, tickEvery } from "./scale";
 import { AXIS_FONT_SIZE } from "./theme";
+import type { ReactNode } from "react";
 
 interface YGridProps {
   width: number;
@@ -50,36 +51,44 @@ interface XLabelsProps {
   band: number;
   left: number;
   y: number;
+  /** Plot width, so the last label can clamp inside the edge. */
+  width?: number;
 }
 
 /** Minimum gap between two x labels, in px. */
-const MIN_LABEL_GAP = 30;
+const CHAR_W = 6.6; // 11px Geist Mono average advance
+const PAD = 8;
 
-/** X labels at a pixel-aware density; the last bucket is always labelled. */
-export function XLabels({ groups, band, left, y }: XLabelsProps) {
+/** X labels at a pixel-aware density: the spacing adapts to the widest label,
+ *  the last bucket is always labelled and its stamp never clips the edge. */
+export function XLabels({ groups, band, left, y, width }: XLabelsProps) {
   const n = groups.length;
   if (n === 0) return null;
-  const every = tickEvery(band);
+  const widest = Math.max(...groups.map((g) => g.label.length)) * CHAR_W;
+  const every = tickEvery(band, widest);
   const last = n - 1;
-  const show = (i: number) =>
-    i === last || (i % every === 0 && (last - i) * band >= MIN_LABEL_GAP);
-  return (
-    <>
-      {groups.map((g, i) =>
-        show(i) ? (
-          <text
-            key={g.key}
-            x={left + band * (i + 0.5)}
-            y={y}
-            textAnchor="middle"
-            fontSize={AXIS_FONT_SIZE}
-            fill="var(--color-low)"
-            fontFamily="var(--font-mono)"
-          >
-            {g.label}
-          </text>
-        ) : null,
-      )}
-    </>
+  const xOf = (i: number) => left + band * (i + 0.5);
+  // the always-on last label clamps inside the plot; the tick that would sit
+  // too close to it steps aside instead of colliding
+  const lastX = Math.min(xOf(last), Math.max(left, (width ?? left + band * n) - widest / 2 - 2));
+  const show = (i: number) => i % every === 0 && i !== last;
+  const out: ReactNode[] = [];
+  for (let i = 0; i < n; i++) {
+    if (show(i)) {
+      if (Math.abs(xOf(i) - lastX) < widest + PAD) continue;
+      out.push(
+        <text key={groups[i].key} x={xOf(i)} y={y} textAnchor="middle" fontSize={AXIS_FONT_SIZE}
+          fill="var(--color-low)" fontFamily="var(--font-mono)">
+          {groups[i].label}
+        </text>,
+      );
+    }
+  }
+  out.push(
+    <text key={groups[last].key} x={lastX} y={y} textAnchor="middle" fontSize={AXIS_FONT_SIZE}
+      fill="var(--color-low)" fontFamily="var(--font-mono)">
+      {groups[last].label}
+    </text>,
   );
+  return <>{out}</>;
 }

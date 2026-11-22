@@ -35,29 +35,45 @@ export function fmtPct(part: number, whole: number, digits = 1): string {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-export function fmtDay(d: Date): string {
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
-}
-
-/** A date span: "Oct 27–31" inside one month, "Sep 28 – Oct 20" across two. */
-export function fmtSpan(from: Date, to: Date): string {
-  if (from.getUTCFullYear() === to.getUTCFullYear() && from.getUTCMonth() === to.getUTCMonth()) {
-    return `${MONTHS[from.getUTCMonth()]} ${from.getUTCDate()}–${to.getUTCDate()}`;
+/** The browser's timezone label — "IST", "CET", "GMT+5:30" — for meta lines. */
+export function tzLabel(): string {
+  try {
+    const parts = Intl.DateTimeFormat(undefined, { timeZoneName: "short" }).formatToParts(new Date());
+    return parts.find((p) => p.type === "timeZoneName")?.value ?? "local time";
+  } catch {
+    return "local time";
   }
-  return `${fmtDay(from)} – ${fmtDay(to)}`;
 }
 
-export function fmtMonth(d: Date): string {
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+/** Local calendar day key, "2026-11-22" — the bucket key for chart series. */
+export function localDayKey(d: Date): string {
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${day}`;
 }
 
-export function fmtDayHour(d: Date): string {
-  return `${fmtDay(d)} ${String(d.getUTCHours()).padStart(2, "0")}:00`;
+/** Midnight in the browser's timezone — the boundary between local days. */
+export function localMidnight(d: Date): Date {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return x;
 }
 
-/** ISO date (UTC) — matches the engine's day buckets. */
-export function isoDay(d: Date): string {
-  return d.toISOString().slice(0, 10);
+/** "Nov 22" in the browser's timezone. */
+export function fmtDay(d: Date): string {
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+}
+
+/** "20:55:54" local wall clock — the live feed's stamp. */
+export function fmtClock(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/** "11-22 20:55" local — compact row stamp for keys, machines, sessions. */
+export function fmtStamp(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /** Monday 00:00 UTC of the week containing d. */
@@ -66,66 +82,11 @@ export function isoMonday(d: Date): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day));
 }
 
-export function utcMidnight(d: Date): Date {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
-}
-
-export function firstOfMonth(d: Date): Date {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
-}
-
-export function addMonths(d: Date, n: number): Date {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1));
-}
-
 export function addDays(d: Date, n: number): Date {
   return new Date(d.getTime() + n * 86400_000);
 }
 
-/** Date input value (yyyy-mm-dd, UTC) and back. */
-export function toDateInput(d: Date): string {
-  return isoDay(d);
-}
-
-export function fromDateInput(s: string): Date {
-  const [y, m, d] = s.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d));
-}
-
-/** datetime-local strings, interpreted as UTC to match the panel's clock. */
-export function toDateTimeInput(d: Date): string {
-  return d.toISOString().slice(0, 16);
-}
-
-/**
- * Parse a datetime-local / date string as UTC. Returns null for anything that
- * is not a real calendar value — a half-typed "2026-11-" or "2026-02-31" must
- * never become Oct 31 or Mar 3 and silently move the window.
- */
-export function parseDateTimeInput(s: string): Date | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(s.trim());
-  if (!m) return null;
-  const [, ys, mos, ds, hs, mis, ss] = m;
-  const y = Number(ys);
-  const mo = Number(mos);
-  const d = Number(ds);
-  const h = hs == null ? 0 : Number(hs);
-  const mi = mis == null ? 0 : Number(mis);
-  const sec = ss == null ? 0 : Number(ss);
-  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
-  if (h > 23 || mi > 59 || sec > 59) return null;
-  const out = new Date(Date.UTC(y, mo - 1, d, h, mi, sec));
-  // reject rollovers such as 2026-02-31 -> Mar 3
-  if (out.getUTCMonth() !== mo - 1 || out.getUTCDate() !== d) return null;
-  return out;
-}
-
-/** Lenient variant: unparseable input becomes an Invalid Date, never a throw. */
-export function fromDateTimeInput(s: string): Date {
-  return parseDateTimeInput(s) ?? new Date(NaN);
-}
-
-/** Whole hour containing d — preset ranges align to it (no 25-bar days). */
+/** Whole hour containing d — the 24h range aligns to it (no 25-bar days). */
 export function startOfHour(d: Date): Date {
   return new Date(Math.floor(d.getTime() / 3600_000) * 3600_000);
 }
@@ -148,9 +109,4 @@ export function shortDuration(seconds: number): string {
   if (d > 0) return `${d}d ${h}h`;
   if (h > 0) return `${h}h ${m}m`;
   return `${m}m`;
-}
-
-export function timeOfDay(iso: string): string {
-  const d = new Date(iso);
-  return d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }

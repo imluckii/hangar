@@ -32,8 +32,11 @@ export function clampHover(idx: number | null, count: number): number | null {
   return Math.min(count - 1, Math.max(0, Math.trunc(idx)));
 }
 
-/** Label spacing that keeps at least 46px between ticks. */
-export function tickEvery(band: number): number {
+/** Label spacing that keeps a label's width plus padding between ticks.
+ *  Geist Mono at 11px is ~6.6px per character; the caller passes the widest
+ *  label on the axis so a 5-character day stamp and a 3-character hour both
+ *  get a density that fits. */
+export function tickEvery(band: number, labelWidth = 40): number {
   if (!Number.isFinite(band) || band <= 0) return 1;
-  return Math.max(1, Math.ceil(46 / band));
+  return Math.max(1, Math.ceil((labelWidth + 8) / band));
 }

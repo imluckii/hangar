@@ -4,7 +4,7 @@
  * about that: it reads the whole store and the meta line reports where
  * the data actually starts.
  */
-import { addDays, startOfHour, utcMidnight } from "./format";
+import { addDays, localMidnight, startOfHour } from "./format";
 
 export type Bucket = "minute" | "hour" | "day";
 
@@ -43,7 +43,7 @@ export function resolveWindow(range: RangeId, now: Date): Window {
     }
     case "7d":
       return {
-        from: utcMidnight(addDays(n, -6)),
+        from: localMidnight(addDays(n, -6)),
         to: n,
         bucket: "day",
         title: "Last 7 days",
@@ -51,7 +51,7 @@ export function resolveWindow(range: RangeId, now: Date): Window {
     case "30d":
     case "all":
       return {
-        from: utcMidnight(addDays(n, -29)),
+        from: localMidnight(addDays(n, -29)),
         to: n,
         bucket: "day",
         title: range === "all" ? "All data" : "Last 30 days",

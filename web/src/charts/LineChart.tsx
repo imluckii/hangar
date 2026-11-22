@@ -2,7 +2,7 @@ import { useId, useEffect, useMemo, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, clampHover } from "./scale";
 import { runPath, type Point } from "./smooth";
-import { CHART_MARGIN, seriesColor, tipPlacement } from "./theme";
+import { CHART_MARGIN, AXIS_FONT_SIZE, seriesColor, tipPlacement } from "./theme";
 import { useMeasure } from "./useMeasure";
 
 export interface Line {
@@ -37,7 +37,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
     return () => el.removeEventListener("touchstart", stop);
   }, [wrapRef]);
 
-  const m = CHART_MARGIN;
+  const m = { ...CHART_MARGIN, right: 64 }; // room for the direct line labels
   const plotW = Math.max(0, width - m.left - m.right);
   const plotH = Math.max(1, height - m.top - m.bottom);
   const band = groups.length ? plotW / groups.length : plotW;
@@ -72,6 +72,28 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
       return { key: l.key, color: seriesColor(l.color), runs };
     });
   }, [lines, groups.length, band, yMax, plotH, m.left, m.top]);
+
+  // direct labels: each line names itself at the end of its last run — no
+  // remote legend to match by eye. Collision-resolved top to bottom.
+  const endLabels = useMemo(() => {
+    const pts = series
+      .filter((s) => s.runs.length > 0)
+      .map((s) => {
+        const run = s.runs[s.runs.length - 1];
+        const label = lines.find((l) => l.key === s.key)?.label ?? s.key;
+        return { key: s.key, color: s.color, label, x: run[run.length - 1].x, y: run[run.length - 1].y };
+      })
+      .sort((a, b) => a.y - b.y);
+    const min = m.top + 6;
+    const max = m.top + plotH - 4;
+    let prev = -Infinity;
+    for (const p of pts) {
+      const yy = Math.max(min, Math.min(max, p.y));
+      p.y = Math.max(yy, prev + 14);
+      prev = p.y;
+    }
+    return pts;
+  }, [series, lines, m.top, plotH]);
 
   // stale hover after a data change (31 → 30 buckets) would point off-canvas,
   // so the index is tagged with the bucket signature and discarded on change
@@ -156,6 +178,22 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
             </g>
           ))}
 
+          {/* the lines name themselves at their ends */}
+          {endLabels.map((p) => (
+            <text
+              key={p.key}
+              x={p.x + 8}
+              y={p.y + 3.5}
+              fontSize={AXIS_FONT_SIZE}
+              fontFamily="var(--font-mono)"
+              fill={p.color}
+              opacity={active == null ? 0.95 : 0.6}
+              style={{ transition: "opacity .15s" }}
+            >
+              {p.label}
+            </text>
+          ))}
+
           {active != null && (
             <>
               <line
@@ -174,7 +212,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
             </>
           )}
 
-          <XLabels groups={groups} band={band} left={m.left} y={height - 7} />
+          <XLabels groups={groups} band={band} left={m.left} y={height - 7} width={width} />
 
           <rect
             x={m.left}

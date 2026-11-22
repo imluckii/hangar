@@ -1,17 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api/client";
-import type { AggRow, Baseline } from "../lib/ranges";
-import { DAY_MS, MIN_BASELINE_DAYS, RANGES, resolveWindow, sumRows, type RangeId, type Window } from "../lib/ranges";
+import type { AggRow } from "../lib/ranges";
+import { RANGES, resolveWindow, sumRows, type RangeId, type Window } from "../lib/ranges";
 import type { Account, AggRow as WireRow, ApiKey, ModelInfo, Summary } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { Dropdown } from "../components/Dropdown";
-import {
-  fmtAgo, fmtCompact, fmtDay, fmtInt, fmtMs,
-  fmtPct, shortDuration, startOfHour, utcMidnight,
-} from "../lib/format";
-import { Empty, Kpi, KpiText, OpButton, RankRow, Section } from "../components/ui";
+import { fmtAgo, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, localDayKey, localMidnight, shortDuration, startOfHour, tzLabel } from "../lib/format";
+import { Empty, Kpi, OpButton, RankRow, Section } from "../components/ui";
 
 type Metric = "tokens" | "requests";
 type SpeedMetric = "latency" | "ttft" | "tok/s";
@@ -97,7 +94,6 @@ export default function UsageView() {
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [summary, setSummary] = useState<SummaryX | null>(null);
-  const [prevTotals, setPrevTotals] = useState<Baseline | null>(null);
   const periodRef = useRef("");
 
   useEffect(() => {
@@ -121,19 +117,17 @@ export default function UsageView() {
     return () => window.removeEventListener("focus", onFocus);
   }, []);
 
-  // everything the page draws comes from these five queries
+  // everything the page draws comes from these five queries. The engine
+  // buckets by UTC day, so the panel always asks for HOUR rows and
+  // re-aggregates into the browser's own calendar days client-side.
   useEffect(() => {
     let dead = false;
     // A minute tick moves `to` but not the period: refresh quietly instead of
-    // flashing a skeleton and dropping the delta baseline every 60 seconds.
-    const periodKey = `${range}|${win.bucket}|${win.from.getTime()}`;
-    if (periodRef.current !== periodKey) {
-      setLoading(true);
-      // never carry a stale baseline under a newly selected period
-      setPrevTotals(null);
-    }
+    // flashing a skeleton every 60 seconds.
+    const periodKey = `${range}|${win.from.getTime()}`;
+    if (periodRef.current !== periodKey) setLoading(true);
     setError(null);
-    const q = { from: win.from, to: win.to, bucket: win.bucket };
+    const q = { from: win.from, to: win.to, bucket: "hour" as const };
     Promise.all([
       fetchUsage({ ...q, group_by: "provider" }),
       fetchUsage({ ...q, group_by: "model" }),
@@ -186,37 +180,17 @@ export default function UsageView() {
     };
   }, [win, nonce]);
 
-  // Compare equal windows only, and only when the store actually holds the
-  // whole baseline — a partial retention baseline is not a growth rate.
-  useEffect(() => {
-    setPrevTotals(null);
-    if (dataStart <= 0) return;
-    const end = win.from.getTime();
-    const start = end - (win.to.getTime() - end);
-    // Even a small retained fragment changes the denominator and makes the
-    // percentage misleading, so omit it until the entire baseline is present.
-    if (dataStart > start || end <= start || end - start < MIN_BASELINE_DAYS * DAY_MS) return;
-    let dead = false;
-    fetchUsage({ from: new Date(start), to: new Date(end), bucket: "day", group_by: "none" })
-      .then((r) => {
-        if (dead || r.truncated) return;
-        const t = sumRows(normalize(r.rows).map(toAgg));
-        if (t.requests === 0) return;
-        setPrevTotals({ requests: t.requests, tokens: t.in + t.out, errors: t.errors, label: "prior period" });
-      })
-      .catch(() => { if (!dead) setPrevTotals(null); });
-    return () => { dead = true; };
-  }, [win, dataStart, nonce]);
-
   return (
     <div className="px-4 md:px-7 pt-5 md:pt-8 pb-24 md:pb-14 max-w-[1400px] mx-auto rise">
-      {/* header — the period is the title; the meta line carries only what the title cannot say */}
+      {/* header — the period is the title; the meta line carries only what the
+          title cannot say. min-w-0 + truncate: the tools never reflow, the
+          title never wraps, on any range at any width. */}
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 mb-8">
-        <div>
-          <h1 className="text-lead font-medium tracking-normal leading-tight">{win.title}</h1>
-          <p className="font-mono text-tiny text-low mt-1.5">
+        <div className="min-w-0">
+          <h1 className="text-lead font-medium tracking-normal leading-tight truncate">{win.title}</h1>
+          <p className="font-mono text-tiny text-low mt-1.5 truncate">
             {[
-              "UTC",
+              tzLabel(),
               dataStart > 0 && dataStart > win.from.getTime() ? `data from ${fmtDay(new Date(dataStart))}` : null,
               truncated ? "truncated" : null,
               updatedAt != null ? `updated ${fmtAgo((clock - updatedAt) / 1000)}` : null,
@@ -226,7 +200,7 @@ export default function UsageView() {
           </p>
         </div>
         {/* the view-tools row: range + metric, the two decisions this page makes */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <Dropdown
             ariaLabel="Range"
             items={RANGES.map(({ id, label, note }) => ({ value: id, label, note }))}
@@ -274,7 +248,6 @@ export default function UsageView() {
             keys={keys}
             models={models}
             summary={summary}
-            prevTotals={prevTotals}
           />
         </>
       )}
@@ -295,7 +268,6 @@ function Body({
   keys,
   models,
   summary,
-  prevTotals,
 }: {
   win: Window;
   metric: Metric;
@@ -307,7 +279,6 @@ function Body({
   keys: ApiKey[] | null;
   models: ModelInfo[] | null;
   summary: SummaryX | null;
-  prevTotals: Baseline | null;
 }) {
   const provRows = data.provider;
   const modelRows = data.model;
@@ -320,7 +291,6 @@ function Body({
   const freshTokens = Math.max(0, tokenTotal - totals.cached);
   const latencyAvg = totals.requests ? totals.latencySum / totals.requests : 0;
   const ttftAvg = totals.ttftCount > 0 ? totals.ttftSum / totals.ttftCount : null;
-  const base = prevTotals;
 
   /* --- model catalog: the real provider, heuristic only as a fallback --- */
   const catalog = useMemo(() => {
@@ -357,13 +327,18 @@ function Body({
 
   const errorKinds = mergeRows(errRows).filter((r) => r.errors > 0).sort((a, b) => b.errors - a.errors);
 
-  /* --- chart geometry --- */
-  const groups = bucketKeys(win).map((k) => ({ key: k, label: bucketLabel(k, win.bucket) }));
+  /* --- chart geometry: hour rows re-aggregated into LOCAL days/hours --- */
+  const groups = bucketGroups(win);
   const pick = metric === "tokens" ? tok : (r: Row) => r.requests;
+  // an hour bucket maps to its local day (or its own hour slot on the 24h range)
+  const keyOf = (r: Row): string =>
+    win.bucket === "hour"
+      ? String(Math.floor(Date.parse(r.bucket) / 3600_000))
+      : localDayKey(new Date(r.bucket));
   const chartStacks: Stack[] = stackSet(
     data.provider,
     groups.map((g) => g.key),
-    (r) => r.bucket.slice(0, win.bucket === "hour" ? 13 : 10),
+    keyOf,
     pick,
   );
 
@@ -371,7 +346,6 @@ function Body({
   const speedFmt = speedMetric === "tok/s" ? (v: number) => `${fmtCompact(v)}/s` : fmtMs;
   const speedLines: Line[] = (() => {
     if (totals.requests === 0 || groups.length < 2) return [];
-    const keyOf = (bucket: string): string => bucket.slice(0, win.bucket === "hour" ? 13 : 10);
     return modelBoard.slice(0, 3).map((m) => {
       const rows = modelRows.filter((r) => r.group === m.group);
       const values = groups.map((g) => {
@@ -381,7 +355,7 @@ function Body({
         let ttftN = 0;
         let output = 0;
         for (const r of rows) {
-          if (keyOf(r.bucket) !== g.key) continue;
+          if (keyOf(r) !== g.key) continue;
           lat += r.latency_ms_sum;
           req += r.requests;
           output += r.output_tokens;
@@ -410,59 +384,47 @@ function Body({
 
   return (
     <div>
-      {/* 1 · overview — today strip, the KPI ledger, failures by kind */}
+      {/* 1 · overview — today strip, the KPI ledger, failures by kind.
+          Three cards, one voice: label whispers, figure leads, one quiet
+          secondary line. Requests live in the today strip, errors in the
+          ledger below — the KPI row carries what matters. */}
       <Section icon="activity" title="Overview">
         <TodayStrip summary={summary} />
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-x-6 gap-y-6 md:gap-x-0 border-y border-line py-5 md:py-6">
-          <Kpi
-            label="Requests"
-            value={totals.requests}
-            fmt={fmtInt}
-            sub={base ? <Delta cur={totals.requests} prev={base.requests} vs="vs prior period" /> : undefined}
-          />
+        <div className="grid grid-cols-3 gap-x-6 md:gap-x-0 border-y border-line py-5 md:py-6">
           <Kpi
             label="Tokens"
             value={tokenTotal}
             fmt={fmtCompact}
             sub={
-              totals.cached > 0 ? (
-                <span title={`${fmtCompact(freshTokens)} uncached`}>{fmtPct(totals.cached, tokenTotal, 1)} cached</span>
-              ) : base ? (
-                <Delta cur={tokenTotal} prev={base.tokens} vs="vs prior period" />
-              ) : undefined
-            }
-          />
-          <Kpi
-            label="Errors"
-            value={totals.errors}
-            fmt={fmtInt}
-            sub={
               <span>
-                {fmtPct(totals.errors, totals.requests, 1)}
-                {base ? " · " : ""}
-                {base ? <Delta cur={totals.errors} prev={base.errors} vs="vs prior period" /> : null}
+                {totals.cached > 0 && (
+                  <span title={`${fmtCompact(freshTokens)} uncached`}>
+                    {fmtPct(totals.cached, tokenTotal, 1)} cached
+                  </span>
+                )}
+                {fav && (
+                  <>
+                    {totals.cached > 0 ? " · " : ""}
+                    <span title={fav.group}>
+                      top {tailCode(fav.group)} {fmtPct(tok(fav), modelTokensSum, 0)}
+                    </span>
+                  </>
+                )}
               </span>
             }
           />
           <Kpi
-            label="Latency"
+            label="Response time"
             value={latencyAvg}
             fmt={fmtMs}
             sub={<span title="Average time to first token; may include non-streaming samples">{ttftAvg == null ? "—" : `ttft ${fmtMs(ttftAvg)}`}</span>}
           />
-          {fav ? (
-            <div className="max-md:col-span-2">
-              <KpiText
-                label="Top model"
-                text={fav.group ? tailCode(fav.group) : "Unknown"}
-                sub={<span title={fav.group}>{fmtPct(tok(fav), modelTokensSum, 0)}</span>}
-              />
-            </div>
-          ) : (
-            <div className="max-md:col-span-2">
-              <Kpi label="Top model" value={0} fmt={() => "—"} />
-            </div>
-          )}
+          <Kpi
+            label="Models"
+            value={modelBoard.length}
+            fmt={fmtInt}
+            sub={models && models.length > 0 ? `of ${fmtInt(models.length)} visible` : undefined}
+          />
         </div>
 
         {/* failures by kind — one aligned ledger row per kind, never wraps */}
@@ -508,11 +470,18 @@ function Body({
         )}
       </Section>
 
-      {/* 3 · speed — response time / first token / throughput for the top models */}
+      {/* 3 · speed — the title says what the lines are; each line names itself
+          at its end, so there is no legend to match by eye */}
       {speedLines.length > 0 && (
         <Section
           icon="gauge"
-          title="Speed"
+          title={
+            speedMetric === "latency"
+              ? "Response time per request"
+              : speedMetric === "ttft"
+                ? "First-token time per model"
+                : "Output tokens per second"
+          }
           className="mt-10"
           right={
             <nav className="seg" aria-label="Speed metric">
@@ -534,14 +503,6 @@ function Body({
             valueFmt={speedFmt}
             ariaLabel={`${speedMetric === "ttft" ? "first token" : speedMetric} per model over the window`}
           />
-          <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2">
-            {speedLines.map((l) => (
-              <span key={l.key} className="flex items-center gap-1.5 font-mono text-tiny text-mid">
-                <i className="w-[7px] h-[7px] rounded-full" style={{ background: l.color }} />
-                {l.label}
-              </span>
-            ))}
-          </div>
         </Section>
       )}
 
@@ -806,27 +767,39 @@ function mergeRows(rows: Row[]): Row[] {
   return [...map.values()];
 }
 
-/** Bucket keys covering [from, to) at the window's resolution (UTC). */
-function bucketKeys(win: Window): string[] {
-  const keys: string[] = [];
-  const hourly = win.bucket === "hour";
-  const step = hourly ? 3600_000 : DAY_MS;
-  let t = hourly ? startOfHour(win.from).getTime() : utcMidnight(win.from).getTime();
+/**
+ * The chart's x-axis, in the browser's timezone. Hour rows (always what the
+ * engine is asked for) re-aggregate into LOCAL calendar days on the day
+ * ranges — midnight boundaries are the browser's, not the engine's — and
+ * into local hour slots on the 24h range.
+ */
+function bucketGroups(win: Window): { key: string; label: string }[] {
+  const out: { key: string; label: string }[] = [];
+  if (win.bucket === "hour") {
+    // whole hours from the window start; a slot is its epoch-hour index
+    let t = startOfHour(win.from).getTime();
+    const end = win.to.getTime();
+    while (t < end) {
+      const d = new Date(t);
+      out.push({
+        key: String(Math.floor(t / 3600_000)),
+        label: d.getHours() === 0 ? fmtDay(d) : `${d.getHours()}h`,
+      });
+      t += 3600_000;
+    }
+    return out;
+  }
+  const start = localMidnight(win.from);
   const end = win.to.getTime();
-  // half-open: a bucket that starts at `to` holds nothing
-  while (t < end) {
-    const d = new Date(t);
-    keys.push(hourly ? d.toISOString().slice(0, 13) : d.toISOString().slice(0, 10));
-    t += step;
+  // setDate walks local midnights safely across DST; a bucket that starts at
+  // or after `to` holds nothing (half-open window)
+  for (let i = 0; ; i++) {
+    const d = new Date(start);
+    d.setDate(d.getDate() + i);
+    if (d.getTime() >= end) break;
+    out.push({ key: localDayKey(d), label: fmtDay(d) });
   }
-  return keys;
-}
-
-function bucketLabel(k: string, bucket: Window["bucket"]): string {
-  if (bucket === "hour") {
-    return k.endsWith("T00") ? fmtDay(new Date(`${k}:00:00Z`)) : `${k.slice(11)}h`;
-  }
-  return k.slice(5);
+  return out;
 }
 
 /** One series per group over an explicit key axis (empty buckets stay 0). */
@@ -854,20 +827,6 @@ function stackSet(rows: Row[], keys: string[], keyOf: (r: Row) => string, pick: 
       color: providerColor(group),
       values: keys.map((k) => m.get(k) ?? 0),
     }));
-}
-
-/** One number per cell: the delta, the comparison only where the title
- *  doesn't already say it. The baseline lives in the title attribute. */
-function Delta({ cur, prev, vs }: { cur: number; prev: number; vs?: string }) {
-  if (!prev) return null;
-  const pct = ((cur - prev) / prev) * 100;
-  return (
-    <span className="text-mid" title={`baseline: ${fmtInt(Math.round(prev))}`}>
-      {pct >= 0 ? "+" : ""}
-      {pct.toFixed(0)}%
-      {vs ? ` ${vs}` : ""}
-    </span>
-  );
 }
 
 /* model id -> provider, only when the catalog had no answer */
