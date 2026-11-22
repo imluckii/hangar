@@ -20,6 +20,7 @@ export function Dropdown({
   ariaLabel,
   disabled,
   faceLabel,
+  className = "",
 }: {
   items: DropItem[];
   value: string;
@@ -28,6 +29,7 @@ export function Dropdown({
   disabled?: boolean;
   /** What the closed trigger reads — defaults to the selected item's label. */
   faceLabel?: string;
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -89,7 +91,7 @@ export function Dropdown({
   const current = items.find((i) => i.value === value);
 
   return (
-    <div ref={rootRef} className={`dd${open ? " open" : ""}`}>
+    <div ref={rootRef} className={`dd${open ? " open" : ""} ${className}`}>
       <button
         type="button"
         className="dd-btn"

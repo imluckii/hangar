@@ -246,6 +246,9 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 	out, err := provider.HTTPResponse(resp)
 	if out != nil {
 		out.Stream = req.Stream
+		// capture the gateway's limit headers the same way the zai client
+		// does, so opencode-go accounts join the quota story
+		out.RateLimits = provider.RateLimitsFromOpenAIHeaders(resp.Header)
 	}
 	return out, err
 }

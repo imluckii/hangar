@@ -187,10 +187,10 @@ export default function UsageView() {
   return (
     <div className="px-4 md:px-7 pt-5 md:pt-8 pb-24 md:pb-14 max-w-[1400px] mx-auto rise">
       {/* header — the period is the title; the meta line carries only what the
-          title cannot say. min-w-0 + truncate: the tools never reflow, the
-          title never wraps, on any range at any width. */}
-      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 mb-8">
-        <div className="min-w-0">
+          title cannot say. The title block is a fixed two-line slot and the
+          tools row its own grid cell, so switching ranges moves nothing. */}
+      <div className="md:flex md:items-end md:justify-between gap-x-6 mb-8">
+        <div className="min-w-0 h-[58px] overflow-hidden md:w-[560px] md:shrink-0">
           <h1 className="text-lead font-medium tracking-normal leading-tight truncate">{win.title}</h1>
           <p className="font-mono text-tiny text-low mt-1.5 truncate">
             {[
@@ -205,7 +205,7 @@ export default function UsageView() {
         </div>
         {/* the view-tools row: the range lives here; the metric toggle sits on
             the chart it controls */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 mt-3 md:mt-0">
           <Dropdown
             ariaLabel="Range"
             items={RANGES.map(({ id, label, note }) => ({ value: id, label, note }))}
@@ -338,6 +338,7 @@ function Body({
   const activeKeys = keyBoard.filter((r) => liveKeyNames === null || liveKeyNames.has(r.group));
   const revokedKeys = keyBoard.filter((r) => liveKeyNames !== null && !liveKeyNames.has(r.group));
   const [showAllModels, setShowAllModels] = useState(false);
+  const [chartShape, setChartShape] = useState<"daily" | "cumulative">("daily");
   const [showAllKeys, setShowAllKeys] = useState(false);
   const [showRevokedKeys, setShowRevokedKeys] = useState(false);
 
@@ -346,14 +347,12 @@ function Body({
   const accountSum = accountBoard.reduce((s, r) => s + tok(r), 0);
 
   const errorKinds = mergeRows(errRows).filter((r) => r.errors > 0).sort((a, b) => b.errors - a.errors);
-  // on the short range the ledger keeps its rows even at zero, so it never jumps
-  const knownKinds = Object.keys(KIND_LABEL);
-  const kindRows =
-    win.bucket === "hour"
-      ? [...new Set([...knownKinds, ...errorKinds.map((r) => r.group || "other")])]
-          .map((k) => ({ group: k, errors: errorKinds.find((r) => (r.group || "other") === k)?.errors ?? 0 }))
-          .sort((a, b) => b.errors - a.errors)
-      : errorKinds;
+  // The kind set is stable across ranges: the canonical kinds stay listed at
+  // zero and unknown kinds fold into "Other", so the ledger never reshuffles.
+  const KIND_STABLE = ["quota", "auth", "client", "stream", "transform", "timeout", "transient"];
+  const kindRows = [...new Set([...KIND_STABLE, ...errorKinds.map((r) => r.group || "other")])]
+    .map((k) => ({ group: k, errors: errorKinds.find((r) => (r.group || "other") === k)?.errors ?? 0 }))
+    .sort((a, b) => b.errors - a.errors || a.group.localeCompare(b.group));
 
   /* --- chart geometry: hour rows re-aggregated into LOCAL days/hours --- */
   let groups = bucketGroups(win);
@@ -375,6 +374,13 @@ function Body({
     keyOf,
     pick,
   );
+
+  /* --- cumulative shape: each provider's running total, stacked — the top
+      edge is the all-time-in-window curve the owner asked for --- */
+  const cumulativeStacks: Stack[] = chartStacks.map((st) => {
+    let run = 0;
+    return { ...st, values: st.values.map((v) => (run += typeof v === "number" ? v : 0)) };
+  });
 
   /* --- model speed lines: latency / first token / tokens-per-second --- */
   const speedFmt = speedMetric === "tok/s" ? (v: number) => `${fmtCompact(v)}/s` : fmtMs;
@@ -418,55 +424,57 @@ function Body({
 
   return (
     <div>
-      {/* 1 · overview — today strip, the KPI ledger, failures by kind.
-          Three cards, one voice: label whispers, figure leads, one quiet
-          secondary line. The chip states the window the cards cover. */}
+      {/* 1 · overview — today strip, the KPI cards in a panel, failures by kind.
+          Three identical cards on a clean panel: label whispers, figure leads,
+          one quiet secondary line. The chip states the window they cover. */}
       <Section
         icon="activity"
         title="Overview"
         right={<span className="font-mono text-tiny text-low border border-line rounded-chip px-2 py-0.5">{RANGES.find((r) => r.id === range)?.label}</span>}
       >
         <TodayStrip summary={summary} />
-        <div className="grid grid-cols-3 gap-x-6 md:gap-x-0 border-y border-line py-5 md:py-6">
-          <Kpi
-            label="Tokens"
-            value={tokenTotal}
-            fmt={fmtCompact}
-            sub={
-              <span>
-                {totals.cached > 0 && (
-                  <span title={`${fmtCompact(freshTokens)} uncached`}>
-                    {fmtPct(totals.cached, tokenTotal, 1)} cached
-                  </span>
-                )}
-                {fav && (
-                  <>
-                    {totals.cached > 0 ? " · " : ""}
-                    <span title={fav.group}>
-                      top {tailCode(fav.group)} {fmtPct(tok(fav), modelTokensSum, 0)}
+        <div className="bg-bg1 border border-line rounded-panel p-3">
+          <div className="grid grid-cols-3 gap-3">
+            <Kpi
+              label="Tokens"
+              value={tokenTotal}
+              fmt={fmtCompact}
+              sub={
+                <span>
+                  {totals.cached > 0 && (
+                    <span title={`${fmtCompact(freshTokens)} uncached`}>
+                      {fmtPct(totals.cached, tokenTotal, 1)} cached
                     </span>
-                  </>
-                )}
-              </span>
-            }
-          />
-          <Kpi
-            label="Response time"
-            value={latencyAvg}
-            fmt={fmtMs}
-            sub={<span title="Average time to first token; may include non-streaming samples">{ttftAvg == null ? "—" : `TTFT ${fmtMs(ttftAvg)}`}</span>}
-          />
-          <Kpi
-            label="Models"
-            value={modelBoard.length}
-            fmt={fmtInt}
-            sub={models && models.length > 0 ? `of ${fmtInt(models.length)} enabled` : undefined}
-          />
+                  )}
+                  {fav && (
+                    <>
+                      {totals.cached > 0 ? " · " : ""}
+                      <span title={fav.group}>
+                        top {tailCode(fav.group)} {fmtPct(tok(fav), modelTokensSum, 0)}
+                      </span>
+                    </>
+                  )}
+                </span>
+              }
+            />
+            <Kpi
+              label="Response time"
+              value={latencyAvg}
+              fmt={fmtMs}
+              sub={<span title="Average time to first token; may include non-streaming samples">{ttftAvg == null ? "—" : `TTFT ${fmtMs(ttftAvg)}`}</span>}
+            />
+            <Kpi
+              label="Models"
+              value={modelBoard.length}
+              fmt={fmtInt}
+              sub={models && models.length > 0 ? `of ${fmtInt(models.length)} enabled` : undefined}
+            />
+          </div>
         </div>
 
-        {/* failures by kind — headed, period-scoped, totals up front. One
-            compact line on phones; the aligned ledger on wider screens. */}
-        {kindRows.length > 0 && (
+        {/* failures by kind — headed, period-scoped, totals up front. The kind
+            set is stable across ranges (zeros stay), so rows never jump. */}
+        {totals.errors > 0 && (
           <div className="mt-5">
             <div className="flex items-baseline justify-between gap-4 mb-1">
               <span className="font-mono text-mono font-medium text-mid">Errors · {win.title}</span>
@@ -477,7 +485,7 @@ function Body({
             <div className="sm:hidden flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-tiny pt-1">
               {kindRows.map((r) => (
                 <span key={r.group || "other"} className="text-mid">
-                  {kindLabel(r.group || "")} <span className="text-hi tabular">{fmtInt(r.errors)}</span>
+                  {kindLabel(r.group || "")} <span className={r.errors > 0 ? "text-hi tabular" : "text-low tabular"}>{fmtInt(r.errors)}</span>
                 </span>
               ))}
             </div>
@@ -487,7 +495,7 @@ function Body({
                   key={r.group || "other"}
                   className="flex items-baseline justify-between gap-4 py-2 border-b border-line font-mono text-tiny"
                 >
-                  <span className="text-mid truncate" title={r.group || "unknown"}>{kindLabel(r.group || "")}</span>
+                  <span className={r.errors > 0 ? "text-mid truncate" : "text-low truncate"} title={r.group || "unknown"}>{kindLabel(r.group || "")}</span>
                   <span className="text-hi tabular shrink-0">{fmtInt(r.errors)}</span>
                 </div>
               ))}
@@ -497,34 +505,47 @@ function Body({
       </Section>
 
       {/* 2 · usage — the hero: the chart sits straight on the panel, no box.
-          The metric toggle lives here, on the only thing it controls. */}
+          The metric and shape toggles live here, on the thing they control. */}
       <Section
         icon="trend"
         title="Usage"
         className="mt-10"
         right={
-          <nav className="seg" aria-label="Metric">
-            <button aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>
-              Tokens
-            </button>
-            <button aria-pressed={metric === "requests"} onClick={() => setMetric("requests")}>
-              Requests
-            </button>
-          </nav>
+          <div className="flex flex-wrap items-center gap-2">
+            <nav className="seg" aria-label="Chart shape">
+              <button aria-pressed={chartShape === "daily"} onClick={() => setChartShape("daily")}>
+                Daily
+              </button>
+              <button aria-pressed={chartShape === "cumulative"} onClick={() => setChartShape("cumulative")}>
+                Cumulative
+              </button>
+            </nav>
+            <nav className="seg" aria-label="Metric">
+              <button aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>
+                Tokens
+              </button>
+              <button aria-pressed={metric === "requests"} onClick={() => setMetric("requests")}>
+                Requests
+              </button>
+            </nav>
+          </div>
         }
       >
         {chartStacks.every((st) => st.values.every((v) => v == null || v === 0)) ? (
           <Empty note="No traffic in this window" />
         ) : (
           <>
+            {chartShape === "cumulative" && (
+              <p className="font-mono text-tiny text-low mb-1">cumulative total · {win.title}</p>
+            )}
             <StackChart
               groups={groups}
-              stacks={chartStacks}
+              stacks={chartShape === "cumulative" ? cumulativeStacks : chartStacks}
               height={300}
               valueFmt={metric === "tokens" ? fmtCompact : fmtInt}
               mode="stack"
-              animKey={`${win.title}-${metric}-${groups.length}`}
-              ariaLabel={`${metric} for ${win.title}`}
+              animKey={`${win.title}-${metric}-${chartShape}-${groups.length}`}
+              ariaLabel={`${chartShape === "cumulative" ? "cumulative total" : metric} for ${win.title}`}
             />
             <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2">
               {chartStacks.map((st) => (

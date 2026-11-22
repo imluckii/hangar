@@ -80,22 +80,22 @@ export default function OpsView() {
       </div>
       <div className="lg:flex lg:gap-12 lg:pt-2">
         <div className="min-w-0 flex-1 space-y-12">
-          <div id="sec-accounts" className="scroll-mt-6">
+          <div id="sec-accounts" className="scroll-mt-24 lg:scroll-mt-4">
             <AccountsSection res={accounts} reload={loadAccounts} />
           </div>
-          <div id="sec-keys" className="scroll-mt-6">
+          <div id="sec-keys" className="scroll-mt-24 lg:scroll-mt-4">
             <KeysSection res={keys} reload={loadKeys} />
           </div>
-          <div id="sec-models" className="scroll-mt-6">
+          <div id="sec-models" className="scroll-mt-24 lg:scroll-mt-4">
             <ModelsSection res={models} />
           </div>
-          <div id="sec-routing" className="scroll-mt-6">
+          <div id="sec-routing" className="scroll-mt-24 lg:scroll-mt-4">
             <RoutingSection res={routing} />
           </div>
-          <div id="sec-access" className="scroll-mt-6">
+          <div id="sec-access" className="scroll-mt-24 lg:scroll-mt-4">
             <AccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
           </div>
-          <div id="sec-environments" className="scroll-mt-6">
+          <div id="sec-environments" className="scroll-mt-24 lg:scroll-mt-4">
             <EnvironmentsSection
               res={envs}
               onRemoved={() => {
@@ -311,23 +311,27 @@ function WindowBar({ limit }: { limit: NonNullable<Account["limits"]>["primary"]
   );
 }
 
-/** Providers with a browser login, plus the config-managed ones shown
- *  disabled — picking them in the UI was never possible, and silence read
- *  as a bug. */
-const LOGIN_PROVIDERS: { value: string; label: string; note: string; disabled?: boolean }[] = [
-  { value: "codex", label: "Codex", note: "browser login" },
-  { value: "grok", label: "Grok", note: "browser login" },
-  { value: "zai", label: "Zai", note: "config-managed", disabled: true },
-  { value: "opencode-go", label: "OpenCode", note: "config-managed", disabled: true },
+/** Login modes per provider: codex/grok walk the browser device flow; zai
+ *  and opencode-go take a pasted API key, validated by the engine's
+ *  POST /api/admin/accounts/key. */
+const LOGIN_PROVIDERS: { value: string; label: string; mode: "device" | "key"; note: string }[] = [
+  { value: "codex", label: "Codex", mode: "device", note: "browser login" },
+  { value: "grok", label: "Grok", mode: "device", note: "browser login" },
+  { value: "zai", label: "Zai", mode: "key", note: "paste key" },
+  { value: "opencode-go", label: "OpenCode", mode: "key", note: "paste key" },
 ];
 
 function AddAccount({ onDone }: { onDone: () => void }) {
   const toast = useToast();
   const [provider, setProvider] = useState("codex");
   const [phase, setPhase] = useState<"idle" | "starting" | "waiting">("idle");
+  const [key, setKey] = useState("");
+  const [keyBusy, setKeyBusy] = useState(false);
   const [prompt, setPrompt] = useState<{ url: string; code: string } | null>(null);
   const [progress, setProgress] = useState("");
   const [failure, setFailure] = useState("");
+
+  const mode = LOGIN_PROVIDERS.find((p) => p.value === provider)?.mode ?? "device";
 
   const codeRef = useRef<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -436,20 +440,70 @@ function AddAccount({ onDone }: { onDone: () => void }) {
     }
   };
 
+  // paste-key providers: the engine validates the key and registers the
+  // account in one synchronous call
+  const connectKey = async () => {
+    const trimmed = key.trim();
+    if (!trimmed) {
+      toast("err", "Paste the API key first");
+      return;
+    }
+    setKeyBusy(true);
+    setFailure("");
+    try {
+      const p = await api.accountKey(provider, "", trimmed);
+      toast("ok", p.message || "Account added");
+      setKey("");
+      onDone();
+    } catch (e) {
+      setFailure(errText(e, "The provider rejected that key"));
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
   return (
     <div className="flex flex-wrap items-center gap-2 pt-4">
       <span className="font-mono text-tiny text-low">Add account</span>
       <Dropdown
         ariaLabel="Provider"
-        items={LOGIN_PROVIDERS.map(({ value, label, note, disabled }) => ({ value, label, note, disabled }))}
+        items={LOGIN_PROVIDERS.map(({ value, label, note }) => ({ value, label, note }))}
         value={provider}
-        onChange={(v) => setProvider(v)}
+        onChange={(v) => {
+          setProvider(v);
+          setFailure("");
+          setKey("");
+        }}
         disabled={phase !== "idle"}
       />
-      <OpButton onClick={() => void start()} disabled={phase !== "idle"}>
-        {phase === "idle" ? "Sign in" : phase === "starting" ? "Starting…" : "Waiting…"}
-      </OpButton>
-      {phase === "waiting" && <OpButton onClick={() => void cancel()}>Cancel</OpButton>}
+      {mode === "device" ? (
+        <>
+          <OpButton onClick={() => void start()} disabled={phase !== "idle"}>
+            {phase === "idle" ? "Sign in" : phase === "starting" ? "Starting…" : "Waiting…"}
+          </OpButton>
+          {phase === "waiting" && <OpButton onClick={() => void cancel()}>Cancel</OpButton>}
+        </>
+      ) : (
+        <>
+          <input
+            type="password"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            placeholder="paste the API key"
+            autoComplete="off"
+            spellCheck={false}
+            disabled={keyBusy}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !keyBusy) void connectKey();
+            }}
+            className="bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi min-h-11 md:min-h-[34px] w-56"
+            aria-label="API key"
+          />
+          <OpButton onClick={() => void connectKey()} disabled={keyBusy}>
+            {keyBusy ? "Connecting…" : "Connect"}
+          </OpButton>
+        </>
+      )}
       {prompt && (prompt.url !== "" || prompt.code !== "") && (
         <span className="font-mono text-tiny text-mid">
           {prompt.url && (

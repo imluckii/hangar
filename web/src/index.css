@@ -251,23 +251,21 @@
     z-index: 30;
   }
 
-  /* KPI ledger: figures on calm space — no card boxes, hairline columns.
-     Values render instantly and rise once, on mount; updates stay silent. */
+  /* KPI cards: raised fill, hairline, fixed height — the row is a small
+     panel and the cards inside it never move when ranges switch. */
   .kpi {
     min-width: 0;
+    height: 118px;
+    padding: 14px 16px;
+    background: var(--color-bg2);
+    border: 1px solid var(--color-line);
+    border-radius: 10px;
     animation: rise var(--motion-base) var(--motion-ease) backwards;
   }
-  @media (min-width: 768px) {
+  @media (max-width: 639px) {
     .kpi {
-      padding-inline: 24px;
-      border-left: 1px solid var(--color-line);
-    }
-    .kpi:first-child {
-      padding-left: 0;
-      border-left: 0;
-    }
-    .kpi:last-child {
-      padding-right: 0;
+      height: 108px;
+      padding: 12px;
     }
   }
 
@@ -311,6 +309,32 @@
   }
 
   /* the Settings page's in-page section anchors */
+  /* filter chips + the range trigger: one chip vocabulary */
+  .chip-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--color-mid);
+    background: var(--color-bg2);
+    border: 1px solid rgb(255 255 255 / 0.12);
+    border-radius: 999px;
+    white-space: nowrap;
+    transition: color var(--motion-fast) var(--motion-standard),
+      border-color var(--motion-fast) var(--motion-standard);
+  }
+  .chip-btn:hover {
+    color: var(--color-hi);
+    border-color: rgb(255 255 255 / 0.18);
+  }
+  .chip-btn.on {
+    color: var(--color-ok);
+    border-color: rgb(63 207 142 / 0.45);
+  }
+
   .anchor-btn {
     display: block;
     width: 100%;
@@ -359,8 +383,16 @@
     cursor: not-allowed;
   }
 
-  /* the one quiet action button — rows, section headers, retries */
+  /* the one action button — rows, section headers, retries. One height
+     everywhere (34px desktop, 44px touch floor), auto width with a floor so
+     flex layouts never squash it. */
   .opbtn {
+    height: 34px;
+    min-width: 64px;
+    padding: 0 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     color: var(--color-mid);
     border-color: var(--color-line2);
     background: transparent;
@@ -557,7 +589,14 @@
 @keyframes feed-enter {
   from {
     opacity: 0;
-    transform: translateY(-8px);
+    transform: translateY(-4px);
+    background: var(--color-bg2);
+  }
+  60% {
+    background: var(--color-bg2);
+  }
+  to {
+    background: transparent;
   }
 }
 

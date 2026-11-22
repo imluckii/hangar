@@ -58,9 +58,9 @@ export function Section({
 }
 
 /**
- * One KPI ledger cell: small label, big figure, one quiet annotation.
- * The figure renders instantly and animates once, on mount — updates
- * land silently, no counting, no width jitter (tabular figures).
+ * One KPI card: label whispers, figure leads, one quiet annotation. A real
+ * card surface — raised fill, hairline, fixed height so range switches
+ * never move the row.
  */
 export function Kpi({
   label,
@@ -74,14 +74,14 @@ export function Kpi({
   sub?: ReactNode;
 }) {
   const text = fmt(value);
-  // A 7-digit figure with thousands separators is 9 characters, which clips at
-  // 28px in a two-column phone cell (~137px of usable width). Step down first.
-  const size = text.length > 8 ? "text-[20px] md:text-[24px]" : "text-[28px] md:text-[30px]";
+  // A 7-digit figure with thousands separators is 9 characters, which clips
+  // at 28px in a three-column phone card. Step down first.
+  const size = text.length > 8 ? "text-[20px] md:text-[24px]" : "text-[26px] md:text-[28px]";
   return (
-    <div className="kpi h-full flex flex-col">
+    <div className="kpi flex flex-col overflow-hidden">
       <div className="font-mono text-tiny text-low">{label}</div>
-      <div className={`kpi-num font-mono ${size} leading-none text-hi tabular mt-2.5 truncate`}>{text}</div>
-      <div className="font-mono text-tiny text-low mt-2 min-h-[14px] leading-snug">{sub ?? ""}</div>
+      <div className={`kpi-num font-mono ${size} leading-none text-hi tabular mt-2 truncate`}>{text}</div>
+      <div className="font-mono text-tiny text-low mt-auto pt-1.5 leading-snug truncate">{sub ?? ""}</div>
     </div>
   );
 }
@@ -97,10 +97,10 @@ export function KpiText({
   sub?: ReactNode;
 }) {
   return (
-    <div className="kpi h-full flex flex-col">
+    <div className="kpi flex flex-col overflow-hidden">
       <div className="font-mono text-tiny text-low">{label}</div>
-      <div className="kpi-num font-mono text-[20px] md:text-[22px] leading-none text-hi tabular mt-2.5 truncate">{text}</div>
-      <div className="font-mono text-tiny text-low mt-2 min-h-[14px] leading-snug">{sub ?? ""}</div>
+      <div className="kpi-num font-mono text-[20px] md:text-[22px] leading-none text-hi tabular mt-2 truncate">{text}</div>
+      <div className="font-mono text-tiny text-low mt-auto pt-1.5 leading-snug truncate">{sub ?? ""}</div>
     </div>
   );
 }
@@ -182,7 +182,7 @@ export function OpButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`opbtn${danger ? " danger" : ""} px-3 py-1.5 md:px-2.5 md:py-1 rounded-ctrl border text-[12px] font-medium disabled:opacity-40 disabled:cursor-not-allowed min-h-11 md:min-h-[26px] ${className}`}
+      className={`opbtn${danger ? " danger" : ""} rounded-ctrl border text-[12px] font-medium shrink-0 disabled:opacity-40 disabled:cursor-not-allowed min-h-11 md:min-h-[34px] ${className}`}
     >
       {children}
     </button>

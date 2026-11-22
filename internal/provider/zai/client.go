@@ -107,6 +107,9 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 	out, err := provider.HTTPResponse(resp)
 	if out != nil {
 		out.Stream = req.Stream
+		// the coding endpoint rides OpenAI-compatible limit headers; capture
+		// them so the panel's quota story covers zai accounts too
+		out.RateLimits = provider.RateLimitsFromOpenAIHeaders(resp.Header)
 	}
 	return out, err
 }

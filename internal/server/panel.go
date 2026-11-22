@@ -650,6 +650,95 @@ func (s *Server) handleAdminLoginCancel(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// noopLoginUI satisfies provider.LoginUI for synchronous logins: progress
+// text has nowhere to render, and a device code means the wrong provider
+// was picked for a key login.
+type noopLoginUI struct{}
+
+func (noopLoginUI) Progress(string) {}
+
+func (noopLoginUI) DeviceCode(string, string) error {
+	return errors.New("this provider logs in through the browser, not a key")
+}
+
+// keyLoginProvider is the optional capability only paste-key providers
+// (zai, opencode-go) implement; OAuth providers are type-asserted away.
+type keyLoginProvider interface {
+	LoginWithKey(ctx context.Context, ui provider.LoginUI, apiKey string, opts provider.LoginOptions) (*provider.LoginResult, error)
+}
+
+// handleAdminAccountKey adds an account from a pasted API key (zai,
+// opencode-go): the provider validates the key against its catalog, the
+// account registers in config.yaml (hot reload picks it up), and the reply
+// mirrors the login wizard's completion payload. Synchronous: the key
+// check is one upstream catalog fetch.
+func (s *Server) handleAdminAccountKey(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Provider string `json:"provider"`
+		Label    string `json:"label"`
+		Key      string `json:"key"`
+	}
+	if err := decodeJSON(w, r, io.LimitReader(r.Body, 64<<10), &in); err != nil {
+		return
+	}
+	provName := strings.ToLower(strings.TrimSpace(in.Provider))
+	key := strings.TrimSpace(in.Key)
+	label := strings.TrimSpace(in.Label)
+	if provName == "" || key == "" {
+		writeError(w, http.StatusBadRequest, "provider and key are required", "invalid_request_error")
+		return
+	}
+	if s.providers == nil {
+		writeError(w, http.StatusServiceUnavailable, "no providers configured", "server_error")
+		return
+	}
+	prov, ok := s.providers[provName]
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown provider %q", provName), "invalid_request_error")
+		return
+	}
+	keyLogin, ok := prov.(keyLoginProvider)
+	if !ok {
+		writeError(w, http.StatusBadRequest,
+			fmt.Sprintf("provider %q logs in through the browser, not a pasted key", provName),
+			"invalid_request_error")
+		return
+	}
+	res, err := keyLogin.LoginWithKey(r.Context(), noopLoginUI{}, key, provider.LoginOptions{Label: label})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "upstream_error")
+		return
+	}
+	if _, cerr := s.cfg.Edit(func(c *config.Config) {
+		// a re-login refreshes the auth file only, same as the wizard
+		if _, exists := c.AccountByID(res.ID); exists {
+			return
+		}
+		c.Accounts = append(c.Accounts, config.Account{
+			ID:       res.ID,
+			Provider: res.Provider,
+			Label:    res.Label,
+			AuthFile: res.AuthFile,
+		})
+	}); cerr != nil {
+		writeError(w, http.StatusInternalServerError, cerr.Error(), "server_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "complete",
+		"message": "account added",
+		"error":   "",
+		"account": map[string]any{
+			"id":       res.ID,
+			"provider": res.Provider,
+			"label":    res.Label,
+			"email":    res.Email,
+			"plan":     res.PlanType,
+			"state":    "active",
+		},
+	})
+}
+
 func (s *Server) cancelLogin(id string) {
 	s.loginsMu.Lock()
 	sess := s.logins[id]

@@ -4,6 +4,7 @@ import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, tailCode } from "../lib/palette";
 import { Empty, Skeleton } from "../components/ui";
+import { Dropdown } from "../components/Dropdown";
 
 /** Rows the feed keeps. */
 const CAP = 150;
@@ -78,6 +79,9 @@ export default function TowerView() {
   const [buffered, setBuffered] = useState(0);
   /** The feed renders a window; older rows load on demand. */
   const [rowLimit, setRowLimit] = useState(100);
+  const [providerFilter, setProviderFilter] = useState<string | null>(null);
+  const [accountFilter, setAccountFilter] = useState<string | null>(null);
+  const [compact, setCompact] = useState(false);
   /** Bumped by Reconnect to tear down the old stream and open a fresh one. */
   const [attempt, setAttempt] = useState(0);
 
@@ -194,31 +198,59 @@ export default function TowerView() {
   const merged = events ?? [];
   // Filter after the merge, cap after the filter: an Errors view is never
   // handed a pre-sliced list that happens to contain no failures.
-  const shown = (errorsOnly ? merged.filter(isFailure) : merged).slice(0, CAP);
+  const filtered = merged.filter(
+    (e) =>
+      (!providerFilter || e.provider === providerFilter) &&
+      (!accountFilter || e.key_name === accountFilter),
+  );
+  const shown = (errorsOnly ? filtered.filter(isFailure) : filtered).slice(0, CAP);
+  const providersInFeed = [...new Set(merged.map((e) => e.provider).filter(Boolean))];
+  const accountsInFeed = [...new Set(merged.map((e) => e.key_name).filter(Boolean))].sort();
 
   const connLabel = conn === "live" ? "live" : conn === "disconnected" ? "disconnected" : "connecting";
+  const feedLabel =
+    paused && buffered > 0
+      ? `paused · ${buffered} held`
+      : paused
+        ? "paused"
+        : connLabel;
   const connColor =
     conn === "live" ? "var(--color-ok)" : conn === "disconnected" ? "var(--color-err)" : "var(--color-warn)";
 
   return (
     <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-3 min-w-0">
           <h1 className="text-lead font-medium tracking-normal leading-none">Live</h1>
-          <span className="font-mono text-tiny flex items-center gap-1.5" style={{ color: connColor }}>
-            <i className="w-[7px] h-[7px] rounded-full" style={{ background: connColor }} />
-            {connLabel}
+          {/* the feed's state, impossible to miss: a pill, not a dot */}
+          <span
+            className="flex items-center gap-1.5 font-mono text-tiny border rounded-full px-2.5 py-1"
+            style={{ color: connColor, borderColor: `${connColor}55`, background: `${connColor}14` }}
+          >
+            <i
+              className={`w-[7px] h-[7px] rounded-full ${!paused && conn === "live" ? "beacon" : ""}`}
+              style={paused || conn !== "live" ? { background: connColor } : undefined}
+            />
+            {feedLabel}
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={togglePause}
             aria-pressed={paused}
-            className="opbtn rounded-ctrl border px-3 py-1.5 text-caption font-medium min-h-[44px] sm:min-h-0"
+            className="opbtn rounded-ctrl border font-medium"
           >
             {paused ? (buffered > 0 ? `Resume · ${buffered}` : "Resume") : "Pause"}
           </button>
-          <nav className="seg" aria-label="Filter">
+          <nav className="seg" aria-label="Row density">
+            <button aria-pressed={!compact} onClick={() => setCompact(false)}>
+              Comfortable
+            </button>
+            <button aria-pressed={compact} onClick={() => setCompact(true)}>
+              Compact
+            </button>
+          </nav>
+          <nav className="seg" aria-label="Status">
             <button aria-pressed={!errorsOnly} onClick={() => setErrorsOnly(false)}>
               All
             </button>
@@ -227,6 +259,39 @@ export default function TowerView() {
             </button>
           </nav>
         </div>
+      </div>
+
+      {/* filter row: provider chips, client dropdown, live in the window */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-2 mb-4">
+        <span className="font-mono text-tiny text-low mr-1">filter</span>
+        <button
+          className={`chip-btn${providerFilter === null ? " on" : ""}`}
+          aria-pressed={providerFilter === null}
+          onClick={() => setProviderFilter(null)}
+        >
+          all providers
+        </button>
+        {providersInFeed.map((p) => (
+          <button
+            key={p}
+            className={`chip-btn${providerFilter === p ? " on" : ""}`}
+            aria-pressed={providerFilter === p}
+            onClick={() => setProviderFilter(providerFilter === p ? null : p)}
+          >
+            <i className="w-[7px] h-[7px] rounded-full" style={{ background: providerColor(p) }} />
+            {p}
+          </button>
+        ))}
+        <Dropdown
+          ariaLabel="Client"
+          className="w-44"
+          items={[
+            { value: "", label: "All clients" },
+            ...accountsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: a })),
+          ]}
+          value={accountFilter ?? ""}
+          onChange={(v) => setAccountFilter(v === "" ? null : v)}
+        />
       </div>
 
       {conn === "disconnected" ? (
@@ -274,7 +339,7 @@ export default function TowerView() {
             <span className="text-right">Status</span>
           </div>
           {shown.slice(0, rowLimit).map((e) => (
-            <TowerRow key={eventKey(e)} e={e} />
+            <TowerRow key={eventKey(e)} e={e} compact={compact} />
           ))}
           {shown.length > rowLimit && (
             <button
@@ -319,7 +384,7 @@ function ReconnectButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-function TowerRow({ e }: { e: RequestEvent }) {
+function TowerRow({ e, compact }: { e: RequestEvent; compact: boolean }) {
   const bad = isFailure(e);
   const cancelled = e.error_kind === "cancel" || e.status === 499;
   const tokens = e.total_tokens || e.input_tokens + e.output_tokens;
@@ -332,7 +397,7 @@ function TowerRow({ e }: { e: RequestEvent }) {
   return (
     <div className={`feed-row border-b border-line hover:bg-bg1 ${e.seq != null ? "feed-arrival" : ""}`}>
       {/* md+: the ledger line */}
-      <div className="hidden md:grid grid-cols-[76px_minmax(0,260px)_minmax(0,1fr)_84px_84px_96px_64px] gap-4 items-center py-2 font-mono text-[12.5px]">
+      <div className={`hidden md:grid grid-cols-[76px_minmax(0,260px)_minmax(0,1fr)_84px_84px_96px_64px] gap-4 items-center py-${compact ? "1" : "2"} font-mono text-[12.5px]`}>
         <span className="text-low tabular">{rowClock(e)}</span>
         <span className="flex items-center gap-2 min-w-0">
           <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: providerColor(e.provider) }} />
@@ -356,7 +421,7 @@ function TowerRow({ e }: { e: RequestEvent }) {
       </div>
 
       {/* <md: two lines — model + client, then every number the phone needs */}
-      <div className="md:hidden py-2.5">
+      <div className={`md:hidden ${compact ? "py-1" : "py-2.5"}`}>
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-mono text-tiny text-low tabular shrink-0">{rowClock(e)}</span>
           <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: providerColor(e.provider) }} />

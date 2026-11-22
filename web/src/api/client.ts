@@ -315,6 +315,10 @@ export const api = {
     post<DeviceLoginPoll>("/api/admin/accounts/login/poll", { device_code: deviceCode }),
   deviceLoginCancel: (deviceCode: string) =>
     post("/api/admin/accounts/login/cancel", { device_code: deviceCode }),
+  /** Paste-key providers (zai, opencode-go): the engine validates the key
+   *  against the provider catalog and registers the account. */
+  accountKey: (provider: string, label: string, key: string) =>
+    post<DeviceLoginPoll>("/api/admin/accounts/key", { provider, label, key }),
 
   keys: () => get<{ keys: ApiKey[] }>("/api/admin/keys").then((r) => r.keys),
   mintKey: (name: string, rpm = 0) =>
