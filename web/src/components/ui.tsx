@@ -45,10 +45,10 @@ export function Section({
 }) {
   return (
     <section className={className}>
-      <div className="flex items-center justify-between gap-4 mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="text-low flex items-center"><Glyph name={icon} /></span>
-          <h2 className="font-mono text-mono font-medium text-low leading-none">{title}</h2>
+          <h2 className="font-mono text-[14px] font-medium text-mid leading-none">{title}</h2>
         </div>
         {right}
       </div>

@@ -2,7 +2,7 @@
 export const CHART_MARGIN = { left: 46, right: 6, top: 12, bottom: 24 } as const;
 
 /** Axis text: 10.5px was at the edge of legible at this contrast. */
-export const AXIS_FONT_SIZE = 11;
+export const AXIS_FONT_SIZE = 12;
 
 /** Previous-period series as passed by UsageView (#3c5262 = 2.24:1 on bg1)
  *  read as a ghost next to the current series (16.12:1). Lifted to a steel

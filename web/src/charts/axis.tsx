@@ -56,7 +56,7 @@ interface XLabelsProps {
 }
 
 /** Minimum gap between two x labels, in px. */
-const CHAR_W = 6.6; // 11px Geist Mono average advance
+const CHAR_W = 7.2; // 12px Geist Mono average advance
 const PAD = 8;
 
 /** X labels at a pixel-aware density: the spacing adapts to the widest label,

@@ -10,7 +10,8 @@ export const PROVIDERS: { id: ProviderId; label: string; color: string }[] = [
   { id: "opencode-go", label: "OpenCode", color: "#5b9cf6" },
   { id: "zai", label: "Zai", color: "#a78bfa" },
   { id: "grok", label: "Grok", color: "#e8875a" },
-  { id: "other", label: "Other", color: "#51707f" },
+  // truly unknown providers only — light slate, 6.3:1 on the panel ink
+  { id: "other", label: "Other", color: "#7d94a6" },
 ];
 
 const BY_ID = new Map(PROVIDERS.map((p) => [p.id, p]));

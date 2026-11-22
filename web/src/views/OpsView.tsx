@@ -63,8 +63,22 @@ export default function OpsView() {
 
   return (
     <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise">
-      <h1 className="text-lead font-medium tracking-normal leading-none mb-8">Settings</h1>
-      <div className="lg:flex lg:gap-12">
+      <h1 className="text-lead font-medium tracking-normal leading-none mb-4">Settings</h1>
+      {/* phones: the section anchors become a sticky, scrollable chip bar */}
+      <div className="lg:hidden sticky top-12 z-20 -mx-4 px-4 bg-bg0/95 backdrop-blur border-b border-line">
+        <div className="flex gap-2 overflow-x-auto py-2 [scrollbar-width:none]">
+          {SECTIONS.map((s) => (
+            <button
+              key={s.id}
+              className="font-mono text-tiny text-low border border-line rounded-full px-3 py-1 whitespace-nowrap shrink-0 hover:text-hi transition-colors"
+              onClick={() => scrollToSection(s.id)}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="lg:flex lg:gap-12 lg:pt-2">
         <div className="min-w-0 flex-1 space-y-12">
           <div id="sec-accounts" className="scroll-mt-6">
             <AccountsSection res={accounts} reload={loadAccounts} />
@@ -200,11 +214,7 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
   };
 
   return (
-    <Section
-      icon="boxes"
-      title="Accounts"
-      right={<span className="font-mono text-tiny text-low">24h</span>}
-    >
+    <Section icon="boxes" title="Accounts · 24h">
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
         !res.error && <Skeleton h={140} />
@@ -212,65 +222,67 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
         <Empty note="No accounts yet — sign in below to add one" />
       ) : (
         <div className="ledger">
-          {res.data.map((a) => (
-            <div key={a.id} className="flex flex-wrap md:flex-nowrap items-center gap-x-5 gap-y-1 py-3 border-b border-line">
-              <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: statusColor(a.state) }} />
-              <span className="min-w-0 max-w-full break-all md:w-40 md:truncate text-small text-hi" title={a.id}>
-                {a.label}
-              </span>
-              <span className="w-28 font-mono text-tiny text-mid">{providerLabel(a.provider)}</span>
-              {a.plan && <span className="font-mono text-tiny text-low">{a.plan}</span>}
-              <span className="font-mono text-tiny text-mid tabular md:w-24">{fmtInt(a.requests_24h ?? 0)} req</span>
-              <span className="font-mono text-tiny text-mid tabular md:w-28">
-                {fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0))} tok
-              </span>
-              {a.limits?.primary && (
-                <span className="font-mono text-tiny text-low tabular" title={`${shortDuration(a.limits.primary.window_seconds)} window`}>
-                  {shortDuration(a.limits.primary.window_seconds)} {Math.round(a.limits.primary.percent_used)}% · resets {shortDuration(a.limits.primary.resets_in_seconds)}
+          {res.data.map((a) => {
+            const tok24 = fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0));
+            return (
+              <div key={a.id} className="flex flex-wrap md:flex-nowrap md:items-center gap-x-5 gap-y-2 py-3 border-b border-line">
+                <i className="w-[7px] h-[7px] rounded-full shrink-0 md:mt-0 mt-1.5" style={{ background: statusColor(a.state) }} />
+                <div className="min-w-0 flex-1 md:flex-none md:w-44">
+                  <span className="block text-small text-hi break-words" title={a.id}>
+                    {a.label}
+                  </span>
+                  {/* phone: one meta line instead of scattered cells */}
+                  <span className="md:hidden block font-mono text-tiny text-low truncate mt-0.5">
+                    {providerLabel(a.provider)}
+                    {a.plan ? ` · ${a.plan}` : ""} · {fmtInt(a.requests_24h ?? 0)} req · {tok24} tok
+                  </span>
+                </div>
+                <span className="hidden md:block w-24 font-mono text-tiny text-mid">{providerLabel(a.provider)}</span>
+                {a.plan && <span className="hidden md:block font-mono text-tiny text-low">{a.plan}</span>}
+                <span className="hidden md:block font-mono text-tiny text-mid tabular w-20">{fmtInt(a.requests_24h ?? 0)} req</span>
+                <span className="hidden md:block font-mono text-tiny text-mid tabular w-24">{tok24} tok</span>
+                <span className="hidden md:flex items-center gap-4">
+                  {a.limits?.primary && <WindowBar limit={a.limits.primary} />}
+                  {a.limits?.secondary && <WindowBar limit={a.limits.secondary} />}
                 </span>
-              )}
-              {a.limits?.secondary && (
-                <span className="font-mono text-tiny text-low tabular" title={`${shortDuration(a.limits.secondary.window_seconds)} window`}>
-                  {shortDuration(a.limits.secondary.window_seconds)} {Math.round(a.limits.secondary.percent_used)}%
-                </span>
-              )}
-              <span className="flex-1" />
-              {confirmId === a.id ? (
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-tiny text-mid">Remove {a.label}? Its traffic stops now.</span>
-                  <OpButton onClick={() => setConfirmId(null)} disabled={busyId !== null}>
-                    Keep
-                  </OpButton>
-                  <OpButton
-                    danger
-                    disabled={busyId !== null}
-                    onClick={() => {
-                      setConfirmId(null);
-                      void act(a.id, "Account removed", () => api.deleteAccount(a.id));
-                    }}
-                  >
-                    {busyId === a.id ? "Removing…" : "Remove"}
-                  </OpButton>
-                </span>
-              ) : (
-                <span className="flex gap-1.5">
-                  <OpButton
-                    disabled={busyId !== null}
-                    onClick={() =>
-                      act(a.id, a.state === "paused" ? "Resumed" : "Paused", () =>
-                        a.state === "paused" ? api.resumeAccount(a.id) : api.pauseAccount(a.id),
-                      )
-                    }
-                  >
-                    {a.state === "paused" ? "Resume" : "Pause"}
-                  </OpButton>
-                  <OpButton danger disabled={busyId !== null} onClick={() => setConfirmId(a.id)}>
-                    Remove
-                  </OpButton>
-                </span>
-              )}
-            </div>
-          ))}
+                <span className="hidden md:block flex-1" />
+                {confirmId === a.id ? (
+                  <span className="flex flex-wrap items-center gap-1.5 md:ml-auto">
+                    <span className="text-tiny text-mid">Remove {a.label}? Its traffic stops now.</span>
+                    <OpButton onClick={() => setConfirmId(null)} disabled={busyId !== null}>
+                      Keep
+                    </OpButton>
+                    <OpButton
+                      danger
+                      disabled={busyId !== null}
+                      onClick={() => {
+                        setConfirmId(null);
+                        void act(a.id, "Account removed", () => api.deleteAccount(a.id));
+                      }}
+                    >
+                      {busyId === a.id ? "Removing…" : "Remove"}
+                    </OpButton>
+                  </span>
+                ) : (
+                  <span className="flex gap-1.5 shrink-0 md:ml-auto">
+                    <OpButton
+                      disabled={busyId !== null}
+                      onClick={() =>
+                        act(a.id, a.state === "paused" ? "Resumed" : "Paused", () =>
+                          a.state === "paused" ? api.resumeAccount(a.id) : api.pauseAccount(a.id),
+                        )
+                      }
+                    >
+                      {a.state === "paused" ? "Resume" : "Pause"}
+                    </OpButton>
+                    <OpButton className="ghost-danger" disabled={busyId !== null} onClick={() => setConfirmId(a.id)}>
+                      Remove
+                    </OpButton>
+                  </span>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
       <AddAccount onDone={reload} />
@@ -278,12 +290,35 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
   );
 }
 
-/** Only providers whose login completes in a browser. zai and opencode-go ask
- *  for a pasted key on the server's stdin, which no browser can supply — the
- *  engine rejects them up front now, so offering them would be a trap. */
-const LOGIN_PROVIDERS: [string, string][] = [
-  ["codex", "Codex"],
-  ["grok", "Grok"],
+/** One quota window as a bar, not a clause — same shape as the Usage gauges. */
+function WindowBar({ limit }: { limit: NonNullable<Account["limits"]>["primary"] }) {
+  if (!limit) return null;
+  const pct = Math.max(0, Math.min(100, limit.percent_used));
+  const lamp = pct >= 90 ? "var(--color-err)" : pct >= 50 ? "var(--color-warn)" : "var(--color-ok)";
+  return (
+    <span
+      className="flex items-center gap-2 font-mono text-tiny text-low"
+      title={`${shortDuration(limit.window_seconds)} window · resets ${shortDuration(limit.resets_in_seconds)}`}
+    >
+      <span className="tabular">{shortDuration(limit.window_seconds)}</span>
+      <span className="w-16 h-1 rounded-full bg-line overflow-hidden">
+        <i className="block h-full rounded-full" style={{ width: `${pct}%`, background: lamp }} />
+      </span>
+      <span className="tabular" style={{ color: lamp }}>
+        {Math.round(pct)}%
+      </span>
+    </span>
+  );
+}
+
+/** Providers with a browser login, plus the config-managed ones shown
+ *  disabled — picking them in the UI was never possible, and silence read
+ *  as a bug. */
+const LOGIN_PROVIDERS: { value: string; label: string; note: string; disabled?: boolean }[] = [
+  { value: "codex", label: "Codex", note: "browser login" },
+  { value: "grok", label: "Grok", note: "browser login" },
+  { value: "zai", label: "Zai", note: "config-managed", disabled: true },
+  { value: "opencode-go", label: "OpenCode", note: "config-managed", disabled: true },
 ];
 
 function AddAccount({ onDone }: { onDone: () => void }) {
@@ -406,7 +441,7 @@ function AddAccount({ onDone }: { onDone: () => void }) {
       <span className="font-mono text-tiny text-low">Add account</span>
       <Dropdown
         ariaLabel="Provider"
-        items={LOGIN_PROVIDERS.map(([value, label]) => ({ value, label }))}
+        items={LOGIN_PROVIDERS.map(({ value, label, note, disabled }) => ({ value, label, note, disabled }))}
         value={provider}
         onChange={(v) => setProvider(v)}
         disabled={phase !== "idle"}
@@ -593,7 +628,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
                 className="w-[7px] h-[7px] rounded-full shrink-0"
                 style={{ background: k.disabled ? "var(--color-low)" : "var(--color-ok)" }}
               />
-              <span className="min-w-0 max-w-full break-all md:w-44 md:truncate font-mono text-[13px] text-hi" title={k.name}>{k.name}</span>
+              <span className="min-w-0 max-w-full break-all md:w-44 font-mono text-[13px] text-hi" title={k.name}>{k.name}</span>
               <span className="font-mono text-tiny text-mid md:w-56">
                 used {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}
               </span>
@@ -627,7 +662,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
                   >
                     {k.disabled ? "Enable" : "Disable"}
                   </OpButton>
-                  <OpButton danger disabled={busyKey !== null} onClick={() => setConfirmRevoke(k.name)}>
+                  <OpButton className="ghost-danger" disabled={busyKey !== null} onClick={() => setConfirmRevoke(k.name)}>
                     Revoke
                   </OpButton>
                 </span>
@@ -698,7 +733,7 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
                   </OpButton>
                 </span>
               ) : (
-                <OpButton danger disabled={busyId !== null} onClick={() => setConfirmId(e.id)}>
+                <OpButton className="ghost-danger" disabled={busyId !== null} onClick={() => setConfirmId(e.id)}>
                   Remove
                 </OpButton>
               )}
@@ -787,7 +822,11 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
   return (
     <Section
       icon="layers"
-      title={res.data === null ? "Models" : `Models · ${visibleCount}/${catalog.length} visible`}
+      title={
+        res.data === null
+          ? "Models"
+          : `${visibleCount} of ${catalog.length} models enabled`
+      }
       right={
         <span className="flex gap-1.5">
           <OpButton
@@ -823,8 +862,8 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
         />
       ) : !open ? (
         <p className="font-mono text-tiny text-low">
-          Hidden models 404 when used
-          {unknownHidden.length > 0 && ` · ${count(unknownHidden.length, "hidden id")} not in any catalog`}.
+          {fmtInt(catalog.length - visibleCount)} models hidden. Hidden models return errors if requested.
+          {unknownHidden.length > 0 && ` ${fmtInt(unknownHidden.length)} enabled ids are not in any catalog.`}
         </p>
       ) : (
         <div className="grid md:grid-cols-2 gap-x-10">
@@ -980,13 +1019,11 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
             className={`${FIELD} w-24 tabular`}
             style={isDuration(cooldown) ? undefined : { borderColor: "rgb(238 106 96 / 0.5)" }}
           />
-          <span className="block font-mono text-tiny text-low mt-1">
-            {isDuration(cooldown) ? durationHint(cooldown) : "5m, 90s or 1h"}
-          </span>
+          <span className="block font-mono text-tiny text-low mt-1">{!isDuration(cooldown) && "5m, 90s or 1h"}</span>
         </label>
         {pins.length > 0 && (
           <span className="font-mono text-tiny text-low pb-1.5">
-            pinned {pins.map(([m, p]) => `${m} → ${p}`).join(" · ")}
+            <span className="text-mid">Pinned</span> {pins.map(([m, p]) => `${m} → ${p}`).join(" · ")}
           </span>
         )}
       </div>
@@ -998,29 +1035,6 @@ const DURATION_RE = /^(\d+(?:\.\d+)?(?:ms|h|m|s))+$/;
 
 function isDuration(v: string): boolean {
   return DURATION_RE.test(v.trim());
-}
-
-function durationSeconds(v: string): number {
-  let total = 0;
-  for (const part of v.matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/g)) {
-    const n = Number(part[1]);
-    total += part[2] === "h" ? n * 3600 : part[2] === "m" ? n * 60 : part[2] === "s" ? n : n / 1000;
-  }
-  return total;
-}
-
-function durationHint(v: string): string {
-  const seconds = durationSeconds(v);
-  if (seconds >= 3600) {
-    const h = Math.floor(seconds / 3600);
-    const m = Math.round((seconds % 3600) / 60);
-    return m ? `${h}h ${m}m` : `${h} hour${h === 1 ? "" : "s"}`;
-  }
-  if (seconds >= 60) {
-    const m = Math.floor(seconds / 60);
-    return `${m} minute${m === 1 ? "" : "s"}`;
-  }
-  return `${Math.round(seconds)} second${Math.round(seconds) === 1 ? "" : "s"}`;
 }
 
 /** Integer field that never turns a cleared box into a zero: an empty input
@@ -1302,7 +1316,7 @@ function fmtUptime(seconds: number): string {
 /** Field chrome. 44px tall on phones (the CSS layer already floors the font
  *  at 16px there, which is what stops Safari zooming). */
 const FIELD =
-  "bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi min-h-11 md:min-h-[26px] disabled:opacity-40";
+  "bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi min-h-11 md:min-h-[34px] disabled:opacity-40";
 
 function ErrorStrip({ text, onRetry, busy }: { text: string; onRetry: () => void; busy: boolean }) {
   return (

@@ -9,6 +9,8 @@ export interface DropItem {
   value: string;
   label: string;
   note?: string;
+  /** Disabled options stay visible (with a reason in `note`) but unselectable. */
+  disabled?: boolean;
 }
 
 export function Dropdown({
@@ -17,12 +19,15 @@ export function Dropdown({
   onChange,
   ariaLabel,
   disabled,
+  faceLabel,
 }: {
   items: DropItem[];
   value: string;
   onChange: (v: string) => void;
   ariaLabel: string;
   disabled?: boolean;
+  /** What the closed trigger reads — defaults to the selected item's label. */
+  faceLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -47,6 +52,33 @@ export function Dropdown({
   }, [open]);
 
   const menuRef = useRef<HTMLDivElement>(null);
+
+  // Phones: the menu docks to the viewport (full-width under the trigger) —
+  // an absolutely-positioned menu anchored past 390px would widen the layout
+  // viewport and shift the whole page. Scroll dismisses it while docked.
+  useEffect(() => {
+    const menu = menuRef.current;
+    const btn = rootRef.current?.querySelector<HTMLElement>(".dd-btn");
+    if (!open || !menu || !btn) return;
+    if (!window.matchMedia("(max-width: 639px)").matches) return;
+    const r = btn.getBoundingClientRect();
+    menu.style.position = "fixed";
+    menu.style.left = "12px";
+    menu.style.right = "12px";
+    menu.style.top = `${Math.min(r.bottom + 8, window.innerHeight - 24)}px`;
+    menu.style.transformOrigin = "top left";
+    const dismiss = () => setOpen(false);
+    window.addEventListener("scroll", dismiss, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", dismiss);
+      menu.style.position = "";
+      menu.style.left = "";
+      menu.style.right = "";
+      menu.style.top = "";
+      menu.style.transformOrigin = "";
+    };
+  }, [open]);
+
   const rove = (dir: 1 | -1) => {
     const els = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>(".dd-item") ?? [])];
     if (els.length === 0) return;
@@ -73,7 +105,7 @@ export function Dropdown({
           }
         }}
       >
-        <span>{current?.label ?? value}</span>
+        <span>{faceLabel ?? current?.label ?? value}</span>
         <svg className="dd-caret" width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
           <path d="M2 3.5 5 6.5 8 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
@@ -93,8 +125,10 @@ export function Dropdown({
             type="button"
             role="option"
             aria-selected={it.value === value}
+            aria-disabled={it.disabled || undefined}
             className="dd-item"
             onClick={() => {
+              if (it.disabled) return;
               onChange(it.value);
               setOpen(false);
             }}

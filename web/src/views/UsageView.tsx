@@ -14,6 +14,10 @@ type Metric = "tokens" | "requests";
 type SpeedMetric = "latency" | "ttft" | "tok/s";
 type GroupBy = "none" | "provider" | "model" | "key" | "account" | "error_kind";
 
+/** How much of the long boards shows before "Show all". */
+const MODELS_PREVIEW = 8;
+const KEYS_PREVIEW = 10;
+
 /** Wire row plus the fields the new contract carries but api/types may lag on. */
 type Row = WireRow & { ttft_count?: number };
 
@@ -199,22 +203,16 @@ export default function UsageView() {
               .join(" · ")}
           </p>
         </div>
-        {/* the view-tools row: range + metric, the two decisions this page makes */}
+        {/* the view-tools row: the range lives here; the metric toggle sits on
+            the chart it controls */}
         <div className="flex items-center gap-2 shrink-0">
           <Dropdown
             ariaLabel="Range"
             items={RANGES.map(({ id, label, note }) => ({ value: id, label, note }))}
             value={range}
             onChange={(v) => setRange(v as RangeId)}
+            faceLabel={win.title}
           />
-          <nav className="seg" aria-label="Metric">
-            <button aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>
-              Tokens
-            </button>
-            <button aria-pressed={metric === "requests"} onClick={() => setMetric("requests")}>
-              Requests
-            </button>
-          </nav>
         </div>
       </div>
 
@@ -239,7 +237,10 @@ export default function UsageView() {
           )}
           <Body
             win={win}
+            range={range}
+            dataStart={dataStart}
             metric={metric}
+            setMetric={setMetric}
             speedMetric={speedMetric}
             setSpeedMetric={setSpeedMetric}
             data={data}
@@ -259,7 +260,10 @@ export default function UsageView() {
 
 function Body({
   win,
+  range,
+  dataStart,
   metric,
+  setMetric,
   speedMetric,
   setSpeedMetric,
   data,
@@ -270,7 +274,10 @@ function Body({
   summary,
 }: {
   win: Window;
+  range: RangeId;
+  dataStart: number;
   metric: Metric;
+  setMetric: (m: Metric) => void;
   speedMetric: SpeedMetric;
   setSpeedMetric: (m: SpeedMetric) => void;
   data: Loaded;
@@ -297,20 +304,27 @@ function Body({
     const m = new Map<string, string>();
     for (const md of models ?? []) {
       if (!md?.id || !md.provider) continue;
-      const add = (id: string) => {
+      const add = (id: string, provider: string) => {
+        // the same model id can be served by two pools — keep the
+        // highest-priority provider so badges always match the legend hue
         const existing = m.get(id);
-        m.set(id, existing && existing !== md.provider ? "other" : md.provider);
+        if (existing === undefined || providerOrder(provider) < providerOrder(existing)) m.set(id, provider);
       };
-      add(md.id);
+      add(md.id, md.provider);
       const tail = md.id.split("/").pop();
-      if (tail && tail !== md.id) add(tail);
+      if (tail && tail !== md.id) add(tail, md.provider);
     }
     return m;
   }, [models]);
   const modelProviderOf = (id: string) => catalog.get(id) ?? catalog.get(id.split("/").pop() ?? "") ?? guessProvider(id);
 
-  /* --- boards, all over the same rows as the cards --- */
-  const modelBoard = mergeRows(modelRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
+  /* --- boards, all over the same rows as the cards. Model ids are deduped
+      across provider prefixes so pulse-alpha and opencode-go/pulse-alpha
+      land on one row. --- */
+  const dedupeModelKey = (id: string): string => id.replace(/^(opencode-go|openai|anthropic|zai|grok)\//, "");
+  const modelBoard = mergeRows(modelRows.map((r) => ({ ...r, group: dedupeModelKey(r.group) })))
+    .filter((r) => r.requests > 0 && tok(r) > 0)
+    .sort((a, b) => tok(b) - tok(a));
   const modelTokensSum = modelBoard.reduce((s, r) => s + tok(r), 0);
   const fav = modelBoard[0];
 
@@ -320,15 +334,35 @@ function Body({
   const keyBoard = mergeRows(keyRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const keySum = keyBoard.reduce((s, r) => s + tok(r), 0);
   const liveKeyNames = keys ? new Set(keys.map((k) => k.name)) : null;
+  // active keys lead; revoked ones collapse behind a disclosure
+  const activeKeys = keyBoard.filter((r) => liveKeyNames === null || liveKeyNames.has(r.group));
+  const revokedKeys = keyBoard.filter((r) => liveKeyNames !== null && !liveKeyNames.has(r.group));
+  const [showAllModels, setShowAllModels] = useState(false);
+  const [showAllKeys, setShowAllKeys] = useState(false);
+  const [showRevokedKeys, setShowRevokedKeys] = useState(false);
 
   const accountById = new Map((accounts ?? []).map((a) => [a.id, a]));
   const accountBoard = mergeRows(acctRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const accountSum = accountBoard.reduce((s, r) => s + tok(r), 0);
 
   const errorKinds = mergeRows(errRows).filter((r) => r.errors > 0).sort((a, b) => b.errors - a.errors);
+  // on the short range the ledger keeps its rows even at zero, so it never jumps
+  const knownKinds = Object.keys(KIND_LABEL);
+  const kindRows =
+    win.bucket === "hour"
+      ? [...new Set([...knownKinds, ...errorKinds.map((r) => r.group || "other")])]
+          .map((k) => ({ group: k, errors: errorKinds.find((r) => (r.group || "other") === k)?.errors ?? 0 }))
+          .sort((a, b) => b.errors - a.errors)
+      : errorKinds;
 
   /* --- chart geometry: hour rows re-aggregated into LOCAL days/hours --- */
-  const groups = bucketGroups(win);
+  let groups = bucketGroups(win);
+  // All reads the whole store: the axis starts where the data starts, not at
+  // two empty retention days
+  if (range === "all" && dataStart > 0) {
+    const first = localDayKey(new Date(dataStart));
+    groups = groups.filter((g) => g.key >= first);
+  }
   const pick = metric === "tokens" ? tok : (r: Row) => r.requests;
   // an hour bucket maps to its local day (or its own hour slot on the 24h range)
   const keyOf = (r: Row): string =>
@@ -386,9 +420,12 @@ function Body({
     <div>
       {/* 1 · overview — today strip, the KPI ledger, failures by kind.
           Three cards, one voice: label whispers, figure leads, one quiet
-          secondary line. Requests live in the today strip, errors in the
-          ledger below — the KPI row carries what matters. */}
-      <Section icon="activity" title="Overview">
+          secondary line. The chip states the window the cards cover. */}
+      <Section
+        icon="activity"
+        title="Overview"
+        right={<span className="font-mono text-tiny text-low border border-line rounded-chip px-2 py-0.5">{RANGES.find((r) => r.id === range)?.label}</span>}
+      >
         <TodayStrip summary={summary} />
         <div className="grid grid-cols-3 gap-x-6 md:gap-x-0 border-y border-line py-5 md:py-6">
           <Kpi
@@ -417,34 +454,65 @@ function Body({
             label="Response time"
             value={latencyAvg}
             fmt={fmtMs}
-            sub={<span title="Average time to first token; may include non-streaming samples">{ttftAvg == null ? "—" : `ttft ${fmtMs(ttftAvg)}`}</span>}
+            sub={<span title="Average time to first token; may include non-streaming samples">{ttftAvg == null ? "—" : `TTFT ${fmtMs(ttftAvg)}`}</span>}
           />
           <Kpi
             label="Models"
             value={modelBoard.length}
             fmt={fmtInt}
-            sub={models && models.length > 0 ? `of ${fmtInt(models.length)} visible` : undefined}
+            sub={models && models.length > 0 ? `of ${fmtInt(models.length)} enabled` : undefined}
           />
         </div>
 
-        {/* failures by kind — one aligned ledger row per kind, never wraps */}
-        {errorKinds.length > 0 && (
-          <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-x-10 mt-4">
-            {errorKinds.map((r) => (
-              <div
-                key={r.group || "other"}
-                className="flex items-baseline justify-between gap-4 py-2 border-b border-line font-mono text-tiny"
-              >
-                <span className="text-mid truncate" title={r.group || "unknown"}>{kindLabel(r.group || "")}</span>
-                <span className="text-hi tabular shrink-0">{fmtInt(r.errors)}</span>
-              </div>
-            ))}
+        {/* failures by kind — headed, period-scoped, totals up front. One
+            compact line on phones; the aligned ledger on wider screens. */}
+        {kindRows.length > 0 && (
+          <div className="mt-5">
+            <div className="flex items-baseline justify-between gap-4 mb-1">
+              <span className="font-mono text-mono font-medium text-mid">Errors · {win.title}</span>
+              <span className="font-mono text-tiny text-low tabular">
+                {fmtInt(totals.errors)} · {fmtPct(totals.errors, totals.requests, 1)} of requests
+              </span>
+            </div>
+            <div className="sm:hidden flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-tiny pt-1">
+              {kindRows.map((r) => (
+                <span key={r.group || "other"} className="text-mid">
+                  {kindLabel(r.group || "")} <span className="text-hi tabular">{fmtInt(r.errors)}</span>
+                </span>
+              ))}
+            </div>
+            <div className="hidden sm:grid sm:grid-cols-2 xl:grid-cols-3 gap-x-10">
+              {kindRows.map((r) => (
+                <div
+                  key={r.group || "other"}
+                  className="flex items-baseline justify-between gap-4 py-2 border-b border-line font-mono text-tiny"
+                >
+                  <span className="text-mid truncate" title={r.group || "unknown"}>{kindLabel(r.group || "")}</span>
+                  <span className="text-hi tabular shrink-0">{fmtInt(r.errors)}</span>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </Section>
 
-      {/* 2 · usage — the hero: the chart sits straight on the panel, no box */}
-      <Section icon="trend" title="Usage" className="mt-10">
+      {/* 2 · usage — the hero: the chart sits straight on the panel, no box.
+          The metric toggle lives here, on the only thing it controls. */}
+      <Section
+        icon="trend"
+        title="Usage"
+        className="mt-10"
+        right={
+          <nav className="seg" aria-label="Metric">
+            <button aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>
+              Tokens
+            </button>
+            <button aria-pressed={metric === "requests"} onClick={() => setMetric("requests")}>
+              Requests
+            </button>
+          </nav>
+        }
+      >
         {chartStacks.every((st) => st.values.every((v) => v == null || v === 0)) ? (
           <Empty note="No traffic in this window" />
         ) : (
@@ -479,7 +547,7 @@ function Body({
             speedMetric === "latency"
               ? "Response time per request"
               : speedMetric === "ttft"
-                ? "First-token time per model"
+                ? "TTFT per model"
                 : "Output tokens per second"
           }
           className="mt-10"
@@ -487,7 +555,7 @@ function Body({
             <nav className="seg" aria-label="Speed metric">
               {(["latency", "ttft", "tok/s"] as const).map((sm) => (
                 <button key={sm} aria-pressed={speedMetric === sm} onClick={() => setSpeedMetric(sm)}>
-                  {sm === "tok/s" ? "Output/s" : sm === "ttft" ? "First token" : "Latency"}
+                  {sm === "tok/s" ? "Output/s" : sm === "ttft" ? "TTFT" : "Latency"}
                 </button>
               ))}
             </nav>
@@ -501,7 +569,7 @@ function Body({
             lines={speedLines}
             height={170}
             valueFmt={speedFmt}
-            ariaLabel={`${speedMetric === "ttft" ? "first token" : speedMetric} per model over the window`}
+            ariaLabel={`${speedMetric === "ttft" ? "TTFT" : speedMetric} per model over the window`}
           />
         </Section>
       )}
@@ -512,29 +580,39 @@ function Body({
           {modelBoard.length === 0 ? (
             <Empty note="No traffic in this window" />
           ) : (
-            <div className="ledger">
-              {modelBoard.map((r) => {
-                const prov = modelProviderOf(r.group);
-                return (
-                  <RankRow
-                    key={r.group || "unknown"}
-                    color={providerColor(prov)}
-                    title={
-                      <span className="flex items-center gap-2 min-w-0">
-                        <span className="tail" style={{ color: providerColor(prov), borderColor: `${providerColor(prov)}44` }}>
-                          {tailCode(r.group)}
+            <>
+              <div className="ledger">
+                {(showAllModels ? modelBoard : modelBoard.slice(0, MODELS_PREVIEW)).map((r) => {
+                  const prov = modelProviderOf(r.group);
+                  return (
+                    <RankRow
+                      key={r.group || "unknown"}
+                      color={providerColor(prov)}
+                      title={
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className="tail" style={{ color: providerColor(prov), borderColor: `${providerColor(prov)}44` }}>
+                            {tailCode(r.group)}
+                          </span>
+                          <span className="text-mid text-caption truncate">{r.group || "Unknown"}</span>
                         </span>
-                        <span className="text-mid text-caption truncate">{r.group || "Unknown"}</span>
-                      </span>
-                    }
-                    meta={`${fmtInt(r.requests)} req`}
-                    value={fmtCompact(tok(r))}
-                    share={modelTokensSum ? tok(r) / modelTokensSum : 0}
-                    bar
-                  />
-                );
-              })}
-            </div>
+                      }
+                      meta={`${fmtInt(r.requests)} req`}
+                      value={fmtCompact(tok(r))}
+                      share={modelTokensSum ? tok(r) / modelTokensSum : 0}
+                      bar
+                    />
+                  );
+                })}
+              </div>
+              {modelBoard.length > MODELS_PREVIEW && (
+                <button
+                  onClick={() => setShowAllModels((v) => !v)}
+                  className="font-mono text-tiny text-low hover:text-hi transition-colors mt-3"
+                >
+                  {showAllModels ? "Show fewer" : `Show all ${fmtInt(modelBoard.length)}`}
+                </button>
+              )}
+            </>
           )}
         </Section>
 
@@ -597,32 +675,60 @@ function Body({
           </Section>
 
           <Section icon="wrench" title="API keys">
-            {keyBoard.length === 0 ? (
+            {keyBoard.length === 0 && revokedKeys.length === 0 ? (
               <Empty note="No traffic in this window" />
             ) : (
-              <div className="ledger">
-                {keyBoard.map((r) => {
-                  const revoked = liveKeyNames !== null && !liveKeyNames.has(r.group);
-                  return (
+              <>
+                <div className="ledger">
+                  {(showAllKeys ? activeKeys : activeKeys.slice(0, KEYS_PREVIEW)).map((r) => (
                     <RankRow
                       key={r.group || "unknown"}
-                      title={
-                        <span className="flex items-center gap-2 min-w-0">
-                          <span className="truncate">{r.group || "Unknown"}</span>
-                          {revoked && (
-                            <span className="font-mono text-[10px] text-low border border-line rounded px-1 leading-4 shrink-0">
-                              revoked
-                            </span>
-                          )}
-                        </span>
-                      }
+                      title={<span className="truncate">{r.group || "Unknown"}</span>}
                       value={fmtCompact(tok(r))}
                       share={keySum ? tok(r) / keySum : 0}
-                      bar
+                      bar={false}
                     />
-                  );
-                })}
-              </div>
+                  ))}
+                </div>
+                {activeKeys.length > KEYS_PREVIEW && (
+                  <button
+                    onClick={() => setShowAllKeys((v) => !v)}
+                    className="font-mono text-tiny text-low hover:text-hi transition-colors mt-3"
+                  >
+                    {showAllKeys ? "Show fewer" : `Show all ${fmtInt(activeKeys.length)}`}
+                  </button>
+                )}
+                {revokedKeys.length > 0 && (
+                  <div className="mt-3">
+                    <button
+                      onClick={() => setShowRevokedKeys((v) => !v)}
+                      className="font-mono text-tiny text-low hover:text-mid transition-colors"
+                    >
+                      {showRevokedKeys ? "▾" : "▸"} {fmtInt(revokedKeys.length)} revoked
+                    </button>
+                    {showRevokedKeys && (
+                      <div className="ledger mt-2">
+                        {revokedKeys.map((r) => (
+                          <RankRow
+                            key={r.group || "unknown"}
+                            title={
+                              <span className="flex items-center gap-2 min-w-0">
+                                <span className="truncate text-mid">{r.group || "Unknown"}</span>
+                                <span className="font-mono text-tiny text-low border border-line rounded px-1 leading-4 shrink-0">
+                                  revoked
+                                </span>
+                              </span>
+                            }
+                            value={fmtCompact(tok(r))}
+                            share={keySum ? tok(r) / keySum : 0}
+                            bar={false}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
             )}
           </Section>
         </div>
@@ -783,7 +889,8 @@ function bucketGroups(win: Window): { key: string; label: string }[] {
       const d = new Date(t);
       out.push({
         key: String(Math.floor(t / 3600_000)),
-        label: d.getHours() === 0 ? fmtDay(d) : `${d.getHours()}h`,
+        // uniform hour stamps — a date dropped among hour ticks reads as noise
+        label: `${d.getHours()}h`,
       });
       t += 3600_000;
     }

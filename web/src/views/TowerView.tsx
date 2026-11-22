@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { RequestEvent } from "../api/types";
-import { fmtClock, fmtCompact, fmtMs } from "../lib/format";
+import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, tailCode } from "../lib/palette";
 import { Empty, Skeleton } from "../components/ui";
 
@@ -76,6 +76,8 @@ export default function TowerView() {
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [paused, setPaused] = useState(false);
   const [buffered, setBuffered] = useState(0);
+  /** The feed renders a window; older rows load on demand. */
+  const [rowLimit, setRowLimit] = useState(100);
   /** Bumped by Reconnect to tear down the old stream and open a fresh one. */
   const [attempt, setAttempt] = useState(0);
 
@@ -249,21 +251,39 @@ export default function TowerView() {
         </div>
       ) : shown.length === 0 ? (
         <Empty
-          note={errorsOnly ? "No failed requests in the log" : "No traffic yet — the feed fills as requests arrive"}
+          note={
+            errorsOnly
+              ? (() => {
+                  const cancels = merged.filter((e) => e.error_kind === "cancel" || e.status === 499).length;
+                  return cancels > 0
+                    ? `No server errors · ${fmtInt(cancels)} client cancels in the log`
+                    : "No server errors in the log";
+                })()
+              : "No traffic yet — the feed fills as requests arrive"
+          }
         />
       ) : (
         <div className="ledger" aria-live="polite" aria-relevant="additions">
-          <div className="hidden md:grid grid-cols-[72px_1fr_140px_130px_110px_80px] gap-4 py-2 border-b border-line font-mono text-tiny text-low">
+          <div className="hidden md:grid grid-cols-[76px_minmax(0,260px)_minmax(0,1fr)_84px_84px_96px_64px] gap-4 py-2 border-b border-line font-mono text-tiny text-low sticky top-12 md:top-0 z-10 bg-bg0">
             <span>Time</span>
             <span>Model</span>
             <span>Client</span>
             <span className="text-right">Tokens</span>
+            <span className="text-right">TTFT</span>
             <span className="text-right">Latency</span>
             <span className="text-right">Status</span>
           </div>
-          {shown.map((e) => (
+          {shown.slice(0, rowLimit).map((e) => (
             <TowerRow key={eventKey(e)} e={e} />
           ))}
+          {shown.length > rowLimit && (
+            <button
+              onClick={() => setRowLimit((n) => n + 50)}
+              className="font-mono text-tiny text-low hover:text-hi transition-colors w-full py-3"
+            >
+              Show 50 more of {fmtInt(shown.length)}
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -301,35 +321,41 @@ function ReconnectButton({ onClick }: { onClick: () => void }) {
 
 function TowerRow({ e }: { e: RequestEvent }) {
   const bad = isFailure(e);
+  const cancelled = e.error_kind === "cancel" || e.status === 499;
   const tokens = e.total_tokens || e.input_tokens + e.output_tokens;
   const tokenText = tokens > 0 ? fmtCompact(tokens) : "—";
-  const firstToken = e.stream ? fmtMs(e.ttft_ms) : "—";
+  const ttft = e.stream && e.ttft_ms > 0 ? fmtMs(e.ttft_ms) : "—";
+  const slow = e.latency_ms > 30_000;
+  const statusColor = bad ? "var(--color-err)" : cancelled ? "var(--color-warn)" : "var(--color-low)";
   const failText = e.error_kind || String(e.status);
 
   return (
     <div className={`feed-row border-b border-line hover:bg-bg1 ${e.seq != null ? "feed-arrival" : ""}`}>
       {/* md+: the ledger line */}
-      <div className="hidden md:grid grid-cols-[72px_1fr_140px_130px_110px_80px] gap-4 items-center py-2 font-mono text-tiny">
+      <div className="hidden md:grid grid-cols-[76px_minmax(0,260px)_minmax(0,1fr)_84px_84px_96px_64px] gap-4 items-center py-2 font-mono text-[12.5px]">
         <span className="text-low tabular">{rowClock(e)}</span>
         <span className="flex items-center gap-2 min-w-0">
           <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: providerColor(e.provider) }} />
           <span className="tail shrink-0">{tailCode(e.model)}</span>
           <span className="text-mid truncate">{e.model}</span>
-          {(bad || e.error_kind === "cancel") && (
-            <span className="truncate" style={{ color: bad ? "var(--color-err)" : "var(--color-low)" }} title={e.error}>
+          {(bad || cancelled) && (
+            <span className="truncate" style={{ color: bad ? "var(--color-err)" : "var(--color-warn)" }} title={e.error}>
               {failText}
             </span>
           )}
         </span>
         <span className="text-mid truncate">{e.key_name}</span>
         <span className="text-right text-mid tabular">{tokenText}</span>
-        <span className="text-right text-mid tabular">{fmtMs(e.latency_ms)}</span>
-        <span className="text-right tabular text-[13px]" style={{ color: bad ? "var(--color-err)" : "var(--color-low)" }}>
+        <span className="text-right text-mid tabular">{ttft}</span>
+        <span className="text-right tabular" style={{ color: slow ? "var(--color-warn)" : "var(--color-mid)" }}>
+          {fmtMs(e.latency_ms)}
+        </span>
+        <span className="text-right tabular" style={{ color: statusColor }}>
           {e.status}
         </span>
       </div>
 
-      {/* <md: two lines — model and every number the phone used to lose */}
+      {/* <md: two lines — model + client, then every number the phone needs */}
       <div className="md:hidden py-2.5">
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-mono text-tiny text-low tabular shrink-0">{rowClock(e)}</span>
@@ -338,17 +364,18 @@ function TowerRow({ e }: { e: RequestEvent }) {
           <span className="font-mono text-tiny text-mid truncate">{e.model}</span>
           <span
             className="ml-auto pl-2 shrink-0 font-mono text-tiny tabular"
-            style={{ color: bad ? "var(--color-err)" : "var(--color-low)" }}
+            style={{ color: statusColor }}
           >
             {e.status}
           </span>
         </div>
-        <div className="flex items-center gap-3 mt-1 font-mono text-tiny text-low tabular min-w-0">
+        <div className="flex items-center gap-x-3 flex-wrap gap-y-0.5 mt-1 font-mono text-tiny text-low tabular min-w-0">
+          <span className="truncate">{e.key_name}</span>
           <span className="shrink-0">{tokenText} tok</span>
           <span className="shrink-0">{fmtMs(e.latency_ms)}</span>
-          <span className="shrink-0">1st {firstToken}</span>
-          {(bad || e.error_kind === "cancel") && (
-            <span className="truncate" style={{ color: bad ? "var(--color-err)" : "var(--color-low)" }} title={e.error}>
+          <span className="shrink-0">TTFT {ttft}</span>
+          {(bad || cancelled) && (
+            <span className="truncate" style={{ color: bad ? "var(--color-err)" : "var(--color-warn)" }} title={e.error}>
               {failText}
             </span>
           )}

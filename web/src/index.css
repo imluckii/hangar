@@ -30,13 +30,13 @@
   --color-oc: #5b9cf6;
   --color-zai: #a78bfa;
   --color-grok: #e8875a;
-  --color-other: #51707f;
+  --color-other: #7d94a6;
 
   --color-ok: #3fcf8e;
   --color-err: #ee6a60;
   --color-warn: #e5b867;
 
-  --text-tiny: 0.6875rem; /* 11px — mono meta */
+  --text-tiny: 0.75rem; /* 12px — the floor; mono meta, badges, axis */
   --text-mono: 0.75rem; /* 12px — mono labels */
   --text-caption: 0.8125rem; /* 13px */
   --text-small: 0.875rem; /* 14px */
@@ -161,7 +161,7 @@
      never a fill: chips stay quiet on the black panel. */
   .tail {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 500;
     letter-spacing: 0;
     color: var(--color-mid);
@@ -306,22 +306,8 @@
   }
   .rail-btn .rl {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: 11px;
     line-height: 1;
-  }
-
-  /* live at the rail's foot: same vocabulary, quieter voice */
-  .rail-live {
-    width: 48px;
-    height: 44px;
-    gap: 3px;
-  }
-  .rail-live svg {
-    width: 15px;
-    height: 15px;
-  }
-  .rail-live .rl {
-    font-size: 9px;
   }
 
   /* the Settings page's in-page section anchors */
@@ -331,7 +317,7 @@
     text-align: left;
     padding: 5px 10px;
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: 12px;
     color: var(--color-low);
     border-left: 1px solid var(--color-line);
     border-radius: 0 6px 6px 0;
@@ -358,10 +344,15 @@
     font-size: 12px;
     font-weight: 500;
     color: var(--color-mid);
-    background: transparent;
-    border: 1px solid var(--color-line);
+    background: var(--color-bg2);
+    border: 1px solid rgb(255 255 255 / 0.12);
     border-radius: var(--radius-ctrl);
     white-space: nowrap;
+  }
+  .dd-btn:hover,
+  .dd.open .dd-btn {
+    border-color: rgb(255 255 255 / 0.18);
+    color: var(--color-hi);
   }
   .dd-btn:disabled {
     opacity: 0.5;
@@ -386,6 +377,18 @@
     border-color: rgb(238 106 96 / 0.6);
     background: rgb(238 106 96 / 0.06);
   }
+  /* ghost destructive — quiet until pointed at, red on hover/focus */
+  .ghost-danger {
+    color: var(--color-low);
+    border-color: transparent;
+    background: transparent;
+  }
+  .ghost-danger:hover:not(:disabled),
+  .ghost-danger:focus-visible:not(:disabled) {
+    color: var(--color-err);
+    border-color: rgb(238 106 96 / 0.5);
+    background: rgb(238 106 96 / 0.06);
+  }
   .dd-btn:hover,
   .dd.open .dd-btn {
     border-color: var(--color-line2);
@@ -407,17 +410,30 @@
     background: var(--color-bg3);
     border: 1px solid var(--color-line2);
     border-radius: 10px;
-    opacity: 0;
+    /* display:none when closed: a visibility-hidden box still lays out and,
+       anchored past a narrow viewport, would widen the layout viewport */
+    display: none;
     transform: translateY(-6px) scale(0.98);
     transform-origin: top right;
-    pointer-events: none;
-    transition: opacity var(--motion-fast) var(--motion-standard),
-      transform var(--motion-base) var(--motion-ease);
   }
   .dd.open .dd-menu {
-    opacity: 1;
-    transform: none;
-    pointer-events: auto;
+    display: block;
+    animation: dd-in var(--motion-base) var(--motion-ease);
+  }
+  @keyframes dd-in {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.98);
+    }
+  }
+  /* narrow screens: anchor to the trigger's left edge so the menu can never
+     leave the viewport */
+  @media (max-width: 639px) {
+    .dd-menu {
+      left: 0;
+      right: auto;
+      transform-origin: top left;
+    }
   }
   .dd-item {
     display: flex;
@@ -438,6 +454,14 @@
     background: rgb(255 255 255 / 0.06);
     color: var(--color-hi);
     outline: none;
+  }
+  .dd-item[aria-disabled="true"] {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .dd-item[aria-disabled="true"]:hover {
+    background: transparent;
+    color: var(--color-mid);
   }
   .dd-item .dot {
     width: 6px;
@@ -567,9 +591,6 @@
    (44px targets, 16px fields so iOS stops zooming) that must win.
 */
 @media (max-width: 639px) {
-  :root {
-    --text-tiny: 0.75rem; /* 12px floor — 11px mono is unreadable on a phone */
-  }
   .seg > button {
     min-height: 44px;
     padding-top: 10px;
@@ -577,10 +598,6 @@
   }
   .dd-btn {
     min-height: 44px;
-  }
-  /* the registration mark is the model's only readable name on a phone */
-  .tail {
-    font-size: 12px;
   }
   input,
   select {
