@@ -86,7 +86,9 @@ export function Figure({
 
 /** Ranked row for the boards: dot/tail + name left, figure right, share bar
  *  under. Two idioms share one row: wide (single line) and narrow (iOS
- *  two-line row) — the .list-cq container picks by content width. */
+ *  two-line row) — the .list-cq container picks by content width. With
+ *  onPin, the row becomes an iOS checkmark row that pins the model into the
+ *  latency chart. */
 export function RankRow({
   color,
   title,
@@ -95,6 +97,9 @@ export function RankRow({
   share,
   bar,
   pct,
+  pinned,
+  onPin,
+  pinLabel,
 }: {
   color?: string;
   title: ReactNode;
@@ -103,17 +108,29 @@ export function RankRow({
   share: number;
   bar: boolean;
   pct?: number;
+  pinned?: boolean;
+  onPin?: (on: boolean) => void;
+  pinLabel?: string;
 }) {
+  const check = onPin ? (
+    <span
+      className={`flex-none flex items-center self-center ${pinned ? "text-accent" : "text-label3"}`}
+      aria-hidden
+    >
+      <Glyph name="check" size={15} strokeWidth={2.4} />
+    </span>
+  ) : null;
   const shareBar = bar && (
     <div className="sharebar mt-2">
       <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: color ?? "var(--color-label2)" }} />
     </div>
   );
-  return (
-    <div className="row rank-row !block">
+  const body = (
+    <>
       <div className="rk-wide">
         <div className="flex items-baseline justify-between gap-3">
           <span className="flex items-baseline gap-2.5 min-w-0">
+            {check}
             {color && <i className="dot !self-center" style={{ background: color }} />}
             <span className="min-w-0 flex-1 rk-title">{title}</span>
             {meta && <span className="text-caption text-label2 shrink-0 tnum">{meta}</span>}
@@ -133,6 +150,7 @@ export function RankRow({
         {/* iOS row: line 1 the identity, line 2 the numbers */}
         <div className="flex items-baseline justify-between gap-3">
           <span className="flex items-baseline gap-2.5 min-w-0 flex-1">
+            {check}
             {color && <i className="dot !self-center" style={{ background: color }} />}
             <span className="min-w-0 flex-1 rk-title">{title}</span>
           </span>
@@ -148,8 +166,23 @@ export function RankRow({
         </div>
         {shareBar}
       </div>
-    </div>
+    </>
   );
+  if (onPin) {
+    return (
+      <button
+        type="button"
+        role="switch"
+        aria-checked={Boolean(pinned)}
+        aria-label={`${pinned ? "Unpin" : "Pin"} ${pinLabel ?? ""} in the latency chart`}
+        className="row rank-row !block w-full text-left"
+        onClick={() => onPin(!pinned)}
+      >
+        {body}
+      </button>
+    );
+  }
+  return <div className="row rank-row !block">{body}</div>;
 }
 
 export function Empty({ note, action }: { note: string; action?: ReactNode }) {

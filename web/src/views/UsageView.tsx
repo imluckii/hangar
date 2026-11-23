@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api/client";
 import type { AggRow } from "../lib/ranges";
 import { RANGES, resolveWindow, sumRows, type RangeId, type Window } from "../lib/ranges";
@@ -141,6 +141,26 @@ export default function UsageView() {
   const [metric, setMetric] = useState<Metric>("tokens");
   const [groupBy, setGroupBy] = useState<"provider" | "model">("provider");
   const [speedMetric, setSpeedMetric] = useState<SpeedMetric>("latency");
+  /** User-pinned latency-chart models. Automatic ranking can't be trusted to
+   *  surface an actively-used model — the person watching can. */
+  const [pinned, setPinned] = useState<string[]>(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem("hangar.pinnedModels") ?? "[]");
+      return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("hangar.pinnedModels", JSON.stringify(pinned));
+    } catch {
+      /* private mode — pins live for the session */
+    }
+  }, [pinned]);
+  const togglePin = useCallback((g: string) => {
+    setPinned((p) => (p.includes(g) ? p.filter((x) => x !== g) : [...p, g]));
+  }, []);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [accountsError, setAccountsError] = useState(false);
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
@@ -342,6 +362,8 @@ export default function UsageView() {
             setGroupBy={setGroupBy}
             speedMetric={speedMetric}
             setSpeedMetric={setSpeedMetric}
+            pinned={pinned}
+            togglePin={togglePin}
             data={data}
             accounts={accounts}
             accountsError={accountsError}
@@ -368,6 +390,8 @@ function Body({
   setGroupBy,
   speedMetric,
   setSpeedMetric,
+  pinned,
+  togglePin,
   data,
   accounts,
   accountsError,
@@ -385,6 +409,8 @@ function Body({
   setGroupBy: (g: "provider" | "model") => void;
   speedMetric: SpeedMetric;
   setSpeedMetric: (m: SpeedMetric) => void;
+  pinned: string[];
+  togglePin: (g: string) => void;
   data: Loaded;
   accounts: Account[] | null;
   accountsError: boolean;
@@ -455,35 +481,24 @@ function Body({
   const dedupeModelKey = (id: string): string => id.replace(/^(opencode-go|openai|anthropic|zai|grok)\//, "");
   const modelBoardAll = mergeRows(modelRows.map((r) => ({ ...r, group: dedupeModelKey(r.group) })))
     .filter((r) => r.requests > 0 && tok(r) > 0);
+  const byVolume = [...modelBoardAll].sort((a, b) => tok(b) - tok(a));
+  const modelTokensSum = modelBoardAll.reduce((s, r) => s + tok(r), 0);
+  const fav = byVolume[0];
 
-  /* --- model ranking: range volume with a recency component, so a model
-      that took over recently (6.2 SOL after a year of 6.1) is never hidden
-      by older traffic. Score = 0.5×range share + 0.5×last-24h share; any
-      model with ≥20 requests in the last 24h is always in, cap 4. --- */
-  const last24Cut = Date.now() - 24 * 3600_000;
-  const reqs24 = new Map<string, number>();
-  for (const r of modelRows) {
-    if (Date.parse(r.bucket) >= last24Cut) {
-      const g = dedupeModelKey(r.group);
-      reqs24.set(g, (reqs24.get(g) ?? 0) + r.requests);
-    }
-  }
-  const totalRangeReq = modelBoardAll.reduce((s, r) => s + r.requests, 0) || 1;
-  const total24Req = [...reqs24.values()].reduce((s, v) => s + v, 0) || 1;
-  const modelScore = (g: string): number =>
-    0.5 * ((modelBoardAll.find((r) => r.group === g)?.requests ?? 0) / totalRangeReq) +
-    0.5 * ((reqs24.get(g) ?? 0) / total24Req);
-  const rankedModels = [...modelBoardAll].sort(
-    (a, b) => modelScore(b.group) - modelScore(a.group) || tok(b) - tok(a),
-  );
-  const HOT_24H = 20;
-  const topModels = [
-    ...rankedModels.filter((r) => (reqs24.get(r.group) ?? 0) >= HOT_24H),
-    ...rankedModels.filter((r) => (reqs24.get(r.group) ?? 0) < HOT_24H),
-  ].slice(0, 4);
-  const modelBoard = rankedModels;
-  const modelTokensSum = modelBoard.reduce((s, r) => s + tok(r), 0);
-  const fav = [...modelBoard].sort((a, b) => tok(b) - tok(a))[0];
+  /* --- latency series selection: top 4 by range token share ∪ user pins,
+      no cap on pins, deduped. No hidden heuristics — if a model matters,
+      the person reading the chart pins it. --- */
+  const top4 = byVolume.slice(0, 4).map((r) => r.group);
+  const seriesKeys: string[] = [...new Set([...pinned, ...top4])];
+
+  /* board: pinned rows first (always reachable, even with no traffic in the
+     range), then the rest by volume */
+  const pinnedWithTraffic = pinned.filter((g) => modelBoardAll.some((r) => r.group === g));
+  const pinnedNoData = pinned.filter((g) => !modelBoardAll.some((r) => r.group === g));
+  const modelBoard = [
+    ...pinnedWithTraffic.map((g) => modelBoardAll.find((r) => r.group === g)!),
+    ...modelBoardAll.filter((r) => !pinned.includes(r.group)).sort((a, b) => tok(b) - tok(a)),
+  ];
 
   const providerBoard = mergeRows(provRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const providerSum = providerBoard.reduce((s, r) => s + tok(r), 0);
@@ -595,13 +610,14 @@ function Body({
         );
 
   /* --- model speed lines: latency / first token / tokens-per-second. The
-      series are the ranked top models — range volume plus recency, so the
-      model actually being used today is on the chart. --- */
+      series are top-4-by-volume ∪ pins; a pinned model with no rows in the
+      range stays as an all-null line so its label (dimmed, "no data")
+      never silently vanishes. --- */
   const speedFmt = speedMetric === "tok/s" ? (v: number) => `${fmtCompact(v)}/s` : fmtMs;
   const speedLines: Line[] = (() => {
     if (totals.requests === 0 || groups.length < 2) return [];
-    return topModels.map((m) => {
-      const rows = modelRows.filter((r) => r.group === m.group);
+    return seriesKeys.map((key) => {
+      const rows = modelRows.filter((r) => dedupeModelKey(r.group) === key);
       const values = groups.map((g) => {
         let lat = 0;
         let req = 0;
@@ -628,9 +644,9 @@ function Body({
         return lat > 0 ? output / (lat / 1000) : null;
       });
       return {
-        key: m.group || "unknown",
-        label: tailCode(m.group) || "Unknown",
-        color: providerColor(providerForModel(m.group)),
+        key,
+        label: tailCode(key) || "Unknown",
+        color: providerColor(providerForModel(key)),
         values,
       };
     }).sort(
@@ -817,10 +833,31 @@ function Body({
       <div className="board-grid">
         <section className="min-w-0">
           <h2 className="sec-h">Models</h2>
-          {modelBoard.length === 0 ? (
+          {modelBoard.length === 0 && pinnedNoData.length === 0 ? (
             <div className="card"><Empty note="No traffic in this window" /></div>
           ) : (
             <div className="card list-cq">
+              {pinnedNoData.map((g) => (
+                <RankRow
+                  key={`nodata-${g}`}
+                  color={providerColor(providerForModel(g))}
+                  title={
+                    <span className="flex items-baseline gap-2 min-w-0">
+                      <span className="tailcode shrink-0" style={{ color: providerColor(providerForModel(g)) }}>
+                        {tailCode(g)}
+                      </span>
+                      <span className="min-w-0">{g}</span>
+                    </span>
+                  }
+                  meta="no data"
+                  value="—"
+                  share={0}
+                  bar={false}
+                  pinned
+                  onPin={() => togglePin(g)}
+                  pinLabel={g}
+                />
+              ))}
               {(showAllModels ? modelBoard : modelBoard.slice(0, MODELS_PREVIEW)).map((r) => {
                 const prov = providerForModel(r.group);
                 return (
@@ -839,6 +876,9 @@ function Body({
                     value={fmtCompact(tok(r))}
                     share={modelTokensSum ? tok(r) / modelTokensSum : 0}
                     bar
+                    pinned={pinned.includes(r.group)}
+                    onPin={() => togglePin(r.group)}
+                    pinLabel={r.group}
                   />
                 );
               })}

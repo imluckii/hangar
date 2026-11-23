@@ -96,19 +96,32 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
   // direct labels: each line names itself just inside the plot's right edge
   // (anchored end so long names grow leftward). Collision-resolved top to
   // bottom and clamped vertically inside the svg. The plot box stays
-  // pixel-identical to the Usage chart above.
+  // pixel-identical to the Usage chart above. A series with no data in the
+  // range still names itself, dimmed, at the top — pinned models never
+  // silently vanish.
   const endLabels = useMemo(() => {
     const pts = series
       .filter((s) => s.runs.length > 0)
       .map((s) => {
         const run = s.runs[s.runs.length - 1];
         const label = lines.find((l) => l.key === s.key)?.label ?? s.key;
-        return { key: s.key, color: s.color, label, x: run[run.length - 1].x, y: run[run.length - 1].y };
+        return { key: s.key, color: s.color, label, x: run[run.length - 1].x, y: run[run.length - 1].y, dim: false };
       })
       .sort((a, b) => a.y - b.y);
-    const min = m.top + 6;
+    const noData = series
+      .filter((s) => s.runs.length === 0)
+      .map((s, i) => ({
+        key: s.key,
+        color: s.color,
+        label: `${lines.find((l) => l.key === s.key)?.label ?? s.key} · no data`,
+        x: 0,
+        y: m.top + 6 + i * 14,
+        dim: true,
+      }));
+    const min = m.top + 6 + noData.length * 14;
     const max = m.top + plotH - 4;
     const right = width - m.right - 2;
+    for (const p of noData) p.x = right;
     let prev = -Infinity;
     for (const p of pts) {
       const yy = Math.max(min, Math.min(max, p.y));
@@ -116,7 +129,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
       prev = p.y;
       p.x = Math.min(p.x, right);
     }
-    return pts;
+    return [...pts, ...noData];
   }, [series, lines, m.top, plotH, width, m.right]);
 
   // stale hover after a data change (31 → 30 buckets) would point off-canvas,
@@ -233,7 +246,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
               fontSize={AXIS_FONT_SIZE}
               fontWeight={600}
               fill={p.color}
-              opacity={active == null ? 0.95 : 0.55}
+              opacity={active == null ? (p.dim ? 0.45 : 0.95) : p.dim ? 0.3 : 0.55}
               style={{ transition: "opacity .15s" }}
             >
               {p.label}
