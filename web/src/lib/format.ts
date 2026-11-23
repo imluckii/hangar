@@ -110,3 +110,18 @@ export function shortDuration(seconds: number): string {
   if (h > 0) return `${h}h`;
   return `${m}m`;
 }
+
+/** Time until a window resets, as a short span: "1h 34m" / "54m" / "1d 0h" /
+ *  "6d 12h". Days take over from 24h out, so a reset a day away always
+ *  carries its day. Under a day the span keeps hours and minutes; at two
+ *  days and beyond the minutes go — "156h 24m" is a number to decode, not a
+ *  time to read. */
+export function resetSpan(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  return `${m}m`;
+}

@@ -8,7 +8,7 @@ import { LineChart, type Line } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
 import { Empty, Figure, MenuButton, RankRow, Segmented } from "../components/ui";
-import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, shortDuration, startOfHour } from "../lib/format";
+import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
 
 type Metric = "tokens" | "requests";
@@ -68,20 +68,6 @@ function windowLabel(seconds: number): string {
   if (seconds === 86400) return "Daily";
   if (seconds === 604800) return "Weekly";
   return shortDuration(seconds);
-}
-
-/** Time until a window resets, as a short span: "1h 34m" / "54m" / "6d 12h".
- *  Days take over once a window is more than two days out — "156h 24m" is a
- *  number to decode, not a time to read. The card captions the column with
- *  "resets in" once, so rows carry only the span. */
-function resetSpan(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds));
-  const d = Math.floor(s / 86400);
-  const h = Math.floor((s % 86400) / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  if (d >= 2) return `${d}d ${h}h`;
-  if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
-  return `${m}m`;
 }
 
 /** One quota window as the card renders it. */
