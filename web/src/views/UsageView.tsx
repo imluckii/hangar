@@ -7,9 +7,9 @@ import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
-import { Empty, Figure, MenuButton, RankRow, Segmented } from "../components/ui";
+import { Empty, Figure, MenuButton, RankRow, Segmented, Switch } from "../components/ui";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
-import { eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
+import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
 
 type Metric = "tokens" | "requests";
 type SpeedMetric = "latency" | "ttft" | "tok/s";
@@ -54,12 +54,6 @@ const PERIOD_NAME: Record<RangeId, string> = {
   "30d": "last 30 days",
   all: "",
 };
-
-/** Middot separator that vanishes with the caption it followed. */
-function Dot({ show }: { show: boolean }) {
-  if (!show) return null;
-  return <span aria-hidden>{" · "}</span>;
-}
 
 
 /** Quota window label in people words. */
@@ -119,10 +113,10 @@ function legacyWindow(l: LimitWindow, key: string): UsageWindow {
 function DeltaCaption({ cur, before, period }: { cur: number; before: number | undefined; period: string }) {
   if (!before || before <= 0 || !period) return null;
   const pct = Math.round(((cur - before) / before) * 100);
-  if (pct === 0) return <span>flat from {period}</span>;
+  if (pct === 0) return <span className="whitespace-nowrap">flat from {period}</span>;
   const up = pct > 0;
   return (
-    <span className="tnum">
+    <span className="tnum whitespace-nowrap">
       {up ? "▲" : "▼"} {Math.abs(pct)}% from {period}
     </span>
   );
@@ -465,6 +459,9 @@ function Body({
   }, []);
   const [showAllModels, setShowAllModels] = useState(false);
   const [showAllAccounts, setShowAllAccounts] = useState(false);
+  /** Cumulative graph: off by default, toggled from the Usage header line.
+   *  The running sum covers the selected range only. */
+  const [cumulative, setCumulative] = useState(false);
   const provRows = data.provider;
   const modelRows = data.model;
   const keyRows = data.key;
@@ -690,6 +687,12 @@ function Body({
           pick,
         );
 
+  /* --- cumulative toggle: each series' running total over the selected
+      range, stacked — the chart's top edge is the range total and the
+      y-axis/tooltip follow those values. Never a fake full-store total. --- */
+  const shownStacks = cumulative ? cumulativeStacks(chartStacks) : chartStacks;
+  const shownTotal = cumulativeTotal(chartStacks);
+
   /* --- model speed lines: latency / first token / tokens-per-second. The
       series are top-4-by-volume ∪ pins; a pinned model with no rows in the
       range stays as an all-null line so its label (dimmed, "no data")
@@ -751,18 +754,16 @@ function Body({
                 label="Tokens"
                 value={fmtCompact(tokenTotal)}
                 sub={
-                  <span title={`tokens: ${fmtCompact(tokenTotal)}${totals.cached > 0 ? `, ${fmtPct(totals.cached, tokenTotal, 1)} cached` : ""}${fav ? `, top model ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)})` : ""}`}>
+                  <span className="hero-sub flex flex-col items-start gap-[3px]" title={`tokens: ${fmtCompact(tokenTotal)}${totals.cached > 0 ? `, ${fmtPct(totals.cached, tokenTotal, 1)} cached` : ""}${fav ? `, top model ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)})` : ""}`}>
                     <DeltaCaption cur={tokenTotal} before={prev?.tokens} period={prev?.period ?? ""} />
                     {totals.cached > 0 && (
-                      <span title={`${fmtCompact(freshTokens)} uncached`}>
-                        <Dot show={prev != null} />
+                      <span className="whitespace-nowrap" title={`${fmtCompact(freshTokens)} uncached`}>
                         {fmtPct(totals.cached, tokenTotal, 1)} cached
                       </span>
                     )}
                     {fav && (
-                      <span title={`top model: ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)} of tokens)`}>
-                        <Dot show={prev != null || totals.cached > 0} />
-                        top {tailCode(fav.group)} {fmtPct(tok(fav), modelTokensSum, 0)}
+                      <span className="whitespace-nowrap" title={`top model: ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)} of tokens)`}>
+                        top {tailCode(fav.group)} · {fmtPct(tok(fav), modelTokensSum, 0)}
                       </span>
                     )}
                   </span>
@@ -772,10 +773,9 @@ function Body({
                 label="Response time"
                 value={fmtMs(latencyAvg)}
                 sub={
-                  <span title="average end-to-end response time per request; TTFT = time to first token, may include non-streaming samples">
+                  <span className="hero-sub flex flex-col items-start gap-[3px]" title="average end-to-end response time per request; TTFT = time to first token, may include non-streaming samples">
                     <DeltaCaption cur={latencyAvg} before={prev?.latency} period={prev?.period ?? ""} />
-                    <Dot show={prev?.latency != null && prev.latency > 0} />
-                    <span title="time to first token">{ttftAvg == null ? "—" : `TTFT ${fmtMs(ttftAvg)}`}</span>
+                    <span className="whitespace-nowrap" title="time to first token">{ttftAvg == null ? "—" : `TTFT ${fmtMs(ttftAvg)}`}</span>
                   </span>
                 }
               />
@@ -800,7 +800,11 @@ function Body({
       <section className="mt-6 card-in" style={{ animationDelay: "40ms" }}>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
           <h2 className="sec-h !mb-0">Usage</h2>
-          <div className="seg-row">
+          <div className="flex items-center gap-1 md:order-3">
+            <span className="text-caption text-label2">Cumulative</span>
+            <Switch checked={cumulative} onChange={setCumulative} label="Cumulative graph" />
+          </div>
+          <div className="seg-row md:order-2">
             <Segmented
               ariaLabel="Series"
               options={[
@@ -842,14 +846,19 @@ function Body({
                   </span>
                 ))}
               </div>
+              {cumulative && (
+                <p className="text-caption text-label2 mb-1">
+                  running total · ends at {metric === "tokens" ? fmtCompact(shownTotal) : fmtInt(shownTotal)}
+                </p>
+              )}
               <StackChart
                 groups={groups}
-                stacks={chartStacks}
+                stacks={shownStacks}
                 height={narrow ? 220 : 300}
                 valueFmt={metric === "tokens" ? fmtCompact : fmtInt}
                 mode="stack"
-                animKey={`${win.title}-${metric}-${groupBy}-${groups.length}`}
-                ariaLabel={`${metric} by ${groupBy} for the selected range`}
+                animKey={`${win.title}-${cumulative ? "cumulative" : "daily"}-${metric}-${groupBy}-${groups.length}`}
+                ariaLabel={`${cumulative ? "cumulative " : ""}${metric} by ${groupBy} for the selected range`}
               />
             </>
           )}

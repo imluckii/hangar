@@ -280,31 +280,37 @@
     color: #fff;
   }
 
-  /* Keep the two chart selectors together on one compact phone row. */
+  /* The two chart selectors share one phone row: the groups split the row
+     evenly and their buttons stretch, so nothing reads as a squeezed clump
+     at either edge. Desktop keeps natural widths beside the section title. */
   .seg-row {
     display: flex;
     justify-content: space-between;
-    gap: 6px;
+    gap: 8px;
     flex: 1 1 100%;
     min-width: 0;
   }
   .seg-row > .seg {
     display: flex;
-    flex: 0 0 auto;
+    flex: 1 1 0;
     min-width: 0;
   }
   .seg-row > .seg > button {
-    flex: 0 0 auto;
+    flex: 1 1 0;
     min-width: 0;
-    padding: 0 4px;
-    font-size: 11px;
+    padding: 0 10px;
+    font-size: 12px;
   }
   @media (min-width: 768px) {
     .seg-row {
       flex: 0 0 auto;
       gap: 8px;
     }
+    .seg-row > .seg {
+      flex: 0 0 auto;
+    }
     .seg-row > .seg > button {
+      flex: 0 1 auto;
       padding: 0 12px;
       font-size: var(--text-footnote);
     }
@@ -619,6 +625,11 @@
     .quota-row {
       grid-template-columns: 80px minmax(36px, 1fr) 34px 52px;
       column-gap: 6px;
+    }
+    /* the hero figure captions hold one fact per line; a notch smaller
+       keeps the longest line inside the half-card at 320px */
+    .hero-sub {
+      font-size: 12px;
     }
   }
 

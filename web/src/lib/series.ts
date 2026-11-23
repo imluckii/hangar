@@ -1,9 +1,9 @@
 /**
  * Pure series shaping shared by the Usage chart and its tests.
  *
- * The model threshold is a display rule, not a store query: it operates on
- * rows already fetched for the selected range, so changing the range
- * re-evaluates it against that range's tokens.
+ * The model threshold and the cumulative toggle are display rules, not
+ * store queries: both operate on rows already fetched for the selected
+ * range, so changing the range re-evaluates them against that range.
  */
 
 /** Minimum selected-range tokens for a model series to appear in the Usage
@@ -37,4 +37,32 @@ export function eligibleModelGroups<T>(rows: T[], opts: ThresholdOptions<T>): Se
     if (tokens >= threshold || pinned.has(group)) out.add(group);
   }
   return out;
+}
+
+/** Running sum per bucket. Null/NaN buckets count as 0 so the curve is
+ *  monotonically nondecreasing even when a series skips a bucket. */
+export function cumulativeValues(values: (number | null)[]): number[] {
+  let run = 0;
+  return values.map((v) => {
+    if (typeof v === "number" && Number.isFinite(v)) run += v;
+    return run;
+  });
+}
+
+/** The cumulative view of every stack: each series' running total. Stacking
+ *  the results makes the chart's top edge the cumulative selected-range
+ *  total, so it ends exactly at the range total. */
+export function cumulativeStacks<T extends { values: (number | null)[] }>(stacks: T[]): T[] {
+  return stacks.map((st) => ({ ...st, values: cumulativeValues(st.values) }));
+}
+
+/** Sum of the last cumulative bucket across stacks — the selected-range
+ *  total the curve must end at. */
+export function cumulativeTotal(stacks: { values: (number | null)[] }[]): number {
+  let total = 0;
+  for (const st of stacks) {
+    const values = cumulativeValues(st.values);
+    total += values.length ? values[values.length - 1] : 0;
+  }
+  return total;
 }

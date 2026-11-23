@@ -251,15 +251,53 @@ function Sidebar({ view, setView }: { view: Shell; setView: (v: Shell) => void }
   );
 }
 
-/** Phones: the frosted bottom tab bar — icon + 10px label, safe-area inset. */
+/** Phones: a floating frosted dock — icon + 10px label, inset from the
+ *  screen edges, with a quiet chevron column that hides it; a small round
+ *  chip brings it back. The hidden choice persists across visits. */
 function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
+  const [hidden, setHidden] = useState(() => {
+    try {
+      return localStorage.getItem("hangar.dock") === "hidden";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("hangar.dock", hidden ? "hidden" : "shown");
+    } catch {
+      /* private mode: the choice just does not persist */
+    }
+  }, [hidden]);
+  if (hidden) {
+    return (
+      <button
+        onClick={() => setHidden(false)}
+        aria-label="Show navigation"
+        className="tabbar md:hidden fixed z-40 flex items-center justify-center rounded-full border border-sep"
+        style={{
+          width: 42,
+          height: 42,
+          right: "calc(14px + env(safe-area-inset-right, 0px))",
+          bottom: "calc(14px + env(safe-area-inset-bottom, 0px))",
+          boxShadow: "0 6px 24px rgb(0 0 0 / 0.45)",
+          ...FROST24,
+        }}
+      >
+        <span className="flex" style={{ transform: "rotate(180deg)" }}>
+          <Glyph name="chevron" size={18} strokeWidth={2.2} />
+        </span>
+      </button>
+    );
+  }
   return (
     <nav
-      className="tabbar md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-sep flex"
+      className="tabbar md:hidden fixed z-40 flex items-stretch rounded-[26px] border border-sep"
       style={{
-        paddingBottom: "env(safe-area-inset-bottom, 0px)",
-        paddingLeft: "env(safe-area-inset-left, 0px)",
-        paddingRight: "env(safe-area-inset-right, 0px)",
+        left: "calc(12px + env(safe-area-inset-left, 0px))",
+        right: "calc(12px + env(safe-area-inset-right, 0px))",
+        bottom: "calc(10px + env(safe-area-inset-bottom, 0px))",
+        boxShadow: "0 10px 34px rgb(0 0 0 / 0.5)",
         ...FROST24,
       }}
       aria-label="Views"
@@ -280,6 +318,15 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
           </button>
         );
       })}
+      <button
+        onClick={() => setHidden(true)}
+        aria-label="Hide navigation"
+        title="Hide the navigation dock"
+        className="flex-none w-9 flex items-center justify-center border-l border-sep"
+        style={{ color: "var(--color-label2)" }}
+      >
+        <Glyph name="chevron" size={15} strokeWidth={2} />
+      </button>
     </nav>
   );
 }

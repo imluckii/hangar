@@ -80,7 +80,7 @@ export function Figure({
       >
         {value}
       </div>
-      {sub != null && <div className="text-footnote text-label2 mt-2 leading-snug line-clamp-2">{sub}</div>}
+      {sub != null && <div className="text-footnote text-label2 mt-2 leading-snug">{sub}</div>}
     </div>
   );
 }
