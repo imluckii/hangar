@@ -52,10 +52,13 @@ export function gidSlug(...parts: (string | number | null | undefined)[]): strin
  *  decimal only when it carries information. Never a raw float. */
 export function axisLabel(v: number): string {
   if (!Number.isFinite(v)) return "0";
-  if (v >= 9999.5) {
-    const k = v / 1000;
-    return `${k >= 100 ? Math.round(k) : k >= 10 ? Math.round(k * 10) / 10 : Math.round(k * 100) / 100}k`;
-  }
+  const q = (n: number, div: number): number => {
+    const x = n / div;
+    return x >= 100 ? Math.round(x) : x >= 10 ? Math.round(x * 10) / 10 : Math.round(x * 100) / 100;
+  };
+  if (v >= 1e9) return `${q(v, 1e9)}B`;
+  if (v >= 1e6) return `${q(v, 1e6)}M`;
+  if (v >= 9999.5) return `${q(v, 1e3)}k`;
   if (v >= 100) return String(Math.round(v));
   const r = Math.round(v * 10) / 10;
   return Number.isInteger(r) ? String(r) : r.toFixed(1);
