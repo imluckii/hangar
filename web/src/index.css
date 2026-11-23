@@ -280,6 +280,36 @@
     color: #fff;
   }
 
+  /* Keep the two chart selectors together on one compact phone row. */
+  .seg-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .seg-row > .seg {
+    display: flex;
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+  .seg-row > .seg > button {
+    flex: 0 0 auto;
+    min-width: 0;
+    padding: 0 4px;
+    font-size: 11px;
+  }
+  @media (min-width: 768px) {
+    .seg-row {
+      flex: 0 0 auto;
+      gap: 8px;
+    }
+    .seg-row > .seg > button {
+      padding: 0 12px;
+      font-size: var(--text-footnote);
+    }
+  }
+
   /* ---- pill chips (provider filters, provider tabs, section anchors) ---- */
   .chip {
     display: inline-flex;
@@ -502,32 +532,44 @@
     transition: transform var(--motion-slow) var(--motion-ease);
   }
 
-  /* ---- quota card: every real usage window, one aligned row each ---- */
-  .quota-list {
+  /* ---- quota cards: one card per account, one line per usage window ---- */
+  .quota-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .quota-card {
     min-width: 0;
+    padding: 12px 16px 14px;
   }
-  .quota-overview {
-    border-top: 1px solid var(--color-sep);
-    padding: 5px 0;
+  .quota-card-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    margin-bottom: 6px;
   }
-  .quota-group:not(:first-child) {
-    border-top: 1px solid var(--color-sep);
-  }
-  .quota-account {
+  .quota-card-title {
     display: flex;
     align-items: baseline;
     gap: 8px;
     min-width: 0;
-    padding: 12px 16px 4px;
-    font-size: var(--text-callout);
-    font-weight: 600;
-    color: var(--color-label);
   }
-  .quota-account-name {
+  .quota-card-name {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-size: var(--text-callout);
+    font-weight: 600;
+    color: var(--color-label);
+  }
+  /* The reset column is captioned once per card; rows carry only the span. */
+  .quota-reset-hint {
+    flex: none;
+    font-size: var(--text-caption);
+    color: var(--color-label2);
   }
   .quota-stale {
     flex: none;
@@ -535,22 +577,24 @@
     font-weight: 500;
     color: var(--color-orange);
   }
-  .quota-window {
+  .quota-row {
     display: grid;
-    /* Fixed label/pct/reset columns: every row's bar track starts and ends
-       at the same x, even when one reset string is longer than another. */
-    grid-template-columns: minmax(86px, 0.9fr) minmax(72px, 1.6fr) 44px 112px;
+    /* Fixed label/percent/reset columns: every bar in the card starts and
+       ends at the same x, whatever the reset text says. */
+    grid-template-columns: 88px minmax(48px, 1fr) 38px 56px;
     align-items: center;
-    column-gap: 10px;
-    min-width: 0;
-    padding: 8px 16px 10px;
+    column-gap: 8px;
+    min-height: 28px;
   }
-  .quota-window-label {
+  .quota-row .pctbar {
+    height: 6px;
+  }
+  .quota-row-label {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--text-caption);
+    font-size: var(--text-footnote);
     color: var(--color-label2);
   }
   .quota-pct {
@@ -559,56 +603,22 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
-  .quota-reset {
+  .quota-row-reset {
     text-align: right;
     font-size: var(--text-caption);
     color: var(--color-label2);
     white-space: nowrap;
   }
-  .quota-list-compact .quota-account {
-    padding: 10px 16px 2px;
-    font-size: var(--text-footnote);
-  }
-  .quota-list-compact .quota-window {
-    padding: 5px 16px 7px;
-  }
-  .quota-list-compact .quota-group:first-child .quota-account {
-    padding-top: 0;
-  }
-  .quota-empty {
-    grid-column: 2 / -1;
-    font-size: var(--text-caption);
-    color: var(--color-label2);
-  }
-  .quota-disconnected {
-    border-top: 1px solid var(--color-sep);
-  }
-
-  /* Phones: the reset countdown owns its own line so it never clips, while
-     every bar keeps the same track start and width across rows. */
-  @media (max-width: 639px) {
-    .quota-window {
-      grid-template-columns: minmax(78px, 0.8fr) minmax(56px, 1.6fr) 40px;
-      grid-template-areas:
-        "label bar pct"
-        "reset reset reset";
-      row-gap: 3px;
-      column-gap: 8px;
+  /* Two cards per row once there is room for a real bar in each. */
+  @media (min-width: 640px) {
+    .quota-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .quota-window-label {
-      grid-area: label;
-    }
-    .quota-window .pctbar {
-      grid-area: bar;
-    }
-    .quota-pct {
-      grid-area: pct;
-    }
-    .quota-reset {
-      grid-area: reset;
-    }
-    .quota-empty {
-      grid-column: 2 / -1;
+  }
+  @media (max-width: 359px) {
+    .quota-row {
+      grid-template-columns: 80px minmax(36px, 1fr) 34px 52px;
+      column-gap: 6px;
     }
   }
 

@@ -2,9 +2,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   MODEL_CHART_TOKEN_THRESHOLD,
-  cumulativeStacks,
-  cumulativeTotal,
-  cumulativeValues,
   eligibleModelGroups,
 } from "../src/lib/series.ts";
 
@@ -57,30 +54,4 @@ test("a pin overrides the model chart threshold", () => {
   const got = eligible(rows, ["gpt-6.2-sol"]);
   assert.equal(got.has("gpt-6.2-sol"), true);
   assert.equal(got.has("tiny"), false);
-});
-
-test("cumulative values are monotonically nondecreasing with sparse buckets", () => {
-  const values = cumulativeValues([3, null, 0, 4, null, 2]);
-  assert.deepEqual(values, [3, 3, 3, 7, 7, 9]);
-  for (let i = 1; i < values.length; i++) assert.ok(values[i] >= values[i - 1]);
-});
-
-test("cumulative stacks end at the selected-range total", () => {
-  // Deterministic 7-bucket fixture, one provider skipping a bucket.
-  const daily = [
-    { key: "codex", label: "Codex", color: "#1", values: [10, 20, 0, 15, 5, 0, 25] },
-    { key: "zai", label: "Z.ai", color: "#2", values: [0, 4, null, 6, 0, 8, 2] },
-  ];
-  const rangeTotal = daily.reduce(
-    (sum, st) => sum + st.values.reduce<number>((s, v) => s + (typeof v === "number" ? v : 0), 0),
-    0,
-  );
-  const cumulative = cumulativeStacks(daily);
-  const perBucket = cumulative[0].values.map((_, i) =>
-    cumulative.reduce((sum, st) => sum + (st.values[i] ?? 0), 0),
-  );
-  for (let i = 1; i < perBucket.length; i++) assert.ok(perBucket[i] >= perBucket[i - 1]);
-  assert.equal(perBucket[perBucket.length - 1], rangeTotal);
-  assert.equal(cumulativeTotal(daily), rangeTotal);
-  assert.equal(cumulative[0].label, "Codex");
 });

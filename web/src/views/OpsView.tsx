@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings, UsageWindow } from "../api/types";
 import { fmtCompact, fmtInt, fmtStamp, shortDuration } from "../lib/format";
 import { providerColor, providerLabel } from "../lib/palette";
+import { displayAccountName, displayAccountScope, displayEnvironmentName, displayKeyName } from "../lib/identity";
 import { ConfirmSheet, Empty, Glyph, MenuButton, SearchField, Sheet, Skeleton, Switch, statusColor } from "../components/ui";
 import { FROST24 } from "../charts/theme";
 import { useToast } from "../components/Toast";
@@ -70,7 +71,7 @@ export default function OpsView() {
           <AccountsSection res={accounts} reload={loadAccounts} />
         </div>
         <div id="sec-keys" className="card-in" style={{ animationDelay: "40ms" }}>
-          <KeysSection res={keys} reload={loadKeys} />
+          <KeysSection res={keys} reload={loadKeys} accounts={accounts} />
         </div>
         <div id="sec-models" className="card-in" style={{ animationDelay: "80ms" }}>
           <ModelsSection res={models} />
@@ -187,8 +188,7 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
         <div className="card">
           {res.data.map((a) => {
             const tok24 = fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0));
-            // an email-looking label is a login, not a name — show the provider
-            const name = a.label && !a.label.includes("@") ? a.label : providerLabel(a.provider);
+            const name = displayAccountName(a.label, a.provider);
             return (
               <button
                 key={a.id}
@@ -201,7 +201,7 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
                   <i className="dot" style={{ background: statusColor(a.state) }} title={a.state} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-callout text-label truncate" title={a.id}>{name}</span>
+                  <span className="block text-callout text-label truncate" title={name}>{name}</span>
                   <span className="block text-caption text-label2 truncate mt-0.5 tnum">
                     {providerLabel(a.provider)}
                     {a.plan ? ` · ${a.plan}` : ""} · {fmtInt(a.requests_24h ?? 0)} req · {tok24} tok
@@ -219,10 +219,10 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
 
       {detail && (
         <Sheet
-          title={detail.label && !detail.label.includes("@") ? detail.label : providerLabel(detail.provider)}
+          title={displayAccountName(detail.label, detail.provider)}
           sub={detail.state}
           onClose={() => setDetail(null)}
-          label={`Account ${detail.label}`}
+          label={`Account ${displayAccountName(detail.label, detail.provider)}`}
           footer={
             <>
               <button
@@ -291,7 +291,7 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
 
       {confirm && (
         <ConfirmSheet
-          title={`Remove ${confirm.label}?`}
+          title={`Remove ${displayAccountName(confirm.label, confirm.provider)}?`}
           message="Its traffic stops now. Requests already routed to it finish; nothing new is sent."
           confirmLabel={busyId === confirm.id ? "Removing…" : "Remove"}
           busy={busyId === confirm.id}
@@ -581,7 +581,12 @@ function AddAccount({ onDone }: { onDone: () => void }) {
 
 /* ---------- api keys ---------- */
 
-function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => void }) {
+function KeysSection(
+  { res, reload, accounts }: { res: Resource<ApiKey[]>; reload: () => void; accounts: Resource<Account[]> },
+) {
+  // Scopes read as account labels; an id only shows for an account that
+  // is no longer configured.
+  const accountLabel = (id: string) => accounts.data?.find((a) => a.id === id)?.label;
   const toast = useToast();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
@@ -728,13 +733,13 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
               type="button"
               className="row w-full text-left"
               onClick={() => setDetail(k)}
-              aria-label={`API key ${k.name}`}
+              aria-label={`API key ${displayKeyName(k.name)}`}
             >
               <span className="w-4 flex-none flex">
                 <i className="dot" style={{ background: k.disabled ? "var(--color-label2)" : "var(--color-green)" }} />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block text-callout text-label truncate" title={k.name}>{k.name}</span>
+                <span className="block text-callout text-label truncate" title={displayKeyName(k.name)}>{displayKeyName(k.name)}</span>
                 <span className="block text-caption text-label2 truncate mt-0.5 tnum">
                   {k.disabled ? "disabled" : "enabled"} · used {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}
                 </span>
@@ -749,10 +754,10 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
 
       {detail && (
         <Sheet
-          title={detail.name}
+          title={displayKeyName(detail.name)}
           sub={detail.disabled ? "disabled" : "enabled"}
           onClose={() => setDetail(null)}
-          label={`API key ${detail.name}`}
+          label={`API key ${displayKeyName(detail.name)}`}
           footer={
             <>
               <button
@@ -785,8 +790,8 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
             </div>
             <div className="row !py-3">
               <span className="text-callout text-label2">Scope</span>
-              <span className="ml-auto text-footnote text-label text-right min-w-0 truncate" title={scopeText(detail)}>
-                {scopeText(detail)}
+              <span className="ml-auto text-footnote text-label text-right min-w-0 truncate" title={scopeText(detail, accountLabel)}>
+                {scopeText(detail, accountLabel)}
               </span>
             </div>
             <div className="row !py-3">
@@ -814,7 +819,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
           title="Create another key?"
           message={
             minted
-              ? `Key ${minted.name} is still on screen — creating another replaces it.`
+              ? `Key ${displayKeyName(minted.name)} is still on screen — creating another replaces it.`
               : "Creating another key replaces the one on screen."
           }
           confirmLabel="Create anyway"
@@ -845,7 +850,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
 
       {confirmRevoke && (
         <ConfirmSheet
-          title={`Revoke ${confirmRevoke.name}?`}
+          title={`Revoke ${displayKeyName(confirmRevoke.name)}?`}
           message="Anything using it starts failing. This cannot be undone."
           confirmLabel={busyKey === confirmRevoke.name ? "Revoking…" : "Revoke"}
           busy={busyKey === confirmRevoke.name}
@@ -895,13 +900,13 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
               type="button"
               className="row w-full text-left"
               onClick={() => setDetail(e)}
-              aria-label={`Environment ${e.name}`}
+              aria-label={`Environment ${displayEnvironmentName(e.name)}`}
             >
               <span className="w-4 flex-none flex">
                 <i className="dot" style={{ background: e.key_disabled ? "var(--color-label2)" : "var(--color-green)" }} />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block text-callout text-label truncate">{e.name}</span>
+                <span className="block text-callout text-label truncate">{displayEnvironmentName(e.name)}</span>
                 <span className="block text-caption text-label2 truncate mt-0.5 tnum">
                   {e.platform} · v{e.client_version} · {fmtInt(e.requests)} req
                 </span>
@@ -916,10 +921,10 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
 
       {detail && (
         <Sheet
-          title={detail.name}
+          title={displayEnvironmentName(detail.name)}
           sub={detail.key_disabled ? "consumer key disabled" : "reporting"}
           onClose={() => setDetail(null)}
-          label={`Environment ${detail.name}`}
+          label={`Environment ${displayEnvironmentName(detail.name)}`}
           footer={
             <button
               type="button"
@@ -934,7 +939,7 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
           <div className="card mt-1">
             <div className="row !py-3">
               <span className="text-callout text-label2">Client key</span>
-              <span className="ml-auto text-footnote text-label truncate">{detail.key_name}</span>
+              <span className="ml-auto text-footnote text-label truncate">{displayKeyName(detail.key_name)}</span>
             </div>
             <div className="row !py-3">
               <span className="text-callout text-label2">Platform</span>
@@ -956,7 +961,7 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
 
       {confirm && (
         <ConfirmSheet
-          title={`Remove ${confirm.name}?`}
+          title={`Remove ${displayEnvironmentName(confirm.name)}?`}
           message="Its consumer key is revoked — the machine stops reporting."
           confirmLabel={busyId === confirm.id ? "Removing…" : "Remove"}
           busy={busyId === confirm.id}
@@ -1209,9 +1214,12 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
 
 const qualified = (m: ModelInfo) => `${m.provider}/${m.id}`;
 
-/** A key's scope in words — "all clients" or "only these accounts". */
-function scopeText(k: ApiKey): string {
-  return k.accounts && k.accounts.length > 0 ? `only ${k.accounts.join(", ")}` : "all clients";
+/** A key's scope in words — "all clients" or "only these accounts" — naming
+ *  accounts by label. An id only shows for an account that is no longer
+ *  configured; a label that looks like an email is a login, not a name. */
+function scopeText(k: ApiKey, labelOf?: (id: string) => string | undefined): string {
+  if (!k.accounts || k.accounts.length === 0) return "all clients";
+  return `only ${k.accounts.map((id) => displayAccountScope(id, labelOf?.(id))).join(", ")}`;
 }
 
 /* ---------- routing ---------- */

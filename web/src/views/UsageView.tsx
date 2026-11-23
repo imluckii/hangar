@@ -6,12 +6,12 @@ import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaR
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
+import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
 import { Empty, Figure, MenuButton, RankRow, Segmented } from "../components/ui";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, shortDuration, startOfHour } from "../lib/format";
-import { cumulativeStacks, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
+import { eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
 
 type Metric = "tokens" | "requests";
-type ChartShape = "daily" | "cumulative";
 type SpeedMetric = "latency" | "ttft" | "tok/s";
 type GroupBy = "none" | "provider" | "model" | "key" | "account" | "error_kind";
 
@@ -61,12 +61,6 @@ function Dot({ show }: { show: boolean }) {
   return <span aria-hidden>{" · "}</span>;
 }
 
-/** Account display name: a label that looks like an email is a login, not a
- *  name — the provider label reads better. */
-function accountName(label: string | undefined, provider: string | undefined, fallback: string): string {
-  if (label && !label.includes("@")) return label;
-  return providerLabel(provider) || fallback;
-}
 
 /** Quota window label in people words. */
 function windowLabel(seconds: number): string {
@@ -76,13 +70,18 @@ function windowLabel(seconds: number): string {
   return shortDuration(seconds);
 }
 
-/** Reset countdown: "resets in 4h 57m" / "in 15h" / "in 12m". */
-function resetIn(seconds: number): string {
+/** Time until a window resets, as a short span: "1h 34m" / "54m" / "6d 12h".
+ *  Days take over once a window is more than two days out — "156h 24m" is a
+ *  number to decode, not a time to read. The card captions the column with
+ *  "resets in" once, so rows carry only the span. */
+function resetSpan(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
-  const h = Math.floor(s / 3600);
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
-  const span = h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
-  return `resets in ${span}`;
+  if (d >= 2) return `${d}d ${h}h`;
+  if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  return `${m}m`;
 }
 
 /** One quota window as the card renders it. */
@@ -109,10 +108,10 @@ interface QuotaAccountView {
 function resetFromWindow(w: UsageWindow): string {
   if (w.resets_at) {
     const at = Date.parse(w.resets_at);
-    if (Number.isFinite(at)) return resetIn((at - Date.now()) / 1000);
+    if (Number.isFinite(at)) return resetSpan((at - Date.now()) / 1000);
   }
   if (typeof w.resets_in_seconds === "number" && Number.isFinite(w.resets_in_seconds)) {
-    return resetIn(w.resets_in_seconds);
+    return resetSpan(w.resets_in_seconds);
   }
   return "";
 }
@@ -184,7 +183,6 @@ export default function UsageView() {
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [metric, setMetric] = useState<Metric>("tokens");
-  const [chartShape, setChartShape] = useState<ChartShape>("daily");
   const [groupBy, setGroupBy] = useState<"provider" | "model">("provider");
   const [speedMetric, setSpeedMetric] = useState<SpeedMetric>("latency");
   /** User-pinned latency-chart models. Automatic ranking can't be trusted to
@@ -405,8 +403,6 @@ export default function UsageView() {
             dataStart={dataStart}
             metric={metric}
             setMetric={setMetric}
-            chartShape={chartShape}
-            setChartShape={setChartShape}
             groupBy={groupBy}
             setGroupBy={setGroupBy}
             speedMetric={speedMetric}
@@ -436,8 +432,6 @@ function Body({
   dataStart,
   metric,
   setMetric,
-  chartShape,
-  setChartShape,
   groupBy,
   setGroupBy,
   speedMetric,
@@ -458,8 +452,6 @@ function Body({
   dataStart: number;
   metric: Metric;
   setMetric: (m: Metric) => void;
-  chartShape: ChartShape;
-  setChartShape: (s: ChartShape) => void;
   groupBy: "provider" | "model";
   setGroupBy: (g: "provider" | "model") => void;
   speedMetric: SpeedMetric;
@@ -559,6 +551,11 @@ function Body({
   const providerBoard = mergeRows(provRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const providerSum = providerBoard.reduce((s, r) => s + tok(r), 0);
 
+  const accountById = new Map((accounts ?? []).map((a) => [a.id, a]));
+  // Key scopes resolve to account labels; absent ids use a neutral provider
+  // name instead of exposing the internal identifier.
+  const scopeName = (id: string): string => displayAccountScope(id, accountById.get(id)?.label);
+
   /* --- api keys: one board from the key list, traffic joined in. Revoked
       and disabled keys collapse; usage rows without a key entry fall back. */
   const usageKeyRows = mergeRows(keyRows).filter((r) => r.requests > 0);
@@ -574,7 +571,7 @@ function Body({
       return {
         group: k.name,
         lastUsed: k.last_used ? fmtStamp(new Date(k.last_used)) : "never",
-        scope: k.accounts && k.accounts.length > 0 ? `only ${k.accounts.join(", ")}` : "all clients",
+        scope: k.accounts && k.accounts.length > 0 ? `only ${k.accounts.map(scopeName).join(", ")}` : "all clients",
         tok: u ? tok(u) : 0,
       };
     });
@@ -588,7 +585,6 @@ function Body({
   const [showAllKeys, setShowAllKeys] = useState(false);
   const [showRevokedKeys, setShowRevokedKeys] = useState(false);
 
-  const accountById = new Map((accounts ?? []).map((a) => [a.id, a]));
   const accountBoard = mergeRows(acctRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const accountSum = accountBoard.reduce((s, r) => s + tok(r), 0);
   const providerForAccount = (id: string, acct?: Account): string | undefined => {
@@ -624,7 +620,7 @@ function Body({
           ].filter((w): w is UsageWindow => Boolean(w));
     return {
       id: a.id,
-      name: accountName(a.label, a.provider, a.id),
+      name: displayAccountName(a.label, a.provider),
       plan: a.plan ?? providerLabel(a.provider),
       windows: windows.map(windowViews),
       stale: Boolean(a.quota?.stale),
@@ -639,7 +635,7 @@ function Body({
   if (cursorReport && cursorReport.windows.length > 0) {
     quotaReported.push({
       id: "cursor",
-      name: cursorReport.label || "Cursor",
+      name: displayAccountName(cursorReport.label, "cursor"),
       plan: "Cursor",
       windows: cursorReport.windows.map(windowViews),
       stale: Boolean(cursorReport.stale),
@@ -708,15 +704,6 @@ function Body({
           pick,
         );
 
-  // Daily | Cumulative: the cumulative view sums each series over the
-  // selected range locally (never a fake full-store total). Stacked, its
-  // top edge is the range total and the y-axis/tooltip follow those values.
-  const shownStacks = chartShape === "cumulative" ? cumulativeStacks(chartStacks) : chartStacks;
-  const shownTotal = chartStacks.reduce(
-    (sum, st) => sum + st.values.reduce<number>((s, v) => s + (typeof v === "number" ? v : 0), 0),
-    0,
-  );
-
   /* --- model speed lines: latency / first token / tokens-per-second. The
       series are top-4-by-volume ∪ pins; a pinned model with no rows in the
       range stays as an all-null line so its label (dimmed, "no data")
@@ -766,8 +753,8 @@ function Body({
 
   return (
     <div>
-      {/* 1 · overview — today strip, the hero figures, the quota strip and the
-          failures ledger: everything judged at a glance, in one place. */}
+      {/* 1 · overview — today strip, the hero figures and the failures
+          ledger: everything judged at a glance, in one place. */}
       <section className="card-in">
         <h2 className="sec-h">Overview</h2>
         <div className="space-y-3">
@@ -813,11 +800,6 @@ function Body({
                 ? ` · ${fmtInt(models.filter((m) => m.visible).length)} of ${fmtInt(models.length)} enabled`
                 : ""}
             </div>
-            {quotaReported.length > 0 && (
-              <div className="quota-overview">
-                <QuotaRows accounts={quotaReported} compact />
-              </div>
-            )}
           </div>
 
           {/* failures by kind — headed, period-scoped, totals up front; zero and
@@ -827,21 +809,12 @@ function Body({
         </div>
       </section>
 
-      {/* 2 · usage — the hero chart in a card. The group + metric toggles
-          live in the section header row, right-aligned, on every view. */}
+      {/* 2 · usage — the hero chart in a card. Keep its two selectors in
+          one compact row on phones; right-aligned beside the title on desktop. */}
       <section className="mt-6 card-in" style={{ animationDelay: "40ms" }}>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
           <h2 className="sec-h !mb-0">Usage</h2>
-          <div className="flex flex-wrap items-center gap-2">
-            <Segmented
-              ariaLabel="Chart shape"
-              options={[
-                { value: "daily", label: "Daily" },
-                { value: "cumulative", label: "Cumulative" },
-              ]}
-              value={chartShape}
-              onChange={setChartShape}
-            />
+          <div className="seg-row">
             <Segmented
               ariaLabel="Series"
               options={[
@@ -863,7 +836,7 @@ function Body({
           </div>
         </div>
         <div className="card p-4">
-          {shownStacks.every((st) => st.values.every((v) => v == null || v === 0)) ? (
+          {chartStacks.every((st) => st.values.every((v) => v == null || v === 0)) ? (
             <Empty
               note={
                 groupBy === "model" && modelChartSource.length > 0
@@ -883,19 +856,14 @@ function Body({
                   </span>
                 ))}
               </div>
-              {chartShape === "cumulative" && (
-                <p className="text-caption text-label2 mb-1">
-                  running total · ends at {metric === "tokens" ? fmtCompact(shownTotal) : fmtInt(shownTotal)}
-                </p>
-              )}
               <StackChart
                 groups={groups}
-                stacks={shownStacks}
+                stacks={chartStacks}
                 height={narrow ? 220 : 300}
                 valueFmt={metric === "tokens" ? fmtCompact : fmtInt}
                 mode="stack"
-                animKey={`${win.title}-${chartShape}-${metric}-${groupBy}-${groups.length}`}
-                ariaLabel={`${chartShape === "cumulative" ? "cumulative " : ""}${metric} by ${groupBy} for the selected range`}
+                animKey={`${win.title}-${metric}-${groupBy}-${groups.length}`}
+                ariaLabel={`${metric} by ${groupBy} for the selected range`}
               />
             </>
           )}
@@ -940,9 +908,44 @@ function Body({
         </section>
       )}
 
-      {/* 4 · models + providers — one row, one row component. The split is a
+      {/* 4 · quota — one card per account, one line per real usage window.
+          Accounts without snapshots get one quiet line. */}
+      <section className="mt-6 card-in" style={{ animationDelay: "120ms" }}>
+        <h2 className="sec-h">Quota</h2>
+        {accountsError && (
+          <p role="status" className="text-footnote px-1 mb-2" style={{ color: "var(--color-orange)" }}>
+            Stale reading — the last update failed
+          </p>
+        )}
+        {quotaReported.length === 0 && !cursorDisconnected ? (
+          <div className="card"><p className="row text-footnote text-label2">No quota reported</p></div>
+        ) : (
+          <>
+            <div className="quota-grid">
+              {quotaReported.map((q) => (
+                <QuotaCard key={q.id} account={q} />
+              ))}
+              {cursorDisconnected && (
+                <div className="card quota-card">
+                  <div className="quota-card-head">
+                    <span className="quota-card-title">
+                      <span className="quota-card-name">Cursor</span>
+                    </span>
+                  </div>
+                  <p className="text-footnote text-label2">not connected — no usage reporter</p>
+                </div>
+              )}
+            </div>
+            <p className="text-caption text-label2 px-4 mt-2.5">
+              background usage checks every 5 minutes; Codex updates on its next request
+            </p>
+          </>
+        )}
+      </section>
+
+      {/* 5 · models + providers — one row, one row component. The split is a
           content-width decision (container query), not the sidebar's. */}
-      <div className="list-cq mt-6 card-in" style={{ animationDelay: "120ms" }}>
+      <div className="list-cq mt-6 card-in" style={{ animationDelay: "160ms" }}>
       <div className="board-grid">
         <section className="min-w-0">
           <h2 className="sec-h">Models</h2>
@@ -1030,8 +1033,8 @@ function Body({
       </div>
       </div>
 
-      {/* 5 · accounts — top three, expand on demand */}
-      <section className="mt-6 card-in" style={{ animationDelay: "160ms" }}>
+      {/* 6 · accounts — top three, expand on demand */}
+      <section className="mt-6 card-in" style={{ animationDelay: "200ms" }}>
         <h2 className="sec-h">Accounts</h2>
         {accountBoard.length === 0 ? (
           <div className="card"><Empty note="No traffic in this window" /></div>
@@ -1043,7 +1046,7 @@ function Body({
                 <RankRow
                   key={r.group || "unknown"}
                   color={providerColor(providerForAccount(r.group, acct))}
-                  title={acct ? accountName(acct.label, acct.provider, r.group || "Unknown") : (r.group || "Unknown")}
+                  title={displayAccountName(acct?.label, acct?.provider ?? providerForAccount(r.group, acct))}
                   meta={`${fmtInt(r.requests)} req`}
                   value={fmtCompact(tok(r))}
                   share={accountSum ? tok(r) / accountSum : 0}
@@ -1063,33 +1066,6 @@ function Body({
         )}
       </section>
 
-      {/* 6 · quota — one aligned grid: name | window | bar | % | reset.
-          Accounts without snapshots get one quiet line. */}
-      <section className="mt-6 card-in" style={{ animationDelay: "200ms" }}>
-        <h2 className="sec-h">Quota</h2>
-        {accountsError && (
-          <p role="status" className="text-footnote px-1 mb-2" style={{ color: "var(--color-orange)" }}>
-            Stale reading — the last update failed
-          </p>
-        )}
-        {quotaReported.length === 0 && !cursorDisconnected ? (
-          <div className="card"><p className="row text-footnote text-label2">No quota reported</p></div>
-        ) : (
-          <div className="card">
-            <QuotaRows accounts={quotaReported} />
-            {cursorDisconnected && (
-              <div className="quota-window quota-disconnected">
-                <span className="quota-window-label">Cursor</span>
-                <span className="quota-empty">not connected — no usage reporter</span>
-              </div>
-            )}
-            <p className="row !min-h-0 !py-2.5 text-caption text-label2">
-              background usage checks every 5 minutes; Codex updates on its next request
-            </p>
-          </div>
-        )}
-      </section>
-
       {/* 7 · api keys — one table: key, last used, scope */}
       <section className="mt-6 card-in" style={{ animationDelay: "240ms" }}>
         <h2 className="sec-h">API keys</h2>
@@ -1102,7 +1078,7 @@ function Body({
                 key={r.group || "unknown"}
                 className="row grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2 !py-3 text-caption"
               >
-                <span className="text-callout text-label min-w-0 truncate" title={r.group || "Unknown"}>{r.group || "Unknown"}</span>
+                <span className="text-callout text-label min-w-0 truncate" title={displayKeyName(r.group)}>{displayKeyName(r.group)}</span>
                 <span className="text-label2 tnum whitespace-nowrap">{r.lastUsed}</span>
                 <span className="text-label2 truncate max-w-[42vw] md:max-w-[240px]" title={r.scope}>
                   <span aria-hidden>· </span>
@@ -1132,7 +1108,7 @@ function Body({
                   key={r.group || "unknown"}
                   className="row grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2 !py-3 text-caption opacity-60"
                 >
-                  <span className="text-callout text-label2 min-w-0 truncate" title={r.group || "Unknown"}>{r.group || "Unknown"}</span>
+                  <span className="text-callout text-label2 min-w-0 truncate" title={displayKeyName(r.group)}>{displayKeyName(r.group)}</span>
                   <span className="text-label2 tnum whitespace-nowrap">{r.lastUsed}</span>
                   <span className="text-label2 truncate max-w-[42vw] md:max-w-[240px]" title={r.scope}>
                     <span aria-hidden>· </span>
@@ -1252,34 +1228,35 @@ function ttftCountOf(r: Row): number {
   return r.ttft_count ?? (r.ttft_ms_sum > 0 ? r.requests : 0);
 }
 
-/* ---------- quota card ---------- */
+/* ---------- quota cards ---------- */
 
-/** Every real usage window, one aligned row per window. The account name is
- *  a group header so bar tracks share the same start/width on every row;
- *  phones move the reset countdown to its own line instead of clipping it. */
-function QuotaRows({ accounts, compact = false }: { accounts: QuotaAccountView[]; compact?: boolean }) {
+/** One account's quota as its own card: a title row, then one line per real
+ *  usage window — label, bar, percent, and when it resets. The reset column
+ *  is captioned once per card instead of repeating "resets in" on every
+ *  row, which is what made the old shared strip read as a ledger. */
+function QuotaCard({ account }: { account: QuotaAccountView }) {
+  const hasReset = account.windows.some((w) => w.reset);
   return (
-    <div className={compact ? "quota-list quota-list-compact" : "quota-list"}>
-      {accounts.map((q) => (
-        <div key={q.id} className="quota-group">
-          <div className="quota-account">
-            <span className="quota-account-name" title={q.name}>{q.name}</span>
-            {q.stale && (
-              <span className="quota-stale" title={q.error || "the last usage check failed"}>
-                stale
-              </span>
-            )}
-          </div>
-          {q.windows.map((w) => (
-            <div key={w.key} className="quota-window">
-              <span className="quota-window-label" title={w.label}>{w.label}</span>
-              <span className="pctbar" title={`${Math.round(w.pct)}% of the ${w.label} used`}>
-                <i style={{ transform: `scaleX(${w.pct / 100})`, background: w.lamp }} />
-              </span>
-              <span className="quota-pct" style={{ color: w.lamp }}>{Math.round(w.pct)}%</span>
-              <span className="quota-reset tnum">{w.reset}</span>
-            </div>
-          ))}
+    <div className="card quota-card">
+      <div className="quota-card-head">
+        <span className="quota-card-title">
+          <span className="quota-card-name" title={account.name}>{account.name}</span>
+          {account.stale && (
+            <span className="quota-stale" title={account.error || "the last usage check failed"}>
+              stale
+            </span>
+          )}
+        </span>
+        {hasReset && <span className="quota-reset-hint">resets in</span>}
+      </div>
+      {account.windows.map((w) => (
+        <div key={w.key} className="quota-row">
+          <span className="quota-row-label" title={w.label}>{w.label}</span>
+          <span className="pctbar" title={`${Math.round(w.pct)}% of the ${w.label} used`}>
+            <i style={{ transform: `scaleX(${w.pct / 100})`, background: w.lamp }} />
+          </span>
+          <span className="quota-pct" style={{ color: w.lamp }}>{Math.round(w.pct)}%</span>
+          <span className="quota-row-reset tnum">{w.reset}</span>
         </div>
       ))}
     </div>

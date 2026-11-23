@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, tailCode } from "../lib/palette";
+import { displayKeyName } from "../lib/identity";
 import { Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton } from "../components/ui";
 
 /** Rows the feed keeps. */
@@ -312,7 +313,7 @@ export default function TowerView() {
             width={230}
             items={[
               { value: "", label: "All clients" },
-              ...accountsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: a })),
+              ...accountsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: displayKeyName(a) })),
             ]}
             value={accountFilter ?? ""}
             onChange={(v) => setAccountFilter(v === "" ? null : v)}
@@ -479,7 +480,7 @@ function TowerRow({ e, compact }: { e: RequestEvent; compact: boolean }) {
             </span>
           )}
         </span>
-        <span role="cell" className="min0 truncate text-label2">{e.key_name}</span>
+        <span role="cell" className="min0 truncate text-label2">{displayKeyName(e.key_name)}</span>
         <span role="cell" className="text-right text-label2">{tokenText}</span>
         <span role="cell" className="text-right text-label2">{ttft}</span>
         <span role="cell" className="text-right" style={{ color: slow ? "var(--color-orange)" : "var(--color-label2)" }}>
@@ -505,7 +506,7 @@ function TowerRow({ e, compact }: { e: RequestEvent; compact: boolean }) {
           </span>
         </div>
         <div className="flex items-center gap-x-3 flex-wrap gap-y-0.5 mt-1 text-caption text-label2 tnum min-w-0">
-          <span className="truncate">{e.key_name}</span>
+          <span className="truncate">{displayKeyName(e.key_name)}</span>
           <span className="shrink-0">{tokenText} tok</span>
           <span className="shrink-0">{fmtMs(e.latency_ms)}</span>
           <span className="shrink-0">TTFT {ttft}</span>
