@@ -87,7 +87,8 @@
     transition-timing-function: var(--motion-standard);
   }
   button:active:not(:disabled) {
-    opacity: 0.6; /* the iOS press: a dim, never a scale */
+    opacity: 0.6; /* the iOS press: a dim… */
+    transform: scale(0.98); /* …and a whisper of scale */
   }
   button:disabled {
     cursor: default;
@@ -155,16 +156,16 @@
     color: var(--color-label2);
   }
 
-  /* ---- buttons ---- */
+  /* ---- buttons: one system. 44px standard, 34px compact inline only ---- */
   .btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    height: 34px;
+    height: 44px;
     padding: 0 16px;
     border-radius: var(--radius-ctrl);
-    font-size: var(--text-footnote);
+    font-size: var(--text-body);
     font-weight: 600;
     white-space: nowrap;
     flex: none;
@@ -190,9 +191,9 @@
     color: #fff;
   }
   .btn-sm {
-    height: 30px;
+    height: 34px;
     padding: 0 12px;
-    font-size: var(--text-caption);
+    font-size: var(--text-callout);
   }
   .btn-full {
     width: 100%;
@@ -823,11 +824,9 @@
 @media (max-width: 767px) {
   .btn {
     min-height: 44px;
-    height: auto;
   }
   .btn-sm {
     min-height: 36px;
-    height: auto;
   }
   .seg {
     height: 40px;

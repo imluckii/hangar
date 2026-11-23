@@ -394,7 +394,7 @@ export function StackChart({
           <div className="flex items-baseline justify-between gap-5 mb-1.5">
             <span className="text-caption text-label2">{groups[active].label}</span>
             {mode !== "compare" && (
-              <span className="tnum font-bold text-[20px] leading-none text-label">
+              <span className="tnum font-semibold text-[17px] leading-none text-label">
                 {valueFmt(totals[active] ?? 0)}
               </span>
             )}
@@ -475,7 +475,7 @@ function TipRow({
         <i className="dot !w-2 !h-2" style={{ background: color }} />
         <span className="truncate">{label}</span>
       </span>
-      <span className="tnum font-semibold text-footnote text-label shrink-0">
+      <span className="tnum font-semibold text-[15px] text-label shrink-0">
         {value == null ? "Unavailable" : fmt(value)}
       </span>
     </div>

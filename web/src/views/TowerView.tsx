@@ -395,9 +395,23 @@ export default function TowerView() {
             <span role="columnheader" className="text-right">Latency</span>
             <span role="columnheader" className="text-right">Status</span>
           </div>
-          {shown.slice(0, rowLimit).map((e) => (
-            <TowerRow key={eventKey(e)} e={e} compact={compact} />
-          ))}
+          {shown.slice(0, rowLimit).map((e, i) => {
+            const prev = shown[i - 1];
+            const sep =
+              prev && Math.floor(eventMs(prev) / 300_000) !== Math.floor(eventMs(e) / 300_000)
+                ? rowClock(e).slice(0, 5)
+                : null;
+            return (
+              <div key={eventKey(e)}>
+                {sep && (
+                  <div role="presentation" className="row !min-h-[30px] !py-1.5 justify-center">
+                    <span className="text-caption text-label2 tnum">{sep}</span>
+                  </div>
+                )}
+                <TowerRow e={e} compact={compact} />
+              </div>
+            );
+          })}
           {shown.length > rowLimit && (
             <button
               onClick={() => setRowLimit((n) => n + 50)}

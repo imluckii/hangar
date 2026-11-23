@@ -75,7 +75,7 @@ export function Figure({
     <div className="min-w-0 flex-1">
       <div className="text-footnote text-label2 truncate">{label}</div>
       <div
-        className={`tnum font-bold leading-none text-label mt-1.5 truncate ${big ? "text-[26px] md:text-[30px]" : "text-[20px]"}`}
+        className={`tnum font-semibold leading-none text-label mt-1.5 truncate ${big ? "text-[28px] md:text-[30px]" : "text-[20px]"}`}
       >
         {value}
       </div>
@@ -429,6 +429,7 @@ export function Sheet({
   label,
   closeLabel = "Cancel",
   action,
+  onEscapeKey,
 }: {
   title: string;
   sub?: ReactNode;
@@ -441,8 +442,16 @@ export function Sheet({
   closeLabel?: string;
   /** Right text button — the sheet's primary verb, 17px accent. */
   action?: { label: string; onClick: () => void; disabled?: boolean; tone?: "accent" | "red" };
+  /** Intercept Escape (e.g. to confirm discarding a draft). */
+  onEscapeKey?: () => void;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const escapeKeyRef = useRef(onEscapeKey);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    escapeKeyRef.current = onEscapeKey;
+    onCloseRef.current = onClose;
+  });
 
   // The page behind a sheet must not scroll (iOS locks it), and the sheet's
   // own scroll area never chains to the page.
@@ -458,7 +467,20 @@ export function Sheet({
     };
   }, []);
 
-  // focus lands inside; Tab stays inside; Escape is the caller's policy.
+  // Escape closes (every sheet must be dismissable); a caller needing a
+  // confirm-first policy (unsaved drafts) intercepts via onEscapeKey.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      if (escapeKeyRef.current) escapeKeyRef.current();
+      else onCloseRef.current();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  // focus lands inside; Tab stays inside.
   useEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;

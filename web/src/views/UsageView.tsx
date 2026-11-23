@@ -7,7 +7,7 @@ import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { Empty, Figure, MenuButton, RankRow, Segmented } from "../components/ui";
-import { fmtAgo, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, shortDuration, startOfHour, tzLabel } from "../lib/format";
+import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, shortDuration, startOfHour } from "../lib/format";
 
 type Metric = "tokens" | "requests";
 type SpeedMetric = "latency" | "ttft" | "tok/s";
@@ -59,6 +59,30 @@ function Dot({ show }: { show: boolean }) {
   return <span aria-hidden>{" · "}</span>;
 }
 
+/** Account display name: a label that looks like an email is a login, not a
+ *  name — the provider label reads better. */
+function accountName(label: string | undefined, provider: string | undefined, fallback: string): string {
+  if (label && !label.includes("@")) return label;
+  return providerLabel(provider) || fallback;
+}
+
+/** Quota window label in people words. */
+function windowLabel(seconds: number): string {
+  if (seconds === 18000) return "5-hour window";
+  if (seconds === 86400) return "Daily";
+  if (seconds === 604800) return "Weekly";
+  return shortDuration(seconds);
+}
+
+/** Reset countdown: "resets in 4h 57m" / "in 15h" / "in 12m". */
+function resetIn(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const span = h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+  return `resets in ${span}`;
+}
+
 /** One honest period-delta caption: "▲ 12% from last 7 days". Neutral
  *  white for tokens and latency — no fake celebration; the green/red
  *  semantics stay reserved for errors. Omitted unless the numbers are real. */
@@ -105,12 +129,6 @@ export default function UsageView() {
     const t = setInterval(() => setNow(new Date()), 60_000);
     return () => clearInterval(t);
   }, []);
-  const [clock, setClock] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setClock(Date.now()), 10_000);
-    return () => clearInterval(t);
-  }, []);
-
   const [range, setRange] = useState<RangeId>("30d");
   const win = useMemo(() => resolveWindow(range, now), [range, now]);
 
@@ -119,16 +137,15 @@ export default function UsageView() {
   const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [nonce, setNonce] = useState(0);
   const [metric, setMetric] = useState<Metric>("tokens");
+  const [groupBy, setGroupBy] = useState<"provider" | "model">("provider");
   const [speedMetric, setSpeedMetric] = useState<SpeedMetric>("latency");
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [accountsError, setAccountsError] = useState(false);
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [summary, setSummary] = useState<SummaryX | null>(null);
-  const [chartShape, setChartShape] = useState<"daily" | "cumulative">("daily");
   /** The previous equal span, only when the store holds all of it. "All" has
    *  nothing upstream to compare against — no caption is shown there. */
   const [prev, setPrev] = useState<{ tokens: number; latency: number; period: string } | null>(null);
@@ -184,7 +201,6 @@ export default function UsageView() {
         });
         setDataStart(p.data_start ?? 0);
         setTruncated(Boolean(p.truncated || m.truncated || k.truncated || a.truncated || e.truncated));
-        setUpdatedAt(Date.now());
         periodRef.current = periodKey;
         setLoading(false);
       })
@@ -249,25 +265,24 @@ export default function UsageView() {
 
   return (
     <div className={VIEW}>
-      {/* the header scrolls with the page — one quiet row: title + range */}
-      <div className="flex items-center justify-between gap-3">
+      {/* the header scrolls with the page — one quiet row: title + range.
+          No timezone/updated meta: the range trigger already says the window. */}
+      <div className="flex items-center justify-between gap-3 mb-4">
         <h1 className="large-title">Usage</h1>
-        <MenuButton
-          ariaLabel="Range"
-          items={RANGES.map(({ id }) => ({ value: id, label: id === "all" ? "All" : id }))}
-          value={range}
-          onChange={(v) => setRange(v as RangeId)}
-        />
+        <div className="flex items-center gap-2">
+          {truncated && (
+            <span className="text-caption tnum" style={{ color: "var(--color-orange)" }}>
+              partial data
+            </span>
+          )}
+          <MenuButton
+            ariaLabel="Range"
+            items={RANGES.map(({ id }) => ({ value: id, label: id === "all" ? "All" : id }))}
+            value={range}
+            onChange={(v) => setRange(v as RangeId)}
+          />
+        </div>
       </div>
-      <p className="meta-line mt-1 mb-4 truncate tnum">
-        {[
-          tzLabel(),
-          truncated ? "truncated" : null,
-          updatedAt != null ? `updated ${fmtAgo((clock - updatedAt) / 1000)}` : null,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      </p>
 
       {error && !data ? (
         <div className="card">
@@ -323,8 +338,8 @@ export default function UsageView() {
             dataStart={dataStart}
             metric={metric}
             setMetric={setMetric}
-            chartShape={chartShape}
-            setChartShape={setChartShape}
+            groupBy={groupBy}
+            setGroupBy={setGroupBy}
             speedMetric={speedMetric}
             setSpeedMetric={setSpeedMetric}
             data={data}
@@ -349,8 +364,8 @@ function Body({
   dataStart,
   metric,
   setMetric,
-  chartShape,
-  setChartShape,
+  groupBy,
+  setGroupBy,
   speedMetric,
   setSpeedMetric,
   data,
@@ -366,8 +381,8 @@ function Body({
   dataStart: number;
   metric: Metric;
   setMetric: (m: Metric) => void;
-  chartShape: "daily" | "cumulative";
-  setChartShape: (m: "daily" | "cumulative") => void;
+  groupBy: "provider" | "model";
+  setGroupBy: (g: "provider" | "model") => void;
   speedMetric: SpeedMetric;
   setSpeedMetric: (m: SpeedMetric) => void;
   data: Loaded;
@@ -438,11 +453,37 @@ function Body({
       across provider prefixes so pulse-alpha and opencode-go/pulse-alpha
       land on one row. --- */
   const dedupeModelKey = (id: string): string => id.replace(/^(opencode-go|openai|anthropic|zai|grok)\//, "");
-  const modelBoard = mergeRows(modelRows.map((r) => ({ ...r, group: dedupeModelKey(r.group) })))
-    .filter((r) => r.requests > 0 && tok(r) > 0)
-    .sort((a, b) => tok(b) - tok(a) || providerOrder(providerForModel(a.group)) - providerOrder(providerForModel(b.group)));
+  const modelBoardAll = mergeRows(modelRows.map((r) => ({ ...r, group: dedupeModelKey(r.group) })))
+    .filter((r) => r.requests > 0 && tok(r) > 0);
+
+  /* --- model ranking: range volume with a recency component, so a model
+      that took over recently (6.2 SOL after a year of 6.1) is never hidden
+      by older traffic. Score = 0.5×range share + 0.5×last-24h share; any
+      model with ≥20 requests in the last 24h is always in, cap 4. --- */
+  const last24Cut = Date.now() - 24 * 3600_000;
+  const reqs24 = new Map<string, number>();
+  for (const r of modelRows) {
+    if (Date.parse(r.bucket) >= last24Cut) {
+      const g = dedupeModelKey(r.group);
+      reqs24.set(g, (reqs24.get(g) ?? 0) + r.requests);
+    }
+  }
+  const totalRangeReq = modelBoardAll.reduce((s, r) => s + r.requests, 0) || 1;
+  const total24Req = [...reqs24.values()].reduce((s, v) => s + v, 0) || 1;
+  const modelScore = (g: string): number =>
+    0.5 * ((modelBoardAll.find((r) => r.group === g)?.requests ?? 0) / totalRangeReq) +
+    0.5 * ((reqs24.get(g) ?? 0) / total24Req);
+  const rankedModels = [...modelBoardAll].sort(
+    (a, b) => modelScore(b.group) - modelScore(a.group) || tok(b) - tok(a),
+  );
+  const HOT_24H = 20;
+  const topModels = [
+    ...rankedModels.filter((r) => (reqs24.get(r.group) ?? 0) >= HOT_24H),
+    ...rankedModels.filter((r) => (reqs24.get(r.group) ?? 0) < HOT_24H),
+  ].slice(0, 4);
+  const modelBoard = rankedModels;
   const modelTokensSum = modelBoard.reduce((s, r) => s + tok(r), 0);
-  const fav = modelBoard[0];
+  const fav = [...modelBoard].sort((a, b) => tok(b) - tok(a))[0];
 
   const providerBoard = mergeRows(provRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const providerSum = providerBoard.reduce((s, r) => s + tok(r), 0);
@@ -486,19 +527,23 @@ function Body({
     return undefined;
   };
 
-  /* --- quota strip: every account that reports windows, compact --- */
-  const quotaStrip = (accounts ?? [])
-    .filter((a) => a.limits?.primary || a.limits?.secondary)
-    .map((a) => {
-      const windows = [a.limits?.primary, a.limits?.secondary]
-        .filter((l): l is LimitWindow => Boolean(l))
-        .map((l) => {
-          const pct = Math.max(0, Math.min(100, l.percent_used));
-          const lamp = pct >= 90 ? "var(--color-red)" : pct >= 50 ? "var(--color-orange)" : "var(--color-green)";
-          return { label: shortDuration(l.window_seconds), pct, lamp, resets: shortDuration(l.resets_in_seconds) };
-        });
-      return { id: a.id, name: a.label, plan: a.plan ?? providerLabel(a.provider), windows };
-    });
+  /* --- quota: every account that reports windows --- */
+  const quotaStrip = (accounts ?? []).map((a) => {
+    const windows = [a.limits?.primary, a.limits?.secondary]
+      .filter((l): l is LimitWindow => Boolean(l))
+      .map((l) => {
+        const pct = Math.max(0, Math.min(100, l.percent_used));
+        const lamp = pct >= 90 ? "var(--color-red)" : pct >= 50 ? "var(--color-orange)" : "var(--color-green)";
+        return {
+          label: windowLabel(l.window_seconds),
+          pct,
+          lamp,
+          reset: resetIn(l.resets_in_seconds),
+        };
+      });
+    return { id: a.id, name: accountName(a.label, a.provider, a.id), plan: a.plan ?? providerLabel(a.provider), windows };
+  });
+  const quotaReported = quotaStrip.filter((q) => q.windows.length > 0);
 
   /* --- failures by kind: cancel folds into client, quota reads as the 429
       rate limit it is; zeros and duplicates never render --- */
@@ -532,25 +577,30 @@ function Body({
     win.bucket === "hour"
       ? String(Math.floor(Date.parse(r.bucket) / 3600_000))
       : localDayKey(new Date(r.bucket));
-  const chartStacks: Stack[] = stackSet(
-    data.provider,
-    groups.map((g) => g.key),
-    keyOf,
-    pick,
-  );
+  const chartStacks: Stack[] =
+    groupBy === "model"
+      ? stackSet(
+          data.model.map((r) => ({ ...r, group: dedupeModelKey(r.group) })),
+          groups.map((g) => g.key),
+          keyOf,
+          pick,
+          (g) => tailCode(g) || g,
+          (g) => providerColor(providerForModel(g)),
+        )
+      : stackSet(
+          data.provider,
+          groups.map((g) => g.key),
+          keyOf,
+          pick,
+        );
 
-  /* --- cumulative shape: each provider's running total, stacked — the top
-      edge is the all-time-in-window curve the owner asked for --- */
-  const cumulativeStacks: Stack[] = chartStacks.map((st) => {
-    let run = 0;
-    return { ...st, values: st.values.map((v) => (run += typeof v === "number" ? v : 0)) };
-  });
-
-  /* --- model speed lines: latency / first token / tokens-per-second --- */
+  /* --- model speed lines: latency / first token / tokens-per-second. The
+      series are the ranked top models — range volume plus recency, so the
+      model actually being used today is on the chart. --- */
   const speedFmt = speedMetric === "tok/s" ? (v: number) => `${fmtCompact(v)}/s` : fmtMs;
   const speedLines: Line[] = (() => {
     if (totals.requests === 0 || groups.length < 2) return [];
-    return modelBoard.slice(0, 3).map((m) => {
+    return topModels.map((m) => {
       const rows = modelRows.filter((r) => r.group === m.group);
       const values = groups.map((g) => {
         let lat = 0;
@@ -639,15 +689,15 @@ function Body({
                 ? ` · ${fmtInt(models.filter((m) => m.visible).length)} of ${fmtInt(models.length)} enabled`
                 : ""}
             </div>
-            {quotaStrip.length > 0 && (
+            {quotaReported.length > 0 && (
               <div className="row !min-h-0 !block !py-3">
                 <div className="space-y-2">
-                  {quotaStrip.map((q) => (
+                  {quotaReported.map((q) => (
                     <div key={q.id} className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-footnote">
                       <span className="text-label2 w-32 truncate" title={q.name}>{q.name}</span>
                       {q.windows.map((w, i) => (
-                        <span key={i} className="flex items-center gap-2 min-w-[180px]">
-                          <span className="text-label2 w-8 tnum">{w.label}</span>
+                        <span key={i} className="flex items-center gap-2 min-w-[200px]">
+                          <span className="text-label2 w-[92px] truncate">{w.label}</span>
                           <span className="pctbar">
                             <i style={{ transform: `scaleX(${w.pct / 100})`, background: w.lamp }} />
                           </span>
@@ -664,24 +714,24 @@ function Body({
           {/* failures by kind — headed, period-scoped, totals up front; zero and
               duplicate rows never appear. Collapsed to the first rows with a
               blur fade; expands in place. */}
-          {totals.errors > 0 && <ErrorsCard kindRows={kindRows.filter((r) => r.errors > 0)} total={totals.errors} requests={totals.requests} title={win.title} />}
+          {totals.errors > 0 && <ErrorsCard kindRows={kindRows.filter((r) => r.errors > 0)} total={totals.errors} requests={totals.requests} />}
         </div>
       </section>
 
-      {/* 2 · usage — the hero chart in a card. Both toggles live in the
-          section header row, right-aligned, on every view. */}
+      {/* 2 · usage — the hero chart in a card. The group + metric toggles
+          live in the section header row, right-aligned, on every view. */}
       <section className="mt-6 card-in" style={{ animationDelay: "40ms" }}>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
           <h2 className="sec-h !mb-0">Usage</h2>
           <div className="flex flex-wrap items-center gap-2">
             <Segmented
-              ariaLabel="Chart shape"
+              ariaLabel="Series"
               options={[
-                { value: "daily", label: "Daily" },
-                { value: "cumulative", label: "Cumulative" },
+                { value: "provider", label: "Provider" },
+                { value: "model", label: "Model" },
               ]}
-              value={chartShape}
-              onChange={setChartShape}
+              value={groupBy}
+              onChange={setGroupBy}
             />
             <Segmented
               ariaLabel="Metric"
@@ -709,17 +759,14 @@ function Body({
                   </span>
                 ))}
               </div>
-              {chartShape === "cumulative" && (
-                <p className="text-caption text-label2 mb-1">y-axis: cumulative total · {win.title}</p>
-              )}
               <StackChart
                 groups={groups}
-                stacks={chartShape === "cumulative" ? cumulativeStacks : chartStacks}
+                stacks={chartStacks}
                 height={narrow ? 220 : 300}
                 valueFmt={metric === "tokens" ? fmtCompact : fmtInt}
                 mode="stack"
-                animKey={`${win.title}-${metric}-${chartShape}-${groups.length}`}
-                ariaLabel={`${chartShape === "cumulative" ? "cumulative total" : metric} for ${win.title}`}
+                animKey={`${win.title}-${metric}-${groupBy}-${groups.length}`}
+                ariaLabel={`${metric} by ${groupBy} for the selected range`}
               />
             </>
           )}
@@ -843,7 +890,7 @@ function Body({
                 <RankRow
                   key={r.group || "unknown"}
                   color={providerColor(providerForAccount(r.group, acct))}
-                  title={acct?.label ?? (r.group || "Unknown")}
+                  title={acct ? accountName(acct.label, acct.provider, r.group || "Unknown") : (r.group || "Unknown")}
                   meta={`${fmtInt(r.requests)} req`}
                   value={fmtCompact(tok(r))}
                   share={accountSum ? tok(r) / accountSum : 0}
@@ -863,39 +910,44 @@ function Body({
         )}
       </section>
 
-      {/* 6 · quota — every account that reports windows, full width */}
+      {/* 6 · quota — one aligned grid: name | window | bar | % | reset.
+          Accounts without snapshots get one quiet line. */}
       <section className="mt-6 card-in" style={{ animationDelay: "200ms" }}>
         <h2 className="sec-h">Quota</h2>
-        {quotaStrip.length === 0 ? (
-          <div className="card"><p className="row text-footnote text-label2">Appears after the first served request</p></div>
+        {accountsError && (
+          <p role="status" className="text-footnote px-1 mb-2" style={{ color: "var(--color-orange)" }}>
+            Stale reading — the last update failed
+          </p>
+        )}
+        {quotaReported.length === 0 ? (
+          <div className="card"><p className="row text-footnote text-label2">No quota reported</p></div>
         ) : (
-          <div className="space-y-3">
-            {accountsError && (
-              <p role="status" className="text-footnote px-1" style={{ color: "var(--color-orange)" }}>
-                Stale reading — the last update failed
-              </p>
-            )}
-            {quotaStrip.map((q) => (
-              <div key={q.id} className="card">
-                <div className="row !min-h-[44px] !py-3">
-                  <span className="text-callout font-medium text-label truncate">{q.name}</span>
-                  <span className="ml-auto text-caption text-label2 shrink-0">{q.plan}</span>
-                </div>
+          <div className="card">
+            {quotaReported.map((q) => (
+              <div key={q.id}>
                 {q.windows.map((w, i) => (
-                  <div key={i} className="row !min-h-[44px]">
-                    <span className="text-caption text-label2 w-8 shrink-0 tnum">{w.label}</span>
-                    <span className="pctbar" title={`${Math.round(w.pct)}% of the ${w.label} window used`}>
+                  <div
+                    key={i}
+                    className="row grid grid-cols-[minmax(72px,0.9fr)_92px_minmax(64px,1.4fr)_44px_minmax(88px,0.9fr)] gap-x-2 !py-2.5"
+                  >
+                    {i === 0 ? (
+                      <span className="text-callout text-label truncate min-w-0" title={q.name}>{q.name}</span>
+                    ) : (
+                      <span className="text-caption text-label2 truncate min-w-0" title={q.name}>{q.name}</span>
+                    )}
+                    <span className="text-caption text-label2 truncate">{w.label}</span>
+                    <span className="pctbar" title={`${Math.round(w.pct)}% of the ${w.label} used`}>
                       <i style={{ transform: `scaleX(${w.pct / 100})`, background: w.lamp }} />
                     </span>
-                    <span className="text-footnote font-semibold tnum w-10 text-right" style={{ color: w.lamp }}>
+                    <span className="text-footnote font-semibold tnum text-right" style={{ color: w.lamp }}>
                       {Math.round(w.pct)}%
                     </span>
-                    <span className="text-caption text-label2 tnum shrink-0 w-24 text-right">resets {w.resets}</span>
+                    <span className="text-caption text-label2 tnum text-right truncate">{w.reset}</span>
                   </div>
                 ))}
               </div>
             ))}
-            <p className="text-caption text-label2 px-4">updates on the next request each account serves</p>
+            <p className="row !min-h-0 !py-2.5 text-caption text-label2">updates on the next request each account serves</p>
           </div>
         )}
       </section>
@@ -969,12 +1021,10 @@ function ErrorsCard({
   kindRows,
   total,
   requests,
-  title,
 }: {
   kindRows: { key: string; raw: string; label: string; errors: number }[];
   total: number;
   requests: number;
-  title: string;
 }) {
   const [open, setOpen] = useState(false);
   const [expandedH, setExpandedH] = useState<number>(9999);
@@ -1014,7 +1064,6 @@ function ErrorsCard({
               </div>
             ))}
           </div>
-          <p className="text-caption text-label2 mt-3">{title}</p>
         </div>
       </div>
       {kindRows.length > 3 && (
@@ -1142,8 +1191,16 @@ function bucketGroups(win: Window): { key: string; label: string }[] {
   return out;
 }
 
-/** One series per group over an explicit key axis (empty buckets stay 0). */
-function stackSet(rows: Row[], keys: string[], keyOf: (r: Row) => string, pick: (r: Row) => number): Stack[] {
+/** One series per group over an explicit key axis (empty buckets stay 0).
+ *  labelOf/colorOf let the same builder stack by provider or by model. */
+function stackSet(
+  rows: Row[],
+  keys: string[],
+  keyOf: (r: Row) => string,
+  pick: (r: Row) => number,
+  labelOf: (group: string) => string = providerLabel,
+  colorOf: (group: string) => string = providerColor,
+): Stack[] {
   const byGroup = new Map<string, Map<string, number>>();
   for (const r of rows) {
     const k = keyOf(r);
@@ -1163,8 +1220,8 @@ function stackSet(rows: Row[], keys: string[], keyOf: (r: Row) => string, pick: 
     )
     .map(([group, m]) => ({
       key: group,
-      label: providerLabel(group),
-      color: providerColor(group),
+      label: labelOf(group),
+      color: colorOf(group),
       values: keys.map((k) => m.get(k) ?? 0),
     }));
 }

@@ -45,7 +45,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
   );
 
   // the gutter grows to fit the widest compact tick — labels never clip left
-  const m = { ...CHART_MARGIN, right: 64, left: axisLeft(yMax, GRID_LINES) };
+  const m = { ...CHART_MARGIN, left: axisLeft(yMax, GRID_LINES) };
   const plotW = Math.max(0, width - m.left - m.right);
   const plotH = Math.max(1, height - m.top - m.bottom);
   const band = groups.length ? plotW / groups.length : plotW;
@@ -93,9 +93,10 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
     }));
   }, [series, plotH, m.top]);
 
-  // direct labels: each line names itself at the end of its last run — no
-  // remote legend to match by eye. Collision-resolved top to bottom and
-  // clamped inside the svg so long tails never overflow the edge.
+  // direct labels: each line names itself just inside the plot's right edge
+  // (anchored end so long names grow leftward). Collision-resolved top to
+  // bottom and clamped vertically inside the svg. The plot box stays
+  // pixel-identical to the Usage chart above.
   const endLabels = useMemo(() => {
     const pts = series
       .filter((s) => s.runs.length > 0)
@@ -107,16 +108,16 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
       .sort((a, b) => a.y - b.y);
     const min = m.top + 6;
     const max = m.top + plotH - 4;
-    const xMax = width - 58; // ≈ widest tail stamp; keeps text inside the svg
+    const right = width - m.right - 2;
     let prev = -Infinity;
     for (const p of pts) {
       const yy = Math.max(min, Math.min(max, p.y));
       p.y = Math.max(yy, prev + 14);
       prev = p.y;
-      p.x = Math.min(p.x, xMax);
+      p.x = Math.min(p.x, right);
     }
     return pts;
-  }, [series, lines, m.top, plotH, width]);
+  }, [series, lines, m.top, plotH, width, m.right]);
 
   // stale hover after a data change (31 → 30 buckets) would point off-canvas,
   // so the index is tagged with the bucket signature and discarded on change
@@ -222,12 +223,13 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
             </g>
           ))}
 
-          {/* the lines name themselves at their ends */}
+          {/* the lines name themselves at their ends, inside the plot */}
           {endLabels.map((p) => (
             <text
               key={p.key}
               x={p.x}
               y={p.y + 3.5}
+              textAnchor="end"
               fontSize={AXIS_FONT_SIZE}
               fontWeight={600}
               fill={p.color}
@@ -322,7 +324,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
                   <span className="truncate">{l.label}</span>
                 </span>
                 <span
-                  className={`tnum font-bold text-label shrink-0 ${solo ? "text-[20px]" : "text-[15px]"}`}
+                  className={`tnum font-semibold text-label shrink-0 ${solo ? "text-[17px]" : "text-[15px]"}`}
                 >
                   {v == null || !Number.isFinite(v) ? "N/A" : valueFmt(v)}
                 </span>

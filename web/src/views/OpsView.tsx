@@ -187,19 +187,21 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
         <div className="card">
           {res.data.map((a) => {
             const tok24 = fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0));
+            // an email-looking label is a login, not a name — show the provider
+            const name = a.label && !a.label.includes("@") ? a.label : providerLabel(a.provider);
             return (
               <button
                 key={a.id}
                 type="button"
                 className="row w-full text-left"
                 onClick={() => setDetail(a)}
-                aria-label={`Account ${a.label}`}
+                aria-label={`Account ${name}`}
               >
                 <span className="w-4 flex-none flex">
                   <i className="dot" style={{ background: statusColor(a.state) }} title={a.state} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-callout text-label truncate" title={a.id}>{a.label}</span>
+                  <span className="block text-callout text-label truncate" title={a.id}>{name}</span>
                   <span className="block text-caption text-label2 truncate mt-0.5 tnum">
                     {providerLabel(a.provider)}
                     {a.plan ? ` · ${a.plan}` : ""} · {fmtInt(a.requests_24h ?? 0)} req · {tok24} tok
@@ -217,7 +219,7 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
 
       {detail && (
         <Sheet
-          title={detail.label}
+          title={detail.label && !detail.label.includes("@") ? detail.label : providerLabel(detail.provider)}
           sub={detail.state}
           onClose={() => setDetail(null)}
           label={`Account ${detail.label}`}
@@ -559,6 +561,29 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
   const [minted, setMinted] = useState<{ raw: string; name: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [overwrite, setOverwrite] = useState(false);
+  /** Request counts joined from the usage store (last 7 days, by key). */
+  const [reqCounts, setReqCounts] = useState<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    let dead = false;
+    api
+      .usage({ window: "7d", bucket: "day", group_by: "key" } as never)
+      .then((r) => {
+        if (dead) return;
+        const m = new Map<string, number>();
+        for (const row of (r as { rows?: { group?: string; requests: number }[] }).rows ?? []) {
+          if (!row.group) continue;
+          m.set(row.group, (m.get(row.group) ?? 0) + row.requests);
+        }
+        setReqCounts(m);
+      })
+      .catch(() => {
+        /* counts are a nicety — the sheet works without them */
+      });
+    return () => {
+      dead = true;
+    };
+  }, [reload]);
 
   const dismissKey = () => {
     setMinted(null);
@@ -722,15 +747,25 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
         >
           <div className="card mt-1">
             <div className="row !py-3">
-              <span className="text-callout text-label2">Last used</span>
-              <span className="ml-auto text-footnote text-label tnum">
-                {detail.last_used ? fmtStamp(new Date(detail.last_used)) : "never"}
+              <span className="text-callout text-label2">Key</span>
+              <span className="ml-auto text-footnote text-label tnum truncate" title={`sha256:${detail.key_hash}`}>
+                {detail.key_hash ? `${detail.key_hash.slice(0, 10)}…${detail.key_hash.slice(-4)}` : "—"}
               </span>
             </div>
             <div className="row !py-3">
               <span className="text-callout text-label2">Scope</span>
               <span className="ml-auto text-footnote text-label text-right min-w-0 truncate" title={scopeText(detail)}>
                 {scopeText(detail)}
+              </span>
+            </div>
+            <div className="row !py-3">
+              <span className="text-callout text-label2">Requests · 7d</span>
+              <span className="ml-auto text-footnote text-label tnum">{fmtInt(reqCounts.get(detail.name) ?? 0)}</span>
+            </div>
+            <div className="row !py-3">
+              <span className="text-callout text-label2">Last used</span>
+              <span className="ml-auto text-footnote text-label tnum">
+                {detail.last_used ? fmtStamp(new Date(detail.last_used)) : "never"}
               </span>
             </div>
             {detail.created && (
@@ -995,16 +1030,8 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
     }
   };
 
-  // Escape closes the drawer; with a draft it asks first.
-  useEffect(() => {
-    if (!drawer) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") requestClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [drawer, draft]);
+  // Escape is routed through the Sheet itself (onEscapeKey asks first when
+  // there is a draft to discard).
 
   return (
     <section>
@@ -1071,6 +1098,7 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
           title="Model visibility"
           sub={`${visibleCount} of ${catalog.length} enabled${draft.size > 0 ? ` · ${draft.size} unsaved` : ""}`}
           onClose={requestClose}
+          onEscapeKey={requestClose}
           label="Model visibility"
           action={{
             label: saving ? "Saving…" : draft.size > 0 ? `Save (${draft.size})` : "Save",
