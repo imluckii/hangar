@@ -120,6 +120,9 @@ export default function OpsView() {
               }}
             />
           </div>
+          {/* tail spacer: gives every section enough runway to pin at the
+              viewport top — without it the last sections clamp short */}
+          <div className="min-h-[calc(100vh-220px)]" aria-hidden="true" />
         </div>
         {/* in-page anchors — the section list follows the page on desktop */}
         <nav className="hidden lg:block w-36 shrink-0" aria-label="Settings sections">
@@ -787,7 +790,7 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
                 style={{ background: e.key_disabled ? "var(--color-low)" : "var(--color-ok)" }}
               />
               <span className="w-36 text-small text-hi">{e.name}</span>
-              <span className="font-mono text-tiny text-mid md:w-40">
+              <span className="font-mono text-[12px] text-mid md:w-40">
                 {e.platform} · {e.client_version}
               </span>
               <span className="font-mono text-tiny text-mid tabular md:w-40">{fmtInt(e.requests)} req</span>
@@ -827,16 +830,25 @@ const NO_IDS: string[] = [];
 
 function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
   const toast = useToast();
-  const [open, setOpen] = useState(false);
+  const [drawer, setDrawer] = useState(false);
   const [draft, setDraft] = useState<Map<string, boolean>>(new Map());
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [tab, setTab] = useState<string>("all");
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   const catalog = res.data?.models ?? NO_MODELS;
   const unknownHidden = res.data?.unknown_hidden ?? NO_IDS;
   const visibleOf = (m: ModelInfo) => draft.get(qualified(m)) ?? m.visible;
-  // Counts the draft, so a toggle moves the header before anything is saved.
+  // Counts the draft, so a toggle moves the count before anything is saved.
   const visibleCount = catalog.filter(visibleOf).length;
+
+  const providers = useMemo(() => {
+    const seen: string[] = [];
+    for (const m of catalog) if (!seen.includes(m.provider)) seen.push(m.provider);
+    return seen;
+  }, [catalog]);
 
   const byProvider = useMemo(() => {
     const groups = new Map<string, ModelInfo[]>();
@@ -848,6 +860,10 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
     return groups;
   }, [catalog]);
 
+  const q = query.trim().toLowerCase();
+  const shownProviders = tab === "all" ? providers : providers.filter((p) => p === tab);
+  const matches = (m: ModelInfo) => !q || qualified(m).toLowerCase().includes(q);
+
   const toggle = (id: string, current: boolean) => {
     setDraft((prev) => {
       const next = new Map(prev);
@@ -856,7 +872,12 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
     });
   };
 
-  // Only the delta goes out: `hide`/`show` merge server-side, so a model the
+  const requestClose = () => {
+    if (draft.size > 0) setConfirmDiscard(true);
+    else setDrawer(false);
+  };
+
+  // Only the delta goes out: hide/show merge server-side, so a model the
   // browser never loaded can never be un-hidden by this page.
   const save = async () => {
     const hide = catalog.filter((m) => m.visible && visibleOf(m) === false).map(qualified);
@@ -873,6 +894,7 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
       setDraft(new Map());
       toast("ok", `${count(hide.length + show.length, "model")} updated`);
       void res.load(); // refresh the catalog itself
+      setDrawer(false);
     } catch (e) {
       setSaveError(errText(e, "Could not save visibility"));
     } finally {
@@ -894,37 +916,36 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
     }
   };
 
+  // Escape closes the drawer; with a draft it asks first.
+  useEffect(() => {
+    if (!drawer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") requestClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawer, draft]);
+
   return (
     <Section
       icon="layers"
       title="Models"
       sub={res.data === null ? undefined : `${visibleCount} of ${catalog.length} models enabled`}
       right={
-        <span className="flex gap-1.5">
-          <OpButton
-            onClick={() => {
-              setOpen((v) => !v);
-              setDraft(new Map()); // closing drops the draft — it must not ride along into a later save
-              setSaveError(null);
-            }}
-            disabled={saving}
-          >
-            {open ? "Close" : "Edit"}
-          </OpButton>
-          {open && draft.size > 0 && (
-            <OpButton onClick={() => void save()} disabled={saving}>
-              {saving ? "Saving…" : "Save"}
-            </OpButton>
-          )}
-        </span>
+        <OpButton
+          onClick={() => {
+            setSaveError(null);
+            setConfirmDiscard(false);
+            setDrawer(true);
+          }}
+          disabled={saving}
+        >
+          Edit visibility
+        </OpButton>
       }
     >
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
-      {saveError && (
-        <p className="font-mono text-tiny pb-2" style={{ color: "var(--color-err)" }}>
-          {saveError}
-        </p>
-      )}
       {res.data === null ? (
         !res.error && <Skeleton h={80} />
       ) : catalog.length === 0 ? (
@@ -932,60 +953,150 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
           note="No models listed — the provider catalogs returned nothing"
           action={<OpButton onClick={() => void res.load()}>Retry</OpButton>}
         />
-      ) : !open ? (
-        <p className="font-mono text-tiny text-low">
-          {fmtInt(catalog.length - visibleCount)} models hidden. Hidden models return errors if requested.
-          {unknownHidden.length > 0 && ` ${fmtInt(unknownHidden.length)} enabled ids are not in any catalog.`}
-        </p>
       ) : (
-        <div className="grid md:grid-cols-2 gap-x-10">
-          {[...byProvider.entries()].map(([prov, list]) => (
-            <div key={prov} className="mb-4">
-              <div className="flex items-center gap-2 mb-1.5">
-                <i className="w-[7px] h-[7px] rounded-full" style={{ background: providerColor(prov) }} />
-                <span className="font-mono text-tiny text-mid">{providerLabel(prov)}</span>
-              </div>
-              <div className="ledger">
-                {list.map((m) => (
-                  <label key={qualified(m)} className="flex items-center gap-2.5 py-1.5 border-b border-line cursor-pointer min-h-11 md:min-h-0">
-                    <input
-                      type="checkbox"
-                      checked={visibleOf(m)}
-                      onChange={() => toggle(qualified(m), visibleOf(m))}
-                      className="accent-ok chk"
-                    />
-                    <span className="font-mono text-[12px] text-mid truncate">{qualified(m)}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-          ))}
+        <>
+          <p className="font-mono text-tiny text-low">
+            {fmtInt(catalog.length - visibleCount)} models hidden. Hidden models return errors if requested.
+            {unknownHidden.length > 0 && ` ${fmtInt(unknownHidden.length)} enabled ids are not in any catalog.`}
+          </p>
           {unknownHidden.length > 0 && (
-            <div className="mb-4">
-              <div className="flex items-center gap-2 mb-1.5">
-                <i className="w-[7px] h-[7px] rounded-full" style={{ background: "var(--color-low)" }} />
-                <span className="font-mono text-tiny text-mid">Hidden ids no catalog lists</span>
-              </div>
-              <div className="ledger">
-                {unknownHidden.map((id) => (
-                  <div
-                    key={id}
-                    className="flex items-center justify-between gap-2 py-1.5 border-b border-line min-h-11 md:min-h-0"
-                  >
-                    <span className="font-mono text-[12px] text-mid truncate">{id}</span>
-                    <OpButton onClick={() => void unhide(id)} disabled={saving}>
-                      Show
-                    </OpButton>
-                  </div>
-                ))}
-              </div>
+            <div className="ledger mt-3">
+              {unknownHidden.map((id) => (
+                <div key={id} className="flex items-center justify-between gap-2 py-1.5 border-b border-line">
+                  <span className="font-mono text-tiny text-mid truncate">{id}</span>
+                  <OpButton onClick={() => void unhide(id)} disabled={saving}>
+                    Show
+                  </OpButton>
+                </div>
+              ))}
             </div>
           )}
+        </>
+      )}
+
+      {/* visibility drawer */}
+      {drawer && (
+        <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Model visibility">
+          <div
+            className="absolute inset-0 bg-black/60"
+            onClick={() => requestClose()}
+            aria-hidden="true"
+          />
+          <div className="absolute right-0 inset-y-0 w-full max-w-md bg-bg1 border-l border-line flex flex-col">
+            <div className="flex items-center justify-between gap-3 px-4 h-14 border-b border-line">
+              <div className="min-w-0">
+                <p className="text-[15px] font-medium text-hi leading-tight">Model visibility</p>
+                <p className="font-mono text-tiny text-low mt-0.5">
+                  {visibleCount} of {catalog.length} enabled
+                  {draft.size > 0 ? ` · ${draft.size} unsaved` : ""}
+                </p>
+              </div>
+              <OpButton onClick={() => requestClose()}>Close</OpButton>
+            </div>
+            <div className="px-4 py-3 border-b border-line space-y-2">
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="search models"
+                aria-label="Search models"
+                className="w-full bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi min-h-[34px]"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  className={`chip-btn${tab === "all" ? " on" : ""}`}
+                  aria-pressed={tab === "all"}
+                  onClick={() => setTab("all")}
+                >
+                  all
+                </button>
+                {providers.map((p) => (
+                  <button
+                    key={p}
+                    className={`chip-btn${tab === p ? " on" : ""}`}
+                    aria-pressed={tab === p}
+                    onClick={() => setTab(p)}
+                  >
+                    {providerLabel(p)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto px-4 py-2">
+              {shownProviders.map((prov) => {
+                const list = (byProvider.get(prov) ?? []).filter(matches);
+                if (list.length === 0) return null;
+                return (
+                  <div key={prov} className="mb-4">
+                    <div className="flex items-center gap-2 mb-1">
+                      <i className="w-[7px] h-[7px] rounded-full" style={{ background: providerColor(prov) }} />
+                      <span className="font-mono text-tiny text-mid">{providerLabel(prov)}</span>
+                    </div>
+                    <div className="ledger">
+                      {list.map((m) => (
+                        <label
+                          key={qualified(m)}
+                          className="flex items-center gap-3 py-1.5 border-b border-line cursor-pointer min-h-11"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={visibleOf(m)}
+                            onChange={() => toggle(qualified(m), visibleOf(m))}
+                            className="accent-ok chk"
+                          />
+                          <span className="font-mono text-[13px] text-mid truncate">{qualified(m)}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="border-t border-line px-4 py-3 space-y-2">
+              {saveError && (
+                <p className="font-mono text-tiny" style={{ color: "var(--color-err)" }}>
+                  {saveError}
+                </p>
+              )}
+              {confirmDiscard && (
+                <div className="flex items-center justify-between gap-2 bg-bg2 border border-line2 rounded-ctrl px-3 py-2">
+                  <span className="text-caption text-mid">Discard {draft.size} unsaved changes?</span>
+                  <span className="flex gap-1.5">
+                    <OpButton onClick={() => setConfirmDiscard(false)}>Keep editing</OpButton>
+                    <OpButton
+                      onClick={() => {
+                        setDraft(new Map());
+                        setConfirmDiscard(false);
+                        setDrawer(false);
+                      }}
+                    >
+                      Discard
+                    </OpButton>
+                  </span>
+                </div>
+              )}
+              <div className="flex gap-1.5 justify-end">
+                <OpButton
+                  onClick={() => {
+                    setDraft(new Map());
+                    setConfirmDiscard(false);
+                    setDrawer(false);
+                  }}
+                  disabled={saving}
+                >
+                  Cancel
+                </OpButton>
+                <OpButton onClick={() => void save()} disabled={saving || draft.size === 0}>
+                  {saving ? "Saving…" : `Save ${draft.size} change${draft.size === 1 ? "" : "s"}`}
+                </OpButton>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </Section>
   );
 }
+
 
 const qualified = (m: ModelInfo) => `${m.provider}/${m.id}`;
 
@@ -1073,7 +1184,7 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
           <span className="text-small text-mid">Keep sessions on one account</span>
         </label>
         <NumField
-          label="Retries"
+          label="Failover attempts"
           value={routing.failover.max_attempts}
           min={1}
           onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
@@ -1081,7 +1192,9 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
         <label className="block">
           <span className="block font-mono text-tiny text-low mb-1.5">Cooldown</span>
           <input
-            value={cooldown}
+            value={cooldownEdit ?? shortCooldown(routing?.failover.cooldown ?? "")}
+            onFocus={() => setCooldownEdit(routing?.failover.cooldown ?? "")}
+            onBlur={() => setCooldownEdit(null)}
             onChange={(e) => {
               const text = e.target.value;
               setCooldownEdit(text);
@@ -1094,9 +1207,16 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
           <span className="block font-mono text-tiny text-low mt-1">{!isDuration(cooldown) && "5m, 90s or 1h"}</span>
         </label>
         {pins.length > 0 && (
-          <span className="font-mono text-tiny text-low pb-1.5">
-            <span className="text-mid">Pinned</span> {pins.map(([m, p]) => `${m} → ${p}`).join(" · ")}
-          </span>
+          <label className="block">
+            <span className="block font-mono text-tiny text-low mb-1.5">Pinned routes</span>
+            <div className="font-mono text-tiny text-mid space-y-0.5">
+              {pins.map(([m, p]) => (
+                <div key={m}>
+                  {m} → {p}
+                </div>
+              ))}
+            </div>
+          </label>
         )}
       </div>
     </Section>
@@ -1107,6 +1227,20 @@ const DURATION_RE = /^(\d+(?:\.\d+)?(?:ms|h|m|s))+$/;
 
 function isDuration(v: string): boolean {
   return DURATION_RE.test(v.trim());
+}
+
+/** The engine's spelling ("5m0s") rendered as one clean unit ("5m"). */
+function shortCooldown(v: string): string {
+  if (!isDuration(v)) return v;
+  let total = 0;
+  for (const part of v.matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/g)) {
+    const n = Number(part[1]);
+    total += part[2] === "h" ? n * 3600 : part[2] === "m" ? n * 60 : part[2] === "s" ? n : n / 1000;
+  }
+  if (total <= 0) return v;
+  if (total >= 3600 && total % 3600 === 0) return `${total / 3600}h`;
+  if (total >= 60) return `${Math.round(total / 60)}m`;
+  return `${Math.round(total)}s`;
 }
 
 /** Integer field that never turns a cleared box into a zero: an empty input
@@ -1247,38 +1381,29 @@ function AccessSection({
         !res.error && <Skeleton h={60} />
       ) : (
         <>
-          <div className="flex flex-wrap items-center gap-x-8 gap-y-3 py-2">
-            <span className="font-mono text-tiny text-mid">
-              Sign-in{" "}
-              <span className="text-hi">{settings.auth.auth_mode === "gateway" ? "gateway trust" : "password"}</span>
-            </span>
-            <span className="font-mono text-tiny text-mid">
-              Address{" "}
-              <span className="text-hi">
-                {settings.bind.host}:{settings.bind.port}
-              </span>
-            </span>
-            {(version !== "" || uptime !== null) && (
-              <span className="font-mono text-tiny text-mid">
-                {version !== "" && (
-                  <>
-                    version <span className="text-hi">{version}</span>
-                  </>
-                )}
-                {version !== "" && uptime !== null && " · "}
-                {uptime !== null && <>up {fmtUptime(uptime)}</>}
-              </span>
-            )}
-            {settings.first_run && (
-              <span className="font-mono text-tiny" style={{ color: "var(--color-warn)" }}>
-                no config.yaml yet — defaults are in use
-              </span>
-            )}
-            <span className="flex-1" />
+          <div className="ledger max-w-[860px]">
+            {[
+              ["Gateway trust", settings.auth.auth_mode === "gateway" ? "gateway trust" : "password"],
+              ["Address", `${settings.bind.host}:${settings.bind.port}`],
+              ...(version !== "" ? [["Version", version] as [string, string]] : []),
+              ...(uptime !== null ? [["Uptime", fmtUptime(uptime)] as [string, string]] : []),
+            ].map(([label, value]) => (
+              <div key={label} className="flex items-baseline justify-between gap-4 py-2 border-b border-line last:border-0">
+                <span className="font-mono text-tiny text-mid">{label}</span>
+                <span className="font-mono text-tiny text-hi tabular truncate" title={value}>{value}</span>
+              </div>
+            ))}
+          </div>
+          {settings.first_run && (
+            <p className="font-mono text-tiny mt-2" style={{ color: "var(--color-warn)" }}>
+              no config.yaml yet — defaults are in use
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-1.5 mt-3">
             <OpButton onClick={() => setPwOpen((v) => !v)} disabled={pwBusy}>
               {pwOpen ? "Cancel" : "Change password"}
             </OpButton>
-            <OpButton danger onClick={() => void signOut()} disabled={signingOut}>
+            <OpButton disabled={signingOut} onClick={() => void signOut()}>
               {signingOut ? "Signing out…" : "Sign out"}
             </OpButton>
           </div>
@@ -1290,7 +1415,7 @@ function AccessSection({
                   Gateway secret <span className="text-hi">{secretSet ? "set" : "not set"}</span>
                 </span>
                 {!confirmRotate && (
-                  <OpButton danger onClick={() => setConfirmRotate(true)} disabled={rotating}>
+                  <OpButton onClick={() => setConfirmRotate(true)} disabled={rotating}>
                     Regenerate secret
                   </OpButton>
                 )}

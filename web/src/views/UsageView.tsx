@@ -9,7 +9,7 @@ import { LineChart, type Line } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { Dropdown } from "../components/Dropdown";
 import { fmtAgo, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, shortDuration, startOfHour, tzLabel } from "../lib/format";
-import { Empty, Kpi, OpButton, RankRow, Section } from "../components/ui";
+import { Empty, Kpi, OpButton, RankRow, segArrowNav, Section } from "../components/ui";
 
 type Metric = "tokens" | "requests";
 type SpeedMetric = "latency" | "ttft" | "tok/s";
@@ -220,7 +220,7 @@ export default function UsageView() {
       {/* the h1 is the view; the range is ONE control beside it. The header is
           a fixed two-line slot so switching ranges moves nothing. */}
       <div className="md:flex md:items-center md:justify-between gap-x-6 mb-8">
-        <div className="min-w-0 h-[52px] overflow-hidden md:w-[560px] md:shrink-0">
+        <div className="min-w-0 md:w-[560px] md:shrink-0">
           <div className="flex items-center gap-3">
             <h1 className="text-lead font-medium tracking-normal leading-none truncate">Usage</h1>
             <Dropdown
@@ -230,7 +230,7 @@ export default function UsageView() {
               onChange={(v) => setRange(v as RangeId)}
             />
           </div>
-          <p className="font-mono text-tiny text-low mt-1.5 truncate">
+          <p className="font-mono text-[12px] text-low mt-1.5 truncate">
             {[
               tzLabel(),
               dataStart > 0 && dataStart > win.from.getTime() ? `data from ${fmtDay(new Date(dataStart))}` : null,
@@ -552,7 +552,7 @@ function Body({
       >
         <TodayStrip summary={summary} />
         <div className="bg-bg1 border border-line rounded-panel p-3">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Kpi
               label="Tokens"
               value={tokenTotal}
@@ -588,17 +588,15 @@ function Body({
                 </span>
               }
             />
-            <Kpi
-              label="Models"
-              value={modelBoard.length}
-              fmt={fmtInt}
-              sub={<span title={`${fmtInt(modelBoard.length)} models served traffic in this window`}>with traffic</span>}
-            />
           </div>
+          <p className="font-mono text-tiny text-low mt-3 pt-3 border-t border-line">
+            {fmtInt(modelBoard.length)} models with traffic
+            {models && models.length > 0 ? ` · ${fmtInt(models.length)} enabled` : ""}
+          </p>
           {quotaStrip.length > 0 && (
             <div className="mt-3 pt-3 border-t border-line space-y-1.5">
               {quotaStrip.map((q) => (
-                <div key={q.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-tiny">
+                <div key={q.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[13px]">
                   <span className="text-mid w-28 truncate" title={q.id}>{q.id}</span>
                   {q.windows.map((w, i) => (
                     <span key={i} className="flex items-center gap-1.5">
@@ -611,7 +609,7 @@ function Body({
                   ))}
                 </div>
               ))}
-              <p className="font-mono text-tiny text-low">updates on the next request each account serves</p>
+              <p className="font-mono text-[13px] text-low">updates on the next request each account serves</p>
             </div>
           )}
         </div>
@@ -622,11 +620,11 @@ function Body({
           <div className="mt-5 min-h-[120px]">
             <div className="flex items-baseline justify-between gap-4 mb-1">
               <span className="font-mono text-mono font-medium text-mid">Errors · {win.title}</span>
-              <span className="font-mono text-tiny tabular" style={{ color: "var(--color-warn)" }}>
+              <span className="font-mono text-[12px] tabular" style={{ color: "var(--color-warn)" }}>
                 {fmtInt(totals.errors)} · {fmtPct(totals.errors, totals.requests, 1)} of requests
               </span>
             </div>
-            <div className="sm:hidden flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-tiny pt-1">
+            <div className="sm:hidden flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[13px] pt-1">
               {kindRows.filter((r) => r.errors > 0).map((r) => (
                 <span key={r.key} className="text-mid">
                   {r.label} <span className="text-hi tabular">{fmtInt(r.errors)}</span>
@@ -637,7 +635,7 @@ function Body({
               {kindRows.filter((r) => r.errors > 0).map((r) => (
                 <div
                   key={r.key}
-                  className="flex items-baseline justify-between gap-4 py-2 border-b border-line font-mono text-tiny"
+                  className="flex items-baseline justify-between gap-4 py-2 border-b border-line font-mono text-[13px]"
                 >
                   <span className="text-mid truncate" title={r.raw}>{r.label}</span>
                   <span className="text-hi tabular shrink-0">{fmtInt(r.errors)}</span>
@@ -653,10 +651,10 @@ function Body({
       <Section
         icon="trend"
         title="Usage"
-        className="mt-6"
+        className="mt-8"
         right={
           <div className="flex flex-wrap items-center gap-2">
-            <nav className="seg" aria-label="Chart shape">
+            <nav className="seg" aria-label="Chart shape" onKeyDown={segArrowNav}>
               <button aria-pressed={chartShape === "daily"} onClick={() => setChartShape("daily")}>
                 Daily
               </button>
@@ -664,7 +662,7 @@ function Body({
                 Cumulative
               </button>
             </nav>
-            <nav className="seg" aria-label="Metric">
+            <nav className="seg" aria-label="Metric" onKeyDown={segArrowNav}>
               <button aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>
                 Tokens
               </button>
@@ -717,9 +715,9 @@ function Body({
                 ? "TTFT per model"
                 : "Output tokens per second"
           }
-          className="mt-6"
+          className="mt-8"
           right={
-            <nav className="seg" aria-label="Speed metric">
+            <nav className="seg" aria-label="Speed metric" onKeyDown={segArrowNav}>
               {(["latency", "ttft", "tok/s"] as const).map((sm) => (
                 <button key={sm} aria-pressed={speedMetric === sm} onClick={() => setSpeedMetric(sm)}>
                   {sm === "tok/s" ? "Output/s" : sm === "ttft" ? "TTFT" : "Latency"}
@@ -743,7 +741,7 @@ function Body({
 
       {/* 4 · models + providers — one row, one row component */}
       <div className="grid gap-10 md:grid-cols-12 mt-6">
-        <Section icon="layers" title="Models" className="md:col-span-7 min-w-0">
+        <Section icon="layers" title="Models" className="md:col-span-7 min-w-0 mt-8">
           {modelBoard.length === 0 ? (
             <Empty note="No traffic in this window" />
           ) : (
@@ -760,7 +758,7 @@ function Body({
                           <span className="tail" style={{ color: providerColor(prov), borderColor: `${providerColor(prov)}44` }}>
                             {tailCode(r.group)}
                           </span>
-                          <span className="text-mid text-caption truncate">{r.group || "Unknown"}</span>
+                          <span className="truncate text-[15px] text-hi max-[430px]:whitespace-normal max-[430px]:leading-snug">{r.group || "Unknown"}</span>
                         </span>
                       }
                       meta={`${fmtInt(r.requests)} req`}
@@ -774,7 +772,7 @@ function Body({
               {modelBoard.length > MODELS_PREVIEW && (
                 <button
                   onClick={() => setShowAllModels((v) => !v)}
-                  className="block w-full text-left min-h-[40px] font-mono text-tiny text-low hover:text-hi transition-colors mt-1"
+                  className="block w-full text-left min-h-[40px] font-mono text-[12px] text-low hover:text-hi transition-colors mt-1"
                 >
                   {showAllModels ? "Show fewer" : `Show all ${fmtInt(modelBoard.length)} models`}
                 </button>
@@ -783,7 +781,7 @@ function Body({
           )}
         </Section>
 
-        <Section icon="boxes" title="Providers" className="md:col-span-5 min-w-0">
+        <Section icon="boxes" title="Providers" className="md:col-span-5 min-w-0 mt-8">
           {providerBoard.length === 0 ? (
             <Empty note="No traffic in this window" />
           ) : (
@@ -805,7 +803,7 @@ function Body({
       </div>
 
       {/* 5 · accounts — top three, expand on demand */}
-      <Section icon="users" title="Accounts" className="mt-6">
+      <Section icon="users" title="Accounts" className="mt-8">
         {accountBoard.length === 0 ? (
           <Empty note="No traffic in this window" />
         ) : (
@@ -829,7 +827,7 @@ function Body({
             {accountBoard.length > ACCOUNTS_PREVIEW && (
               <button
                 onClick={() => setShowAllAccounts((v) => !v)}
-                className="block w-full text-left min-h-[40px] font-mono text-tiny text-low hover:text-hi transition-colors mt-1"
+                className="block w-full text-left min-h-[40px] font-mono text-[12px] text-low hover:text-hi transition-colors mt-1"
               >
                 {showAllAccounts ? "Show fewer" : `Show all ${fmtInt(accountBoard.length)} accounts`}
               </button>
@@ -839,7 +837,7 @@ function Body({
       </Section>
 
       {/* 6 · quota — every account that reports windows, full width */}
-      <Section icon="gauge" title="Quota" className="mt-6">
+      <Section icon="gauge" title="Quota" className="mt-8">
         {quotaStrip.length === 0 ? (
           <p className="text-caption text-low py-3">Appears after the first served request</p>
         ) : (
@@ -875,7 +873,7 @@ function Body({
       </Section>
 
       {/* 7 · api keys — one table: key, last used, scope, actions */}
-      <Section icon="wrench" title="API keys" className="mt-6">
+      <Section icon="wrench" title="API keys" className="mt-8">
         {activeKeys.length === 0 && revokedKeys.length === 0 ? (
           <Empty note="No keys yet — machines need one to send traffic" />
         ) : (
@@ -890,15 +888,15 @@ function Body({
               {(showAllKeys ? activeKeys : activeKeys.slice(0, KEYS_PREVIEW)).map((r) => (
                 <div key={r.group || "unknown"} className="grid md:grid-cols-[minmax(0,1fr)_140px_minmax(0,180px)_auto] gap-x-4 gap-y-1 items-center py-2.5 border-b border-line hover:bg-bg1 transition-colors">
                   <span className="font-mono text-[13px] text-hi min-w-0 truncate" title={r.group || "Unknown"}>{r.group || "Unknown"}</span>
-                  <span className="font-mono text-tiny text-mid">{r.lastUsed}</span>
-                  <span className="font-mono text-tiny text-low truncate" title={r.scope}>{r.scope}</span>
+                  <span className="font-mono text-[12px] text-mid">{r.lastUsed}</span>
+                  <span className="font-mono text-[12px] text-low truncate" title={r.scope}>{r.scope}</span>
                 </div>
               ))}
             </div>
             {activeKeys.length > KEYS_PREVIEW && (
               <button
                 onClick={() => setShowAllKeys((v) => !v)}
-                className="block w-full text-left min-h-[40px] font-mono text-tiny text-low hover:text-hi transition-colors"
+                className="block w-full text-left min-h-[40px] font-mono text-[12px] text-low hover:text-hi transition-colors"
               >
                 {showAllKeys ? "Show fewer" : `Show all ${fmtInt(activeKeys.length)} keys`}
               </button>
@@ -907,7 +905,7 @@ function Body({
               <div className="mt-2">
                 <button
                   onClick={() => setShowRevokedKeys((v) => !v)}
-                  className="block w-full text-left min-h-[40px] font-mono text-tiny text-low hover:text-mid transition-colors"
+                  className="block w-full text-left min-h-[40px] font-mono text-[12px] text-low hover:text-mid transition-colors"
                 >
                   {showRevokedKeys ? "▾" : "▸"} {fmtInt(revokedKeys.length)} revoked
                 </button>
@@ -939,7 +937,7 @@ function TodayStrip({ summary }: { summary: SummaryX | null }) {
   if (!summary?.today) return null;
   const t = summary.today;
   return (
-    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mb-4 font-mono text-tiny">
+    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mb-4 font-mono text-[13px">
       <span className="text-low">Today</span>
       <span className="text-hi tabular">
         {fmtInt(t.requests)} <span className="text-low">req</span>

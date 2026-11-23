@@ -222,7 +222,7 @@ function Rail({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
     >
       <div className="flex flex-col items-center gap-1.5 mb-6">
         <span className="beacon" aria-hidden />
-        <span className="font-mono text-[10px] text-mid leading-none">hangar</span>
+        <span className="font-mono text-[12px] text-mid leading-none">hangar</span>
       </div>
       <nav className="flex flex-col gap-1.5" aria-label="Views">
         {NAV_MAIN.map(([id, icon, label]) => (

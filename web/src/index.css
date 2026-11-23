@@ -265,8 +265,8 @@
     overflow: hidden;
   }
 
-  /* KPI cards: raised fill, hairline, fixed height — the row is a small
-     panel and the cards inside it never move when ranges switch. */
+  /* KPI cards: raised fill, hairline. Desktop fixed height; phones compact
+     figures with tight interiors — the row is two cards, never a wall. */
   .kpi {
     min-width: 0;
     height: 118px;
@@ -275,6 +275,16 @@
     border: 1px solid var(--color-line);
     border-radius: 10px;
     animation: rise var(--motion-base) var(--motion-ease) backwards;
+  }
+  @media (max-width: 639px) {
+    .kpi {
+      height: auto;
+      min-height: 0;
+      padding: 10px 12px;
+    }
+    .kpi .kpi-num {
+      font-size: 24px;
+    }
   }
   @media (max-width: 639px) {
     .kpi {
@@ -472,18 +482,10 @@
     /* display:none when closed: a visibility-hidden box still lays out and,
        anchored past a narrow viewport, would widen the layout viewport */
     display: none;
-    transform: translateY(-6px) scale(0.98);
     transform-origin: top right;
   }
   .dd.open .dd-menu {
     display: block;
-    animation: dd-in var(--motion-base) var(--motion-ease);
-  }
-  @keyframes dd-in {
-    from {
-      opacity: 0;
-      transform: translateY(-6px) scale(0.98);
-    }
   }
   /* narrow screens: anchor to the trigger's left edge so the menu can never
      leave the viewport */
@@ -681,5 +683,13 @@
   }
   .rank-row {
     min-width: 0;
+  }
+}
+
+/* phones: chip controls get real touch targets */
+@media (max-width: 639px) {
+  .chip-btn {
+    min-height: 44px;
+    padding: 0 14px;
   }
 }

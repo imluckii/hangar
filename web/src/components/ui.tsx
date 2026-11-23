@@ -165,6 +165,17 @@ export function Skeleton({ h = 250 }: { h?: number }) {
   return <div className="skeleton w-full" style={{ height: h }} />;
 }
 
+/** Segmented controls: arrow keys rove inside the group, Tab stays free. */
+export function segArrowNav(e: React.KeyboardEvent<HTMLElement>) {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  const btns = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
+  const i = btns.indexOf(document.activeElement as HTMLButtonElement);
+  if (i < 0) return;
+  e.preventDefault();
+  const next = e.key === "ArrowRight" ? (i + 1) % btns.length : (i + btns.length - 1) % btns.length;
+  btns[next].focus();
+}
+
 /**
  * The one quiet action button — Settings rows, section headers, retries.
  * Hover steps the surface, press scales, focus ring comes from the base rule.

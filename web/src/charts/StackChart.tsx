@@ -365,9 +365,9 @@ export function StackChart({
 
       {/* tooltip — floating card on desktop; on phones a fixed strip above
           the plot so inspection never covers the chart */}
-      {narrow && (
+      {narrow && active != null && (
         <div className="tip-strip" aria-live="polite">
-          {active != null && groups[active] ? (
+          {groups[active] && (
             <>
               <span className="font-mono text-[13px] text-hi">{groups[active].label}</span>
               <span className="font-mono text-tiny text-mid truncate">
@@ -383,8 +383,6 @@ export function StackChart({
                 total {valueFmt(totals[active] ?? 0)}
               </span>
             </>
-          ) : (
-            <span className="font-mono text-tiny text-low">touch the chart to inspect a bucket</span>
           )}
         </div>
       )}

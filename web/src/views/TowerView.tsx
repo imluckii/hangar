@@ -3,7 +3,7 @@ import { api } from "../api/client";
 import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, tailCode } from "../lib/palette";
-import { Empty, Skeleton } from "../components/ui";
+import { Empty, Skeleton, segArrowNav } from "../components/ui";
 import { Dropdown } from "../components/Dropdown";
 
 /** Rows the feed keeps. */
@@ -67,6 +67,8 @@ function rowClock(e: RequestEvent): string {
 }
 
 const isFailure = (e: RequestEvent) => e.status !== 499 && e.error_kind !== "cancel" && (e.status >= 400 || !!e.error_kind);
+const isCancel = (e: RequestEvent) => e.status === 499 || e.error_kind === "cancel";
+const isFailureOrCancel = (e: RequestEvent) => isFailure(e) || isCancel(e);
 
 /** The tower: every request the pool served, live. */
 export default function TowerView() {
@@ -209,11 +211,13 @@ export default function TowerView() {
         e.model.toLowerCase().includes(search.toLowerCase()) ||
         (e.key_name ?? "").toLowerCase().includes(search.toLowerCase())),
   );
-  const shown = (errorsOnly ? filtered.filter(isFailure) : filtered).slice(0, CAP);
+  const shown = (errorsOnly ? filtered.filter(isFailureOrCancel) : filtered).slice(0, CAP);
   const providersInFeed = [...new Set(merged.map((e) => e.provider).filter(Boolean))];
   const accountsInFeed = [...new Set(merged.map((e) => e.key_name).filter(Boolean))].sort();
   const modelsInFeed = [...new Set(merged.map((e) => e.model).filter(Boolean))].sort();
-  const recentErr = merged.filter((e) => isFailure(e) && Date.now() - eventMs(e) < 5 * 60_000).length;
+  const recent = merged.filter((e) => Date.now() - eventMs(e) < 5 * 60_000);
+  const recentErr = recent.filter(isFailure).length;
+  const recentCancels = recent.filter((e) => !isFailure(e) && isCancel(e)).length;
 
   const connLabel = conn === "live" ? "live" : conn === "disconnected" ? "disconnected" : "connecting";
   const feedLabel =
@@ -245,7 +249,7 @@ export default function TowerView() {
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <nav className="seg" aria-label="Row density">
+          <nav className="seg" aria-label="Row density" onKeyDown={segArrowNav}>
             <button aria-pressed={!compact} onClick={() => setCompact(false)}>
               Comfortable
             </button>
@@ -253,7 +257,7 @@ export default function TowerView() {
               Compact
             </button>
           </nav>
-          <nav className="seg" aria-label="Status">
+          <nav className="seg" aria-label="Status" onKeyDown={segArrowNav}>
             <button aria-pressed={!errorsOnly} onClick={() => setErrorsOnly(false)}>
               All
             </button>
@@ -273,10 +277,11 @@ export default function TowerView() {
       </div>
 
       {/* filter row: provider chips, client dropdown, live in the window */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-2 mb-4">
-        <span className="font-mono text-tiny text-low mr-1">filter</span>
+        {/* filter bar — single-line scroller on phones, wraps on desktop */}
+        <div className="flex flex-nowrap md:flex-wrap items-center gap-x-2 gap-y-2 mb-4 overflow-x-auto md:overflow-visible pb-1 md:pb-0">
+        <span className="font-mono text-tiny text-low mr-1 shrink-0">filter</span>
         <button
-          className={`chip-btn${providerFilter === null ? " on" : ""}`}
+          className={`chip-btn shrink-0${providerFilter === null ? " on" : ""}`}
           aria-pressed={providerFilter === null}
           onClick={() => setProviderFilter(null)}
         >
@@ -285,7 +290,7 @@ export default function TowerView() {
         {providersInFeed.map((p) => (
           <button
             key={p}
-            className={`chip-btn${providerFilter === p ? " on" : ""}`}
+            className={`chip-btn shrink-0${providerFilter === p ? " on" : ""}`}
             aria-pressed={providerFilter === p}
             onClick={() => setProviderFilter(providerFilter === p ? null : p)}
           >
@@ -295,7 +300,7 @@ export default function TowerView() {
         ))}
         <Dropdown
           ariaLabel="Client"
-          className="w-44"
+          className="w-44 shrink-0"
           items={[
             { value: "", label: "All clients" },
             ...accountsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: a })),
@@ -305,7 +310,7 @@ export default function TowerView() {
         />
         <Dropdown
           ariaLabel="Model"
-          className="w-52"
+          className="w-52 shrink-0"
           items={[
             { value: "", label: "All models" },
             ...modelsInFeed.filter((m): m is string => Boolean(m)).map((m) => ({ value: m, label: m })),
@@ -318,14 +323,14 @@ export default function TowerView() {
           onChange={(e) => setSearch(e.target.value)}
           placeholder="search"
           aria-label="Search model or client"
-          className="bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-tiny text-hi md:min-h-[34px] w-40"
+          className="bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-tiny text-hi md:min-h-[34px] min-h-[44px] w-40 shrink-0"
         />
         <span
-          className="ml-auto font-mono text-tiny tabular"
-          title="Failures in the last five minutes"
-          style={{ color: recentErr > 0 ? "var(--color-warn)" : "var(--color-low)" }}
+          className="ml-auto font-mono text-[12px] tabular shrink-0"
+          title="Failures and client cancels in the last five minutes"
+          style={{ color: recentErr + recentCancels > 0 ? "var(--color-warn)" : "var(--color-low)" }}
         >
-          {recentErr} err / 5m
+          {recentCancels} cancels · {recentErr} err / 5m
         </span>
       </div>
 
