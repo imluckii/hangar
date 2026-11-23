@@ -132,12 +132,12 @@
     color: var(--color-label3);
   }
 
-  /* ---- large title + section headers ---- */
+  /* ---- page title (tightened: the first card starts higher on phone) ---- */
   .large-title {
-    font-size: var(--text-title);
+    font-size: 26px;
     font-weight: 700;
-    letter-spacing: -0.022em;
-    line-height: 1.05;
+    letter-spacing: -0.02em;
+    line-height: 1.1;
   }
   /* Section headers: 13px uppercase. Secondary-label color — the tertiary
      0.3 alpha is reserved for decorative glyphs (it fails AA as text). */
@@ -299,9 +299,11 @@
   .chip:hover {
     color: var(--color-label);
   }
+  /* selected = quiet gray + semibold; the accent stays on data and links */
   .chip.on {
-    background: var(--color-accent);
-    color: #fff;
+    background: var(--color-card3);
+    color: var(--color-label);
+    font-weight: 600;
   }
 
   /* ---- fields (iOS form fill) ---- */
@@ -509,14 +511,6 @@
   .frostbar {
     background: rgb(18 18 20 / 0.9);
   }
-  /* the sticky view rail: compact title + the view's primary control */
-  .rail-row {
-    min-height: 52px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
   /* sidebar nav rows: iOS hover fill */
   .nav-row {
     display: flex;
@@ -538,6 +532,43 @@
   .nav-row.on {
     color: var(--color-accent);
     background: rgb(10 132 255 / 0.12);
+  }
+
+  /* data-arrival entrance: cards fade/rise once, with a small stagger.
+     Numbers render final immediately — nothing tweens. */
+  .card-in {
+    animation: card-in var(--motion-base) var(--motion-ease) both;
+  }
+
+  /* the errors ledger's expand-in-place: animate height, not contents */
+  .expandable {
+    overflow: hidden;
+    transition: max-height 280ms var(--motion-ease), mask-image 280ms linear;
+  }
+  .expandable.clamped {
+    mask-image: linear-gradient(to bottom, black 55%, transparent 96%);
+    -webkit-mask-image: linear-gradient(to bottom, black 55%, transparent 96%);
+  }
+
+  /* disclosure rows (Live filters) */
+  .disclosure {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 4px;
+    font-size: var(--text-footnote);
+    font-weight: 500;
+    color: var(--color-label2);
+  }
+  .disclosure:hover {
+    color: var(--color-label);
+  }
+  .disclosure svg {
+    transition: transform var(--motion-base) var(--motion-ease);
+  }
+  .disclosure[aria-expanded="true"] svg {
+    transform: rotate(90deg);
   }
 
   /* status word dot */
@@ -692,21 +723,6 @@
   .sheet-body-scroll {
     overscroll-behavior: contain;
   }
-
-  /* the settings anchor rail sets --rail-h at runtime; sections pin below it */
-  .sec-anchor {
-    scroll-margin-top: calc(var(--rail-h, 64px));
-  }
-  .chip-rail {
-    display: flex;
-    gap: 8px;
-    overflow-x: auto;
-    scrollbar-width: none;
-    padding: 8px 0;
-  }
-  .chip-rail::-webkit-scrollbar {
-    display: none;
-  }
 }
 
 @keyframes fade-in {
@@ -748,6 +764,12 @@
     transform: translateY(6px);
   }
 }
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
 @keyframes row-enter {
   from {
     opacity: 0;
@@ -782,9 +804,15 @@
   .feed-arrival,
   .rise,
   .toast-in,
+  .card-in,
   .skeleton {
     animation: none !important;
     transform: none !important;
+  }
+  .expandable {
+    transition: none !important;
+    mask-image: none !important;
+    -webkit-mask-image: none !important;
   }
 }
 

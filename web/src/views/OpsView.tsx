@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings } from "../api/types";
 import { fmtCompact, fmtInt, fmtStamp, shortDuration } from "../lib/format";
@@ -61,107 +61,38 @@ export default function OpsView() {
     return () => clearInterval(timer);
   }, [loadAccounts, loadKeys, loadEnvs, loadModels, loadRouting, loadSettings, loadStatus, poll]);
 
-  const [activeSec, setActiveSec] = useState<string>("accounts");
-  useEffect(() => {
-    const onScroll = () => {
-      let cur: string = "accounts";
-      for (const s of SECTIONS) {
-        const el = document.getElementById(`sec-${s.id}`);
-        if (el && el.getBoundingClientRect().top <= 130) cur = s.id;
-      }
-      setActiveSec(cur);
-    };
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
-
-  // The rail's real height drives the anchor scroll-margin — a wrapped or
-  // unwrapped chip row both pin headings just below it, never under it.
-  const railRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const rail = railRef.current;
-    if (!rail) return;
-    const apply = () => {
-      const h = Math.round(rail.getBoundingClientRect().height);
-      document.documentElement.style.setProperty("--rail-h", `${h + 8}px`);
-    };
-    apply();
-    const ro = new ResizeObserver(apply);
-    ro.observe(rail);
-    return () => ro.disconnect();
-  }, []);
-
+  // No navigation header: the page is the sections, in reading order.
   return (
-    <div className="rise mx-auto w-full max-w-[880px] px-4 md:px-8 pt-[max(14px,env(safe-area-inset-top,0px))] md:pt-8 pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-16">
-      <h1 className="large-title">Settings</h1>
-      {/* the section rail — one horizontally-scrolling chip row, at every
-          width; the sticky in-page nav (the desktop replacement included) */}
-      <div
-        ref={railRef}
-        className="sticky top-0 z-30 -mx-4 px-4 frostbar border-b border-sep"
-        style={FROST24}
-      >
-        <div className="chip-rail" style={{ paddingTop: "calc(env(safe-area-inset-top, 0px) + 8px)", marginTop: "calc(env(safe-area-inset-top, 0px) * -1)" }}>
-          {SECTIONS.map((s) => (
-            <button
-              key={s.id}
-              className={`chip shrink-0${activeSec === s.id ? " on" : ""}`}
-              aria-current={activeSec === s.id ? "true" : undefined}
-              onClick={() => scrollToSection(s.id)}
-            >
-              {s.label}
-            </button>
-          ))}
+    <div className="rise mx-auto w-full max-w-[880px] px-4 md:px-8 pt-[max(10px,env(safe-area-inset-top,0px))] md:pt-5 pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-14">
+      <h1 className="large-title mb-4">Settings</h1>
+      <div className="min-w-0 space-y-6">
+        <div id="sec-accounts" className="card-in">
+          <AccountsSection res={accounts} reload={loadAccounts} />
         </div>
-      </div>
-      <div className="pt-6">
-        <div className="min-w-0 space-y-7">
-          <div id="sec-accounts" className="sec-anchor">
-            <AccountsSection res={accounts} reload={loadAccounts} />
-          </div>
-          <div id="sec-keys" className="sec-anchor">
-            <KeysSection res={keys} reload={loadKeys} />
-          </div>
-          <div id="sec-models" className="sec-anchor">
-            <ModelsSection res={models} />
-          </div>
-          <div id="sec-routing" className="sec-anchor">
-            <RoutingSection res={routing} />
-          </div>
-          <div id="sec-access" className="sec-anchor">
-            <AccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
-          </div>
-          <div id="sec-environments" className="sec-anchor">
-            <EnvironmentsSection
-              res={envs}
-              onRemoved={() => {
-                void loadEnvs();
-                void loadKeys(); // the machine's consumer key went with it
-              }}
-            />
-          </div>
-          {/* tail spacer: just enough runway for the last section to pin
-              below the rail — never a full blank viewport */}
-          <div className="min-h-[calc(100dvh-300px)]" aria-hidden="true" />
+        <div id="sec-keys" className="card-in" style={{ animationDelay: "40ms" }}>
+          <KeysSection res={keys} reload={loadKeys} />
+        </div>
+        <div id="sec-models" className="card-in" style={{ animationDelay: "80ms" }}>
+          <ModelsSection res={models} />
+        </div>
+        <div id="sec-routing" className="card-in" style={{ animationDelay: "120ms" }}>
+          <RoutingSection res={routing} />
+        </div>
+        <div id="sec-access" className="card-in" style={{ animationDelay: "160ms" }}>
+          <AccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
+        </div>
+        <div id="sec-environments" className="card-in" style={{ animationDelay: "200ms" }}>
+          <EnvironmentsSection
+            res={envs}
+            onRemoved={() => {
+              void loadEnvs();
+              void loadKeys(); // the machine's consumer key went with it
+            }}
+          />
         </div>
       </div>
     </div>
   );
-}
-
-/** The section list, in reading order. */
-const SECTIONS = [
-  { id: "accounts", label: "accounts" },
-  { id: "keys", label: "keys" },
-  { id: "models", label: "models" },
-  { id: "routing", label: "routing" },
-  { id: "access", label: "access" },
-  { id: "environments", label: "environments" },
-] as const;
-
-function scrollToSection(id: string) {
-  document.getElementById(`sec-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 /* ---------- load state ---------- */

@@ -1,13 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api/client";
 import type { AggRow } from "../lib/ranges";
 import { RANGES, resolveWindow, sumRows, type RangeId, type Window } from "../lib/ranges";
-import { DAY_MS, MIN_BASELINE_DAYS } from "../lib/ranges";
 import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, Summary } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
-import { FROST24 } from "../charts/theme";
 import { Empty, Figure, MenuButton, RankRow, Segmented } from "../components/ui";
 import { fmtAgo, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, shortDuration, startOfHour, tzLabel } from "../lib/format";
 
@@ -46,6 +44,36 @@ type SummaryX = Summary & {
 
 type UsageArgs = Parameters<typeof api.usage>[0];
 
+/** The delta caption's period name for each range. "All" has none — there
+ *  is nothing upstream of the whole store to compare against. */
+const PERIOD_NAME: Record<RangeId, string> = {
+  "24h": "last 24 hours",
+  "7d": "last 7 days",
+  "30d": "last 30 days",
+  all: "",
+};
+
+/** Middot separator that vanishes with the caption it followed. */
+function Dot({ show }: { show: boolean }) {
+  if (!show) return null;
+  return <span aria-hidden>{" · "}</span>;
+}
+
+/** One honest period-delta caption: "▲ 12% from last 7 days". Neutral
+ *  white for tokens and latency — no fake celebration; the green/red
+ *  semantics stay reserved for errors. Omitted unless the numbers are real. */
+function DeltaCaption({ cur, before, period }: { cur: number; before: number | undefined; period: string }) {
+  if (!before || before <= 0 || !period) return null;
+  const pct = Math.round(((cur - before) / before) * 100);
+  if (pct === 0) return <span>flat from {period}</span>;
+  const up = pct > 0;
+  return (
+    <span className="tnum">
+      {up ? "▲" : "▼"} {Math.abs(pct)}% from {period}
+    </span>
+  );
+}
+
 /**
  * One usage query, typed against the new contract. The cast bridges
  * api/types.ts while it is being retyped in parallel (group_by gained
@@ -68,7 +96,7 @@ const KIND_BUCKET: Record<string, string> = {
   transient: "transient",
 };
 
-const VIEW = "rise mx-auto w-full max-w-[880px] px-4 md:px-8 pt-[max(14px,env(safe-area-inset-top,0px))] md:pt-8 pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-16";
+const VIEW = "rise mx-auto w-full max-w-[880px] px-4 md:px-8 pt-[max(10px,env(safe-area-inset-top,0px))] md:pt-5 pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-14";
 
 export default function UsageView() {
   // the clock ticks: a panel left open must not report yesterday's window
@@ -101,8 +129,9 @@ export default function UsageView() {
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [summary, setSummary] = useState<SummaryX | null>(null);
   const [chartShape, setChartShape] = useState<"daily" | "cumulative">("daily");
-  /** The previous equal span, only when the store holds all of it. */
-  const [prev, setPrev] = useState<{ tokens: number; latency: number; span: string } | null>(null);
+  /** The previous equal span, only when the store holds all of it. "All" has
+   *  nothing upstream to compare against — no caption is shown there. */
+  const [prev, setPrev] = useState<{ tokens: number; latency: number; period: string } | null>(null);
   const periodRef = useRef("");
 
   useEffect(() => {
@@ -189,13 +218,14 @@ export default function UsageView() {
     };
   }, [win, nonce]);
 
-  // Honest deltas: the previous equal span, only when retention holds all of
-  // it — a partial baseline is not a growth rate.
+  // Honest period deltas: the previous equal window, fetched from the same
+  // usage API. Shown only when retention actually covers the previous window
+  // and it held traffic — otherwise the line is omitted, never guessed.
   useEffect(() => {
     setPrev(null);
+    if (range === "all") return; // nothing upstream of "All" to compare with
     const end = win.from.getTime();
     const start = end - (win.to.getTime() - end);
-    if (end - start < MIN_BASELINE_DAYS * DAY_MS) return;
     if (dataStart > 0 && dataStart > start) return;
     let dead = false;
     fetchUsage({ from: new Date(start), to: new Date(end), bucket: "hour", group_by: "none" })
@@ -206,7 +236,7 @@ export default function UsageView() {
         setPrev({
           tokens: t.in + t.out,
           latency: t.latencySum / t.requests,
-          span: RANGES.find((x) => x.id === range)?.label ?? "prior period",
+          period: PERIOD_NAME[range],
         });
       })
       .catch(() => {
@@ -219,31 +249,19 @@ export default function UsageView() {
 
   return (
     <div className={VIEW}>
-      {/* the view rail: compact title + the range control, always reachable */}
-      <div className="sticky top-0 z-30 -mx-4 md:-mx-8 px-4 md:px-8 frostbar border-b border-sep" style={FROST24}>
-        <div className="rail-row max-w-[880px] mx-auto md:!max-w-none">
-          <span className="text-body font-semibold text-label">Usage</span>
-          <MenuButton
-            ariaLabel="Range"
-            items={RANGES.map(({ id, label }) => ({
-              value: id,
-              label: label === "All · kept 30d" ? "All" : label,
-              note: label === "All · kept 30d" ? "kept 30 days" : undefined,
-            }))}
-            faceLabel={RANGES.find((r) => r.id === range)?.label === "All · kept 30d" ? "All · 30d" : RANGES.find((r) => r.id === range)?.label}
-            value={range}
-            onChange={(v) => setRange(v as RangeId)}
-          />
-        </div>
+      {/* the header scrolls with the page — one quiet row: title + range */}
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="large-title">Usage</h1>
+        <MenuButton
+          ariaLabel="Range"
+          items={RANGES.map(({ id }) => ({ value: id, label: id === "all" ? "All" : id }))}
+          value={range}
+          onChange={(v) => setRange(v as RangeId)}
+        />
       </div>
-
-      {/* the h1 is the view; the header is a fixed two-line slot so switching
-          ranges moves nothing. */}
-      <h1 className="large-title">Usage</h1>
-      <p className="meta-line mt-1.5 mb-5 truncate tnum">
+      <p className="meta-line mt-1 mb-4 truncate tnum">
         {[
           tzLabel(),
-          dataStart > 0 && dataStart > win.from.getTime() ? `data from ${fmtDay(new Date(dataStart))}` : null,
           truncated ? "truncated" : null,
           updatedAt != null ? `updated ${fmtAgo((clock - updatedAt) / 1000)}` : null,
         ]
@@ -263,10 +281,26 @@ export default function UsageView() {
           />
         </div>
       ) : loading || !data ? (
-        <div className="space-y-3">
-          <div className="skeleton h-[120px]" />
-          <div className="skeleton h-[330px]" />
-          <div className="skeleton h-[200px]" />
+        /* per-card skeletons that mirror the final shapes — no layout jump
+           when the data lands */
+        <div>
+          <h2 className="sec-h">Overview</h2>
+          <div className="space-y-3">
+            <div className="skeleton h-[96px]" />
+            <div className="skeleton h-[172px]" />
+          </div>
+          <h2 className="sec-h mt-6">Usage</h2>
+          <div className="skeleton h-[420px]" />
+          <div className="board-grid list-cq mt-6">
+            <div>
+              <h2 className="sec-h">Models</h2>
+              <div className="skeleton h-[264px]" />
+            </div>
+            <div>
+              <h2 className="sec-h">Providers</h2>
+              <div className="skeleton h-[264px]" />
+            </div>
+          </div>
         </div>
       ) : (
         <>
@@ -342,7 +376,7 @@ function Body({
   keys: ApiKey[] | null;
   models: ModelInfo[] | null;
   summary: SummaryX | null;
-  prev: { tokens: number; latency: number; span: string } | null;
+  prev: { tokens: number; latency: number; period: string } | null;
 }) {
   // phones: shorter plots, and the legend rides above the chart
   const [narrow, setNarrow] = useState(() =>
@@ -367,13 +401,6 @@ function Body({
   const freshTokens = Math.max(0, tokenTotal - totals.cached);
   const latencyAvg = totals.requests ? totals.latencySum / totals.requests : 0;
   const ttftAvg = totals.ttftCount > 0 ? totals.ttftSum / totals.ttftCount : null;
-  const pctDelta = (cur: number, before: number): string => {
-    if (!before || before <= 0) return "";
-    const pct = Math.round(((cur - before) / before) * 100);
-    return `${cur >= before ? "▲" : "▼"} ${Math.abs(pct)}%`;
-  };
-  const tokensDelta = prev ? `${pctDelta(tokenTotal, prev.tokens)} vs prior ${prev.span}` : "";
-  const latencyDelta = prev?.latency ? `${pctDelta(latencyAvg, prev.latency)} vs prior ${prev.span}` : "";
 
   /* --- model catalog: model-family first (duplicate ids across catalogs
       resolve to the family that owns the model), catalog as backup --- */
@@ -567,7 +594,7 @@ function Body({
     <div>
       {/* 1 · overview — today strip, the hero figures, the quota strip and the
           failures ledger: everything judged at a glance, in one place. */}
-      <section>
+      <section className="card-in">
         <h2 className="sec-h">Overview</h2>
         <div className="space-y-3">
           <TodayStrip summary={summary} />
@@ -578,20 +605,18 @@ function Body({
                 value={fmtCompact(tokenTotal)}
                 sub={
                   <span title={`tokens: ${fmtCompact(tokenTotal)}${totals.cached > 0 ? `, ${fmtPct(totals.cached, tokenTotal, 1)} cached` : ""}${fav ? `, top model ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)})` : ""}`}>
-                    {tokensDelta}
+                    <DeltaCaption cur={tokenTotal} before={prev?.tokens} period={prev?.period ?? ""} />
                     {totals.cached > 0 && (
                       <span title={`${fmtCompact(freshTokens)} uncached`}>
-                        {tokensDelta ? " · " : ""}
+                        <Dot show={prev != null} />
                         {fmtPct(totals.cached, tokenTotal, 1)} cached
                       </span>
                     )}
                     {fav && (
-                      <>
-                        {(tokensDelta || totals.cached > 0) && " · "}
-                        <span title={`top model: ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)} of tokens)`}>
-                          top {tailCode(fav.group)} {fmtPct(tok(fav), modelTokensSum, 0)}
-                        </span>
-                      </>
+                      <span title={`top model: ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)} of tokens)`}>
+                        <Dot show={prev != null || totals.cached > 0} />
+                        top {tailCode(fav.group)} {fmtPct(tok(fav), modelTokensSum, 0)}
+                      </span>
                     )}
                   </span>
                 }
@@ -601,7 +626,8 @@ function Body({
                 value={fmtMs(latencyAvg)}
                 sub={
                   <span title="average end-to-end response time per request; TTFT = time to first token, may include non-streaming samples">
-                    {latencyDelta}
+                    <DeltaCaption cur={latencyAvg} before={prev?.latency} period={prev?.period ?? ""} />
+                    <Dot show={prev?.latency != null && prev.latency > 0} />
                     <span title="time to first token">{ttftAvg == null ? "—" : `TTFT ${fmtMs(ttftAvg)}`}</span>
                   </span>
                 }
@@ -636,42 +662,15 @@ function Body({
           </div>
 
           {/* failures by kind — headed, period-scoped, totals up front; zero and
-              duplicate rows never appear, and the block keeps its height. */}
-          {totals.errors > 0 && (
-            <div className="card">
-              <div className="row !min-h-[44px] !py-3">
-                <span className="text-footnote font-semibold text-label">Errors</span>
-                <span className="ml-auto text-footnote tnum" style={{ color: "var(--color-orange)" }}>
-                  {fmtInt(totals.errors)} · {fmtPct(totals.errors, totals.requests, 1)} of requests
-                </span>
-              </div>
-              <div className="row !block !min-h-[104px] !py-3">
-                <div className="sm:hidden flex flex-col gap-2">
-                  {kindRows.filter((r) => r.errors > 0).map((r) => (
-                    <div key={r.key} className="flex items-baseline justify-between gap-4 text-footnote">
-                      <span className="text-label2 truncate">{r.label}</span>
-                      <span className="text-label font-semibold tnum">{fmtInt(r.errors)}</span>
-                    </div>
-                  ))}
-                </div>
-                <div className="hidden sm:grid sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-2">
-                  {kindRows.filter((r) => r.errors > 0).map((r) => (
-                    <div key={r.key} className="flex items-baseline justify-between gap-4 text-footnote">
-                      <span className="text-label2 truncate" title={r.raw}>{r.label}</span>
-                      <span className="text-label font-semibold tnum shrink-0">{fmtInt(r.errors)}</span>
-                    </div>
-                  ))}
-                </div>
-                <p className="text-caption text-label2 mt-3">{win.title}</p>
-              </div>
-            </div>
-          )}
+              duplicate rows never appear. Collapsed to the first rows with a
+              blur fade; expands in place. */}
+          {totals.errors > 0 && <ErrorsCard kindRows={kindRows.filter((r) => r.errors > 0)} total={totals.errors} requests={totals.requests} title={win.title} />}
         </div>
       </section>
 
       {/* 2 · usage — the hero chart in a card. Both toggles live in the
           section header row, right-aligned, on every view. */}
-      <section className="mt-7">
+      <section className="mt-6 card-in" style={{ animationDelay: "40ms" }}>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
           <h2 className="sec-h !mb-0">Usage</h2>
           <div className="flex flex-wrap items-center gap-2">
@@ -730,7 +729,7 @@ function Body({
       {/* 3 · speed — the title says what the lines are; each line names itself
           at its end, so there is no legend to match by eye */}
       {speedLines.length > 0 && (
-        <section className="mt-7">
+        <section className="mt-6 card-in" style={{ animationDelay: "80ms" }}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <h2 className="sec-h !mb-0">
               {speedMetric === "latency"
@@ -767,7 +766,7 @@ function Body({
 
       {/* 4 · models + providers — one row, one row component. The split is a
           content-width decision (container query), not the sidebar's. */}
-      <div className="list-cq mt-7">
+      <div className="list-cq mt-6 card-in" style={{ animationDelay: "120ms" }}>
       <div className="board-grid">
         <section className="min-w-0">
           <h2 className="sec-h">Models</h2>
@@ -832,7 +831,7 @@ function Body({
       </div>
 
       {/* 5 · accounts — top three, expand on demand */}
-      <section className="mt-7">
+      <section className="mt-6 card-in" style={{ animationDelay: "160ms" }}>
         <h2 className="sec-h">Accounts</h2>
         {accountBoard.length === 0 ? (
           <div className="card"><Empty note="No traffic in this window" /></div>
@@ -865,7 +864,7 @@ function Body({
       </section>
 
       {/* 6 · quota — every account that reports windows, full width */}
-      <section className="mt-7">
+      <section className="mt-6 card-in" style={{ animationDelay: "200ms" }}>
         <h2 className="sec-h">Quota</h2>
         {quotaStrip.length === 0 ? (
           <div className="card"><p className="row text-footnote text-label2">Appears after the first served request</p></div>
@@ -902,7 +901,7 @@ function Body({
       </section>
 
       {/* 7 · api keys — one table: key, last used, scope */}
-      <section className="mt-7">
+      <section className="mt-6 card-in" style={{ animationDelay: "240ms" }}>
         <h2 className="sec-h">API keys</h2>
         {activeKeys.length === 0 && revokedKeys.length === 0 ? (
           <div className="card"><Empty note="No keys yet — machines need one to send traffic" /></div>
@@ -960,6 +959,76 @@ function Body({
 }
 
 /* ---------- today strip ---------- */
+
+/** Collapsed-height rows before the fade hides the rest. */
+const ERRORS_COLLAPSED_PX = 92;
+
+/** The failures ledger: collapsed by default behind a blur fade, expands in
+ *  place (height animates; the numbers themselves never tween). */
+function ErrorsCard({
+  kindRows,
+  total,
+  requests,
+  title,
+}: {
+  kindRows: { key: string; raw: string; label: string; errors: number }[];
+  total: number;
+  requests: number;
+  title: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [expandedH, setExpandedH] = useState<number>(9999);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (open && bodyRef.current) setExpandedH(bodyRef.current.scrollHeight);
+  }, [open, kindRows.length]);
+
+  return (
+    <div className="card">
+      <div className="row !min-h-[44px] !py-3">
+        <span className="text-footnote font-semibold text-label">Errors</span>
+        <span className="ml-auto text-footnote tnum" style={{ color: "var(--color-orange)" }}>
+          {fmtInt(total)} · {fmtPct(total, requests, 1)} of requests
+        </span>
+      </div>
+      <div
+        ref={bodyRef}
+        className={`expandable${open ? "" : " clamped"}`}
+        style={{ maxHeight: open ? expandedH : ERRORS_COLLAPSED_PX }}
+      >
+        <div className="px-4 py-3">
+          <div className="sm:hidden flex flex-col gap-2">
+            {kindRows.map((r) => (
+              <div key={r.key} className="flex items-baseline justify-between gap-4 text-footnote">
+                <span className="text-label2 truncate">{r.label}</span>
+                <span className="text-label font-semibold tnum">{fmtInt(r.errors)}</span>
+              </div>
+            ))}
+          </div>
+          <div className="hidden sm:grid sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-2">
+            {kindRows.map((r) => (
+              <div key={r.key} className="flex items-baseline justify-between gap-4 text-footnote">
+                <span className="text-label2 truncate" title={r.raw}>{r.label}</span>
+                <span className="text-label font-semibold tnum shrink-0">{fmtInt(r.errors)}</span>
+              </div>
+            ))}
+          </div>
+          <p className="text-caption text-label2 mt-3">{title}</p>
+        </div>
+      </div>
+      {kindRows.length > 3 && (
+        <button
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className="link-btn !min-h-[44px] border-t border-sep"
+        >
+          {open ? "Show less" : "Show more"}
+        </button>
+      )}
+    </div>
+  );
+}
 
 function TodayStrip({ summary }: { summary: SummaryX | null }) {
   if (!summary?.today) return null;

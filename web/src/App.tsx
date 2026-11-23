@@ -188,7 +188,7 @@ export default function App() {
           {stale && (
             <div
               role="status"
-              className="sticky top-0 z-40 frostbar border-b border-sep px-4 md:px-8 py-2 text-footnote flex items-center gap-3"
+              className="frostbar border-b border-sep px-4 md:px-8 py-2 text-footnote flex items-center gap-3"
               style={{ color: "var(--color-orange)", ...FROST24 }}
             >
               <Glyph name="alert" size={14} strokeWidth={2} />
@@ -198,14 +198,18 @@ export default function App() {
               </button>
             </div>
           )}
+          {/* all three views stay mounted — a tab switch never refetches or
+              re-skeletons what is already on the client */}
           <main className="flex-1 min-h-0">
-            {shell === "usage" ? (
+            <div className={shell === "usage" ? "" : "hidden"}>
               <UsageView />
-            ) : shell === "ops" ? (
+            </div>
+            <div className={shell === "ops" ? "" : "hidden"}>
               <OpsView />
-            ) : (
+            </div>
+            <div className={shell === "tower" ? "" : "hidden"}>
               <TowerView />
-            )}
+            </div>
           </main>
         </div>
         <TabBar view={shell} setView={setShell} />

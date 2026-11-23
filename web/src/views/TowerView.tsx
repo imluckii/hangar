@@ -4,7 +4,6 @@ import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, tailCode } from "../lib/palette";
 import { Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton } from "../components/ui";
-import { FROST24 } from "../charts/theme";
 
 /** Rows the feed keeps. */
 const CAP = 150;
@@ -86,6 +85,9 @@ export default function TowerView() {
   const [modelFilter, setModelFilter] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [compact, setCompact] = useState(false);
+  /** The filter cluster hides behind one disclosure — the top row stays
+   *  search + status + pause and nothing else. */
+  const [filtersOpen, setFiltersOpen] = useState(false);
   /** Bumped by Reconnect to tear down the old stream and open a fresh one. */
   const [attempt, setAttempt] = useState(0);
 
@@ -220,6 +222,8 @@ export default function TowerView() {
   const recentCancels = recent.filter((e) => !isFailure(e) && isCancel(e)).length;
 
   const connLabel = conn === "live" ? "live" : conn === "disconnected" ? "disconnected" : "connecting";
+  const activeFilterCount =
+    (providerFilter ? 1 : 0) + (accountFilter ? 1 : 0) + (modelFilter ? 1 : 0);
   const feedLabel =
     paused && buffered > 0
       ? `paused · ${buffered} held`
@@ -230,109 +234,110 @@ export default function TowerView() {
     conn === "live" ? "var(--color-green)" : conn === "disconnected" ? "var(--color-red)" : "var(--color-orange)";
 
   return (
-    <div className="rise mx-auto w-full max-w-[880px] px-4 md:px-8 pt-[max(14px,env(safe-area-inset-top,0px))] md:pt-8 pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-16">
-      {/* the view rail: compact title + feed state + transport controls,
-          always reachable. Density lives with the filters below. */}
-      <div className="sticky top-0 z-30 -mx-4 md:-mx-8 px-4 md:px-8 frostbar border-b border-sep" style={FROST24}>
-        <div className="rail-row !min-h-[56px]">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="text-body font-semibold text-label">Live</span>
-            <span
-              aria-hidden="true"
-              className="flex items-center gap-1.5 text-caption font-medium rounded-full px-2 py-0.5"
-              style={{ color: connColor, background: `${connColor}1f` }}
-            >
-              <i className="dot !w-2 !h-2" style={{ background: connColor }} />
-              {feedLabel}
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Segmented
-              ariaLabel="Status"
-              options={[
-                { value: "all", label: "All" },
-                { value: "errors", label: "Errors" },
-              ]}
-              value={errorsOnly ? "errors" : "all"}
-              onChange={(v) => setErrorsOnly(v === "errors")}
-            />
-            {/* pause is a transport control, not a filter — last and distinct */}
-            <button
-              onClick={togglePause}
-              aria-pressed={paused}
-              className={`btn ${paused ? "btn-primary" : "btn-secondary"}`}
-            >
-              <Glyph name={paused ? "play" : "pause"} size={13} strokeWidth={2.2} />
-              {paused ? (buffered > 0 ? `Resume · ${buffered}` : "Resume") : "Pause"}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="rise mx-auto w-full max-w-[880px] px-4 md:px-8 pt-[max(10px,env(safe-area-inset-top,0px))] md:pt-5 pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-14">
+      <div className="flex items-center justify-between gap-3">
         <h1 className="large-title">Live</h1>
-        <Segmented
-          ariaLabel="Row density"
-          options={[
-            { value: "comfortable", label: "Comfortable" },
-            { value: "compact", label: "Compact" },
-          ]}
-          value={compact ? "compact" : "comfortable"}
-          onChange={(v) => setCompact(v === "compact")}
-        />
+        {/* the feed's state: a quiet dot + word, no tinted pill */}
+        <span className="flex items-center gap-1.5 text-footnote text-label2" aria-hidden="true">
+          <i className="dot !w-2 !h-2" style={{ background: connColor }} />
+          {feedLabel}
+        </span>
       </div>
 
-      {/* filter row: provider pills, client and model menus, search — wraps,
-          nothing scrolls off-screen */}
-      <div className="flex flex-wrap items-center gap-2 mt-4 mb-3">
-        <button
-          className={`chip${providerFilter === null ? " on" : ""}`}
-          aria-pressed={providerFilter === null}
-          onClick={() => setProviderFilter(null)}
-        >
-          All
-        </button>
-        {providersInFeed.map((p) => (
-          <button
-            key={p}
-            className={`chip${providerFilter === p ? " on" : ""}`}
-            aria-pressed={providerFilter === p}
-            onClick={() => setProviderFilter(providerFilter === p ? null : p)}
-          >
-            <i className="dot !w-2 !h-2" style={{ background: providerColor(p) }} />
-            {p}
-          </button>
-        ))}
-        <MenuButton
-          ariaLabel="Client"
-          className="shrink-0"
-          width={230}
-          items={[
-            { value: "", label: "All clients" },
-            ...accountsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: a })),
-          ]}
-          value={accountFilter ?? ""}
-          onChange={(v) => setAccountFilter(v === "" ? null : v)}
-        />
-        <MenuButton
-          ariaLabel="Model"
-          className="shrink-0"
-          width={260}
-          items={[
-            { value: "", label: "All models" },
-            ...modelsInFeed.filter((m): m is string => Boolean(m)).map((m) => ({ value: m, label: m })),
-          ]}
-          value={modelFilter ?? ""}
-          onChange={(v) => setModelFilter(v === "" ? null : v)}
-        />
+      {/* one light row: search + status + the transport control */}
+      <div className="flex items-center gap-2 mt-3">
         <SearchField
           value={search}
           onChange={setSearch}
           placeholder="Search"
           ariaLabel="Search model or client"
-          className="w-40 md:w-52 shrink-0"
+          className="flex-1 min-w-0"
         />
+        <Segmented
+          ariaLabel="Status"
+          options={[
+            { value: "all", label: "All" },
+            { value: "errors", label: "Errors" },
+          ]}
+          value={errorsOnly ? "errors" : "all"}
+          onChange={(v) => setErrorsOnly(v === "errors")}
+        />
+        <button
+          onClick={togglePause}
+          aria-pressed={paused}
+          aria-label={paused ? `Resume${buffered > 0 ? ` · ${buffered} held` : ""}` : "Pause"}
+          title={paused ? (buffered > 0 ? `Resume · ${buffered} held` : "Resume") : "Pause"}
+          className="btn btn-secondary !px-3"
+        >
+          <Glyph name={paused ? "play" : "pause"} size={14} strokeWidth={2.2} />
+          {paused && buffered > 0 && <span className="tnum">{buffered}</span>}
+        </button>
       </div>
+
+      {/* the rest of the controls live behind one disclosure */}
+      <button
+        type="button"
+        className="disclosure mt-1"
+        aria-expanded={filtersOpen}
+        onClick={() => setFiltersOpen((v) => !v)}
+      >
+        <Glyph name="chevron" size={13} strokeWidth={2.2} />
+        Filters
+        {activeFilterCount > 0 && (
+          <span className="text-caption tnum text-label2">{activeFilterCount} active</span>
+        )}
+      </button>
+      {filtersOpen && (
+        <div className="rise flex flex-wrap items-center gap-2 mb-3">
+          <button
+            className={`chip${providerFilter === null ? " on" : ""}`}
+            aria-pressed={providerFilter === null}
+            onClick={() => setProviderFilter(null)}
+          >
+            All providers
+          </button>
+          {providersInFeed.map((p) => (
+            <button
+              key={p}
+              className={`chip${providerFilter === p ? " on" : ""}`}
+              aria-pressed={providerFilter === p}
+              onClick={() => setProviderFilter(providerFilter === p ? null : p)}
+            >
+              <i className="dot !w-2 !h-2" style={{ background: providerColor(p) }} />
+              {p}
+            </button>
+          ))}
+          <MenuButton
+            ariaLabel="Client"
+            width={230}
+            items={[
+              { value: "", label: "All clients" },
+              ...accountsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: a })),
+            ]}
+            value={accountFilter ?? ""}
+            onChange={(v) => setAccountFilter(v === "" ? null : v)}
+          />
+          <MenuButton
+            ariaLabel="Model"
+            width={260}
+            items={[
+              { value: "", label: "All models" },
+              ...modelsInFeed.filter((m): m is string => Boolean(m)).map((m) => ({ value: m, label: m })),
+            ]}
+            value={modelFilter ?? ""}
+            onChange={(v) => setModelFilter(v === "" ? null : v)}
+          />
+          <Segmented
+            ariaLabel="Row density"
+            options={[
+              { value: "comfortable", label: "Comfortable" },
+              { value: "compact", label: "Compact" },
+            ]}
+            value={compact ? "compact" : "comfortable"}
+            onChange={(v) => setCompact(v === "compact")}
+          />
+        </div>
+      )}
       <p
         className="text-footnote tnum mb-3"
         title="Failures and client cancels in the last five minutes"
@@ -379,7 +384,7 @@ export default function TowerView() {
       ) : (
         <div className="card list-cq" aria-live="polite" aria-relevant="additions">
           <div
-            className="feed-grid feed-cols px-4 py-2 text-caption text-label2 sticky top-0 z-10 bg-card tnum"
+            className="feed-grid feed-cols px-4 py-2 text-caption text-label2 bg-card tnum"
             role="row"
           >
             <span role="columnheader">Time</span>
