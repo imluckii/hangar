@@ -1137,7 +1137,7 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
             disabled: saving || draft.size === 0,
           }}
         >
-          <div className="sticky -top-4 -mx-4 md:-mx-5 px-4 md:px-5 pt-1 pb-3 -mt-1 z-10 space-y-2.5" style={{ background: "rgb(20 20 22 / 0.85)", ...FROST24 }}>
+          <div className="sticky top-0 -mx-4 md:-mx-5 px-4 md:px-5 pt-2 pb-3 z-10 space-y-2.5" style={{ background: "rgb(28 28 30 / 0.98)", ...FROST24 }}>
             <SearchField value={query} onChange={setQuery} placeholder="Search models" ariaLabel="Search models" />
             <div className="flex flex-wrap gap-2">
               <button className={`chip${tab === "all" ? " on" : ""}`} aria-pressed={tab === "all"} onClick={() => setTab("all")}>

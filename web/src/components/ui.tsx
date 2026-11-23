@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { FROST30, FROST40 } from "../charts/theme";
 
 /*
@@ -352,10 +353,34 @@ export function MenuButton({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  useLayoutEffect(() => {
+    if (!open || !pos || !cardRef.current || !btnRef.current) return;
+    const card = cardRef.current;
+    const trigger = btnRef.current.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    const gap = 6;
+    const margin = 8;
+    const below = Math.max(0, vh - trigger.bottom - gap - margin);
+    const above = Math.max(0, trigger.top - gap - margin);
+    card.style.maxHeight = `${Math.max(80, Math.min(vh - margin * 2, Math.max(above, below)))}px`;
+    card.style.overflowY = "auto";
+    const w = card.offsetWidth;
+    const h = card.offsetHeight;
+    const left = Math.min(Math.max(margin, pos.left), Math.max(margin, vw - w - margin));
+    const top = Math.min(
+      Math.max(margin, below >= h + gap ? trigger.bottom + gap : trigger.top - h - gap),
+      Math.max(margin, vh - h - margin),
+    );
+    if (Math.abs(left - pos.left) > 0.5 || Math.abs(top - pos.top) > 0.5) setPos({ left, top });
+  }, [open, pos]);
+
   useEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node;
+      if (rootRef.current?.contains(target) || cardRef.current?.contains(target)) return;
+      setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -381,7 +406,8 @@ export function MenuButton({
   const current = items.find((i) => i.value === value);
 
   return (
-    <div ref={rootRef} className={className}>
+    <>
+      <div ref={rootRef} className={className}>
       <button
         ref={btnRef}
         type="button"
@@ -403,7 +429,8 @@ export function MenuButton({
           <Glyph name="chevron" size={13} strokeWidth={2.2} />
         </span>
       </button>
-      {open && pos && (
+      </div>
+      {open && pos && createPortal(
         <div
           ref={cardRef}
           className="menu-card"
@@ -444,13 +471,35 @@ export function MenuButton({
               {it.sepAfter && <span className="menu-sep absolute left-2.5 right-2.5 -bottom-[6px]" aria-hidden />}
             </button>
           ))}
-        </div>
+        </div>,
+        document.body,
       )}
-    </div>
+    </>
   );
 }
 
 /* ---------- sheet: bottom sheet on phone, centered popover on desktop ---------- */
+
+let activeSheetLocks = 0;
+let savedScrollStyles: { overflow: string; overscrollBehavior: string } | null = null;
+
+function lockPageScroll() {
+  const html = document.documentElement;
+  if (activeSheetLocks === 0) {
+    savedScrollStyles = { overflow: html.style.overflow, overscrollBehavior: html.style.overscrollBehavior };
+    html.style.overflow = "hidden";
+    html.style.overscrollBehavior = "contain";
+  }
+  activeSheetLocks += 1;
+
+  return () => {
+    activeSheetLocks = Math.max(0, activeSheetLocks - 1);
+    if (activeSheetLocks !== 0 || !savedScrollStyles) return;
+    html.style.overflow = savedScrollStyles.overflow;
+    html.style.overscrollBehavior = savedScrollStyles.overscrollBehavior;
+    savedScrollStyles = null;
+  };
+}
 
 export function Sheet({
   title,
@@ -488,23 +537,15 @@ export function Sheet({
 
   // The page behind a sheet must not scroll (iOS locks it), and the sheet's
   // own scroll area never chains to the page.
-  useEffect(() => {
-    const html = document.documentElement;
-    const prevOverflow = html.style.overflow;
-    const prevOverscroll = html.style.overscrollBehavior;
-    html.style.overflow = "hidden";
-    html.style.overscrollBehavior = "contain";
-    return () => {
-      html.style.overflow = prevOverflow;
-      html.style.overscrollBehavior = prevOverscroll;
-    };
-  }, []);
+  useEffect(() => lockPageScroll(), []);
 
   // Escape closes (every sheet must be dismissable); a caller needing a
   // confirm-first policy (unsaved drafts) intercepts via onEscapeKey.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      const sheets = document.querySelectorAll(".sheet-panel");
+      if (sheets[sheets.length - 1] !== panelRef.current) return;
       e.stopPropagation();
       if (escapeKeyRef.current) escapeKeyRef.current();
       else onCloseRef.current();
@@ -517,8 +558,11 @@ export function Sheet({
   useEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     panel.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
+      const sheets = document.querySelectorAll(".sheet-panel");
+      if (sheets[sheets.length - 1] !== panel) return;
       if (e.key === "Tab") {
         const els = [...panel.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(
           (el) => !el.hasAttribute("disabled") && el.offsetParent !== null,
@@ -532,14 +576,20 @@ export function Sheet({
         } else if (!e.shiftKey && document.activeElement === last) {
           e.preventDefault();
           first.focus();
-        } else if (!panel.contains(document.activeElement)) {
+        } else if (!panel.contains(document.activeElement) || document.activeElement === panel) {
           e.preventDefault();
           first.focus();
         }
       }
     };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      const sheets = document.querySelectorAll<HTMLElement>(".sheet-panel");
+      const parent = sheets[sheets.length - 1];
+      if (parent) parent.focus({ preventScroll: true });
+      else if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+    };
   }, []);
 
   // phone drag-to-dismiss from the grabber
@@ -561,7 +611,7 @@ export function Sheet({
     if (d && d.dy > 110) onClose();
   };
 
-  return (
+  return createPortal(
     <div role="dialog" aria-modal="true" aria-label={label ?? title}>
       <div className="sheet-backdrop" onClick={onClose} aria-hidden />
       <div ref={panelRef} className={`sheet-panel${wide ? " wide" : ""}`} tabIndex={-1} style={FROST40}>
@@ -603,7 +653,8 @@ export function Sheet({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
