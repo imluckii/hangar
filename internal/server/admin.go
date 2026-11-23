@@ -813,6 +813,19 @@ func (s *Server) handleAdminUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "couldn’t read usage; retry", "server_error")
 		return
 	}
+	// Account rows follow the live account list: historical groups whose
+	// credentials/config were removed keep their raw rows in the store but
+	// must not surface as accounts in the panel. Nothing is deleted.
+	if groupBy == usage.GroupAccount {
+		live := s.liveAccountIDs()
+		kept := rows[:0]
+		for _, row := range rows {
+			if row.Group == "" || live[row.Group] {
+				kept = append(kept, row)
+			}
+		}
+		rows = kept
+	}
 	truncated := false
 	if len(rows) > maxUsageRows {
 		rows = rows[:maxUsageRows]
@@ -835,6 +848,18 @@ func (s *Server) handleAdminUsage(w http.ResponseWriter, r *http.Request) {
 	// instead of comparing a full month against a few retained days.
 	resp["data_start"] = s.usageDataStartMS(ctx)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// liveAccountIDs is the set of account ids present in the current config —
+// the truth for what the panel should treat as an account. Historical usage
+// rows for removed accounts stay in the store but never surface as accounts.
+func (s *Server) liveAccountIDs() map[string]bool {
+	cfg := s.cfg.Current()
+	out := make(map[string]bool, len(cfg.Accounts))
+	for _, a := range cfg.Accounts {
+		out[a.ID] = true
+	}
+	return out
 }
 
 // usageDataStartMS reports the oldest retained request time as unix ms, 0

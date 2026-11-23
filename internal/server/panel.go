@@ -43,6 +43,9 @@ type accountDTO struct {
 	TokensIn24h  int64                       `json:"tokens_in_24h"`
 	TokensOut24h int64                       `json:"tokens_out_24h"`
 	Limits       *provider.RateLimitSnapshot `json:"limits,omitempty"`
+	// Quota is the latest normalized background report (OpenCode Go, Z.AI,
+	// Grok). Absent for providers that only report through response headers.
+	Quota *quotaReportDTO `json:"quota,omitempty"`
 }
 
 // accountMeta reads identity fields the provider keeps in the auth file.
@@ -108,7 +111,7 @@ func (s *Server) accountsWithUsage(ctx context.Context) []accountDTO {
 			v := t.UTC().Format(time.RFC3339)
 			lastSeen = &v
 		}
-		out = append(out, accountDTO{
+		dto := accountDTO{
 			AccountStatus: st,
 			Email:         email,
 			Plan:          plan,
@@ -117,11 +120,34 @@ func (s *Server) accountsWithUsage(ctx context.Context) []accountDTO {
 			Requests24h:   b.req,
 			TokensIn24h:   b.in,
 			TokensOut24h:  b.out,
-			Limits:        s.limitsFor(st.ID),
-		})
+		}
+		// Copy the shared header snapshot before attaching windows: the
+		// in-memory map pointer must never be mutated from a read path.
+		if snap := s.limitsFor(st.ID); snap != nil {
+			cp := *snap
+			cp.Windows = windowsFromSnapshot(snap)
+			dto.Limits = &cp
+		}
+		// Polled reports are authoritative for providers that expose a
+		// usage endpoint; keep the report separately so the UI can show a
+		// stale badge instead of silently reading old numbers.
+		if rep := s.quotaReportFor(st.ID); rep != nil {
+			dto.Quota = ptr(rep.dto())
+			if len(rep.Windows) > 0 {
+				if dto.Limits == nil {
+					dto.Limits = &provider.RateLimitSnapshot{}
+				}
+				dto.Limits.Windows = append([]provider.UsageWindow(nil), rep.Windows...)
+				dto.Limits.CapturedAt = rep.CapturedAt
+			}
+		}
+		out = append(out, dto)
 	}
 	return out
 }
+
+// ptr returns a pointer to v (small helper for optional DTO fields).
+func ptr[T any](v T) *T { return &v }
 
 // recordLimits keeps the freshest usage-window snapshot per account and
 // appends it to the quota history (deduped there: unchanged snapshots
@@ -149,7 +175,10 @@ func (s *Server) limitsFor(accountID string) *provider.RateLimitSnapshot {
 
 // handleAdminAccountsDetail serves the fleet list (accounts page, dashboard).
 func (s *Server) handleAdminAccountsDetail(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"accounts": s.accountsWithUsage(r.Context())})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"accounts":        s.accountsWithUsage(r.Context()),
+		"quota_reporters": s.quotaReportersDTO(),
+	})
 }
 
 // handleAdminAccountRemove deletes an account from config.yaml. The auth file

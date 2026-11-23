@@ -5,7 +5,7 @@
  * session drop.
  */
 import type {
-  Account,
+  AccountsReply,
   ApiKey,
   AuthStatus,
   AuthUpdateReply,
@@ -305,7 +305,7 @@ export const api = {
   },
 
   summary: () => get<Summary>("/api/admin/summary"),
-  accounts: () => get<{ accounts: Account[] }>("/api/admin/accounts").then((r) => r.accounts),
+  accounts: () => get<AccountsReply>("/api/admin/accounts"),
   pauseAccount: (id: string) => post(`/api/admin/accounts/${encodeURIComponent(id)}/pause`),
   resumeAccount: (id: string) => post(`/api/admin/accounts/${encodeURIComponent(id)}/resume`),
   deleteAccount: (id: string) => del(`/api/admin/accounts/${encodeURIComponent(id)}`),

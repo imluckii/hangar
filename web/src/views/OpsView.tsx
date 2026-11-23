@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings } from "../api/types";
+import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings, UsageWindow } from "../api/types";
 import { fmtCompact, fmtInt, fmtStamp, shortDuration } from "../lib/format";
 import { providerColor, providerLabel } from "../lib/palette";
 import { ConfirmSheet, Empty, Glyph, MenuButton, SearchField, Sheet, Skeleton, Switch, statusColor } from "../components/ui";
@@ -15,7 +15,7 @@ import { useToast } from "../components/Toast";
 export default function OpsView() {
   const [uptime, setUptime] = useState<number | null>(null);
 
-  const accounts = useResource(useCallback(() => api.accounts(), []));
+  const accounts = useResource(useCallback(() => api.accounts().then((r) => r.accounts), []));
   const keys = useResource(useCallback(() => api.keys(), []));
   const envs = useResource(useCallback(() => api.environments(), []));
   const models = useResource(useCallback(() => api.modelsState(), []));
@@ -269,12 +269,19 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
                 {fmtCompact((detail.tokens_in_24h ?? 0) + (detail.tokens_out_24h ?? 0))}
               </span>
             </div>
-            {(detail.limits?.primary || detail.limits?.secondary) && (
+            {Boolean(detail.limits?.windows?.length || detail.limits?.primary || detail.limits?.secondary) && (
               <div className="row !block !py-3.5">
                 <span className="block text-callout text-label2 mb-2.5">Quota</span>
                 <div className="flex flex-wrap gap-x-5 gap-y-2">
-                  {detail.limits?.primary && <WindowBar limit={detail.limits.primary} />}
-                  {detail.limits?.secondary && <WindowBar limit={detail.limits.secondary} />}
+                  {detail.limits?.windows?.length
+                    ? detail.limits.windows.map((w) => <UsageWindowBar key={w.key} window={w} />)
+                    : (
+                      <>
+                        {detail.limits?.primary && <WindowBar limit={detail.limits.primary} />}
+                        {detail.limits?.secondary && <WindowBar limit={detail.limits.secondary} />}
+                      </>
+                    )}
+                  {detail.quota?.stale && <span className="text-caption" style={{ color: "var(--color-orange)" }}>stale</span>}
                 </div>
               </div>
             )}
@@ -311,6 +318,30 @@ function WindowBar({ limit }: { limit: NonNullable<Account["limits"]>["primary"]
       title={`${shortDuration(limit.window_seconds)} window · resets ${shortDuration(limit.resets_in_seconds)}`}
     >
       <span className="w-7 tnum">{shortDuration(limit.window_seconds)}</span>
+      <span className="pctbar !h-[3px] w-16">
+        <i style={{ transform: `scaleX(${pct / 100})`, background: lamp }} />
+      </span>
+      <span className="tnum" style={{ color: lamp }}>{Math.round(pct)}%</span>
+    </span>
+  );
+}
+
+/** One normalized usage window as a progress bar — the multi-window shape
+ *  used by polled reporters (OpenCode Go reports three). */
+function UsageWindowBar({ window: w }: { window: UsageWindow }) {
+  const pct = Math.max(0, Math.min(100, w.percent_used));
+  const lamp = pct >= 90 ? "var(--color-red)" : pct >= 50 ? "var(--color-orange)" : "var(--color-green)";
+  const reset = w.resets_at
+    ? shortDuration(Math.max(0, (Date.parse(w.resets_at) - Date.now()) / 1000))
+    : w.resets_in_seconds != null
+      ? shortDuration(w.resets_in_seconds)
+      : null;
+  return (
+    <span
+      className="flex items-center gap-2 text-caption text-label2"
+      title={`${w.label}${reset ? ` · resets ${reset}` : ""}`}
+    >
+      <span className="w-16 tnum">{w.label}</span>
       <span className="pctbar !h-[3px] w-16">
         <i style={{ transform: `scaleX(${pct / 100})`, background: lamp }} />
       </span>

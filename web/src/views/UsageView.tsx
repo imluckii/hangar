@@ -2,14 +2,16 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ApiError, api } from "../api/client";
 import type { AggRow } from "../lib/ranges";
 import { RANGES, resolveWindow, sumRows, type RangeId, type Window } from "../lib/ranges";
-import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, Summary } from "../api/types";
+import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { Empty, Figure, MenuButton, RankRow, Segmented } from "../components/ui";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, shortDuration, startOfHour } from "../lib/format";
+import { cumulativeStacks, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
 
 type Metric = "tokens" | "requests";
+type ChartShape = "daily" | "cumulative";
 type SpeedMetric = "latency" | "ttft" | "tok/s";
 type GroupBy = "none" | "provider" | "model" | "key" | "account" | "error_kind";
 
@@ -83,6 +85,49 @@ function resetIn(seconds: number): string {
   return `resets in ${span}`;
 }
 
+/** One quota window as the card renders it. */
+interface QuotaWindowView {
+  key: string;
+  label: string;
+  pct: number;
+  lamp: string;
+  reset: string;
+}
+
+/** One account's quota group in the card. */
+interface QuotaAccountView {
+  id: string;
+  name: string;
+  plan: string;
+  windows: QuotaWindowView[];
+  stale: boolean;
+  error?: string;
+}
+
+/** Prefer the absolute reset reported by a polled usage endpoint; fall back
+ *  to the relative one from a header snapshot (Codex). */
+function resetFromWindow(w: UsageWindow): string {
+  if (w.resets_at) {
+    const at = Date.parse(w.resets_at);
+    if (Number.isFinite(at)) return resetIn((at - Date.now()) / 1000);
+  }
+  if (typeof w.resets_in_seconds === "number" && Number.isFinite(w.resets_in_seconds)) {
+    return resetIn(w.resets_in_seconds);
+  }
+  return "";
+}
+
+/** Legacy primary/secondary header window in the normalized shape. */
+function legacyWindow(l: LimitWindow, key: string): UsageWindow {
+  return {
+    key,
+    label: windowLabel(l.window_seconds),
+    percent_used: l.percent_used,
+    window_seconds: l.window_seconds,
+    resets_in_seconds: l.resets_in_seconds,
+  };
+}
+
 /** One honest period-delta caption: "▲ 12% from last 7 days". Neutral
  *  white for tokens and latency — no fake celebration; the green/red
  *  semantics stay reserved for errors. Omitted unless the numbers are real. */
@@ -139,6 +184,7 @@ export default function UsageView() {
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [metric, setMetric] = useState<Metric>("tokens");
+  const [chartShape, setChartShape] = useState<ChartShape>("daily");
   const [groupBy, setGroupBy] = useState<"provider" | "model">("provider");
   const [speedMetric, setSpeedMetric] = useState<SpeedMetric>("latency");
   /** User-pinned latency-chart models. Automatic ranking can't be trusted to
@@ -162,6 +208,7 @@ export default function UsageView() {
     setPinned((p) => (p.includes(g) ? p.filter((x) => x !== g) : [...p, g]));
   }, []);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [quotaReporters, setQuotaReporters] = useState<QuotaReport[]>([]);
   const [accountsError, setAccountsError] = useState(false);
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
@@ -173,7 +220,7 @@ export default function UsageView() {
 
   useEffect(() => {
     let dead = false;
-    const loadAccounts = () => api.accounts().then((a) => { if (!dead) { setAccounts(a); setAccountsError(false); } }).catch(() => { if (!dead) setAccountsError(true); });
+    const loadAccounts = () => api.accounts().then((r) => { if (!dead) { setAccounts(r.accounts); setQuotaReporters(r.quota_reporters ?? []); setAccountsError(false); } }).catch(() => { if (!dead) setAccountsError(true); });
     void loadAccounts();
     const timer = window.setInterval(loadAccounts, 30_000);
     // null keeps the "revoked" tag honest: an unreadable key list is unknown
@@ -358,6 +405,8 @@ export default function UsageView() {
             dataStart={dataStart}
             metric={metric}
             setMetric={setMetric}
+            chartShape={chartShape}
+            setChartShape={setChartShape}
             groupBy={groupBy}
             setGroupBy={setGroupBy}
             speedMetric={speedMetric}
@@ -367,6 +416,7 @@ export default function UsageView() {
             data={data}
             accounts={accounts}
             accountsError={accountsError}
+            quotaReporters={quotaReporters}
             keys={keys}
             models={models}
             summary={summary}
@@ -386,6 +436,8 @@ function Body({
   dataStart,
   metric,
   setMetric,
+  chartShape,
+  setChartShape,
   groupBy,
   setGroupBy,
   speedMetric,
@@ -395,6 +447,7 @@ function Body({
   data,
   accounts,
   accountsError,
+  quotaReporters,
   keys,
   models,
   summary,
@@ -405,6 +458,8 @@ function Body({
   dataStart: number;
   metric: Metric;
   setMetric: (m: Metric) => void;
+  chartShape: ChartShape;
+  setChartShape: (s: ChartShape) => void;
   groupBy: "provider" | "model";
   setGroupBy: (g: "provider" | "model") => void;
   speedMetric: SpeedMetric;
@@ -414,6 +469,7 @@ function Body({
   data: Loaded;
   accounts: Account[] | null;
   accountsError: boolean;
+  quotaReporters: QuotaReport[];
   keys: ApiKey[] | null;
   models: ModelInfo[] | null;
   summary: SummaryX | null;
@@ -542,23 +598,55 @@ function Body({
     return undefined;
   };
 
-  /* --- quota: every account that reports windows --- */
-  const quotaStrip = (accounts ?? []).map((a) => {
-    const windows = [a.limits?.primary, a.limits?.secondary]
-      .filter((l): l is LimitWindow => Boolean(l))
-      .map((l) => {
-        const pct = Math.max(0, Math.min(100, l.percent_used));
-        const lamp = pct >= 90 ? "var(--color-red)" : pct >= 50 ? "var(--color-orange)" : "var(--color-green)";
-        return {
-          label: windowLabel(l.window_seconds),
-          pct,
-          lamp,
-          reset: resetIn(l.resets_in_seconds),
-        };
-      });
-    return { id: a.id, name: accountName(a.label, a.provider, a.id), plan: a.plan ?? providerLabel(a.provider), windows };
+  /* --- quota: every account that reports windows. Polled reporters keep
+      all real windows (OpenCode Go: Rolling/Weekly/Monthly); Codex keeps
+      its header pair; legacy records still parse. --- */
+  const windowViews = (w: UsageWindow): QuotaWindowView => {
+    const pct = Math.max(0, Math.min(100, w.percent_used));
+    const lamp = pct >= 90 ? "var(--color-red)" : pct >= 50 ? "var(--color-orange)" : "var(--color-green)";
+    return {
+      key: w.key || w.label,
+      label: w.label || windowLabel(w.window_seconds ?? 0),
+      pct,
+      lamp,
+      reset: resetFromWindow(w),
+    };
+  };
+  const quotaStrip: QuotaAccountView[] = (accounts ?? []).map((a) => {
+    const reported = a.quota?.windows ?? [];
+    const windows = reported.length > 0
+      ? reported
+      : a.limits?.windows?.length
+        ? a.limits.windows
+        : [
+            a.limits?.primary ? legacyWindow(a.limits.primary, "primary") : null,
+            a.limits?.secondary ? legacyWindow(a.limits.secondary, "secondary") : null,
+          ].filter((w): w is UsageWindow => Boolean(w));
+    return {
+      id: a.id,
+      name: accountName(a.label, a.provider, a.id),
+      plan: a.plan ?? providerLabel(a.provider),
+      windows: windows.map(windowViews),
+      stale: Boolean(a.quota?.stale),
+      error: a.quota?.error,
+    };
   });
-  const quotaReported = quotaStrip.filter((q) => q.windows.length > 0);
+  const quotaReported: QuotaAccountView[] = quotaStrip.filter((q) => q.windows.length > 0);
+  // Cursor is not a pool account: its optional reporter contributes one
+  // extra group when configured, and an honest "not connected" line when
+  // not. Either way it is never invented.
+  const cursorReport = quotaReporters.find((r) => r.provider === "cursor");
+  if (cursorReport && cursorReport.windows.length > 0) {
+    quotaReported.push({
+      id: "cursor",
+      name: cursorReport.label || "Cursor",
+      plan: "Cursor",
+      windows: cursorReport.windows.map(windowViews),
+      stale: Boolean(cursorReport.stale),
+      error: cursorReport.error,
+    });
+  }
+  const cursorDisconnected = cursorReport ? !cursorReport.connected && cursorReport.windows.length === 0 : false;
 
   /* --- failures by kind: cancel folds into client, quota reads as the 429
       rate limit it is; zeros and duplicates never render --- */
@@ -592,10 +680,21 @@ function Body({
     win.bucket === "hour"
       ? String(Math.floor(Date.parse(r.bucket) / 3600_000))
       : localDayKey(new Date(r.bucket));
+  /* --- per-model chart gating: models under 1M tokens in the selected
+      range stay out of the Usage chart; pins always override. The Models
+      board and the latency series keep their own rules. --- */
+  const modelChartSource = data.model.map((r) => ({ ...r, group: dedupeModelKey(r.group) }));
+  const modelChartGroups = eligibleModelGroups(modelChartSource, {
+    groupOf: (r) => r.group,
+    tokensOf: tok,
+    pinned,
+  });
+  const modelChartRows = modelChartSource.filter((r) => modelChartGroups.has(r.group));
+
   const chartStacks: Stack[] =
     groupBy === "model"
       ? stackSet(
-          data.model.map((r) => ({ ...r, group: dedupeModelKey(r.group) })),
+          modelChartRows,
           groups.map((g) => g.key),
           keyOf,
           pick,
@@ -608,6 +707,15 @@ function Body({
           keyOf,
           pick,
         );
+
+  // Daily | Cumulative: the cumulative view sums each series over the
+  // selected range locally (never a fake full-store total). Stacked, its
+  // top edge is the range total and the y-axis/tooltip follow those values.
+  const shownStacks = chartShape === "cumulative" ? cumulativeStacks(chartStacks) : chartStacks;
+  const shownTotal = chartStacks.reduce(
+    (sum, st) => sum + st.values.reduce<number>((s, v) => s + (typeof v === "number" ? v : 0), 0),
+    0,
+  );
 
   /* --- model speed lines: latency / first token / tokens-per-second. The
       series are top-4-by-volume ∪ pins; a pinned model with no rows in the
@@ -706,23 +814,8 @@ function Body({
                 : ""}
             </div>
             {quotaReported.length > 0 && (
-              <div className="row !min-h-0 !block !py-3">
-                <div className="space-y-2">
-                  {quotaReported.map((q) => (
-                    <div key={q.id} className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-footnote">
-                      <span className="text-label2 w-32 truncate" title={q.name}>{q.name}</span>
-                      {q.windows.map((w, i) => (
-                        <span key={i} className="flex items-center gap-2 min-w-[200px]">
-                          <span className="text-label2 w-[92px] truncate">{w.label}</span>
-                          <span className="pctbar">
-                            <i style={{ transform: `scaleX(${w.pct / 100})`, background: w.lamp }} />
-                          </span>
-                          <span className="tnum w-10 text-right" style={{ color: w.lamp }}>{Math.round(w.pct)}%</span>
-                        </span>
-                      ))}
-                    </div>
-                  ))}
-                </div>
+              <div className="quota-overview">
+                <QuotaRows accounts={quotaReported} compact />
               </div>
             )}
           </div>
@@ -740,6 +833,15 @@ function Body({
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
           <h2 className="sec-h !mb-0">Usage</h2>
           <div className="flex flex-wrap items-center gap-2">
+            <Segmented
+              ariaLabel="Chart shape"
+              options={[
+                { value: "daily", label: "Daily" },
+                { value: "cumulative", label: "Cumulative" },
+              ]}
+              value={chartShape}
+              onChange={setChartShape}
+            />
             <Segmented
               ariaLabel="Series"
               options={[
@@ -761,8 +863,14 @@ function Body({
           </div>
         </div>
         <div className="card p-4">
-          {chartStacks.every((st) => st.values.every((v) => v == null || v === 0)) ? (
-            <Empty note="No traffic in this window" />
+          {shownStacks.every((st) => st.values.every((v) => v == null || v === 0)) ? (
+            <Empty
+              note={
+                groupBy === "model" && modelChartSource.length > 0
+                  ? `No model over ${fmtCompact(MODEL_CHART_TOKEN_THRESHOLD)} tokens in this range`
+                  : "No traffic in this window"
+              }
+            />
           ) : (
             <>
               {/* legend above the plot: dates and key stay visible even when a
@@ -775,14 +883,19 @@ function Body({
                   </span>
                 ))}
               </div>
+              {chartShape === "cumulative" && (
+                <p className="text-caption text-label2 mb-1">
+                  running total · ends at {metric === "tokens" ? fmtCompact(shownTotal) : fmtInt(shownTotal)}
+                </p>
+              )}
               <StackChart
                 groups={groups}
-                stacks={chartStacks}
+                stacks={shownStacks}
                 height={narrow ? 220 : 300}
                 valueFmt={metric === "tokens" ? fmtCompact : fmtInt}
                 mode="stack"
-                animKey={`${win.title}-${metric}-${groupBy}-${groups.length}`}
-                ariaLabel={`${metric} by ${groupBy} for the selected range`}
+                animKey={`${win.title}-${chartShape}-${metric}-${groupBy}-${groups.length}`}
+                ariaLabel={`${chartShape === "cumulative" ? "cumulative " : ""}${metric} by ${groupBy} for the selected range`}
               />
             </>
           )}
@@ -959,35 +1072,20 @@ function Body({
             Stale reading — the last update failed
           </p>
         )}
-        {quotaReported.length === 0 ? (
+        {quotaReported.length === 0 && !cursorDisconnected ? (
           <div className="card"><p className="row text-footnote text-label2">No quota reported</p></div>
         ) : (
           <div className="card">
-            {quotaReported.map((q) => (
-              <div key={q.id}>
-                {q.windows.map((w, i) => (
-                  <div
-                    key={i}
-                    className="row grid grid-cols-[minmax(72px,0.9fr)_92px_minmax(64px,1.4fr)_44px_minmax(88px,0.9fr)] gap-x-2 !py-2.5"
-                  >
-                    {i === 0 ? (
-                      <span className="text-callout text-label truncate min-w-0" title={q.name}>{q.name}</span>
-                    ) : (
-                      <span className="text-caption text-label2 truncate min-w-0" title={q.name}>{q.name}</span>
-                    )}
-                    <span className="text-caption text-label2 truncate">{w.label}</span>
-                    <span className="pctbar" title={`${Math.round(w.pct)}% of the ${w.label} used`}>
-                      <i style={{ transform: `scaleX(${w.pct / 100})`, background: w.lamp }} />
-                    </span>
-                    <span className="text-footnote font-semibold tnum text-right" style={{ color: w.lamp }}>
-                      {Math.round(w.pct)}%
-                    </span>
-                    <span className="text-caption text-label2 tnum text-right truncate">{w.reset}</span>
-                  </div>
-                ))}
+            <QuotaRows accounts={quotaReported} />
+            {cursorDisconnected && (
+              <div className="quota-window quota-disconnected">
+                <span className="quota-window-label">Cursor</span>
+                <span className="quota-empty">not connected — no usage reporter</span>
               </div>
-            ))}
-            <p className="row !min-h-0 !py-2.5 text-caption text-label2">updates on the next request each account serves</p>
+            )}
+            <p className="row !min-h-0 !py-2.5 text-caption text-label2">
+              background usage checks every 5 minutes; Codex updates on its next request
+            </p>
           </div>
         )}
       </section>
@@ -1153,6 +1251,42 @@ const tok = (r: Row) => r.input_tokens + r.output_tokens;
 function ttftCountOf(r: Row): number {
   return r.ttft_count ?? (r.ttft_ms_sum > 0 ? r.requests : 0);
 }
+
+/* ---------- quota card ---------- */
+
+/** Every real usage window, one aligned row per window. The account name is
+ *  a group header so bar tracks share the same start/width on every row;
+ *  phones move the reset countdown to its own line instead of clipping it. */
+function QuotaRows({ accounts, compact = false }: { accounts: QuotaAccountView[]; compact?: boolean }) {
+  return (
+    <div className={compact ? "quota-list quota-list-compact" : "quota-list"}>
+      {accounts.map((q) => (
+        <div key={q.id} className="quota-group">
+          <div className="quota-account">
+            <span className="quota-account-name" title={q.name}>{q.name}</span>
+            {q.stale && (
+              <span className="quota-stale" title={q.error || "the last usage check failed"}>
+                stale
+              </span>
+            )}
+          </div>
+          {q.windows.map((w) => (
+            <div key={w.key} className="quota-window">
+              <span className="quota-window-label" title={w.label}>{w.label}</span>
+              <span className="pctbar" title={`${Math.round(w.pct)}% of the ${w.label} used`}>
+                <i style={{ transform: `scaleX(${w.pct / 100})`, background: w.lamp }} />
+              </span>
+              <span className="quota-pct" style={{ color: w.lamp }}>{Math.round(w.pct)}%</span>
+              <span className="quota-reset tnum">{w.reset}</span>
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ---------- rows/format helpers ---------- */
 
 function normalize(rows: Row[] | undefined): Row[] {
   // omitempty drops group on empty values; the page keys rows by it

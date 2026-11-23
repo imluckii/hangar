@@ -145,6 +145,19 @@ type Providers struct {
 	Grok       GrokSettings       `yaml:"grok"`
 	OpencodeGo OpencodeGoSettings `yaml:"opencode-go"`
 	Zai        ZaiSettings        `yaml:"zai"`
+	Cursor     CursorSettings     `yaml:"cursor"`
+}
+
+// CursorSettings enables the optional Cursor usage reporter. Cursor is not a
+// pool account: it only exists here when the operator explicitly points at a
+// readable Cursor session file. No other credential discovery is performed.
+type CursorSettings struct {
+	// AuthFile is the explicit Cursor session JSON path. Empty disables the
+	// reporter; the panel then shows Cursor as not connected.
+	AuthFile string `yaml:"auth_file,omitempty"`
+	// BaseURL overrides the Cursor API origin
+	// (default https://api2.cursor.sh).
+	BaseURL string `yaml:"base_url,omitempty"`
 }
 
 // ZaiSettings tunes the zai coding plan integration (GLM models served over
@@ -317,6 +330,9 @@ func Default() *Config {
 			},
 			OpencodeGo: OpencodeGoSettings{
 				BaseURL: "https://opencode.ai/zen/v1",
+			},
+			Cursor: CursorSettings{
+				BaseURL: "https://api2.cursor.sh",
 			},
 		},
 	}
@@ -582,6 +598,9 @@ func (c *Config) ApplyDefaults() *Config {
 	}
 	if c.Providers.OpencodeGo.BaseURL == "" {
 		c.Providers.OpencodeGo.BaseURL = def.Providers.OpencodeGo.BaseURL
+	}
+	if c.Providers.Cursor.BaseURL == "" {
+		c.Providers.Cursor.BaseURL = "https://api2.cursor.sh"
 	}
 	if len(c.Providers.OpencodeGo.ZenModels) > 0 {
 		c.Providers.OpencodeGo.ZenModels = normalizeZenModels(c.Providers.OpencodeGo.ZenModels)

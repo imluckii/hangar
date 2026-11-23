@@ -55,14 +55,37 @@ type WindowLimit struct {
 	ResetsInSeconds int     `json:"resets_in_seconds"`
 }
 
+// UsageWindow is one normalized provider usage-limit window. Unlike the
+// legacy Primary/Secondary pair it is named and variable in count: OpenCode
+// Go reports rolling + weekly + monthly, ZAI reports a 5-hour token window
+// (plus a weekly one on plans that have it), Grok reports a weekly billing
+// period, and Codex keeps its 5-hour + weekly pair.
+//
+// ResetsAt is the absolute rollover time when the upstream reports one;
+// ResetsInSeconds remains the fallback for header-captured windows (Codex)
+// that only carry a relative reset.
+type UsageWindow struct {
+	Key             string     `json:"key"`   // stable id: rolling, weekly, monthly, 5-hour, ...
+	Label           string     `json:"label"` // human name: Rolling, Weekly, 5-hour window
+	PercentUsed     float64    `json:"percent_used"`
+	WindowSeconds   int        `json:"window_seconds,omitempty"`
+	ResetsAt        *time.Time `json:"resets_at,omitempty"`
+	ResetsInSeconds int        `json:"resets_in_seconds,omitempty"`
+}
+
 // RateLimitSnapshot captures the usage-limit windows an upstream reported
 // on one response head. Upstreams send these headers on every 200 (not
 // just 429s), so a fresh snapshot rides each request; nil until the first
 // capture.
+//
+// Windows is the normalized multi-window view used by the panel's Quota
+// card. Primary/Secondary stay exactly as captured so existing history
+// records and codex clients keep their contract.
 type RateLimitSnapshot struct {
-	Primary    *WindowLimit `json:"primary,omitempty"`   // e.g. the 5h window
-	Secondary  *WindowLimit `json:"secondary,omitempty"` // e.g. the weekly window
-	CapturedAt time.Time    `json:"captured_at"`
+	Primary    *WindowLimit  `json:"primary,omitempty"`   // e.g. the 5h window
+	Secondary  *WindowLimit  `json:"secondary,omitempty"` // e.g. the weekly window
+	CapturedAt time.Time     `json:"captured_at"`
+	Windows    []UsageWindow `json:"windows,omitempty"`
 }
 
 // Response is a provider reply already translated back to the client's face.

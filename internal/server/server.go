@@ -102,6 +102,14 @@ type Server struct {
 	limMu  sync.Mutex
 	limits map[string]*provider.RateLimitSnapshot
 
+	// Background usage reporters: one cached normalized report per account
+	// (plus the optional Cursor entry), with per-account attempt times so
+	// checks are interval-cached. See quota_reporter.go.
+	quotaMu       sync.Mutex
+	quotaReports  map[string]*quotaReport
+	quotaAttempts map[string]time.Time
+	cursorReport  *quotaReport
+
 	loginsMu sync.Mutex
 	logins   map[string]*loginSession // in-panel login wizard sessions
 
@@ -136,26 +144,28 @@ func New(opts Options) *Server {
 		opts.AdminSessions = auth.NewSessionStore(24 * time.Hour)
 	}
 	s := &Server{
-		cfg:         opts.Config,
-		pool:        opts.Pool,
-		providers:   opts.Providers,
-		codexServes: opts.CodexServesModel,
-		grokServes:  opts.GrokServesModel,
-		goServes:    opts.OpencodeGoServesModel,
-		keys:        opts.Keys,
-		sessions:    opts.AdminSessions,
-		usageQ:      opts.UsageQuery,
-		quota:       opts.QuotaStore,
-		envs:        opts.EnvStore,
-		version:     opts.Version,
-		logger:      opts.Logger,
-		usage:       opts.Usage,
-		modelSync:   opts.ModelSync,
-		startedAt:   time.Now(),
-		limits:      make(map[string]*provider.RateLimitSnapshot),
-		logins:      make(map[string]*loginSession),
-		loginLimit:  auth.NewLoginLimiter(),
-		sseDone:     make(chan struct{}),
+		cfg:           opts.Config,
+		pool:          opts.Pool,
+		providers:     opts.Providers,
+		codexServes:   opts.CodexServesModel,
+		grokServes:    opts.GrokServesModel,
+		goServes:      opts.OpencodeGoServesModel,
+		keys:          opts.Keys,
+		sessions:      opts.AdminSessions,
+		usageQ:        opts.UsageQuery,
+		quota:         opts.QuotaStore,
+		envs:          opts.EnvStore,
+		version:       opts.Version,
+		logger:        opts.Logger,
+		usage:         opts.Usage,
+		modelSync:     opts.ModelSync,
+		startedAt:     time.Now(),
+		limits:        make(map[string]*provider.RateLimitSnapshot),
+		quotaReports:  make(map[string]*quotaReport),
+		quotaAttempts: make(map[string]time.Time),
+		logins:        make(map[string]*loginSession),
+		loginLimit:    auth.NewLoginLimiter(),
+		sseDone:       make(chan struct{}),
 	}
 	// One store subscription feeds every feed connection (sequence ids +
 	// Last-Event-ID replay live in the hub).

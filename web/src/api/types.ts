@@ -42,6 +42,37 @@ export interface LimitWindow {
   resets_in_seconds: number;
 }
 
+/** One normalized provider usage window (OpenCode Go reports three, Z.AI one
+ *  or two, Grok one, Codex the legacy pair). resets_at is the absolute
+ *  rollover when the upstream reports one. */
+export interface UsageWindow {
+  key: string;
+  label: string;
+  percent_used: number;
+  window_seconds?: number;
+  resets_at?: string;
+  resets_in_seconds?: number;
+}
+
+/** Background usage reporter result for one account. */
+export interface QuotaReport {
+  provider: string;
+  account_id: string;
+  label?: string;
+  windows: UsageWindow[];
+  captured_at?: string;
+  stale: boolean;
+  error?: string;
+  connected: boolean;
+}
+
+export interface AccountsReply {
+  accounts: Account[];
+  /** Polled reporters, including the optional Cursor entry (which may be
+   *  present as not connected). */
+  quota_reporters?: QuotaReport[];
+}
+
 export interface Account {
   id: string;
   provider: string;
@@ -56,7 +87,10 @@ export interface Account {
   limits?: {
     primary?: LimitWindow;
     secondary?: LimitWindow;
+    windows?: UsageWindow[];
+    captured_at?: string;
   };
+  quota?: QuotaReport;
 }
 
 export interface ApiKey {
