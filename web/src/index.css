@@ -1,59 +1,59 @@
 @import "tailwindcss";
-@import "@fontsource/schibsted-grotesk/400.css";
-@import "@fontsource/schibsted-grotesk/500.css";
-@import "@fontsource/schibsted-grotesk/600.css";
-@import "@fontsource/geist-mono/400.css";
-@import "@fontsource/geist-mono/500.css";
 
 /*
-   Night-airfield ink. True near-black surfaces — a black instrument panel,
-   not a gray one. The ramp carries the chrome; the four provider hues live
-   only in data. Lamp green is the one accent: the live beacon, the accent,
-   the same green a "system nominal" lamp would be.
+   Hangar panel — iOS-native / Cupertino, dark inset-grouped.
+   Stock Apple HIG dark vocabulary: a TRUE black page carrying rounded
+   #1C1C1E cards, hairline separators inset to the text, SF Pro type,
+   one accent (systemBlue dark #0A84FF). Not gray-on-gray, not bordered
+   chrome: the cards are the chrome.
 */
 @theme {
-  --font-sans: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "Helvetica Neue", "Segoe UI", Roboto, Arial, sans-serif;
 
-  --color-bg0: #09090b;
-  --color-bg1: #101013;
-  --color-bg2: #16161a;
-  --color-bg3: #1c1c21;
-  --color-line: rgb(255 255 255 / 0.07);
-  --color-line2: rgb(255 255 255 / 0.13);
+  /* surfaces */
+  --color-page: #000000;
+  --color-card: #1c1c1e; /* inset-grouped card */
+  --color-card2: #2c2c2e; /* elevated: menus, secondary buttons */
+  --color-card3: #3a3a3c;
+  --color-sep: rgb(255 255 255 / 0.12); /* hairline separators */
+  --color-hair: rgb(255 255 255 / 0.09); /* fainter: chart grid */
+  --color-fill: rgb(118 118 128 / 0.24); /* iOS system fill: fields, seg track */
+  --color-fill2: rgb(118 118 128 / 0.36);
 
-  --color-hi: #f4f4f5;
-  --color-mid: #a6a6ad;
-  --color-low: #85858d;
+  /* labels (iOS dark) */
+  --color-label: #ffffff;
+  --color-label2: rgb(235 235 245 / 0.6);
+  --color-label3: rgb(235 235 245 / 0.3);
 
-  --color-codex: #3fcf8e;
-  --color-oc: #5b9cf6;
-  --color-zai: #a78bfa;
-  --color-grok: #e8875a;
-  --color-other: #7d94a6;
+  /* one accent + iOS semantic colors */
+  --color-accent: #0a84ff;
+  --color-green: #30d158;
+  --color-red: #ff453a;
+  --color-orange: #ff9f0a;
+  --color-yellow: #ffd60a;
+  --color-purple: #bf5af2;
+  --color-teal: #64d2ff;
 
-  --color-ok: #3fcf8e;
-  --color-err: #ee6a60;
-  --color-warn: #e5b867;
+  --text-caption: 0.75rem; /* 12 */
+  --text-footnote: 0.8125rem; /* 13 */
+  --text-callout: 0.9375rem; /* 15 */
+  --text-body: 1.0625rem; /* 17 */
+  --text-title: 2.125rem; /* 34 — the large title */
 
-  --text-tiny: 0.6875rem; /* 11px — eyebrow: card labels, stamps, chips */
-  --text-mono: 0.75rem; /* 12px — mono nav + anchors */
-  --text-caption: 0.8125rem; /* 13px */
-  --text-small: 0.8125rem; /* 13px — body */
-  --text-body: 1rem; /* 16px */
-  --text-lead: 1.5rem; /* 24px — page headline */
-  --text-kpi: 1.875rem; /* 30px — figures */
+  --radius-card: 16px;
+  --radius-ctrl: 12px;
+  --radius-menu: 13px;
 
-  --radius-ctrl: 8px;
-  --radius-panel: 14px;
-  --radius-chip: 6px;
-
-  /* motion — one source of truth, one curve family */
   --motion-fast: 140ms;
   --motion-base: 240ms;
-  --motion-slow: 480ms;
-  --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-slow: 420ms;
+  --motion-ease: cubic-bezier(0.25, 1, 0.35, 1);
   --motion-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+@utility tnum {
+  font-variant-numeric: tabular-nums;
 }
 
 @layer base {
@@ -62,120 +62,408 @@
     -webkit-text-size-adjust: 100%;
   }
   body {
-    @apply bg-bg0 text-hi font-sans text-small antialiased;
+    @apply bg-page text-label font-sans text-callout antialiased;
     -webkit-tap-highlight-color: transparent;
-    font-feature-settings: "ss01" on;
   }
   ::selection {
-    background: rgb(63 207 142 / 0.25);
+    background: rgb(10 132 255 / 0.35);
   }
   *:focus-visible {
-    outline: 2px solid var(--color-ok);
+    outline: 2px solid var(--color-accent);
     outline-offset: 2px;
-    border-radius: 4px;
+    border-radius: 6px;
   }
   button {
     cursor: pointer;
   }
   input,
   select,
+  textarea,
   button {
     font: inherit;
     color: inherit;
-    transition-property: color, background-color, border-color, box-shadow, transform, opacity;
+    transition-property: color, background-color, border-color, box-shadow, opacity, transform;
     transition-duration: var(--motion-fast);
     transition-timing-function: var(--motion-standard);
   }
-  input[type="date"]::-webkit-calendar-picker-indicator {
-    filter: invert(0.7);
-  }
   button:active:not(:disabled) {
-    transform: scale(0.97);
+    opacity: 0.6; /* the iOS press: a dim, never a scale */
   }
   button:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
-  }
-
-  /*
-     Safe-area insets. App.tsx owns the shell markup, so the chrome's insets
-     are attached to the classes it already uses: the sticky header and the
-     fixed bottom tab bar. Without this the header sits under the notch in
-     landscape and the tabs sit under the home indicator.
-  */
-  header.sticky {
-    padding-top: env(safe-area-inset-top, 0px);
-    padding-left: env(safe-area-inset-left, 0px);
-    padding-right: env(safe-area-inset-right, 0px);
-  }
-  nav.fixed[aria-label="Views"] {
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-    padding-left: env(safe-area-inset-left, 0px);
-    padding-right: env(safe-area-inset-right, 0px);
+    cursor: default;
+    opacity: 0.4;
   }
 }
 
-@utility tabular {
-  font-variant-numeric: tabular-nums;
-}
-
-/*
-   Shared primitives live in @layer components so Tailwind utilities can
-   override them. Unlayered rules beat every layer, which is why `.seg`
-   (display:inline-flex) used to defeat `hidden md:inline-flex` and render
-   the desktop tab bar on phones.
-*/
 @layer components {
-  /* Segmented control: one quiet rail, the active cell steps forward. */
-  .seg {
+  /* ---- inset grouped list ---- */
+  .card {
+    background: var(--color-card);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    min-width: 0;
+  }
+  /* One grouped row. The separator is a hairline inset 16px from the left
+     edge, aligned with the text — never full-bleed. */
+  .row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding: 10px 16px;
+  }
+  .row:not(:first-child)::before {
+    content: "";
+    position: absolute;
+    left: 16px;
+    right: 0;
+    top: 0;
+    height: 1px;
+    background: var(--color-sep);
+  }
+  .row.grow {
+    align-items: flex-start;
+  }
+  /* a row that follows a sub-header inside the same card */
+  .subhead {
+    padding: 10px 16px 6px;
+    font-size: var(--text-caption);
+    color: var(--color-label3);
+  }
+
+  /* ---- large title + section headers ---- */
+  .large-title {
+    font-size: var(--text-title);
+    font-weight: 700;
+    letter-spacing: -0.022em;
+    line-height: 1.05;
+  }
+  .sec-h {
+    font-size: var(--text-footnote);
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--color-label3);
+    padding: 0 16px;
+    margin-bottom: 7px;
+  }
+  .meta-line {
+    font-size: var(--text-footnote);
+    color: var(--color-label2);
+  }
+
+  /* ---- buttons ---- */
+  .btn {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    justify-content: center;
+    gap: 6px;
     height: 34px;
-    padding: 3px;
-    border-radius: 10px;
-    border: 1px solid var(--color-line);
-    background: transparent;
+    padding: 0 16px;
+    border-radius: var(--radius-ctrl);
+    font-size: var(--text-footnote);
+    font-weight: 600;
+    white-space: nowrap;
+    flex: none;
+  }
+  .btn-primary {
+    background: var(--color-accent);
+    color: #fff;
+  }
+  .btn-secondary {
+    background: var(--color-card2);
+    color: var(--color-label);
+  }
+  /* destructive by default is TEXT on gray — never a red button lying around */
+  .btn-quiet-danger {
+    /* card gray, not the elevated #2C2C2E — red text keeps ≥4.5:1 on it */
+    background: #1c1c1e;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07);
+    color: var(--color-red);
+  }
+  /* red filled lives only inside a confirm sheet */
+  .btn-confirm-danger {
+    background: var(--color-red);
+    color: #fff;
+  }
+  .btn-sm {
+    height: 30px;
+    padding: 0 12px;
+    font-size: var(--text-caption);
+  }
+  .btn-full {
+    width: 100%;
+  }
+
+  /* plain text action — list footers ("Show all 18 models"), retry links */
+  .link-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 44px;
+    color: var(--color-accent);
+    font-size: var(--text-footnote);
+    font-weight: 500;
+  }
+
+  /* ---- iOS switch: 51×31 visual, transparent border grows the hit area ---- */
+  .ioswitch {
+    position: relative;
+    flex: none;
+    width: 51px;
+    height: 31px;
+    border: 6px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+    background-color: var(--color-card3);
+    transition: background-color 220ms var(--motion-standard);
+  }
+  .ioswitch .knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 27px;
+    height: 27px;
+    border-radius: 999px;
+    background: #fff;
+    box-shadow: 0 2px 6px rgb(0 0 0 / 0.28);
+    transition: transform 220ms var(--motion-standard);
+  }
+  .ioswitch[aria-checked="true"] {
+    background-color: var(--color-green);
+  }
+  .ioswitch[aria-checked="true"] .knob {
+    transform: translateX(20px);
+  }
+  .ioswitch:disabled {
+    opacity: 0.4;
+  }
+
+  /* ---- segmented control: dark track, #636366 selected segment ---- */
+  .seg {
+    display: inline-flex;
+    align-items: stretch;
+    gap: 2px;
+    height: 32px;
+    padding: 2px;
+    border-radius: 9px;
+    background: var(--color-fill);
   }
   .seg > button {
-    padding: 5px 12px;
+    padding: 0 12px;
     border-radius: 7px;
-    font-size: 13px;
+    font-size: var(--text-footnote);
     font-weight: 500;
-    color: var(--color-mid);
-    transition: color var(--motion-fast) var(--motion-standard),
-      background-color var(--motion-base) var(--motion-standard),
-      box-shadow var(--motion-base) var(--motion-standard);
+    color: var(--color-label2);
     white-space: nowrap;
+    transition: color var(--motion-fast) var(--motion-standard),
+      background-color var(--motion-base) var(--motion-standard);
   }
   .seg > button:hover {
-    color: var(--color-hi);
+    color: var(--color-label);
   }
   .seg > button[aria-pressed="true"] {
-    background: var(--color-bg2);
-    color: var(--color-hi);
-    box-shadow: inset 0 0 0 1px var(--color-line2);
+    background: #636366;
+    color: #fff;
   }
 
-  /* Tail-number chip — the model's registration mark. Hairline and hue only,
-     never a fill: chips stay quiet on the black panel. */
-  .tail {
-    font-family: var(--font-mono);
-    font-size: 12px;
+  /* ---- pill chips (provider filters, provider tabs, section anchors) ---- */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 999px;
+    background: var(--color-fill);
+    color: var(--color-label2);
+    font-size: var(--text-footnote);
     font-weight: 500;
-    letter-spacing: 0;
-    color: var(--color-mid);
-    border: 1px solid var(--color-line2);
-    border-radius: var(--radius-chip);
-    padding: 1.5px 6px;
+    white-space: nowrap;
+    flex: none;
+    transition: background-color var(--motion-fast) var(--motion-standard),
+      color var(--motion-fast) var(--motion-standard);
+  }
+  .chip:hover {
+    color: var(--color-label);
+  }
+  .chip.on {
+    background: var(--color-accent);
+    color: #fff;
+  }
+
+  /* ---- fields (iOS form fill) ---- */
+  .field {
+    background: var(--color-fill);
+    border-radius: 10px;
+    padding: 7px 12px;
+    font-size: var(--text-footnote);
+    color: var(--color-label);
+    min-height: 34px;
+    min-width: 0;
+  }
+  .field::placeholder {
+    color: var(--color-label2);
+  }
+
+  /* ---- menu trigger (iOS pull-down) ---- */
+  .menu-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px 0 12px;
+    border-radius: 9px;
+    background: var(--color-fill);
+    font-size: var(--text-footnote);
+    font-weight: 500;
+    color: var(--color-label);
+    white-space: nowrap;
+    flex: none;
+  }
+  .menu-btn:hover {
+    background: var(--color-fill2);
+  }
+  .menu-btn:disabled {
+    opacity: 0.4;
+  }
+
+  /* the elevated menu card — fixed-positioned, frosted, 13px radius */
+  .menu-card {
+    position: fixed;
+    z-index: 80;
+    min-width: 210px;
+    max-width: min(92vw, 340px);
+    padding: 6px;
+    border-radius: var(--radius-menu);
+    background: rgb(44 44 46 / 0.82);
+    box-shadow: 0 16px 48px rgb(0 0 0 / 0.55), 0 0 0 0.5px rgb(255 255 255 / 0.08);
+    animation: menu-in 160ms var(--motion-ease) both;
+  }
+  .menu-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    min-height: 40px;
+    padding: 6px 10px;
+    border-radius: 9px;
+    font-size: var(--text-footnote);
+    color: var(--color-label);
+    text-align: left;
+  }
+  .menu-item:hover,
+  .menu-item:focus-visible {
+    background: rgb(255 255 255 / 0.08);
+    outline: none;
+  }
+  .menu-item[aria-disabled="true"] {
+    opacity: 0.4;
+  }
+  .menu-item .mi-check {
+    width: 16px;
+    flex: none;
+    color: var(--color-accent);
+    opacity: 0;
+  }
+  .menu-item[aria-selected="true"] .mi-check {
+    opacity: 1;
+  }
+  .menu-item .mi-note {
+    margin-left: auto;
+    padding-left: 16px;
+    color: var(--color-label2);
+    font-size: var(--text-caption);
+  }
+  .menu-sep {
+    height: 1px;
+    margin: 5px 10px;
+    background: var(--color-sep);
+  }
+
+  /* ---- sheet: bottom sheet on phone, centered popover on desktop ---- */
+  .sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    background: rgb(0 0 0 / 0.55);
+    animation: fade-in 200ms var(--motion-standard) both;
+  }
+  .sheet-panel {
+    position: fixed;
+    z-index: 91;
+    display: flex;
+    flex-direction: column;
+    background: rgb(28 28 30 / 0.92);
+    box-shadow: 0 -12px 48px rgb(0 0 0 / 0.5), 0 0 0 0.5px rgb(255 255 255 / 0.08);
+  }
+  @media (max-width: 767px) {
+    .sheet-panel {
+      left: 0;
+      right: 0;
+      bottom: 0;
+      max-height: 86dvh;
+      border-radius: 20px 20px 0 0;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      animation: sheet-up 280ms var(--motion-ease) both;
+    }
+  }
+  @media (min-width: 768px) {
+    .sheet-panel {
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      width: min(92vw, 460px);
+      max-height: 80dvh;
+      border-radius: 16px;
+      animation: pop-in 200ms var(--motion-ease) both;
+    }
+    .sheet-panel.wide {
+      width: min(94vw, 680px);
+    }
+  }
+  .grabber {
+    width: 36px;
+    height: 5px;
+    border-radius: 3px;
+    background: rgb(255 255 255 / 0.25);
+    margin: 8px auto 2px;
+    flex: none;
+    touch-action: none;
+  }
+  @media (min-width: 768px) {
+    .grabber {
+      display: none;
+    }
+  }
+
+  /* ---- chart scrub tooltip: frosted, 13px radius ---- */
+  .tip {
+    background: rgb(30 30 32 / 0.74);
+    border-radius: var(--radius-menu);
+    box-shadow: 0 10px 36px rgb(0 0 0 / 0.5), 0 0 0 0.5px rgb(255 255 255 / 0.08);
+    padding: 10px 13px;
+    pointer-events: none;
+    z-index: 30;
+  }
+
+  /* ---- data chips + bars ---- */
+  .tailcode {
+    font-size: var(--text-caption);
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    background: rgb(255 255 255 / 0.07);
+    border-radius: 6px;
+    padding: 2px 6px;
     white-space: nowrap;
   }
-
-  /* Ranked-row share bar */
   .sharebar {
     height: 3px;
     border-radius: 2px;
-    background: var(--color-line);
+    background: rgb(255 255 255 / 0.09);
     overflow: hidden;
   }
   .sharebar > i {
@@ -185,449 +473,132 @@
     transform-origin: left;
     transition: transform var(--motion-slow) var(--motion-ease);
   }
-
-  /* Panel-free section: hairline ledger blocks, not boxes-in-boxes */
-  .ledger {
-    border-top: 1px solid var(--color-line);
+  .pctbar {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-fill2);
+    overflow: hidden;
+    flex: 1;
+    min-width: 40px;
+  }
+  .pctbar > i {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    transform-origin: left;
+    transition: transform var(--motion-slow) var(--motion-ease);
   }
 
-  .beacon {
-    width: 7px;
-    height: 7px;
+  /* ---- frosted chrome ---- */
+  .sidebar {
+    background: rgb(16 16 18 / 0.72);
+  }
+  .tabbar {
+    background: rgb(18 18 20 / 0.82);
+  }
+  .frostbar {
+    background: rgb(10 10 12 / 0.8);
+  }
+
+  /* status word dot */
+  .dot {
+    width: 8px;
+    height: 8px;
     border-radius: 999px;
-    background: var(--color-ok);
-    position: relative;
-  }
-  .beacon.live::after {
-    content: "";
-    position: absolute;
-    inset: -3px;
-    border-radius: 999px;
-    border: 1px solid var(--color-ok);
-    opacity: 0;
-    animation: beacon-ping 1.6s var(--motion-ease) 1;
+    flex: none;
   }
 
-  /* loading skeleton — one quiet breath, only while a fetch is in flight */
+  /* skeleton — the card surface breathing */
   .skeleton {
-    background: var(--color-bg2);
+    background: var(--color-card);
     animation: skeleton-breathe 1.5s ease-in-out infinite alternate;
-    border-radius: 6px;
+    border-radius: var(--radius-card);
   }
 
-  /* chart bar grow-in. Named chart-* so it cannot collide with Tailwind's
-     own `grow` (flex-grow) utility. */
+  /* chart entrance (only ever entrance) */
   .chart-grow {
     transform-origin: bottom;
     transform-box: fill-box;
     animation: grow var(--motion-slow) var(--motion-ease) backwards;
   }
-
   .chart-line {
     transform-box: fill-box;
     transform-origin: left;
-    animation: line-enter 600ms var(--motion-ease) both;
+    animation: line-enter 520ms var(--motion-ease) both;
   }
 
-  /* quota gauge fill */
-  .quota-fill {
-    transform-origin: left;
-    transition: transform var(--motion-slow) var(--motion-ease);
+  .feed-arrival {
+    animation: feed-enter var(--motion-slow) var(--motion-ease) both;
   }
-
-  /* live feed row: a quiet surface step on hover, no layout motion */
-  .feed-row {
-    transition: background-color var(--motion-fast) var(--motion-standard);
-  }
-
-  /* tooltip card */
-  .tip {
-    background: var(--color-bg3);
-    border: 1px solid var(--color-line2);
-    border-radius: 10px;
-    padding: 10px 12px;
-    box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
-    pointer-events: none;
-    z-index: 30;
-  }
-
-  /* phone chart tooltip: fixed strip above the plot, never covering it */
-  .tip-strip {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    height: 32px;
-    padding: 0 12px;
-    margin-bottom: 6px;
-    background: var(--color-bg2);
-    border: 1px solid var(--color-line2);
-    border-radius: 8px;
-    overflow: hidden;
-  }
-
-  /* KPI cards: raised fill, hairline. Desktop fixed height; phones compact
-     figures with tight interiors — the row is two cards, never a wall. */
-  .kpi {
-    min-width: 0;
-    height: 118px;
-    padding: 14px 16px;
-    background: var(--color-bg2);
-    border: 1px solid var(--color-line);
-    border-radius: 10px;
-    animation: rise var(--motion-base) var(--motion-ease) backwards;
-  }
-  @media (max-width: 639px) {
-    .kpi {
-      height: auto;
-      min-height: 0;
-      padding: 10px 12px;
-    }
-    .kpi .kpi-num {
-      font-size: 24px;
-    }
-  }
-  @media (max-width: 639px) {
-    .kpi {
-      height: 108px;
-      padding: 12px;
-    }
-  }
-
-  /* Desktop rail — the portal's side header: slim, hairline-edged, one
-     accent mark on the active item. */
-  .rail-btn {
-    position: relative;
-    width: 56px;
-    height: 52px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    border-radius: 10px;
-    color: var(--color-low);
-    transition: color var(--motion-fast) var(--motion-standard),
-      background-color var(--motion-fast) var(--motion-standard);
-  }
-  .rail-btn:hover {
-    color: var(--color-mid);
-    background: rgb(255 255 255 / 0.04);
-  }
-  .rail-btn[aria-pressed="true"] {
-    color: var(--color-ok);
-  }
-  .rail-btn[aria-pressed="true"]::before {
-    content: "";
-    position: absolute;
-    left: -8px;
-    top: 10px;
-    bottom: 10px;
-    width: 1.5px;
-    border-radius: 1px;
-    background: var(--color-ok);
-  }
-  .rail-btn .rl {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    line-height: 1;
-  }
-
-  /* the Settings page's in-page section anchors */
-  /* filter chips + the range trigger: one chip vocabulary */
-  .chip-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 10px;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--color-mid);
-    background: var(--color-bg2);
-    border: 1px solid rgb(255 255 255 / 0.12);
-    border-radius: 999px;
-    white-space: nowrap;
-    transition: color var(--motion-fast) var(--motion-standard),
-      border-color var(--motion-fast) var(--motion-standard);
-  }
-  .chip-btn:hover {
-    color: var(--color-hi);
-    border-color: rgb(255 255 255 / 0.18);
-  }
-  .chip-btn.on {
-    color: var(--color-ok);
-    border-color: rgb(63 207 142 / 0.45);
-  }
-
-  .anchor-btn {
-    display: block;
-    width: 100%;
-    text-align: left;
-    padding: 5px 10px;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--color-low);
-    border-left: 2px solid var(--color-line);
-    border-radius: 0 6px 6px 0;
-    transition: color var(--motion-fast) var(--motion-standard),
-      background-color var(--motion-fast) var(--motion-standard);
-  }
-  .anchor-btn:hover {
-    color: var(--color-hi);
-    background: rgb(255 255 255 / 0.04);
-  }
-  .anchor-btn.on {
-    color: var(--color-hi);
-    border-left-color: var(--color-ok);
-    background: rgb(255 255 255 / 0.04);
-  }
-
-  /* Dropdown — the portal's `.dd`, translated to the ink tokens: mono face,
-     rotating caret, a quiet card menu with a lamp dot on the selection. */
-  .dd {
-    position: relative;
-  }
-  .dd-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 34px;
-    padding: 0 10px;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--color-mid);
-    background: var(--color-bg2);
-    border: 1px solid rgb(255 255 255 / 0.12);
-    border-radius: var(--radius-ctrl);
-    white-space: nowrap;
-  }
-  .dd-btn:hover,
-  .dd.open .dd-btn {
-    border-color: rgb(255 255 255 / 0.18);
-    color: var(--color-hi);
-  }
-  .dd-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  /* the one action button — rows, section headers, retries. One height
-     everywhere (34px desktop, 44px touch floor), auto width with a floor so
-     flex layouts never squash it. */
-  .opbtn {
-    height: 34px;
-    min-width: 64px;
-    padding: 0 12px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--color-mid);
-    border-color: var(--color-line2);
-    background: transparent;
-  }
-  .opbtn:hover:not(:disabled) {
-    color: var(--color-hi);
-    background: rgb(255 255 255 / 0.04);
-  }
-  .opbtn.danger {
-    color: var(--color-err);
-    border-color: rgb(238 106 96 / 0.35);
-  }
-  .opbtn.danger:hover:not(:disabled) {
-    border-color: rgb(238 106 96 / 0.6);
-    background: rgb(238 106 96 / 0.06);
-  }
-  /* ghost destructive — quiet until pointed at, red on hover/focus */
-  .ghost-danger {
-    color: rgb(238 106 96 / 0.85);
-    border-color: rgb(238 106 96 / 0.3);
-    background: transparent;
-  }
-  .ghost-danger:hover:not(:disabled),
-  .ghost-danger:focus-visible:not(:disabled) {
-    color: var(--color-err);
-    border-color: rgb(238 106 96 / 0.6);
-    background: rgb(238 106 96 / 0.08);
-  }
-
-  /* roomy checkbox — 20px visual, sits in a 44px row */
-  input.chk,
-  input[type="checkbox"].chk {
-    width: 20px;
-    height: 20px;
-    flex: none;
-  }
-  .dd-btn:hover,
-  .dd.open .dd-btn {
-    border-color: var(--color-line2);
-    color: var(--color-hi);
-  }
-  .dd-caret {
-    transition: transform var(--motion-base) var(--motion-ease);
-  }
-  .dd.open .dd-caret {
-    transform: rotate(180deg);
-  }
-  .dd-menu {
-    position: absolute;
-    right: 0;
-    top: calc(100% + 8px);
-    z-index: 60;
-    min-width: 200px;
-    padding: 4px;
-    background: var(--color-bg3);
-    border: 1px solid var(--color-line2);
-    border-radius: 10px;
-    /* display:none when closed: a visibility-hidden box still lays out and,
-       anchored past a narrow viewport, would widen the layout viewport */
-    display: none;
-    transform-origin: top right;
-  }
-  .dd.open .dd-menu {
-    display: block;
-  }
-  /* narrow screens: anchor to the trigger's left edge so the menu can never
-     leave the viewport */
-  @media (max-width: 639px) {
-    .dd-menu {
-      left: 0;
-      right: auto;
-      transform-origin: top left;
-    }
-  }
-  .dd-item {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    min-height: 44px;
-    padding: 8px 10px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--color-mid);
-    font-family: var(--font-mono);
-    font-size: 13px;
-    text-align: left;
-  }
-  .dd-item:hover,
-  .dd-item:focus-visible {
-    background: rgb(255 255 255 / 0.06);
-    color: var(--color-hi);
-    outline: none;
-  }
-  .dd-item[aria-disabled="true"] {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-  .dd-item[aria-disabled="true"]:hover {
-    background: transparent;
-    color: var(--color-mid);
-  }
-  .dd-item .dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 999px;
-    flex: none;
-    background: var(--color-ok);
-    opacity: 0;
-    transform: scale(0.5);
-    transition: opacity var(--motion-fast) var(--motion-standard),
-      transform var(--motion-base) var(--motion-ease);
-  }
-  .dd-item[aria-selected="true"] .dot {
-    opacity: 1;
-    transform: scale(1);
-  }
-  .dd-item .lbl {
-    flex: none;
-  }
-  .dd-item .n {
-    margin-left: auto;
-    color: var(--color-low);
-    font-size: 11px;
-  }
-
-  /* ranked ledger row */
   .rank-row {
     animation: row-enter var(--motion-slow) var(--motion-ease) both;
   }
   .rank-row:nth-child(2) { animation-delay: 30ms; }
   .rank-row:nth-child(3) { animation-delay: 60ms; }
   .rank-row:nth-child(4) { animation-delay: 90ms; }
-  .rank-row:nth-child(5) { animation-delay: 120ms; }
-  .rank-row:nth-child(n + 6) { animation-delay: 150ms; }
+  .rank-row:nth-child(n + 5) { animation-delay: 120ms; }
 
-  .feed-arrival {
-    animation: feed-enter var(--motion-slow) var(--motion-ease) both;
+  .rise {
+    animation: rise var(--motion-base) var(--motion-ease) backwards;
   }
 }
 
-@keyframes beacon-ping {
-  0% {
-    transform: scale(0.6);
-    opacity: 0.7;
-  }
-  100% {
-    transform: scale(1.8);
+@keyframes fade-in {
+  from { opacity: 0; }
+}
+@keyframes menu-in {
+  from {
     opacity: 0;
+    transform: scale(0.96) translateY(-2px);
+  }
+}
+@keyframes sheet-up {
+  from {
+    transform: translateY(60%);
+  }
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.94);
   }
 }
 @keyframes skeleton-breathe {
-  from {
-    opacity: 0.45;
-  }
-  to {
-    opacity: 1;
-  }
+  from { opacity: 0.5; }
+  to { opacity: 1; }
 }
 @keyframes grow {
-  from {
-    transform: scaleY(0);
-  }
+  from { transform: scaleY(0); }
 }
 @keyframes line-enter {
   from {
     opacity: 0;
-    transform: scaleX(0.96);
+    transform: scaleX(0.97);
   }
 }
-
-/* view enter — one short fade and rise, the only entrance on load */
 @keyframes rise {
   from {
     opacity: 0;
     transform: translateY(6px);
   }
 }
-.rise {
-  animation: rise var(--motion-base) var(--motion-ease) backwards;
-}
-
-/* toast */
-.toast-in {
-  animation: rise var(--motion-base) var(--motion-ease);
-}
-
 @keyframes row-enter {
   from {
     opacity: 0;
-    transform: translateY(5px);
+    transform: translateY(4px);
   }
 }
 @keyframes feed-enter {
+  from { opacity: 0; }
+}
+@keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(-4px);
-    background: var(--color-bg2);
+    transform: translateY(-10px) scale(0.97);
   }
-  60% {
-    background: var(--color-bg2);
-  }
-  to {
-    background: transparent;
-  }
+}
+.toast-in {
+  animation: toast-in 220ms var(--motion-ease) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -639,15 +610,12 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  /* Entrance animations leave nothing behind: bars sit at full height,
-     rows and feed lines at rest. */
   .chart-grow,
   .chart-line,
   .rank-row,
   .feed-arrival,
   .rise,
   .toast-in,
-  .kpi,
   .skeleton {
     animation: none !important;
     transform: none !important;
@@ -655,41 +623,45 @@
 }
 
 /*
-   Phones. Unlayered on purpose: App.tsx and the views carry their own
-   Tailwind text/padding utilities, and these are accessibility floors
-   (44px targets, 16px fields so iOS stops zooming) that must win.
+   Phones: 44px touch targets everywhere, 17px fields (iOS size — Safari
+   never zooms), the tab bar owns the bottom safe area.
 */
-@media (max-width: 639px) {
-  .seg > button {
+@media (max-width: 767px) {
+  .btn {
     min-height: 44px;
-    padding-top: 10px;
-    padding-bottom: 10px;
+    height: auto;
   }
-  .dd-btn {
+  .btn-sm {
+    min-height: 36px;
+    height: auto;
+  }
+  .seg {
+    height: 40px;
+  }
+  .seg > button {
+    min-height: 36px;
+  }
+  .menu-btn {
     min-height: 44px;
+    height: auto;
+  }
+  .chip {
+    min-height: 44px;
+    height: auto;
+  }
+  .field {
+    min-height: 44px;
+    font-size: 17px;
   }
   input,
-  select {
-    font-size: 16px; /* under 16px Safari zooms the page on focus and stays */
+  select,
+  textarea {
+    font-size: 17px;
   }
   main,
   main > div,
-  section {
+  section,
+  .row {
     min-width: 0;
-  }
-  input[type="datetime-local"] {
-    max-width: 100%;
-    min-width: 0;
-  }
-  .rank-row {
-    min-width: 0;
-  }
-}
-
-/* phones: chip controls get real touch targets */
-@media (max-width: 639px) {
-  .chip-btn {
-    min-height: 44px;
-    padding: 0 14px;
   }
 }

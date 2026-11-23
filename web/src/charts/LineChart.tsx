@@ -2,7 +2,7 @@ import { useId, useEffect, useMemo, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, clampHover } from "./scale";
 import { runPath, type Point } from "./smooth";
-import { CHART_MARGIN, AXIS_FONT_SIZE, seriesColor, tipPlacement } from "./theme";
+import { CHART_MARGIN, AXIS_FONT_SIZE, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, FROST24 } from "./theme";
 import { useMeasure } from "./useMeasure";
 
 export interface Line {
@@ -21,7 +21,8 @@ interface Props {
   ariaLabel?: string;
 }
 
-/** Multi-line latency chart — model speed across the timeline. */
+/** Multi-line speed chart — Apple Health vocabulary: 2px rounded strokes,
+ *  a soft gradient under each line, a frosted scrub tooltip. */
 export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
   const hintId = useId();
@@ -72,6 +73,23 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
       return { key: l.key, color: seriesColor(l.color), runs };
     });
   }, [lines, groups.length, band, yMax, plotH, m.left, m.top]);
+
+  // gradient fills under each line (entrance renders once, no per-frame churn)
+  const grads = useMemo(() => {
+    const base = m.top + plotH;
+    return series.map((s) => ({
+      key: s.key,
+      color: s.color,
+      d: s.runs
+        .filter((r) => r.length > 1)
+        .map((r) => {
+          const down = `${r[r.length - 1].x},${base}`;
+          const back = r[0].x;
+          return `${runPath(r)} L${down} L${back},${base} Z`;
+        })
+        .join(" "),
+    }));
+  }, [series, plotH, m.top]);
 
   // direct labels: each line names itself at the end of its last run — no
   // remote legend to match by eye. Collision-resolved top to bottom and
@@ -148,6 +166,8 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
     setHover(next);
   };
 
+  const solo = lines.length === 1;
+
   return (
     <div
       ref={wrapRef}
@@ -162,7 +182,24 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
     >
       {width > 0 && (
         <svg width={width} height={height} aria-hidden="true" focusable="false">
+          <defs>
+            {grads.map((g) => (
+              <linearGradient key={g.key} id={`lg-${ariaLabel ?? "c"}-${g.key}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={g.color} stopOpacity="0.22" />
+                <stop offset="100%" stopColor={g.color} stopOpacity="0" />
+              </linearGradient>
+            ))}
+          </defs>
           <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} fmt={valueFmt} />
+
+          {grads.map((g) => (
+            <path
+              key={`fill-${g.key}`}
+              d={g.d}
+              fill={`url(#lg-${ariaLabel ?? "c"}-${g.key})`}
+              className="chart-line"
+            />
+          ))}
 
           {series.map((l) => (
             <g key={`${ariaLabel}-${l.key}`} className="chart-line">
@@ -172,9 +209,10 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
                   d={runPath(run)}
                   fill="none"
                   stroke={l.color}
-                  strokeWidth={1.75}
+                  strokeWidth={2.25}
                   strokeLinecap="round"
-                  opacity={active != null ? 0.45 : 0.95}
+                  strokeLinejoin="round"
+                  opacity={active != null ? 0.4 : 1}
                   style={{ transition: "opacity .15s" }}
                 />
               ))}
@@ -188,9 +226,9 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
               x={p.x}
               y={p.y + 3.5}
               fontSize={AXIS_FONT_SIZE}
-              fontFamily="var(--font-mono)"
+              fontWeight={600}
               fill={p.color}
-              opacity={active == null ? 0.95 : 0.6}
+              opacity={active == null ? 0.95 : 0.55}
               style={{ transition: "opacity .15s" }}
             >
               {p.label}
@@ -204,13 +242,23 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
                 x2={xAt(active)}
                 y1={m.top}
                 y2={m.top + plotH}
-                stroke="var(--color-line2)"
-                strokeWidth={1}
+                stroke={SCRUB_COLOR}
+                strokeWidth={1.5}
               />
               {lines.map((l) => {
                 const v = l.values[active];
                 if (v == null || !Number.isFinite(v)) return null;
-                return <circle key={l.key} cx={xAt(active)} cy={y(v)} r={3} fill={seriesColor(l.color)} />;
+                return (
+                  <circle
+                    key={l.key}
+                    cx={xAt(active)}
+                    cy={y(v)}
+                    r={4.5}
+                    fill={seriesColor(l.color)}
+                    stroke={DOT_RING}
+                    strokeWidth={2}
+                  />
+                );
               })}
             </>
           )}
@@ -251,21 +299,21 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
             left: tip.left,
             transform: tip.transform,
             maxWidth: tip.width,
+            ...FROST24,
           }}
         >
-          <div className="font-mono text-[11px] text-mid mb-1.5">{groups[active].label}</div>
+          <div className="text-caption text-label2 mb-1">{groups[active].label}</div>
           {lines.map((l) => {
             const v = l.values[active];
             return (
-              <div key={l.key} className="flex items-center justify-between gap-6 leading-5">
-                <span className="flex items-center gap-1.5 text-tiny font-mono text-mid">
-                  <i
-                    className="inline-block w-[7px] h-[7px] rounded-full"
-                    style={{ background: seriesColor(l.color) }}
-                  />
-                  {l.label}
+              <div key={l.key} className="flex items-baseline justify-between gap-5 leading-5">
+                <span className="flex items-center gap-1.5 text-footnote text-label2 min-w-0">
+                  <i className="dot !w-2 !h-2" style={{ background: seriesColor(l.color) }} />
+                  <span className="truncate">{l.label}</span>
                 </span>
-                <span className="font-mono text-[11px] text-hi tabular">
+                <span
+                  className={`tnum font-bold text-label shrink-0 ${solo ? "text-[20px]" : "text-[15px]"}`}
+                >
                   {v == null || !Number.isFinite(v) ? "N/A" : valueFmt(v)}
                 </span>
               </div>

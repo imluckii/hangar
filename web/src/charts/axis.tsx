@@ -1,5 +1,5 @@
 import { axisTicks, tickEvery } from "./scale";
-import { AXIS_FONT_SIZE } from "./theme";
+import { AXIS_FONT_SIZE, GRID_LINES, GRID_STROKE, BASELINE_STROKE } from "./theme";
 import type { ReactNode } from "react";
 
 interface YGridProps {
@@ -11,12 +11,13 @@ interface YGridProps {
   fmt: (v: number) => string;
 }
 
-/** Horizontal gridlines + value labels. The baseline is the bright line. */
+/** Apple Health grid: a few faint horizontal hairlines, no vertical grid.
+ *  The baseline is the one brighter line. */
 export function YGrid({ width, left, right, yMax, y, fmt }: YGridProps) {
   const x2 = Math.max(left, width - right);
   return (
     <>
-      {axisTicks(yMax).map((v) => {
+      {axisTicks(yMax, GRID_LINES).map((v) => {
         const yy = y(v);
         const baseline = v <= 0;
         return (
@@ -26,16 +27,15 @@ export function YGrid({ width, left, right, yMax, y, fmt }: YGridProps) {
               x2={x2}
               y1={yy}
               y2={yy}
-              stroke={baseline ? "var(--color-line2)" : "var(--color-line)"}
+              stroke={baseline ? BASELINE_STROKE : GRID_STROKE}
               strokeWidth={1}
             />
             <text
               x={left - 8}
-              y={yy + 3}
+              y={yy + 3.5}
               textAnchor="end"
               fontSize={AXIS_FONT_SIZE}
-              fill="var(--color-low)"
-              fontFamily="var(--font-mono)"
+              fill="var(--color-label2)"
             >
               {baseline ? "0" : fmt(v)}
             </text>
@@ -55,8 +55,8 @@ interface XLabelsProps {
   width?: number;
 }
 
-/** Minimum gap between two x labels, in px. */
-const CHAR_W = 7.2; // 12px Geist Mono average advance
+/** Minimum gap between two x labels, in px — SF Pro at 12px. */
+const CHAR_W = 6.4;
 const PAD = 8;
 
 /** X labels at a pixel-aware density: the spacing adapts to the widest label,
@@ -78,7 +78,7 @@ export function XLabels({ groups, band, left, y, width }: XLabelsProps) {
       if (Math.abs(xOf(i) - lastX) < widest + PAD) continue;
       out.push(
         <text key={groups[i].key} x={xOf(i)} y={y} textAnchor="middle" fontSize={AXIS_FONT_SIZE}
-          fill="var(--color-low)" fontFamily="var(--font-mono)">
+          fill="var(--color-label2)">
           {groups[i].label}
         </text>,
       );
@@ -86,7 +86,7 @@ export function XLabels({ groups, band, left, y, width }: XLabelsProps) {
   }
   out.push(
     <text key={groups[last].key} x={lastX} y={y} textAnchor="middle" fontSize={AXIS_FONT_SIZE}
-      fill="var(--color-low)" fontFamily="var(--font-mono)">
+      fill="var(--color-label2)">
       {groups[last].label}
     </text>,
   );

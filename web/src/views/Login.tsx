@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
+import { AppMark } from "../components/ui";
 
 /** The instance's minimum admin password (engine-side constant). */
 const MIN_PASSWORD = 8;
@@ -50,60 +51,64 @@ export default function LoginView({
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-6">
-      <form onSubmit={submit} className="w-full max-w-xs">
-        <div className="flex items-center gap-2.5 mb-6 justify-center">
-          <span className="beacon" aria-hidden />
-          <span className="font-medium text-body">Hangar</span>
+    <div
+      className="min-h-screen flex items-center justify-center px-6"
+      style={{ paddingTop: "env(safe-area-inset-top, 0px)" }}
+    >
+      <form onSubmit={submit} className="w-full max-w-[340px] rise">
+        <div className="card px-5 py-7 md:px-7">
+          <div className="flex items-center gap-2.5 mb-1.5">
+            <AppMark size={30} />
+            <span className="text-[22px] font-semibold text-label leading-none">Hangar</span>
+          </div>
+          <p className="text-footnote text-label2 leading-relaxed mb-6">
+            {note ??
+              (setting
+                ? "First run — set the admin password to finish setup"
+                : "This instance uses password auth — sign in to continue")}
+          </p>
+          <div className="flex flex-col gap-2.5">
+            <input
+              type="password"
+              value={password}
+              autoFocus
+              autoComplete={setting ? "new-password" : "current-password"}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={setting ? "New password" : "Password"}
+              aria-label={setting ? "New admin password" : "Admin password"}
+              className="field w-full text-body"
+            />
+            {setting && (
+              <input
+                type="password"
+                value={confirm}
+                autoComplete="new-password"
+                onChange={(e) => setConfirm(e.target.value)}
+                placeholder="Confirm password"
+                aria-label="Confirm password"
+                className="field w-full text-body"
+              />
+            )}
+          </div>
+          {setting && password.length > 0 && password.length < MIN_PASSWORD && (
+            <p className="text-footnote mt-3" style={{ color: "var(--color-orange)" }}>
+              at least {MIN_PASSWORD} characters
+            </p>
+          )}
+          {mismatch && (
+            <p className="text-footnote mt-3" style={{ color: "var(--color-orange)" }}>
+              passwords do not match
+            </p>
+          )}
+          {error && (
+            <p className="text-footnote mt-3" style={{ color: "var(--color-red)" }} role="alert">
+              {error}
+            </p>
+          )}
+          <button type="submit" disabled={!ready} className="btn btn-primary btn-full mt-5">
+            {busy ? (setting ? "Setting up…" : "Signing in…") : setting ? "Set password" : "Sign in"}
+          </button>
         </div>
-        <p className="text-caption text-mid text-center mb-4">
-          {note ??
-            (setting
-              ? "First run — set the admin password to finish setup"
-              : "This instance uses password auth — sign in to continue")}
-        </p>
-        <input
-          type="password"
-          value={password}
-          autoFocus
-          autoComplete={setting ? "new-password" : "current-password"}
-          onChange={(e) => setPassword(e.target.value)}
-          placeholder={setting ? "New password" : "Password"}
-          className="w-full bg-bg1 border border-line2 rounded-ctrl px-3.5 py-2.5 text-small text-hi mb-3"
-        />
-        {setting && (
-          <input
-            type="password"
-            value={confirm}
-            autoComplete="new-password"
-            onChange={(e) => setConfirm(e.target.value)}
-            placeholder="Confirm password"
-            className="w-full bg-bg1 border border-line2 rounded-ctrl px-3.5 py-2.5 text-small text-hi mb-3"
-          />
-        )}
-        {setting && password.length > 0 && password.length < MIN_PASSWORD && (
-          <p className="font-mono text-tiny mb-3" style={{ color: "var(--color-warn)" }}>
-            at least {MIN_PASSWORD} characters
-          </p>
-        )}
-        {mismatch && (
-          <p className="font-mono text-tiny mb-3" style={{ color: "var(--color-warn)" }}>
-            passwords do not match
-          </p>
-        )}
-        {error && (
-          <p className="font-mono text-tiny mb-3" style={{ color: "var(--color-err)" }}>
-            {error}
-          </p>
-        )}
-        <button
-          type="submit"
-          disabled={!ready}
-          className="w-full py-2.5 rounded-ctrl text-small font-medium text-bg0 transition-opacity duration-150 disabled:opacity-40"
-          style={{ background: "var(--color-hi)" }}
-        >
-          {busy ? (setting ? "Setting up…" : "Signing in…") : setting ? "Set password" : "Sign in"}
-        </button>
       </form>
     </div>
   );

@@ -2,7 +2,7 @@ import { useId, useEffect, useMemo, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, clampHover, niceCeil } from "./scale";
 import { areaPath, smoothPath } from "./smooth";
-import { CHART_MARGIN, seriesColor, tipPlacement } from "./theme";
+import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, FROST24 } from "./theme";
 import { useMeasure } from "./useMeasure";
 
 export interface Stack {
@@ -29,7 +29,7 @@ interface Props {
 const pos = (v: number | null | undefined): number =>
   typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
 
-/** Rounded-top bar path. */
+/** Rounded-top bar path — the Fitness rounded bar tops. */
 function barPath(x: number, y: number, w: number, h: number, r: number): string {
   const rr = Math.max(0, Math.min(r, w / 2, h));
   const x2 = x + w;
@@ -48,14 +48,6 @@ export function StackChart({
 }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
   const hintId = useId();
-  // phones: the tooltip becomes a fixed strip above the plot
-  const [narrow, setNarrow] = useState(false);
-  useEffect(() => {
-    const on = () => setNarrow(window.innerWidth <= 639);
-    on();
-    window.addEventListener("resize", on);
-    return () => window.removeEventListener("resize", on);
-  }, []);
 
   // Touch scrubbing: Chrome's gesture detector starts tap/scroll disambiguation
   // on touchstart and cancels the active pointer once the tooltip renders. The
@@ -135,7 +127,7 @@ export function StackChart({
     const cum = new Array<number>(groups.length).fill(0);
     const yy = (v: number) => m.top + plotH - (v / yMax) * plotH;
     const xa = (i: number) => m.left + band * (i + 0.5);
-    const out: { key: string; color: string; d: string; topD: string }[] = [];
+    const out: { key: string; color: string; d: string; topD: string; topY: number; baseY: number }[] = [];
     for (const st of ordered) {
       // base is read before adding this layer, so it is bit-for-bit the
       // previous layer's top curve — the shared boundary cannot drift
@@ -149,10 +141,23 @@ export function StackChart({
         color: seriesColor(st.color),
         d: areaPath(top, base),
         topD: smoothPath(top),
+        topY: yy(Math.max(...cum, 0)),
+        baseY: yy(0),
       });
     }
     return out;
   }, [asBars, stacks, groups, leadKey, yMax, plotH, band, m.left, m.top]);
+
+  // per-layer vertical gradient: rich where the layer is, soft toward its base
+  const grads = useMemo(
+    () =>
+      layers.map((l, li) => ({
+        key: l.key,
+        top: li === layers.length - 1 ? 0.62 : 0.5,
+        bottom: li === 0 ? 0.1 : 0.24,
+      })),
+    [layers],
+  );
 
   const pick = (e: React.PointerEvent<SVGRectElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -196,6 +201,8 @@ export function StackChart({
   const singleSeries = Boolean(s0) !== Boolean(s1);
   const barHeight = (v: number | null) => Math.max(0, y(0) - y(v));
 
+  const gid = (k: string) => `sg-${ariaLabel ?? "c"}-${k}`;
+
   return (
     <div
       ref={wrapRef}
@@ -210,6 +217,14 @@ export function StackChart({
     >
       {width > 0 && (
         <svg width={width} height={height} aria-hidden="true" focusable="false">
+          <defs>
+            {layers.map((l, li) => (
+              <linearGradient key={l.key} id={gid(l.key)} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={l.color} stopOpacity={grads[li]?.top ?? 0.5} />
+                <stop offset="100%" stopColor={l.color} stopOpacity={grads[li]?.bottom ?? 0.2} />
+              </linearGradient>
+            ))}
+          </defs>
           <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} fmt={valueFmt} />
 
           {/* bars (compare / single bucket) or smooth stacked area (stack) */}
@@ -269,17 +284,18 @@ export function StackChart({
                         const hgt = y0 - y1;
                         const isTop = si === segs.length - 1;
                         const gap = si > 0 ? 1.5 : 0;
-                        const dim = leadKey != null && s.st.key !== leadKey && active == null;
                         return (
                           <path
                             key={s.st.key}
-                            d={
-                              isTop
-                                ? barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), 3)
-                                : barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), 0)
-                            }
+                            d={barPath(
+                              cx - pairWidth / 2,
+                              y1 + gap,
+                              pairWidth,
+                              Math.max(0, hgt - gap),
+                              isTop ? 4 : 0,
+                            )}
                             fill={seriesColor(s.st.color)}
-                            opacity={active != null && active !== gi ? 0.35 : dim ? 0.62 : 0.95}
+                            opacity={active != null && active !== gi ? 0.35 : 0.95}
                           />
                         );
                       });
@@ -289,7 +305,7 @@ export function StackChart({
               );
             })
           ) : (
-            /* smooth stacked areas, lead series at the base */
+            /* smooth stacked areas, lead series at the base, gradient fills */
             <g key={`area-${animKey}`}>
               {layers.map((l, li) => (
                 <g
@@ -297,14 +313,7 @@ export function StackChart({
                   className="chart-grow"
                   style={{ animationDelay: `${Math.min(li * 40, 240)}ms` }}
                 >
-                  <path
-                    d={l.d}
-                    fill={l.color}
-                    // ≥3:1 on the panel ink at 0.8 for every provider hue —
-                    // bands read even when a series is a one-day blip
-                    fillOpacity={0.8}
-                    style={{ transition: "opacity var(--motion-fast) var(--motion-standard)" }}
-                  />
+                  <path d={l.d} fill={`url(#${gid(l.key)})`} />
                   <path
                     d={l.topD}
                     fill="none"
@@ -321,15 +330,15 @@ export function StackChart({
 
           <XLabels groups={groups} band={band} left={m.left} y={height - 7} width={width} />
 
-          {/* crosshair */}
+          {/* the scrub crosshair — the accent lives here */}
           {active != null && (
             <line
               x1={xAt(active)}
               x2={xAt(active)}
               y1={m.top}
               y2={m.top + plotH}
-              stroke="var(--color-line2)"
-              strokeWidth={1}
+              stroke={SCRUB_COLOR}
+              strokeWidth={1.5}
             />
           )}
 
@@ -363,39 +372,26 @@ export function StackChart({
         </svg>
       )}
 
-      {/* tooltip — floating card on desktop; on phones a fixed strip above
-          the plot so inspection never covers the chart */}
-      {narrow && active != null && (
-        <div className="tip-strip" aria-live="polite">
-          {groups[active] && (
-            <>
-              <span className="font-mono text-[13px] text-hi">{groups[active].label}</span>
-              <span className="font-mono text-tiny text-mid truncate">
-                {[...stacks]
-                  .map((st) => ({ st, v: pos(st.values[active]) }))
-                  .filter((s) => s.v > 0)
-                  .sort((a, b) => b.v - a.v)
-                  .slice(0, 3)
-                  .map((s) => `${s.st.label} ${valueFmt(s.v)}`)
-                  .join(" · ")}
-              </span>
-              <span className="font-mono text-tiny text-hi tabular ml-auto">
-                total {valueFmt(totals[active] ?? 0)}
-              </span>
-            </>
-          )}
-        </div>
-      )}
-      {!narrow && active != null && groups[active] && (
+      {/* the frosted scrub tooltip — a big bold figure over dimmed labels,
+          floating beside the crosshair on every screen size */}
+      {active != null && groups[active] && (
         <div
           className="tip absolute top-0"
           style={{
             left: tip.left,
             transform: tip.transform,
             maxWidth: tip.width,
+            ...FROST24,
           }}
         >
-          <div className="font-mono text-[11px] text-mid mb-1.5">{groups[active].label}</div>
+          <div className="flex items-baseline justify-between gap-5 mb-1.5">
+            <span className="text-caption text-label2">{groups[active].label}</span>
+            {mode !== "compare" && (
+              <span className="tnum font-bold text-[20px] leading-none text-label">
+                {valueFmt(totals[active] ?? 0)}
+              </span>
+            )}
+          </div>
           {mode === "compare" ? (
             <>
               {s0 && (
@@ -406,19 +402,13 @@ export function StackChart({
               )}
             </>
           ) : (
-            <>
-              {[...stacks]
-                .map((st) => ({ st, v: pos(st.values[active]) }))
-                .filter((s) => s.v > 0)
-                .sort((a, b) => b.v - a.v)
-                .map(({ st, v }) => (
-                  <TipRow key={st.key} color={seriesColor(st.color)} label={st.label} value={v} fmt={valueFmt} />
-                ))}
-              <div className="mt-1.5 pt-1.5 border-t border-line flex items-center justify-between gap-6">
-                <span className="text-tiny font-mono text-low">Total</span>
-                <span className="font-mono text-[11px] text-hi tabular">{valueFmt(totals[active] ?? 0)}</span>
-              </div>
-            </>
+            [...stacks]
+              .map((st) => ({ st, v: pos(st.values[active]) }))
+              .filter((s) => s.v > 0)
+              .sort((a, b) => b.v - a.v)
+              .map(({ st, v }) => (
+                <TipRow key={st.key} color={seriesColor(st.color)} label={st.label} value={v} fmt={valueFmt} />
+              ))
           )}
         </div>
       )}
@@ -473,12 +463,14 @@ function TipRow({
   fmt: (n: number) => string;
 }) {
   return (
-    <div className="flex items-center justify-between gap-6 leading-5">
-      <span className="flex items-center gap-1.5 text-tiny font-mono text-mid">
-        <i className="inline-block w-[7px] h-[7px] rounded-full" style={{ background: color }} />
-        {label}
+    <div className="flex items-center justify-between gap-5 leading-5">
+      <span className="flex items-center gap-1.5 text-footnote text-label2 min-w-0">
+        <i className="dot !w-2 !h-2" style={{ background: color }} />
+        <span className="truncate">{label}</span>
       </span>
-      <span className="font-mono text-[11px] text-hi tabular">{value == null ? "Unavailable" : fmt(value)}</span>
+      <span className="tnum font-semibold text-footnote text-label shrink-0">
+        {value == null ? "Unavailable" : fmt(value)}
+      </span>
     </div>
   );
 }

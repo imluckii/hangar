@@ -1,117 +1,90 @@
-import type { ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { FROST30, FROST40 } from "../charts/theme";
 
-/* lucide path data — one set, 16px, 1.5 stroke, muted color */
+/*
+   SF-symbol-ish glyph set — one 24-grid vocabulary, rounded caps,
+   inherited color. Icons whisper; the figures carry the screen.
+*/
 const ICONS = {
-  activity: "M22 12h-4l-3 9L9 3l-3 9H2",
-  trend: "M3 3v18h18 M7 14l4-4 3 3 5-6",
-  layers: "M12 2 2 7l10 5 10-5-10-5Z M2 17l10 5 10-5 M2 12l10 5 10-5",
-  boxes: "M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z",
-  gauge: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z M12 2a10 10 0 1 0 10 10",
+  trend: "M3 20h18 M3 20V4 M6 15l4.5-5 3.5 3 5-6.5",
+  live: "M12 12m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0 M8.6 8.6a4.8 4.8 0 0 0 0 6.8 M15.4 8.6a4.8 4.8 0 0 1 0 6.8 M5.8 5.8a8.8 8.8 0 0 0 0 12.4 M18.2 5.8a8.8 8.8 0 0 1 0 12.4",
+  gear: "M12 8.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7 M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.61.66 1.05 1.29 1.09H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z",
+  chevron: "M6.5 9.5 12 15l5.5-5.5",
+  chevrons: "M7.5 10.5 12 15l4.5-4.5 M7.5 13.5 12 9l4.5 4.5",
+  check: "M5 12.5l4.5 4.5L19 7",
+  search: "M10.5 3.5a7 7 0 1 0 0 14a7 7 0 1 0 0-14 M15.6 15.6 21 21",
+  pause: "M8.5 5v14 M15.5 5v14",
+  play: "M8 5.5v13l10.5-6.5Z",
+  close: "M6.5 6.5l11 11 M17.5 6.5l-11 11",
+  plus: "M12 5.5v13 M5.5 12h13",
+  key: "M15.5 3.5a5.5 5.5 0 1 0-4.9 8L9.4 12.7H6.6V9.9L3.5 6.8 6.8 3.5l3.1 3.1a5.5 5.5 0 0 1 5.6-3.1Z M16.5 8m-.9 0a.9.9 0 1 0 1.8 0a.9.9 0 1 0-1.8 0",
+  layers: "M12 3 3 8l9 5 9-5-9-5Z M3 13l9 5 9-5 M3 17.5l9 5 9-5",
   users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75",
-  tower: "M5 22h14 M8 22V6l4-4 4 4v16 M11 10h2 M11 14h2",
+  gauge: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z M12 2a10 10 0 1 0 10 10 M12 12l3.5-4",
+  shield: "M12 3l7 2.8v6.1c0 4.4-3 7.6-7 9.1-4-1.5-7-4.7-7-9.1V5.8Z",
+  server: "M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z M3.3 7 12 12l8.7-5 M12 22V12",
+  route: "M5 19m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0 M19 5m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0 M6.8 19H13a4 4 0 0 0 0-8H9a4 4 0 0 1 0-8h4.2",
+  clock: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18 M12 7.5V12l3 2",
+  retry: "M3.5 12a8.5 8.5 0 1 0 2.5-6 M6 3v4h4",
+  alert: "M12 4 2.8 20h18.4Z M12 10v4 M12 17.2v.3",
   wrench: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z",
-  sliders: "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M2 14h4 M10 8h4 M18 16h4",
+  tower: "M5 21h14 M8 21V6l4-4 4 4v15 M11 10h2 M11 14h2",
+  lock: "M7 11V8a5 5 0 0 1 10 0v3 M5.5 11h13v10h-13Z M12 15v2",
+  copy: "M9 9h10v12H9Z M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
 } as const;
 
 export type IconName = keyof typeof ICONS;
 
-function Glyph({ name, size = 16 }: { name: IconName; size?: number }) {
+export function Glyph({ name, size = 16, strokeWidth = 1.8 }: { name: IconName; size?: number; strokeWidth?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
+      strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
       <path d={ICONS[name]} />
     </svg>
   );
 }
 
-export { Glyph };
-
-/**
- * A section label that whispers: a small mono line, icon in the muted role.
- * The chrome stays quiet so the figures and the chart carry the screen.
- */
-export function Section({
-  icon,
-  title,
-  sub,
-  right,
-  className = "",
-  children,
-}: {
-  icon: IconName;
-  title: string;
-  sub?: ReactNode;
-  right?: ReactNode;
-  className?: string;
-  children: ReactNode;
-}) {
+/** The app mark — a small accent tile, the only branded pixel on the page. */
+export function AppMark({ size = 28 }: { size?: number }) {
   return (
-    <section className={className}>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-4">
-        <div className="flex items-start gap-2.5 min-w-0">
-          <span className="text-low mt-0.5 flex items-center"><Glyph name={icon} /></span>
-          <div className="min-w-0">
-            <h2 className="text-[20px] font-medium text-hi leading-tight">{title}</h2>
-            {sub && <p className="font-mono text-tiny text-low mt-0.5">{sub}</p>}
-          </div>
-        </div>
-        {right}
-      </div>
-      {children}
-    </section>
+    <span
+      aria-hidden
+      className="flex items-center justify-center text-white"
+      style={{ width: size, height: size, borderRadius: size * 0.29, background: "var(--color-accent)" }}
+    >
+      <Glyph name="tower" size={size * 0.62} strokeWidth={2} />
+    </span>
   );
 }
 
-/**
- * One KPI card: label whispers, figure leads, one quiet annotation. A real
- * card surface — raised fill, hairline, fixed height so range switches
- * never move the row.
- */
-export function Kpi({
+/* ---------- grouped list primitives ---------- */
+
+/** One KPI figure block — Apple Health vocabulary: whisper label, bold figure. */
+export function Figure({
   label,
   value,
-  fmt,
   sub,
+  big = true,
 }: {
-  label: string;
-  value: number;
-  fmt: (n: number) => string;
+  label: ReactNode;
+  value: ReactNode;
   sub?: ReactNode;
+  big?: boolean;
 }) {
-  const text = fmt(value);
-  // A 7-digit figure with thousands separators is 9 characters, which clips
-  // at 28px in a three-column phone card. Step down first.
-  const size = text.length > 8 ? "text-[20px] md:text-[24px]" : "text-[26px] md:text-[28px]";
   return (
-    <div className="kpi flex flex-col overflow-hidden">
-      <div className="font-mono text-tiny text-low">{label}</div>
-      <div className={`kpi-num font-mono ${size} leading-none text-hi tabular mt-2 truncate`}>{text}</div>
-      <div className="font-mono text-tiny text-low mt-auto pt-1.5 leading-snug truncate">{sub ?? ""}</div>
+    <div className="min-w-0 flex-1">
+      <div className="text-footnote text-label2 truncate">{label}</div>
+      <div
+        className={`tnum font-bold leading-none text-label mt-1.5 truncate ${big ? "text-[26px] md:text-[30px]" : "text-[20px]"}`}
+      >
+        {value}
+      </div>
+      {sub != null && <div className="text-footnote text-label2 mt-2 leading-snug truncate">{sub}</div>}
     </div>
   );
 }
 
-/** Ledger cell whose headline is a short text (favourite model) not a number. */
-export function KpiText({
-  label,
-  text,
-  sub,
-}: {
-  label: string;
-  text: string;
-  sub?: ReactNode;
-}) {
-  return (
-    <div className="kpi flex flex-col overflow-hidden">
-      <div className="font-mono text-tiny text-low">{label}</div>
-      <div className="kpi-num font-mono text-[20px] md:text-[22px] leading-none text-hi tabular mt-2 truncate">{text}</div>
-      <div className="font-mono text-tiny text-low mt-auto pt-1.5 leading-snug truncate">{sub ?? ""}</div>
-    </div>
-  );
-}
-
-/** Ranked row: name on the left, figure right, share bar underneath. Rows are
- *  read-only — nothing here is tappable, the height just keeps the row calm. */
+/** Ranked row for the boards: dot/tail + name left, figure right, share bar under. */
 export function RankRow({
   color,
   title,
@@ -130,22 +103,25 @@ export function RankRow({
   pct?: number;
 }) {
   return (
-    <div className="rank-row py-[12px] border-b border-line last:border-0 min-h-[44px]">
-      <div className="flex items-baseline justify-between gap-4">
-        <span className="flex items-center gap-2.5 min-w-0">
-          {color && <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: color }} />}
-          <span className="truncate text-[15px] text-hi">{title}</span>
-          {/* request counts stay readable on phones — they are the point of the row */}
-          {meta && <span className="font-mono text-tiny text-low shrink-0">{meta}</span>}
+    <div className="row rank-row !block">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="flex items-baseline gap-2.5 min-w-0">
+          {color && <i className="dot !self-center" style={{ background: color }} />}
+          <span className="truncate text-callout text-label min-w-0">{title}</span>
+          {meta && <span className="text-caption text-label2 shrink-0 tnum">{meta}</span>}
         </span>
         <span className="flex items-baseline gap-2.5 shrink-0">
-          {pct != null && <span className="font-mono text-tiny text-low tabular">{pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%</span>}
-          {value != null && <span className="font-mono text-[13px] text-hi tabular">{value}</span>}
+          {pct != null && (
+            <span className="text-caption text-label2 tnum">
+              {pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%
+            </span>
+          )}
+          {value != null && <span className="text-footnote text-label font-semibold tnum">{value}</span>}
         </span>
       </div>
       {bar && (
         <div className="sharebar mt-2">
-          <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: color ?? "var(--color-mid)" }} />
+          <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: color ?? "var(--color-label2)" }} />
         </div>
       )}
     </div>
@@ -154,8 +130,8 @@ export function RankRow({
 
 export function Empty({ note, action }: { note: string; action?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-3 py-14 px-4 text-center">
-      <p className="text-caption text-low leading-relaxed max-w-xs">{note}</p>
+    <div className="flex flex-col items-center justify-center gap-3 py-12 px-4 text-center">
+      <p className="text-footnote text-label2 leading-relaxed max-w-[280px]">{note}</p>
       {action}
     </div>
   );
@@ -165,7 +141,25 @@ export function Skeleton({ h = 250 }: { h?: number }) {
   return <div className="skeleton w-full" style={{ height: h }} />;
 }
 
-/** Segmented controls: arrow keys rove inside the group, Tab stays free. */
+/** Status word with its iOS semantic color. */
+export function statusColor(state: string): string {
+  switch (state) {
+    case "active":
+      return "var(--color-green)";
+    case "paused":
+      return "var(--color-orange)";
+    case "cooldown":
+      return "var(--color-teal)";
+    case "error":
+      return "var(--color-red)";
+    default:
+      return "var(--color-label2)";
+  }
+}
+
+/* ---------- controls ---------- */
+
+/** Segmented control: arrow keys rove inside the group, Tab stays free. */
 export function segArrowNav(e: React.KeyboardEvent<HTMLElement>) {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
   const btns = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
@@ -176,47 +170,408 @@ export function segArrowNav(e: React.KeyboardEvent<HTMLElement>) {
   btns[next].focus();
 }
 
-/**
- * The one quiet action button — Settings rows, section headers, retries.
- * Hover steps the surface, press scales, focus ring comes from the base rule.
- */
-export function OpButton({
-  children,
-  onClick,
-  danger,
-  disabled,
-  className = "",
+export function Segmented<T extends string>({
+  options,
+  value,
+  onChange,
+  ariaLabel,
 }: {
-  children: ReactNode;
-  onClick?: () => void;
-  danger?: boolean;
+  options: { value: T; label: string }[];
+  value: T;
+  onChange: (v: T) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <nav className="seg" aria-label={ariaLabel} onKeyDown={segArrowNav}>
+      {options.map((o) => (
+        <button key={o.value} type="button" aria-pressed={value === o.value} onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+export function Switch({
+  checked,
+  onChange,
+  disabled,
+  label,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
   disabled?: boolean;
-  className?: string;
+  label: string;
 }) {
   return (
     <button
       type="button"
-      onClick={onClick}
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
       disabled={disabled}
-      className={`opbtn${danger ? " danger" : ""} rounded-ctrl border text-[12px] font-medium shrink-0 disabled:opacity-40 disabled:cursor-not-allowed min-h-11 md:min-h-[34px] ${className}`}
+      className="ioswitch"
+      onClick={() => onChange(!checked)}
     >
-      {children}
+      <span className="knob" aria-hidden />
     </button>
   );
 }
 
-/** Status word with its lamp color. */
-export function statusColor(state: string): string {
-  switch (state) {
-    case "active":
-      return "var(--color-ok)";
-    case "paused":
-      return "var(--color-warn)";
-    case "cooldown":
-      return "var(--color-grok)";
-    case "error":
-      return "var(--color-err)";
-    default:
-      return "var(--color-low)";
-  }
+/* ---------- iOS context menu ---------- */
+
+export interface MenuItem {
+  value: string;
+  label: string;
+  note?: string;
+  icon?: IconName;
+  disabled?: boolean;
+  /** starts a separated group below this item */
+  sepAfter?: boolean;
+}
+
+/**
+ * The pull-down menu: a quiet trigger, an elevated frosted card with a
+ * checkmark on the selected row. The card is position:fixed off the
+ * trigger's rect, so cards with overflow:hidden never clip it.
+ */
+export function MenuButton({
+  items,
+  value,
+  onChange,
+  ariaLabel,
+  faceLabel,
+  disabled,
+  className = "",
+  align = "left",
+  width,
+}: {
+  items: MenuItem[];
+  value: string;
+  onChange: (v: string) => void;
+  ariaLabel: string;
+  faceLabel?: string;
+  disabled?: boolean;
+  className?: string;
+  align?: "left" | "right";
+  width?: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+
+  const place = () => {
+    const btn = btnRef.current;
+    if (!btn) return;
+    const r = btn.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const w = Math.max(210, width ?? 0, r.width);
+    const estH = items.length * 42 + 16;
+    let left = align === "right" ? r.right - w : r.left;
+    left = Math.min(Math.max(8, left), vw - w - 8);
+    let top = r.bottom + 6;
+    if (top + Math.min(estH, 380) > vh - 8) top = Math.max(8, r.top - Math.min(estH, 380) - 6);
+    setPos({ left, top });
+  };
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    place();
+    const dismiss = () => setOpen(false);
+    window.addEventListener("resize", dismiss);
+    window.addEventListener("scroll", dismiss, { passive: true });
+    return () => {
+      window.removeEventListener("resize", dismiss);
+      window.removeEventListener("scroll", dismiss);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        btnRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const rove = (dir: 1 | -1) => {
+    const els = [...(cardRef.current?.querySelectorAll<HTMLButtonElement>(".menu-item") ?? [])];
+    if (els.length === 0) return;
+    const i = els.indexOf(document.activeElement as HTMLButtonElement);
+    els[Math.min(els.length - 1, Math.max(0, i < 0 ? 0 : i + dir))].focus();
+  };
+
+  const current = items.find((i) => i.value === value);
+
+  return (
+    <div ref={rootRef} className={className}>
+      <button
+        ref={btnRef}
+        type="button"
+        className="menu-btn"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" && open) {
+            e.preventDefault();
+            rove(1);
+          }
+        }}
+      >
+        <span className="truncate">{faceLabel ?? current?.label ?? value}</span>
+        <Glyph name="chevrons" size={11} strokeWidth={2.2} />
+      </button>
+      {open && pos && (
+        <div
+          ref={cardRef}
+          className="menu-card"
+          role="menu"
+          aria-label={ariaLabel}
+          style={{ left: pos.left, top: pos.top, ...FROST30 }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              rove(1);
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              rove(-1);
+            }
+          }}
+        >
+          {items.map((it) => (
+            <button
+              key={it.value}
+              type="button"
+              role="menuitemradio"
+              aria-selected={it.value === value}
+              aria-disabled={it.disabled || undefined}
+              className="menu-item"
+              onClick={() => {
+                if (it.disabled) return;
+                onChange(it.value);
+                setOpen(false);
+              }}
+            >
+              <span className="mi-check">
+                <Glyph name="check" size={14} strokeWidth={2.4} />
+              </span>
+              {it.icon && <Glyph name={it.icon} size={15} />}
+              <span className="min-w-0 truncate">{it.label}</span>
+              {it.note && <span className="mi-note shrink-0">{it.note}</span>}
+              {it.sepAfter && <span className="menu-sep absolute left-2.5 right-2.5 -bottom-[6px]" aria-hidden />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- sheet: bottom sheet on phone, centered popover on desktop ---------- */
+
+export function Sheet({
+  title,
+  sub,
+  onClose,
+  children,
+  footer,
+  wide,
+  label,
+}: {
+  title: string;
+  sub?: ReactNode;
+  onClose: () => void;
+  children: ReactNode;
+  footer?: ReactNode;
+  wide?: boolean;
+  label?: string;
+}) {
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  // focus lands inside; Tab stays inside; Escape is the caller's policy.
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    panel.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Tab") {
+        const els = [...panel.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(
+          (el) => !el.hasAttribute("disabled") && el.offsetParent !== null,
+        );
+        if (els.length === 0) return;
+        const first = els[0];
+        const last = els[els.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        } else if (!panel.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  // phone drag-to-dismiss from the grabber
+  const dragRef = useRef<{ y0: number; dy: number } | null>(null);
+  const onGrabPointerDown = (e: React.PointerEvent) => {
+    dragRef.current = { y0: e.clientY, dy: 0 };
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+  };
+  const onGrabPointerMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    d.dy = Math.max(0, e.clientY - d.y0);
+    if (panelRef.current) panelRef.current.style.transform = `translateY(${d.dy}px)`;
+  };
+  const onGrabPointerUp = () => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (panelRef.current) panelRef.current.style.transform = "";
+    if (d && d.dy > 110) onClose();
+  };
+
+  return (
+    <div role="dialog" aria-modal="true" aria-label={label ?? title}>
+      <div className="sheet-backdrop" onClick={onClose} aria-hidden />
+      <div ref={panelRef} className={`sheet-panel${wide ? " wide" : ""}`} tabIndex={-1} style={FROST40}>
+        <div
+          className="grabber cursor-grab"
+          onPointerDown={onGrabPointerDown}
+          onPointerMove={onGrabPointerMove}
+          onPointerUp={onGrabPointerUp}
+          onPointerCancel={onGrabPointerUp}
+          aria-hidden
+        />
+        <div className="flex items-start justify-between gap-3 pl-4 pr-2.5 py-2.5 md:py-3.5 md:px-5">
+          <div className="min-w-0">
+            <p className="text-body font-semibold text-label leading-tight truncate">{title}</p>
+            {sub != null && <p className="text-caption text-label2 mt-0.5">{sub}</p>}
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="flex items-center justify-center w-9 h-9 -mr-1 rounded-full text-label2 hover:text-label">
+            <Glyph name="close" size={15} strokeWidth={2.2} />
+          </button>
+        </div>
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-4 md:px-5">{children}</div>
+        {footer && (
+          <div className="border-t border-sep px-4 py-3 md:px-5 flex flex-col gap-2 md:flex-row md:justify-end md:reverse">
+            {footer}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The quiet-destructive confirm: stacked buttons, red only in here. */
+export function ConfirmSheet({
+  title,
+  message,
+  confirmLabel,
+  busyLabel,
+  busy,
+  destructive = true,
+  onConfirm,
+  onClose,
+}: {
+  title: string;
+  message: ReactNode;
+  confirmLabel: string;
+  busyLabel?: string;
+  busy?: boolean;
+  destructive?: boolean;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Sheet
+      title={title}
+      onClose={busy ? () => undefined : onClose}
+      label={title}
+      footer={
+        <>
+          <button type="button" className="btn btn-secondary btn-full md:!w-44" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={`btn btn-full md:!w-44 ${destructive ? "btn-confirm-danger" : "btn-primary"}`}
+            onClick={onConfirm}
+            disabled={busy}
+          >
+            {busy && busyLabel ? busyLabel : confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <p className="text-footnote text-label2 leading-relaxed py-1">{message}</p>
+    </Sheet>
+  );
+}
+
+/** iOS search field: gray fill, magnifier, clear when typing. */
+export function SearchField({
+  value,
+  onChange,
+  placeholder,
+  ariaLabel,
+  className = "",
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder: string;
+  ariaLabel: string;
+  className?: string;
+}) {
+  return (
+    <div className={`relative flex items-center min-w-0 ${className}`}>
+      <span className="absolute left-2.5 text-label2 flex" aria-hidden>
+        <Glyph name="search" size={14} strokeWidth={2.2} />
+      </span>
+      <input
+        type="search"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        className="field !pl-8 w-full !rounded-[10px]"
+      />
+      {value !== "" && (
+        <button
+          type="button"
+          aria-label="Clear search"
+          onClick={() => onChange("")}
+          className="absolute right-1.5 w-7 h-7 flex items-center justify-center rounded-full text-label2 hover:text-label"
+        >
+          <Glyph name="close" size={12} strokeWidth={2.4} />
+        </button>
+      )}
+    </div>
+  );
 }

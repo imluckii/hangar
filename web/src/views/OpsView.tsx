@@ -3,12 +3,12 @@ import { api } from "../api/client";
 import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings } from "../api/types";
 import { fmtCompact, fmtInt, fmtStamp, shortDuration } from "../lib/format";
 import { providerColor, providerLabel } from "../lib/palette";
-import { Empty, OpButton, Section, Skeleton, statusColor } from "../components/ui";
-import { Dropdown } from "../components/Dropdown";
+import { ConfirmSheet, Empty, Glyph, MenuButton, SearchField, Sheet, Skeleton, Switch, statusColor } from "../components/ui";
+import { FROST24 } from "../charts/theme";
 import { useToast } from "../components/Toast";
 
 /**
- * Settings — accounts, API keys, environments, models, routing and settings in
+ * Settings — accounts, API keys, models, routing, access and environments in
  * one page. Every section owns its load state, so a single failing endpoint
  * says "broken" instead of pretending the fleet is empty.
  */
@@ -77,15 +77,15 @@ export default function OpsView() {
   }, []);
 
   return (
-    <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise">
-      <h1 className="text-lead font-medium tracking-normal leading-none mb-4">Settings</h1>
-      {/* phones: the section anchors become a sticky, wrapping chip row */}
-      <div className="lg:hidden sticky top-12 z-20 -mx-4 px-4 bg-bg0/95 backdrop-blur border-b border-line">
-        <div className="flex flex-wrap gap-2 py-2">
+    <div className="rise mx-auto w-full max-w-[880px] px-4 md:px-8 pt-[max(14px,env(safe-area-inset-top,0px))] md:pt-8 pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-16">
+      <h1 className="large-title">Settings</h1>
+      {/* phones + tablets: the section anchors become a sticky pill row */}
+      <div className="lg:hidden sticky top-0 z-30 -mx-4 px-4 frostbar border-b border-sep" style={FROST24}>
+        <div className="flex flex-wrap gap-2 py-2" style={{ paddingTop: "calc(env(safe-area-inset-top, 0px) + 8px)", marginTop: "calc(env(safe-area-inset-top, 0px) * -1)" }}>
           {SECTIONS.map((s) => (
             <button
               key={s.id}
-              className={`chip-btn${activeSec === s.id ? " on" : ""}`}
+              className={`chip${activeSec === s.id ? " on" : ""}`}
               aria-current={activeSec === s.id ? "true" : undefined}
               onClick={() => scrollToSection(s.id)}
             >
@@ -94,24 +94,24 @@ export default function OpsView() {
           ))}
         </div>
       </div>
-      <div className="lg:flex lg:gap-12 lg:pt-2">
-        <div className="min-w-0 flex-1 space-y-12">
-          <div id="sec-accounts" className="scroll-mt-24 lg:scroll-mt-4">
+      <div className="lg:flex lg:gap-10 lg:pt-2">
+        <div className="min-w-0 flex-1 space-y-7">
+          <div id="sec-accounts" className="scroll-mt-[calc(64px+env(safe-area-inset-top,0px))] lg:scroll-mt-6">
             <AccountsSection res={accounts} reload={loadAccounts} />
           </div>
-          <div id="sec-keys" className="scroll-mt-24 lg:scroll-mt-4">
+          <div id="sec-keys" className="scroll-mt-[calc(64px+env(safe-area-inset-top,0px))] lg:scroll-mt-6">
             <KeysSection res={keys} reload={loadKeys} />
           </div>
-          <div id="sec-models" className="scroll-mt-24 lg:scroll-mt-4">
+          <div id="sec-models" className="scroll-mt-[calc(64px+env(safe-area-inset-top,0px))] lg:scroll-mt-6">
             <ModelsSection res={models} />
           </div>
-          <div id="sec-routing" className="scroll-mt-24 lg:scroll-mt-4">
+          <div id="sec-routing" className="scroll-mt-[calc(64px+env(safe-area-inset-top,0px))] lg:scroll-mt-6">
             <RoutingSection res={routing} />
           </div>
-          <div id="sec-access" className="scroll-mt-24 lg:scroll-mt-4">
+          <div id="sec-access" className="scroll-mt-[calc(64px+env(safe-area-inset-top,0px))] lg:scroll-mt-6">
             <AccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
           </div>
-          <div id="sec-environments" className="scroll-mt-24 lg:scroll-mt-4">
+          <div id="sec-environments" className="scroll-mt-[calc(64px+env(safe-area-inset-top,0px))] lg:scroll-mt-6">
             <EnvironmentsSection
               res={envs}
               onRemoved={() => {
@@ -130,7 +130,9 @@ export default function OpsView() {
             {SECTIONS.map((s) => (
               <button
                 key={s.id}
-                className={`anchor-btn${activeSec === s.id ? " on" : ""}`}
+                className={`text-left px-2.5 py-1.5 rounded-lg text-footnote capitalize transition-colors${
+                  activeSec === s.id ? " text-accent font-medium bg-[rgb(10_132_255/0.1)]" : " text-label2 hover:text-label"
+                }`}
                 aria-current={activeSec === s.id ? "true" : undefined}
                 onClick={() => scrollToSection(s.id)}
               >
@@ -222,7 +224,7 @@ function count(n: number, one: string, many = `${one}s`): string {
 function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: () => void }) {
   const toast = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<Account | null>(null);
 
   const act = async (id: string, done: string, fn: () => Promise<unknown>) => {
     setBusyId(id);
@@ -238,99 +240,97 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
   };
 
   return (
-    <Section icon="boxes" title="Accounts" sub="last 24h per account">
+    <section>
+      <h2 className="sec-h">Accounts</h2>
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
         !res.error && <Skeleton h={140} />
       ) : res.data.length === 0 ? (
-        <Empty note="No accounts yet — sign in below to add one" />
+        <div className="card"><Empty note="No accounts yet — sign in below to add one" /></div>
       ) : (
-        <div className="ledger">
+        <div className="card">
           {res.data.map((a) => {
             const tok24 = fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0));
             return (
-              <div key={a.id} className="flex flex-wrap md:flex-nowrap md:items-center gap-x-5 gap-y-2 py-3 border-b border-line">
-                <i className="w-[7px] h-[7px] rounded-full shrink-0 md:mt-0 mt-1.5" style={{ background: statusColor(a.state) }} />
-                <div className="min-w-0 flex-1 md:flex-none md:w-44">
-                  <span className="block text-small text-hi break-words" title={a.id}>
-                    {a.label}
-                  </span>
-                  {/* phone: one meta line instead of scattered cells */}
-                  <span className="md:hidden block font-mono text-tiny text-low truncate mt-0.5">
-                    {providerLabel(a.provider)}
-                    {a.plan ? ` · ${a.plan}` : ""} · {fmtInt(a.requests_24h ?? 0)} req · {tok24} tok
-                  </span>
+              <div key={a.id} className="row !block md:!flex md:items-center !py-3">
+                <div className="flex items-center gap-3 min-w-0 md:w-[300px] md:shrink-0">
+                  <i className="dot" style={{ background: statusColor(a.state) }} title={a.state} />
+                  <div className="min-w-0">
+                    <span className="block text-callout text-label truncate" title={a.id}>
+                      {a.label}
+                    </span>
+                    <span className="block text-caption text-label2 truncate mt-0.5">
+                      {providerLabel(a.provider)}
+                      {a.plan ? ` · ${a.plan}` : ""}
+                      <span className="md:hidden"> · {fmtInt(a.requests_24h ?? 0)} req · {tok24} tok</span>
+                    </span>
+                  </div>
                 </div>
-                <span className="hidden md:block w-24 font-mono text-tiny text-mid">{providerLabel(a.provider)}</span>
-                {a.plan && <span className="hidden md:block font-mono text-tiny text-low">{a.plan}</span>}
-                <span className="hidden md:block font-mono text-tiny text-mid tabular w-20">{fmtInt(a.requests_24h ?? 0)} req</span>
-                <span className="hidden md:block font-mono text-tiny text-mid tabular w-24">{tok24} tok</span>
-                <span className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-tiny w-full md:w-auto">
+                <div className="hidden md:flex flex-1 items-center flex-wrap gap-x-5 gap-y-1 text-caption text-label2 tnum min-w-0">
+                  <span className="w-20 shrink-0">{fmtInt(a.requests_24h ?? 0)} req</span>
+                  <span className="w-24 shrink-0">{tok24} tok</span>
                   {a.limits?.primary && <WindowBar limit={a.limits.primary} />}
                   {a.limits?.secondary && <WindowBar limit={a.limits.secondary} />}
-                </span>
-                <span className="hidden md:block flex-1" />
-                {confirmId === a.id ? (
-                  <span className="flex flex-wrap items-center gap-1.5 md:ml-auto">
-                    <span className="text-tiny text-mid">Remove {a.label}? Its traffic stops now.</span>
-                    <OpButton onClick={() => setConfirmId(null)} disabled={busyId !== null}>
-                      Keep
-                    </OpButton>
-                    <OpButton
-                      danger
-                      disabled={busyId !== null}
-                      onClick={() => {
-                        setConfirmId(null);
-                        void act(a.id, "Account removed", () => api.deleteAccount(a.id));
-                      }}
-                    >
-                      {busyId === a.id ? "Removing…" : "Remove"}
-                    </OpButton>
-                  </span>
-                ) : (
-                  <span className="flex gap-1.5 shrink-0 md:ml-auto">
-                    <OpButton
-                      disabled={busyId !== null}
-                      onClick={() =>
-                        act(a.id, a.state === "paused" ? "Resumed" : "Paused", () =>
-                          a.state === "paused" ? api.resumeAccount(a.id) : api.pauseAccount(a.id),
-                        )
-                      }
-                    >
-                      {a.state === "paused" ? "Resume" : "Pause"}
-                    </OpButton>
-                    <OpButton className="ghost-danger" disabled={busyId !== null} onClick={() => setConfirmId(a.id)}>
-                      Remove
-                    </OpButton>
-                  </span>
-                )}
+                </div>
+                <div className="flex gap-2 shrink-0 md:ml-auto mt-2 md:mt-0">
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    disabled={busyId !== null}
+                    onClick={() =>
+                      act(a.id, a.state === "paused" ? "Resumed" : "Paused", () =>
+                        a.state === "paused" ? api.resumeAccount(a.id) : api.pauseAccount(a.id),
+                      )
+                    }
+                  >
+                    {a.state === "paused" ? "Resume" : "Pause"}
+                  </button>
+                  <button
+                    className="btn btn-quiet-danger btn-sm"
+                    disabled={busyId !== null}
+                    onClick={() => setConfirm(a)}
+                  >
+                    Remove
+                  </button>
+                </div>
               </div>
             );
           })}
+          <AddAccount onDone={reload} />
         </div>
       )}
-      <AddAccount onDone={reload} />
-    </Section>
+      {confirm && (
+        <ConfirmSheet
+          title={`Remove ${confirm.label}?`}
+          message="Its traffic stops now. Requests already routed to it finish; nothing new is sent."
+          confirmLabel={busyId === confirm.id ? "Removing…" : "Remove"}
+          busy={busyId === confirm.id}
+          onClose={() => setConfirm(null)}
+          onConfirm={() => {
+            const a = confirm;
+            setConfirm(null);
+            void act(a.id, "Account removed", () => api.deleteAccount(a.id));
+          }}
+        />
+      )}
+    </section>
   );
 }
 
-/** One quota window as a bar, not a clause — same shape as the Usage gauges. */
+/** One quota window as a progress bar — same shape as the Usage gauges. */
 function WindowBar({ limit }: { limit: NonNullable<Account["limits"]>["primary"] }) {
   if (!limit) return null;
   const pct = Math.max(0, Math.min(100, limit.percent_used));
-  const lamp = pct >= 90 ? "var(--color-err)" : pct >= 50 ? "var(--color-warn)" : "var(--color-ok)";
+  const lamp = pct >= 90 ? "var(--color-red)" : pct >= 50 ? "var(--color-orange)" : "var(--color-green)";
   return (
     <span
-      className="flex items-center gap-2 font-mono text-tiny text-low"
+      className="flex items-center gap-2 text-caption text-label2"
       title={`${shortDuration(limit.window_seconds)} window · resets ${shortDuration(limit.resets_in_seconds)}`}
     >
-      <span className="tabular">{shortDuration(limit.window_seconds)}</span>
-      <span className="w-16 h-1 rounded-full bg-line overflow-hidden">
-        <i className="block h-full rounded-full" style={{ width: `${pct}%`, background: lamp }} />
+      <span className="w-7 tnum">{shortDuration(limit.window_seconds)}</span>
+      <span className="pctbar !h-[3px] w-16">
+        <i style={{ transform: `scaleX(${pct / 100})`, background: lamp }} />
       </span>
-      <span className="tabular" style={{ color: lamp }}>
-        {Math.round(pct)}% used
-      </span>
+      <span className="tnum" style={{ color: lamp }}>{Math.round(pct)}%</span>
     </span>
   );
 }
@@ -487,69 +487,79 @@ function AddAccount({ onDone }: { onDone: () => void }) {
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-2 pt-4">
-      <span className="font-mono text-tiny text-low">Add account</span>
-      <Dropdown
-        ariaLabel="Provider"
-        items={LOGIN_PROVIDERS.map(({ value, label, note }) => ({ value, label, note }))}
-        value={provider}
-        onChange={(v) => {
-          setProvider(v);
-          setFailure("");
-          setKey("");
-        }}
-        disabled={phase !== "idle"}
-      />
-      {mode === "device" ? (
-        <>
-          <OpButton onClick={() => void start()} disabled={phase !== "idle"}>
-            {phase === "idle" ? "Sign in" : phase === "starting" ? "Starting…" : "Waiting…"}
-          </OpButton>
-          {phase === "waiting" && <OpButton onClick={() => void cancel()}>Cancel</OpButton>}
-        </>
-      ) : (
-        <>
-          <input
-            type="password"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            placeholder="paste the API key"
-            autoComplete="off"
-            spellCheck={false}
-            disabled={keyBusy}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !keyBusy) void connectKey();
-            }}
-            className="bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi min-h-11 md:min-h-[34px] w-56"
-            aria-label="API key"
-          />
-          <OpButton onClick={() => void connectKey()} disabled={keyBusy}>
-            {keyBusy ? "Connecting…" : "Connect"}
-          </OpButton>
-        </>
-      )}
-      {prompt && (prompt.url !== "" || prompt.code !== "") && (
-        <span className="font-mono text-tiny text-mid">
-          {prompt.url && (
-            <a
-              href={prompt.url}
-              target="_blank"
-              rel="noreferrer"
-              className="underline underline-offset-2"
-              style={{ color: "var(--color-ok)" }}
-            >
-              open {prompt.url.replace(/^https?:\/\//, "")}
-            </a>
+    <div className="row !block md:!flex md:items-center !py-3.5">
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
+        <span className="text-footnote text-label2">Add account</span>
+        <MenuButton
+          ariaLabel="Provider"
+          items={LOGIN_PROVIDERS.map(({ value, label, note }) => ({ value, label, note }))}
+          value={provider}
+          onChange={(v) => {
+            setProvider(v);
+            setFailure("");
+            setKey("");
+          }}
+          disabled={phase !== "idle"}
+        />
+        {mode === "device" ? (
+          <>
+            {phase === "idle" ? (
+              <button className="btn btn-primary btn-sm" onClick={() => void start()}>
+                Sign in
+              </button>
+            ) : (
+              <button className="btn btn-secondary btn-sm" onClick={() => void cancel()}>
+                Cancel
+              </button>
+            )}
+          </>
+        ) : (
+          <>
+            <input
+              type="password"
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+              placeholder="paste the API key"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={keyBusy}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !keyBusy) void connectKey();
+              }}
+              className="field w-56"
+              aria-label="API key"
+            />
+            <button className="btn btn-primary btn-sm" onClick={() => void connectKey()} disabled={keyBusy}>
+              {keyBusy ? "Connecting…" : "Connect"}
+            </button>
+          </>
+        )}
+      </div>
+      {(prompt && (prompt.url !== "" || prompt.code !== "")) || progress || failure ? (
+        <div className="flex flex-col gap-1 mt-2 md:ml-6 md:mt-0 min-w-0">
+          {prompt && (prompt.url !== "" || prompt.code !== "") && (
+            <span className="text-caption text-label2">
+              {prompt.url && (
+                <a
+                  href={prompt.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-accent font-medium hover:underline underline-offset-2"
+                >
+                  open {prompt.url.replace(/^https?:\/\//, "")}
+                </a>
+              )}
+              {prompt.code && <> · code {prompt.code}</>}
+            </span>
           )}
-          {prompt.code && <> · code {prompt.code}</>}
-        </span>
-      )}
-      {progress && <span className="font-mono text-tiny text-low">{progress}</span>}
-      {failure && (
-        <span className="font-mono text-tiny" style={{ color: "var(--color-err)" }}>
-          {failure}
-        </span>
-      )}
+          {progress && <span className="text-caption text-label2 truncate">{progress}</span>}
+          {failure && (
+            <span className="text-caption" style={{ color: "var(--color-red)" }}>
+              {failure}
+            </span>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -562,7 +572,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
+  const [confirmRevoke, setConfirmRevoke] = useState<ApiKey | null>(null);
   const [minted, setMinted] = useState<{ raw: string; name: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [overwrite, setOverwrite] = useState(false);
@@ -640,116 +650,126 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
   };
 
   return (
-    <Section
-      icon="wrench"
-      title="API keys"
-      right={
-        <OpButton onClick={() => setCreating((v) => !v)} disabled={busy}>
+    <section>
+      <div className="flex items-center justify-between gap-3 mb-2">
+        <h2 className="sec-h !mb-0">API keys</h2>
+        <button className="btn btn-secondary btn-sm" onClick={() => setCreating((v) => !v)} disabled={busy}>
+          <Glyph name="plus" size={13} strokeWidth={2.4} />
           {creating ? "Cancel" : "Create key"}
-        </OpButton>
-      }
-    >
+        </button>
+      </div>
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
-      {creating && (
-        <div className="flex flex-wrap items-center gap-2 pb-3">
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="box-or-client"
-            disabled={busy}
-            className={`${FIELD} w-48`}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !busy) void create();
-            }}
-          />
-          <OpButton onClick={() => void create()} disabled={busy}>
-            {busy ? "Creating…" : "Create"}
-          </OpButton>
-        </div>
-      )}
-      {overwrite && (
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <span className="text-caption" style={{ color: "var(--color-warn)" }}>
-            {minted ? `Key ${minted.name} is still on screen — creating another replaces it.` : "Creating another key replaces the one on screen."}
-          </span>
-          <OpButton danger onClick={() => void create(true)} disabled={busy}>
-            Create anyway
-          </OpButton>
-          <OpButton onClick={() => setOverwrite(false)} disabled={busy}>
-            Cancel
-          </OpButton>
-        </div>
-      )}
-      {minted && (
-        <div className="mb-3 bg-bg2 border border-line2 rounded-panel p-3">
-          <p className="font-mono text-tiny text-low mb-1">
-            Copy this key now — it is shown once and clears in two minutes.
-          </p>
-          <code className="block font-mono text-[12px] break-all select-all" style={{ color: "var(--color-ok)" }}>
-            {minted.raw}
-          </code>
-          <div className="flex gap-1.5 mt-2.5">
-            <OpButton onClick={() => void copy()}>{copied ? "Copied" : "Copy key"}</OpButton>
-            <OpButton onClick={dismissKey}>Done</OpButton>
-          </div>
-        </div>
-      )}
       {res.data === null ? (
         !res.error && <Skeleton h={120} />
       ) : res.data.length === 0 ? (
-        <Empty note="No API keys yet — a machine needs one before it can send requests" />
+        <div className="card"><Empty note="No API keys yet — a machine needs one before it can send requests" /></div>
       ) : (
-        <div className="ledger">
-          {res.data.map((k) => (
-            <div key={k.name} className="flex flex-wrap md:flex-nowrap items-center gap-x-5 gap-y-1 py-3 border-b border-line">
-              <i
-                className="w-[7px] h-[7px] rounded-full shrink-0"
-                style={{ background: k.disabled ? "var(--color-low)" : "var(--color-ok)" }}
+        <div className="card">
+          {creating && (
+            <div className="row !block md:!flex md:items-center gap-y-2">
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="box-or-client"
+                disabled={busy}
+                className="field w-48"
+                aria-label="Key name"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !busy) void create();
+                }}
               />
-              <span className="min-w-0 max-w-full md:w-48 md:truncate font-mono text-[13px] text-hi" title={k.name}>{k.name}</span>
-              <span className="font-mono text-tiny text-mid md:w-56">
-                used {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}
-              </span>
-              {k.accounts && k.accounts.length > 0 && (
-                <span className="font-mono text-tiny text-low truncate md:max-w-52">
-                  only {k.accounts.join(", ")}
-                </span>
-              )}
-              <span className="flex-1" />
-              {confirmRevoke === k.name ? (
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-tiny text-mid">Revoke {k.name}? Anything using it starts failing.</span>
-                  <OpButton onClick={() => setConfirmRevoke(null)} disabled={busyKey !== null}>
-                    Keep
-                  </OpButton>
-                  <OpButton
-                    danger
-                    disabled={busyKey !== null}
-                    onClick={() => void act(k.name, "Key revoked", () => api.revokeKey(k.name))}
-                  >
-                    {busyKey === k.name ? "Revoking…" : "Revoke"}
-                  </OpButton>
-                </span>
-              ) : (
-                <span className="flex gap-1.5">
-                  <OpButton
-                    disabled={busyKey !== null}
-                    onClick={() =>
-                      act(k.name, k.disabled ? "Enabled" : "Disabled", () => api.setKeyDisabled(k.name, !k.disabled))
-                    }
-                  >
-                    {k.disabled ? "Enable" : "Disable"}
-                  </OpButton>
-                  <OpButton className="ghost-danger" disabled={busyKey !== null} onClick={() => setConfirmRevoke(k.name)}>
-                    Revoke
-                  </OpButton>
-                </span>
-              )}
+              <button className="btn btn-primary btn-sm" onClick={() => void create()} disabled={busy}>
+                {busy ? "Creating…" : "Create"}
+              </button>
+            </div>
+          )}
+          {res.data.map((k) => (
+            <div key={k.name} className="row !block md:!flex md:items-center !py-3">
+              <div className="flex items-center gap-3 min-w-0 md:w-[300px] md:shrink-0">
+                <i className="dot" style={{ background: k.disabled ? "var(--color-label3)" : "var(--color-green)" }} />
+                <span className="text-callout text-label truncate" title={k.name}>{k.name}</span>
+              </div>
+              <div className="flex flex-col md:flex-row md:items-center gap-x-5 gap-y-0.5 text-caption text-label2 min-w-0">
+                <span className="tnum">used {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}</span>
+                {k.accounts && k.accounts.length > 0 && (
+                  <span className="truncate">only {k.accounts.join(", ")}</span>
+                )}
+              </div>
+              <div className="flex gap-2 shrink-0 md:ml-auto mt-2 md:mt-0">
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={busyKey !== null}
+                  onClick={() =>
+                    act(k.name, k.disabled ? "Enabled" : "Disabled", () => api.setKeyDisabled(k.name, !k.disabled))
+                  }
+                >
+                  {k.disabled ? "Enable" : "Disable"}
+                </button>
+                <button
+                  className="btn btn-quiet-danger btn-sm"
+                  disabled={busyKey !== null}
+                  onClick={() => setConfirmRevoke(k)}
+                >
+                  Revoke
+                </button>
+              </div>
             </div>
           ))}
         </div>
       )}
-    </Section>
+
+      {overwrite && (
+        <ConfirmSheet
+          title="Create another key?"
+          message={
+            minted
+              ? `Key ${minted.name} is still on screen — creating another replaces it.`
+              : "Creating another key replaces the one on screen."
+          }
+          confirmLabel="Create anyway"
+          destructive={false}
+          busy={busy}
+          onClose={() => setOverwrite(false)}
+          onConfirm={() => {
+            setOverwrite(false);
+            void create(true);
+          }}
+        />
+      )}
+
+      {minted && (
+        <Sheet
+          title="Copy your API key"
+          sub="Shown once — clears in two minutes"
+          onClose={dismissKey}
+          footer={
+            <>
+              <button type="button" className="btn btn-secondary btn-full md:!w-40" onClick={dismissKey}>
+                Done
+              </button>
+              <button type="button" className="btn btn-primary btn-full md:!w-40" onClick={() => void copy()}>
+                {copied ? "Copied" : "Copy key"}
+              </button>
+            </>
+          }
+        >
+          <code className="block text-footnote text-green break-all select-all rounded-[10px] px-3.5 py-3" style={{ background: "var(--color-fill)" }}>
+            {minted.raw}
+          </code>
+        </Sheet>
+      )}
+
+      {confirmRevoke && (
+        <ConfirmSheet
+          title={`Revoke ${confirmRevoke.name}?`}
+          message="Anything using it starts failing. This cannot be undone."
+          confirmLabel={busyKey === confirmRevoke.name ? "Revoking…" : "Revoke"}
+          busy={busyKey === confirmRevoke.name}
+          onClose={() => setConfirmRevoke(null)}
+          onConfirm={() => void act(confirmRevoke.name, "Key revoked", () => api.revokeKey(confirmRevoke.name))}
+        />
+      )}
+    </section>
   );
 }
 
@@ -758,7 +778,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
 function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>; onRemoved: () => void }) {
   const toast = useToast();
   const [busyId, setBusyId] = useState<number | null>(null);
-  const [confirmId, setConfirmId] = useState<number | null>(null);
+  const [confirm, setConfirm] = useState<Environment | null>(null);
 
   const remove = async (env: Environment) => {
     setBusyId(env.id);
@@ -770,56 +790,59 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
       toast("err", errText(e, "Could not remove the environment"));
     } finally {
       setBusyId(null);
-      setConfirmId(null);
+      setConfirm(null);
     }
   };
 
   return (
-    <Section icon="tower" title="Environments">
+    <section>
+      <h2 className="sec-h">Environments</h2>
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
         !res.error && <Skeleton h={80} />
       ) : res.data.length === 0 ? (
-        <Empty note="No environments yet — run the connect one-liner on a machine" />
+        <div className="card"><Empty note="No environments yet — run the connect one-liner on a machine" /></div>
       ) : (
-        <div className="ledger">
+        <div className="card">
           {res.data.map((e) => (
-            <div key={e.id} className="flex flex-wrap md:flex-nowrap items-center gap-x-5 gap-y-1 py-3 border-b border-line">
-              <i
-                className="w-[7px] h-[7px] rounded-full shrink-0"
-                style={{ background: e.key_disabled ? "var(--color-low)" : "var(--color-ok)" }}
-              />
-              <span className="w-36 text-small text-hi">{e.name}</span>
-              <span className="font-mono text-[12px] text-mid md:w-40">
-                {e.platform} · {e.client_version}
-              </span>
-              <span className="font-mono text-tiny text-mid tabular md:w-40">{fmtInt(e.requests)} req</span>
-              <span className="font-mono text-tiny text-low">
-                seen {e.last_seen_at ? fmtStamp(new Date(e.last_seen_at)) : "never"}
-              </span>
-              <span className="flex-1" />
-              {confirmId === e.id ? (
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-tiny text-mid">
-                    Remove {e.name}? Its consumer key is revoked — the machine stops reporting.
+            <div key={e.id} className="row !block md:!flex md:items-center !py-3">
+              <div className="flex items-center gap-3 min-w-0 md:w-[280px] md:shrink-0">
+                <i className="dot" style={{ background: e.key_disabled ? "var(--color-label3)" : "var(--color-green)" }} />
+                <div className="min-w-0">
+                  <span className="block text-callout text-label truncate">{e.name}</span>
+                  <span className="block text-caption text-label2 truncate mt-0.5">
+                    {e.platform} · v{e.client_version}
                   </span>
-                  <OpButton onClick={() => setConfirmId(null)} disabled={busyId !== null}>
-                    Keep
-                  </OpButton>
-                  <OpButton danger disabled={busyId !== null} onClick={() => void remove(e)}>
-                    {busyId === e.id ? "Removing…" : "Remove"}
-                  </OpButton>
-                </span>
-              ) : (
-                <OpButton className="ghost-danger" disabled={busyId !== null} onClick={() => setConfirmId(e.id)}>
+                </div>
+              </div>
+              <div className="flex flex-col md:flex-row md:items-center gap-x-5 gap-y-0.5 text-caption text-label2 tnum min-w-0">
+                <span>{fmtInt(e.requests)} req</span>
+                <span>seen {e.last_seen_at ? fmtStamp(new Date(e.last_seen_at)) : "never"}</span>
+              </div>
+              <div className="md:ml-auto mt-2 md:mt-0">
+                <button
+                  className="btn btn-quiet-danger btn-sm"
+                  disabled={busyId !== null}
+                  onClick={() => setConfirm(e)}
+                >
                   Remove
-                </OpButton>
-              )}
+                </button>
+              </div>
             </div>
           ))}
         </div>
       )}
-    </Section>
+      {confirm && (
+        <ConfirmSheet
+          title={`Remove ${confirm.name}?`}
+          message="Its consumer key is revoked — the machine stops reporting."
+          confirmLabel={busyId === confirm.id ? "Removing…" : "Remove"}
+          busy={busyId === confirm.id}
+          onClose={() => setConfirm(null)}
+          onConfirm={() => void remove(confirm)}
+        />
+      )}
+    </section>
   );
 }
 
@@ -928,12 +951,11 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
   }, [drawer, draft]);
 
   return (
-    <Section
-      icon="layers"
-      title="Models"
-      sub={res.data === null ? undefined : `${visibleCount} of ${catalog.length} models enabled`}
-      right={
-        <OpButton
+    <section>
+      <div className="flex items-center justify-between gap-3 mb-2">
+        <h2 className="sec-h !mb-0">Models</h2>
+        <button
+          className="btn btn-secondary btn-sm"
           onClick={() => {
             setSaveError(null);
             setConfirmDiscard(false);
@@ -942,161 +964,152 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
           disabled={saving}
         >
           Edit visibility
-        </OpButton>
-      }
-    >
+        </button>
+      </div>
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
         !res.error && <Skeleton h={80} />
       ) : catalog.length === 0 ? (
-        <Empty
-          note="No models listed — the provider catalogs returned nothing"
-          action={<OpButton onClick={() => void res.load()}>Retry</OpButton>}
-        />
-      ) : (
-        <>
-          <p className="font-mono text-tiny text-low">
-            {fmtInt(catalog.length - visibleCount)} models hidden. Hidden models return errors if requested.
-            {unknownHidden.length > 0 && ` ${fmtInt(unknownHidden.length)} enabled ids are not in any catalog.`}
-          </p>
-          {unknownHidden.length > 0 && (
-            <div className="ledger mt-3">
-              {unknownHidden.map((id) => (
-                <div key={id} className="flex items-center justify-between gap-2 py-1.5 border-b border-line">
-                  <span className="font-mono text-tiny text-mid truncate">{id}</span>
-                  <OpButton onClick={() => void unhide(id)} disabled={saving}>
-                    Show
-                  </OpButton>
-                </div>
-              ))}
-            </div>
-          )}
-        </>
-      )}
-
-      {/* visibility drawer */}
-      {drawer && (
-        <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Model visibility">
-          <div
-            className="absolute inset-0 bg-black/60"
-            onClick={() => requestClose()}
-            aria-hidden="true"
+        <div className="card">
+          <Empty
+            note="No models listed — the provider catalogs returned nothing"
+            action={
+              <button className="btn btn-secondary btn-sm" onClick={() => void res.load()}>
+                Retry
+              </button>
+            }
           />
-          <div className="absolute right-0 inset-y-0 w-full max-w-md bg-bg1 border-l border-line flex flex-col">
-            <div className="flex items-center justify-between gap-3 px-4 h-14 border-b border-line">
-              <div className="min-w-0">
-                <p className="text-[15px] font-medium text-hi leading-tight">Model visibility</p>
-                <p className="font-mono text-tiny text-low mt-0.5">
-                  {visibleCount} of {catalog.length} enabled
-                  {draft.size > 0 ? ` · ${draft.size} unsaved` : ""}
-                </p>
-              </div>
-              <OpButton onClick={() => requestClose()}>Close</OpButton>
-            </div>
-            <div className="px-4 py-3 border-b border-line space-y-2">
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="search models"
-                aria-label="Search models"
-                className="w-full bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi min-h-[34px]"
-              />
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  className={`chip-btn${tab === "all" ? " on" : ""}`}
-                  aria-pressed={tab === "all"}
-                  onClick={() => setTab("all")}
-                >
-                  all
-                </button>
-                {providers.map((p) => (
-                  <button
-                    key={p}
-                    className={`chip-btn${tab === p ? " on" : ""}`}
-                    aria-pressed={tab === p}
-                    onClick={() => setTab(p)}
-                  >
-                    {providerLabel(p)}
-                  </button>
+        </div>
+      ) : (
+        <div className="card">
+          <div className="row !py-3">
+            <span className="text-callout text-label">
+              {visibleCount} of {fmtInt(catalog.length)} enabled
+            </span>
+          </div>
+          <div className="row !block !py-3">
+            <p className="text-caption text-label2 leading-relaxed">
+              {fmtInt(catalog.length - visibleCount)} models hidden. Hidden models return errors if requested.
+              {unknownHidden.length > 0 && ` ${fmtInt(unknownHidden.length)} enabled ids are not in any catalog.`}
+            </p>
+            {unknownHidden.length > 0 && (
+              <div className="mt-3 space-y-2">
+                {unknownHidden.map((id) => (
+                  <div key={id} className="flex items-center justify-between gap-2 text-footnote">
+                    <span className="text-label2 truncate min-w-0">{id}</span>
+                    <button className="btn btn-secondary btn-sm shrink-0" onClick={() => void unhide(id)} disabled={saving}>
+                      Show
+                    </button>
+                  </div>
                 ))}
               </div>
-            </div>
-            <div className="flex-1 overflow-y-auto px-4 py-2">
-              {shownProviders.map((prov) => {
-                const list = (byProvider.get(prov) ?? []).filter(matches);
-                if (list.length === 0) return null;
-                return (
-                  <div key={prov} className="mb-4">
-                    <div className="flex items-center gap-2 mb-1">
-                      <i className="w-[7px] h-[7px] rounded-full" style={{ background: providerColor(prov) }} />
-                      <span className="font-mono text-tiny text-mid">{providerLabel(prov)}</span>
-                    </div>
-                    <div className="ledger">
-                      {list.map((m) => (
-                        <label
-                          key={qualified(m)}
-                          className="flex items-center gap-3 py-1.5 border-b border-line cursor-pointer min-h-11"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={visibleOf(m)}
-                            onChange={() => toggle(qualified(m), visibleOf(m))}
-                            className="accent-ok chk"
-                          />
-                          <span className="font-mono text-[13px] text-mid truncate">{qualified(m)}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="border-t border-line px-4 py-3 space-y-2">
-              {saveError && (
-                <p className="font-mono text-tiny" style={{ color: "var(--color-err)" }}>
-                  {saveError}
-                </p>
-              )}
-              {confirmDiscard && (
-                <div className="flex items-center justify-between gap-2 bg-bg2 border border-line2 rounded-ctrl px-3 py-2">
-                  <span className="text-caption text-mid">Discard {draft.size} unsaved changes?</span>
-                  <span className="flex gap-1.5">
-                    <OpButton onClick={() => setConfirmDiscard(false)}>Keep editing</OpButton>
-                    <OpButton
-                      onClick={() => {
-                        setDraft(new Map());
-                        setConfirmDiscard(false);
-                        setDrawer(false);
-                      }}
-                    >
-                      Discard
-                    </OpButton>
-                  </span>
-                </div>
-              )}
-              <div className="flex gap-1.5 justify-end">
-                <OpButton
-                  onClick={() => {
-                    setDraft(new Map());
-                    setConfirmDiscard(false);
-                    setDrawer(false);
-                  }}
-                  disabled={saving}
-                >
-                  Cancel
-                </OpButton>
-                <OpButton onClick={() => void save()} disabled={saving || draft.size === 0}>
-                  {saving ? "Saving…" : `Save ${draft.size} change${draft.size === 1 ? "" : "s"}`}
-                </OpButton>
-              </div>
-            </div>
+            )}
           </div>
         </div>
       )}
-    </Section>
+
+      {/* visibility sheet — search + provider chips + switches */}
+      {drawer && (
+        <Sheet
+          wide
+          title="Model visibility"
+          sub={`${visibleCount} of ${catalog.length} enabled${draft.size > 0 ? ` · ${draft.size} unsaved` : ""}`}
+          onClose={requestClose}
+          label="Model visibility"
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-full md:!w-36"
+                onClick={() => {
+                  setDraft(new Map());
+                  setConfirmDiscard(false);
+                  setDrawer(false);
+                }}
+                disabled={saving}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-full md:!w-40"
+                onClick={() => void save()}
+                disabled={saving || draft.size === 0}
+              >
+                {saving ? "Saving…" : `Save ${draft.size} change${draft.size === 1 ? "" : "s"}`}
+              </button>
+            </>
+          }
+        >
+          <div className="sticky -top-4 -mx-4 md:-mx-5 px-4 md:px-5 pt-1 pb-3 -mt-1 bg-page/85 backdrop-blur-xl z-10 space-y-2.5">
+            <SearchField value={query} onChange={setQuery} placeholder="Search models" ariaLabel="Search models" />
+            <div className="flex flex-wrap gap-2">
+              <button className={`chip${tab === "all" ? " on" : ""}`} aria-pressed={tab === "all"} onClick={() => setTab("all")}>
+                All
+              </button>
+              {providers.map((p) => (
+                <button
+                  key={p}
+                  className={`chip${tab === p ? " on" : ""}`}
+                  aria-pressed={tab === p}
+                  onClick={() => setTab(p)}
+                >
+                  {providerLabel(p)}
+                </button>
+              ))}
+            </div>
+            {saveError && (
+              <p className="text-footnote" style={{ color: "var(--color-red)" }}>
+                {saveError}
+              </p>
+            )}
+          </div>
+          <div className="space-y-4">
+            {shownProviders.map((prov) => {
+              const list = (byProvider.get(prov) ?? []).filter(matches);
+              if (list.length === 0) return null;
+              return (
+                <div key={prov}>
+                  <div className="flex items-center gap-2 px-1 mb-1">
+                    <i className="dot !w-2 !h-2" style={{ background: providerColor(prov) }} />
+                    <span className="text-footnote text-label2">{providerLabel(prov)}</span>
+                  </div>
+                  <div className="card">
+                    {list.map((m) => (
+                      <label key={qualified(m)} className="row cursor-pointer">
+                        <span className="text-footnote text-label truncate min-w-0 flex-1">{qualified(m)}</span>
+                        <Switch
+                          label={`Enable ${qualified(m)}`}
+                          checked={visibleOf(m)}
+                          onChange={() => toggle(qualified(m), visibleOf(m))}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Sheet>
+      )}
+
+      {confirmDiscard && (
+        <ConfirmSheet
+          title="Discard unsaved changes?"
+          message={`${draft.size} unsaved ${draft.size === 1 ? "change" : "changes"} will be lost.`}
+          confirmLabel="Discard"
+          busy={saving}
+          onClose={() => setConfirmDiscard(false)}
+          onConfirm={() => {
+            setDraft(new Map());
+            setConfirmDiscard(false);
+            setDrawer(false);
+          }}
+        />
+      )}
+    </section>
   );
 }
-
 
 const qualified = (m: ModelInfo) => `${m.provider}/${m.id}`;
 
@@ -1136,62 +1149,68 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
 
   if (!routing) {
     return (
-      <Section icon="trend" title="Routing">
+      <section>
+        <h2 className="sec-h">Routing</h2>
         {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
         {!res.error && <Skeleton h={60} />}
-      </Section>
+      </section>
     );
   }
 
   const pins = Object.entries(routing.model_providers ?? {});
 
   return (
-    <Section
-      icon="trend"
-      title="Routing"
-      right={
-        <OpButton onClick={() => void save()} disabled={saving}>
+    <section>
+      <div className="flex items-center justify-between gap-3 mb-2">
+        <h2 className="sec-h !mb-0">Routing</h2>
+        <button className="btn btn-primary btn-sm" onClick={() => void save()} disabled={saving}>
           {saving ? "Saving…" : "Save"}
-        </OpButton>
-      }
-    >
+        </button>
+      </div>
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
-      {saveError && (
-        <p className="font-mono text-tiny pb-2" style={{ color: "var(--color-err)" }}>
-          {saveError}
-        </p>
-      )}
-      <div className="flex flex-wrap items-end gap-x-8 gap-y-4 py-2">
-        <label className="block">
-          <span className="block font-mono text-tiny text-low mb-1.5">Accounts</span>
-          <Dropdown
-            ariaLabel="Accounts"
-            items={[
-              { value: "fill-first", label: "Use one account until it's full" },
-              { value: "round-robin", label: "Spread requests across accounts" },
-            ]}
-            value={routing.strategy}
-            onChange={(v) => res.set({ ...routing, strategy: v })}
-          />
-        </label>
-        <label className="flex items-center gap-2 pb-1.5 min-h-11 md:min-h-0">
-          <input
-            type="checkbox"
+      <div className="card">
+        {saveError && (
+          <p className="row !min-h-0 !py-2.5 text-footnote" style={{ color: "var(--color-red)" }}>
+            {saveError}
+          </p>
+        )}
+        <div className="row !py-3">
+          <span className="text-callout text-label">Accounts</span>
+          <span className="ml-auto">
+            <MenuButton
+              ariaLabel="Accounts"
+              align="right"
+              items={[
+                { value: "fill-first", label: "Use one account until it's full" },
+                { value: "round-robin", label: "Spread requests across accounts" },
+              ]}
+              value={routing.strategy}
+              onChange={(v) => res.set({ ...routing, strategy: v })}
+            />
+          </span>
+        </div>
+        <div className="row !py-3">
+          <span className="text-callout text-label flex-1 min-w-0">Keep sessions on one account</span>
+          <Switch
+            label="Keep sessions on one account"
             checked={routing.session_affinity}
-            onChange={(e) => res.set({ ...routing, session_affinity: e.target.checked })}
-            className="accent-ok chk"
+            onChange={(v) => res.set({ ...routing, session_affinity: v })}
           />
-          <span className="text-small text-mid">Keep sessions on one account</span>
-        </label>
-        <NumField
-          label="Failover attempts"
-          value={routing.failover.max_attempts}
-          min={1}
-          onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
-        />
-        <label className="block">
-          <span className="block font-mono text-tiny text-low mb-1.5">Cooldown</span>
+        </div>
+        <div className="row !py-3">
+          <span className="text-callout text-label flex-1 min-w-0">Failover attempts</span>
+          <NumField
+            value={routing.failover.max_attempts}
+            min={1}
+            onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
+          />
+        </div>
+        <div className="row !py-3">
+          <label className="text-callout text-label flex-1 min-w-0" htmlFor="fo-cooldown">
+            Cooldown
+          </label>
           <input
+            id="fo-cooldown"
             value={cooldownEdit ?? shortCooldown(routing?.failover.cooldown ?? "")}
             onFocus={() => setCooldownEdit(routing?.failover.cooldown ?? "")}
             onBlur={() => setCooldownEdit(null)}
@@ -1201,25 +1220,29 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
               if (routing && isDuration(text)) res.set({ ...routing, failover: { ...routing.failover, cooldown: text } });
             }}
             placeholder="5m"
-            className={`${FIELD} w-24 tabular`}
-            style={isDuration(cooldown) ? undefined : { borderColor: "rgb(238 106 96 / 0.5)" }}
+            className="field w-24 tnum text-right"
+            style={isDuration(cooldown) ? undefined : { boxShadow: "0 0 0 1.5px rgb(255 69 58 / 0.55)" }}
           />
-          <span className="block font-mono text-tiny text-low mt-1">{!isDuration(cooldown) && "5m, 90s or 1h"}</span>
-        </label>
+        </div>
+        {!isDuration(cooldown) && (
+          <p className="row !min-h-0 !py-2 text-caption text-label2">5m, 90s or 1h</p>
+        )}
         {pins.length > 0 && (
-          <label className="block">
-            <span className="block font-mono text-tiny text-low mb-1.5">Pinned routes</span>
-            <div className="font-mono text-tiny text-mid space-y-0.5">
+          <div className="row !block !py-3">
+            <span className="block text-footnote text-label2 mb-2">Pinned routes</span>
+            <div className="space-y-1.5">
               {pins.map(([m, p]) => (
-                <div key={m}>
-                  {m} → {p}
+                <div key={m} className="flex items-baseline gap-2 text-footnote min-w-0">
+                  <span className="text-label truncate min-w-0">{m}</span>
+                  <span className="text-label2 shrink-0">→</span>
+                  <span className="text-label2 shrink-0">{providerLabel(p)}</span>
                 </div>
               ))}
             </div>
-          </label>
+          </div>
         )}
       </div>
-    </Section>
+    </section>
   );
 }
 
@@ -1229,7 +1252,7 @@ function isDuration(v: string): boolean {
   return DURATION_RE.test(v.trim());
 }
 
-/** The engine's spelling ("5m0s") rendered as one clean unit ("5m"). */
+/** The engine's spelling ("5m0s") rendered as one clean unit ("5 min"). */
 function shortCooldown(v: string): string {
   if (!isDuration(v)) return v;
   let total = 0;
@@ -1238,9 +1261,9 @@ function shortCooldown(v: string): string {
     total += part[2] === "h" ? n * 3600 : part[2] === "m" ? n * 60 : part[2] === "s" ? n : n / 1000;
   }
   if (total <= 0) return v;
-  if (total >= 3600 && total % 3600 === 0) return `${total / 3600}h`;
-  if (total >= 60) return `${Math.round(total / 60)}m`;
-  return `${Math.round(total)}s`;
+  if (total >= 3600 && total % 3600 === 0) return `${total / 3600} hr`;
+  if (total >= 60) return `${Math.round(total / 60)} min`;
+  return `${Math.round(total)} s`;
 }
 
 /** Integer field that never turns a cleared box into a zero: an empty input
@@ -1251,7 +1274,7 @@ function NumField({
   min,
   onChange,
 }: {
-  label: string;
+  label?: string;
   value: number;
   min: number;
   onChange: (v: number) => void;
@@ -1261,28 +1284,26 @@ function NumField({
   const [edit, setEdit] = useState<string | null>(null);
 
   return (
-    <label className="block">
-      <span className="block font-mono text-tiny text-low mb-1.5">{label}</span>
-      <input
-        type="number"
-        inputMode="numeric"
-        min={min}
-        value={edit ?? String(value)}
-        onChange={(e) => {
-          const raw = e.target.value;
-          setEdit(raw);
-          if (raw.trim() === "") return; // cleared: hold the previous value
-          const n = Number(raw);
-          if (Number.isFinite(n) && n >= min) onChange(Math.floor(n));
-        }}
-        onBlur={() => setEdit(null)} // snap back to the value that will be saved
-        className={`${FIELD} w-24 tabular`}
-      />
-    </label>
+    <input
+      type="number"
+      inputMode="numeric"
+      aria-label={label ?? "Failover attempts"}
+      min={min}
+      value={edit ?? String(value)}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setEdit(raw);
+        if (raw.trim() === "") return; // cleared: hold the previous value
+        const n = Number(raw);
+        if (Number.isFinite(n) && n >= min) onChange(Math.floor(n));
+      }}
+      onBlur={() => setEdit(null)} // snap back to the value that will be saved
+      className="field w-20 tnum text-right"
+    />
   );
 }
 
-/* ---------- settings ---------- */
+/* ---------- access ---------- */
 
 function AccessSection({
   res,
@@ -1304,6 +1325,7 @@ function AccessSection({
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [pwBusy, setPwBusy] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
   const settings = res.data;
@@ -1375,92 +1397,57 @@ function AccessSection({
   };
 
   return (
-    <Section icon="sliders" title="Access">
+    <section>
+      <h2 className="sec-h">Access</h2>
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {settings === null ? (
         !res.error && <Skeleton h={60} />
       ) : (
         <>
-          <div className="ledger max-w-[860px]">
+          <div className="card">
             {[
               ["Gateway trust", settings.auth.auth_mode === "gateway" ? "gateway trust" : "password"],
               ["Address", `${settings.bind.host}:${settings.bind.port}`],
               ...(version !== "" ? [["Version", version] as [string, string]] : []),
               ...(uptime !== null ? [["Uptime", fmtUptime(uptime)] as [string, string]] : []),
             ].map(([label, value]) => (
-              <div key={label} className="flex items-baseline justify-between gap-4 py-2 border-b border-line last:border-0">
-                <span className="font-mono text-tiny text-mid">{label}</span>
-                <span className="font-mono text-tiny text-hi tabular truncate" title={value}>{value}</span>
+              <div key={label} className="row !py-3">
+                <span className="text-callout text-label2">{label}</span>
+                <span className="ml-auto text-footnote text-label tnum truncate" title={value}>{value}</span>
               </div>
             ))}
+            {settings.first_run && (
+              <p className="row !min-h-0 !py-2.5 text-footnote" style={{ color: "var(--color-orange)" }}>
+                no config.yaml yet — defaults are in use
+              </p>
+            )}
           </div>
-          {settings.first_run && (
-            <p className="font-mono text-tiny mt-2" style={{ color: "var(--color-warn)" }}>
-              no config.yaml yet — defaults are in use
-            </p>
-          )}
-          <div className="flex flex-wrap items-center gap-1.5 mt-3">
-            <OpButton onClick={() => setPwOpen((v) => !v)} disabled={pwBusy}>
-              {pwOpen ? "Cancel" : "Change password"}
-            </OpButton>
-            <OpButton disabled={signingOut} onClick={() => void signOut()}>
+          <div className="flex flex-wrap items-center gap-2 mt-3">
+            <button className="btn btn-secondary" onClick={() => setPwOpen((v) => !v)} disabled={pwBusy}>
+              Change password
+            </button>
+            <button className="btn btn-secondary" disabled={signingOut} onClick={() => setConfirmSignOut(true)}>
               {signingOut ? "Signing out…" : "Sign out"}
-            </OpButton>
+            </button>
           </div>
 
           {settings.auth.auth_mode === "gateway" && (
-            <div className="py-2 space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-tiny text-mid">
-                  Gateway secret <span className="text-hi">{secretSet ? "set" : "not set"}</span>
-                </span>
-                {!confirmRotate && (
-                  <OpButton onClick={() => setConfirmRotate(true)} disabled={rotating}>
-                    Regenerate secret
-                  </OpButton>
-                )}
+            <div className="card mt-3">
+              <div className="row !py-3">
+                <span className="text-callout text-label2">Gateway secret</span>
+                <span className="ml-auto text-footnote text-label">{secretSet ? "set" : "not set"}</span>
               </div>
-
-              {confirmRotate && (
-                <div className="flex flex-wrap items-center gap-2 bg-bg2 border border-line2 rounded-panel px-3 py-2.5">
-                  <span className="text-caption text-mid max-w-xl">
-                    Rotate the gateway secret? The new value is shown once and the old one stops working at the
-                    gateway — until you paste the new one in, this panel and every machine behind it are locked
-                    out of admin.
-                  </span>
-                  <OpButton danger onClick={() => void rotate()} disabled={rotating}>
-                    {rotating ? "Rotating…" : "Yes, rotate"}
-                  </OpButton>
-                  <OpButton onClick={() => setConfirmRotate(false)} disabled={rotating}>
-                    Cancel
-                  </OpButton>
-                </div>
-              )}
-
-              {secret && (
-                <div className="bg-bg2 border border-line2 rounded-panel p-3">
-                  <p className="font-mono text-tiny text-low mb-1">
-                    Copy this now — the engine will not show it again. Paste it into the gateway before leaving this
-                    page.
-                  </p>
-                  <code className="block font-mono text-[12px] break-all select-all" style={{ color: "var(--color-ok)" }}>
-                    {secret}
-                  </code>
-                  <div className="flex gap-1.5 mt-2.5">
-                    <OpButton onClick={() => void copySecret()}>{copied ? "Copied" : "Copy secret"}</OpButton>
-                    <OpButton
-                      onClick={() => {
-                        setSecret("");
-                        setCopied(false);
-                      }}
-                    >
-                      Done
-                    </OpButton>
-                  </div>
-                </div>
-              )}
+              <div className="row !py-3">
+                <button
+                  className="btn btn-quiet-danger btn-full"
+                  onClick={() => setConfirmRotate(true)}
+                  disabled={rotating}
+                >
+                  Regenerate secret
+                </button>
+              </div>
               {rotated && !secret && (
-                <p className="font-mono text-tiny text-low">
+                <p className="row !min-h-0 !py-2.5 text-caption text-label2">
                   Rotated — the gateway keeps the old value until you update it.
                 </p>
               )}
@@ -1468,34 +1455,99 @@ function AccessSection({
           )}
 
           {pwOpen && (
-            <div className="flex flex-wrap items-center gap-2 pb-2">
-              <input
-                type="password"
-                value={current}
-                onChange={(e) => setCurrent(e.target.value)}
-                placeholder="current"
-                disabled={pwBusy}
-                className={`${FIELD} w-44`}
-              />
-              <input
-                type="password"
-                value={next}
-                onChange={(e) => setNext(e.target.value)}
-                placeholder="new"
-                disabled={pwBusy}
-                className={`${FIELD} w-44`}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !pwBusy) void savePassword();
-                }}
-              />
-              <OpButton onClick={() => void savePassword()} disabled={pwBusy}>
-                {pwBusy ? "Saving…" : "Save"}
-              </OpButton>
+            <div className="card mt-3">
+              <div className="row !block !py-3.5">
+                <div className="flex flex-col gap-2.5">
+                  <input
+                    type="password"
+                    value={current}
+                    onChange={(e) => setCurrent(e.target.value)}
+                    placeholder="Current password"
+                    aria-label="Current password"
+                    disabled={pwBusy}
+                    className="field w-full sm:w-56"
+                  />
+                  <input
+                    type="password"
+                    value={next}
+                    onChange={(e) => setNext(e.target.value)}
+                    placeholder="New password"
+                    aria-label="New password"
+                    disabled={pwBusy}
+                    className="field w-full sm:w-56"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !pwBusy) void savePassword();
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="row !py-3">
+                <button className="btn btn-primary btn-full" onClick={() => void savePassword()} disabled={pwBusy}>
+                  {pwBusy ? "Saving…" : "Save password"}
+                </button>
+              </div>
             </div>
           )}
         </>
       )}
-    </Section>
+
+      {confirmRotate && (
+        <ConfirmSheet
+          title="Rotate the gateway secret?"
+          message="The new value is shown once and the old one stops working at the gateway — until you paste the new one in, this panel and every machine behind it are locked out of admin."
+          confirmLabel={rotating ? "Rotating…" : "Yes, rotate"}
+          busy={rotating}
+          onClose={() => setConfirmRotate(false)}
+          onConfirm={() => void rotate()}
+        />
+      )}
+
+      {secret && (
+        <Sheet
+          title="Gateway secret"
+          sub="Copy this now — the engine will not show it again"
+          onClose={() => {
+            setSecret("");
+            setCopied(false);
+          }}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-full md:!w-36"
+                onClick={() => {
+                  setSecret("");
+                  setCopied(false);
+                }}
+              >
+                Done
+              </button>
+              <button type="button" className="btn btn-primary btn-full md:!w-44" onClick={() => void copySecret()}>
+                {copied ? "Copied" : "Copy secret"}
+              </button>
+            </>
+          }
+        >
+          <p className="text-footnote text-label2 leading-relaxed mb-3">
+            Paste it into the gateway before leaving this page.
+          </p>
+          <code className="block text-footnote text-green break-all select-all rounded-[10px] px-3.5 py-3" style={{ background: "var(--color-fill)" }}>
+            {secret}
+          </code>
+        </Sheet>
+      )}
+
+      {confirmSignOut && (
+        <ConfirmSheet
+          title="Sign out?"
+          message="You will need the admin password (or the gateway login) to get back in."
+          confirmLabel={signingOut ? "Signing out…" : "Sign out"}
+          busy={signingOut}
+          onClose={() => setConfirmSignOut(false)}
+          onConfirm={() => void signOut()}
+        />
+      )}
+    </section>
   );
 }
 
@@ -1510,20 +1562,15 @@ function fmtUptime(seconds: number): string {
 
 /* ---------- primitives ---------- */
 
-/** Field chrome. 44px tall on phones (the CSS layer already floors the font
- *  at 16px there, which is what stops Safari zooming). */
-const FIELD =
-  "bg-bg1 border border-line rounded-ctrl px-2.5 py-1.5 font-mono text-[12px] text-hi min-h-11 md:min-h-[34px] disabled:opacity-40";
-
 function ErrorStrip({ text, onRetry, busy }: { text: string; onRetry: () => void; busy: boolean }) {
   return (
     <div className="flex flex-wrap items-center gap-3 py-2.5">
-      <span className="text-caption" style={{ color: "var(--color-err)" }}>
+      <span className="text-footnote" style={{ color: "var(--color-red)" }}>
         {text}
       </span>
-      <OpButton onClick={onRetry} disabled={busy}>
+      <button className="btn btn-secondary btn-sm" onClick={onRetry} disabled={busy}>
         {busy ? "Retrying…" : "Retry"}
-      </OpButton>
+      </button>
     </div>
   );
 }

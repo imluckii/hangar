@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
-import { Glyph, type IconName } from "./components/ui";
+import { AppMark, Glyph, type IconName } from "./components/ui";
+import { FROST24, FROST40 } from "./charts/theme";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
 import OpsView from "./views/OpsView";
@@ -17,12 +18,12 @@ type Gate = "loading" | "ok" | "gateway" | "firstrun" | "password" | "offline";
 
 type Shell = "usage" | "ops" | "tower";
 
-/** Rail + tabs share one vocabulary: id, icon, lowercase word. Equal boxes,
- *  equal labels; live keeps last place as the passive feed. */
+/** Sidebar + tab bar share one vocabulary: id, icon, one word. Live keeps
+ *  last place as the passive feed. */
 const NAV_MAIN: [Shell, IconName, string][] = [
-  ["usage", "activity", "usage"],
-  ["ops", "sliders", "settings"],
-  ["tower", "tower", "live"],
+  ["usage", "trend", "Usage"],
+  ["ops", "gear", "Settings"],
+  ["tower", "live", "Live"],
 ];
 
 /**
@@ -138,7 +139,7 @@ export default function App() {
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.removeEventListener("hangar:unauthed", onUnauthed);
-      window.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
       offAuth();
     };
   }, [check]);
@@ -181,19 +182,19 @@ export default function App() {
 
   return (
     <ToastHost>
-      <div className="min-h-screen flex flex-col md:flex-row">
-        <Rail view={shell} setView={setShell} />
+      <div className="min-h-screen md:flex">
+        <Sidebar view={shell} setView={setShell} />
         <div className="flex-1 min-w-0 min-h-screen flex flex-col">
-          <MobileBar />
           {stale && (
             <div
               role="status"
-              className="border-b px-4 md:px-7 py-1.5 text-caption flex items-center gap-3"
-              style={{ borderColor: "rgb(229 184 103 / 0.4)", background: "rgb(229 184 103 / 0.08)", color: "var(--color-warn)" }}
+              className="sticky top-0 z-40 frostbar border-b border-sep px-4 md:px-8 py-2 text-footnote flex items-center gap-3"
+              style={{ color: "var(--color-orange)", ...FROST24 }}
             >
+              <Glyph name="alert" size={14} strokeWidth={2} />
               <span>can’t reach the engine — showing the last known state</span>
-              <button onClick={retry} className="underline underline-offset-2">
-                retry
+              <button onClick={retry} className="ml-auto text-accent font-medium">
+                Retry
               </button>
             </div>
           )}
@@ -207,81 +208,97 @@ export default function App() {
             )}
           </main>
         </div>
-        <MobileTabs view={shell} setView={setShell} />
+        <TabBar view={shell} setView={setShell} />
       </div>
     </ToastHost>
   );
 }
 
-/** Desktop: the portal's side rail — slim, hairline-edged, lowercase words. */
-function Rail({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
+/** Desktop: the frosted sidebar — Apple's News/Music pattern. Icon + label
+ *  rows, hairline right edge, the active row takes the accent tint. */
+function Sidebar({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
   return (
     <aside
-      className="hidden md:flex sticky top-0 h-screen w-[72px] shrink-0 flex-col items-center border-r border-line pt-4"
+      className="sidebar hidden md:flex sticky top-0 h-screen w-[232px] shrink-0 flex-col border-r border-sep px-3 pt-5 pb-4"
       aria-label="Views"
+      style={FROST40}
     >
-      <div className="flex flex-col items-center gap-1.5 mb-6">
-        <span className="beacon" aria-hidden />
-        <span className="font-mono text-[12px] text-mid leading-none">hangar</span>
+      <div className="flex items-center gap-2.5 px-2.5 mb-5">
+        <AppMark size={26} />
+        <span className="text-body font-semibold text-label">Hangar</span>
       </div>
-      <nav className="flex flex-col gap-1.5" aria-label="Views">
-        {NAV_MAIN.map(([id, icon, label]) => (
-          <button key={id} className="rail-btn" aria-pressed={view === id} onClick={() => setView(id)} title={label}>
-            <Glyph name={icon} size={17} />
-            <span className="rl">{label}</span>
-          </button>
-        ))}
+      <nav className="flex flex-col gap-1" aria-label="Views">
+        {NAV_MAIN.map(([id, icon, label]) => {
+          const on = view === id;
+          return (
+            <button
+              key={id}
+              className="flex items-center gap-2.5 h-11 px-2.5 rounded-[10px] text-callout font-medium transition-colors"
+              aria-pressed={on}
+              onClick={() => setView(id)}
+              style={{
+                color: on ? "var(--color-accent)" : "var(--color-label2)",
+                background: on ? "rgb(10 132 255 / 0.12)" : undefined,
+              }}
+            >
+              <Glyph name={icon} size={19} strokeWidth={on ? 2.1 : 1.8} />
+              {label}
+            </button>
+          );
+        })}
       </nav>
     </aside>
   );
 }
 
-/** Phones: a slim brand bar; the views sit under the bottom tab bar. */
-function MobileBar() {
-  return (
-    <header className="md:hidden sticky top-0 z-40 bg-bg0/85 backdrop-blur border-b border-line">
-      <div className="h-12 px-4 flex items-center gap-2.5">
-        <span className="beacon" aria-hidden />
-        <span className="font-medium text-body">hangar</span>
-      </div>
-    </header>
-  );
-}
-
-function MobileTabs({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
+/** Phones: the frosted bottom tab bar — icon + 10px label, safe-area inset. */
+function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
   return (
     <nav
-      className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-bg0/90 backdrop-blur border-t border-line flex"
+      className="tabbar md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-sep flex"
+      style={{
+        paddingBottom: "env(safe-area-inset-bottom, 0px)",
+        paddingLeft: "env(safe-area-inset-left, 0px)",
+        paddingRight: "env(safe-area-inset-right, 0px)",
+        ...FROST24,
+      }}
       aria-label="Views"
     >
-      {NAV_MAIN.map(([id, icon, label]) => (
-        <button
-          key={id}
-          onClick={() => setView(id)}
-          aria-pressed={view === id}
-          className="flex-1 min-h-[56px] flex flex-col items-center justify-center gap-1 transition-colors"
-          style={{ color: view === id ? "var(--color-hi)" : "var(--color-low)" }}
-        >
-          <Glyph name={icon} size={17} />
-          <span className="font-mono text-[11px] leading-none">{label}</span>
-        </button>
-      ))}
+      {NAV_MAIN.map(([id, icon, label]) => {
+        const on = view === id;
+        return (
+          <button
+            key={id}
+            onClick={() => setView(id)}
+            aria-pressed={on}
+            aria-label={label}
+            className="flex-1 min-h-[52px] flex flex-col items-center justify-center gap-[3px]"
+            style={{ color: on ? "var(--color-accent)" : "var(--color-label2)" }}
+          >
+            <Glyph name={icon} size={22} strokeWidth={on ? 2.1 : 1.7} />
+            <span className="text-[10px] font-medium leading-none">{label.toLowerCase()}</span>
+          </button>
+        );
+      })}
     </nav>
   );
 }
 
 function Splash({ note, retry }: { note: string; retry?: () => void }) {
   return (
-    <div className="min-h-screen flex items-center justify-center px-6">
+    <div
+      className="min-h-screen flex items-center justify-center px-6"
+      style={{ paddingTop: "env(safe-area-inset-top, 0px)" }}
+    >
       <div className="text-center">
-        <div className="flex items-center justify-center gap-2.5 mb-3">
-          <span className="beacon" aria-hidden />
-          <span className="font-medium text-body">hangar</span>
+        <div className="flex items-center justify-center gap-2.5 mb-4">
+          <AppMark size={30} />
+          <span className="text-body font-semibold text-label">Hangar</span>
         </div>
-        <p className="text-caption text-mid mb-3">{note}</p>
+        <p className="text-footnote text-label2 mb-4 max-w-[300px]">{note}</p>
         {retry && (
-          <button onClick={retry} className="text-caption underline underline-offset-2" style={{ color: "var(--color-ok)" }}>
-            retry
+          <button onClick={retry} className="text-footnote font-medium text-accent">
+            Retry
           </button>
         )}
       </div>
