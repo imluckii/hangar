@@ -451,6 +451,10 @@ func quotaDo(req *http.Request) ([]byte, error) {
 // parseOpencodeGoUsage reads
 //
 //	{usage:{rolling:{status,percent,resetsAt},weekly:{...},monthly:{...}}}
+//
+// The response carries no window length for rolling, so its WindowSeconds is
+// 0 (unknown) rather than an assumed 5 hours; the reset comes from the
+// response itself. Weekly/monthly are named by the endpoint.
 func parseOpencodeGoUsage(raw []byte, now time.Time) ([]provider.UsageWindow, error) {
 	var payload struct {
 		Usage map[string]struct {
@@ -469,7 +473,7 @@ func parseOpencodeGoUsage(raw []byte, now time.Time) ([]provider.UsageWindow, er
 		key, label string
 		seconds    int
 	}{
-		{"rolling", "Rolling", 5 * 3600},
+		{"rolling", "Rolling", 0}, // duration not reported
 		{"weekly", "Weekly", 7 * 24 * 3600},
 		{"monthly", "Monthly", 30 * 24 * 3600},
 	}
@@ -636,24 +640,45 @@ func fetchCursorQuota(ctx context.Context, cfg *config.Config, now time.Time) ([
 	return parseCursorPeriodUsage(raw, now)
 }
 
-// parseCursorPeriodUsage reads the Connect JSON reply: autoPercentUsed
-// (Cursor Models), apiPercentUsed (Other Models), billingCycleEnd epoch-ms.
+// epochString accepts an epoch value sent as either a JSON string or a bare
+// number; Cursor's Connect reply sends billingCycleEnd as epoch-ms text.
+type epochString string
+
+func (e *epochString) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "" || s == "null" {
+		*e = ""
+		return nil
+	}
+	*e = epochString(strings.Trim(s, `"`))
+	return nil
+}
+
+// parseCursorPeriodUsage reads the Connect JSON reply:
+//
+//	{"planUsage":{"autoPercentUsed":..,"apiPercentUsed":..},
+//	 "billingCycleEnd":"<epoch-ms>"}
+//
+// autoPercentUsed is Cursor Models, apiPercentUsed is Other Models. The
+// percentages are already 0-100 and are preserved verbatim.
 func parseCursorPeriodUsage(raw []byte, now time.Time) ([]provider.UsageWindow, error) {
 	var payload struct {
-		AutoPercentUsed *float64    `json:"autoPercentUsed"`
-		APIPercentUsed  *float64    `json:"apiPercentUsed"`
-		BillingCycleEnd json.Number `json:"billingCycleEnd"`
+		PlanUsage struct {
+			AutoPercentUsed *float64 `json:"autoPercentUsed"`
+			APIPercentUsed  *float64 `json:"apiPercentUsed"`
+		} `json:"planUsage"`
+		BillingCycleEnd epochString `json:"billingCycleEnd"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, fmt.Errorf("cursor usage: %w", err)
 	}
-	reset := epochNumericTime(payload.BillingCycleEnd)
+	reset := epochNumericTime(json.Number(string(payload.BillingCycleEnd)))
 	windows := make([]provider.UsageWindow, 0, 2)
-	if payload.AutoPercentUsed != nil {
-		windows = append(windows, makeUsageWindow("cursor_models", "Cursor Models", *payload.AutoPercentUsed, 0, reset, now))
+	if payload.PlanUsage.AutoPercentUsed != nil {
+		windows = append(windows, makeUsageWindow("cursor_models", "Cursor Models", *payload.PlanUsage.AutoPercentUsed, 0, reset, now))
 	}
-	if payload.APIPercentUsed != nil {
-		windows = append(windows, makeUsageWindow("other_models", "Other Models", *payload.APIPercentUsed, 0, reset, now))
+	if payload.PlanUsage.APIPercentUsed != nil {
+		windows = append(windows, makeUsageWindow("other_models", "Other Models", *payload.PlanUsage.APIPercentUsed, 0, reset, now))
 	}
 	if len(windows) == 0 {
 		return nil, errors.New("cursor usage: no usage meters")

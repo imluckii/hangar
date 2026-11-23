@@ -60,7 +60,7 @@ const grokBillingFixture = `{
   }
 }`
 
-const cursorPeriodFixture = `{"autoPercentUsed": 12.5, "apiPercentUsed": 4, "billingCycleEnd": 1795437000836}`
+const cursorPeriodFixture = `{"planUsage": {"autoPercentUsed": 12.5, "apiPercentUsed": 4}, "billingCycleEnd": "1795437000836"}`
 
 func TestParseOpencodeGoUsage(t *testing.T) {
 	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
@@ -75,7 +75,7 @@ func TestParseOpencodeGoUsage(t *testing.T) {
 		key, label string
 		pct        float64
 		seconds    int
-	}{{"rolling", "Rolling", 3, 18000}, {"weekly", "Weekly", 4, 604800}, {"monthly", "Monthly", 34, 2592000}}
+	}{{"rolling", "Rolling", 3, 0}, {"weekly", "Weekly", 4, 604800}, {"monthly", "Monthly", 34, 2592000}}
 	for i, w := range want {
 		got := windows[i]
 		if got.Key != w.key || got.Label != w.label || got.PercentUsed != w.pct || got.WindowSeconds != w.seconds {
@@ -158,6 +158,26 @@ func TestParseCursorPeriodUsage(t *testing.T) {
 	}
 	if windows[1].Label != "Other Models" || windows[1].PercentUsed != 4 {
 		t.Errorf("other models = %+v", windows[1])
+	}
+	if windows[0].ResetsAt == nil || windows[0].ResetsAt.UnixMilli() != 1795437000836 {
+		t.Errorf("reset = %v", windows[0].ResetsAt)
+	}
+}
+
+func TestParseCursorPeriodUsageEpochNumberAndBounds(t *testing.T) {
+	now := time.Now()
+	// billingCycleEnd also arrives as a bare epoch number on some replies;
+	// 0 and 100 must survive as real percentages, not be dropped or rescaled.
+	fixture := `{"planUsage":{"autoPercentUsed":100,"apiPercentUsed":0},"billingCycleEnd":1795437000836}`
+	windows, err := parseCursorPeriodUsage([]byte(fixture), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(windows) != 2 {
+		t.Fatalf("windows = %+v", windows)
+	}
+	if windows[0].PercentUsed != 100 || windows[1].PercentUsed != 0 {
+		t.Errorf("percentages = %v / %v, want 100 / 0", windows[0].PercentUsed, windows[1].PercentUsed)
 	}
 	if windows[0].ResetsAt == nil || windows[0].ResetsAt.UnixMilli() != 1795437000836 {
 		t.Errorf("reset = %v", windows[0].ResetsAt)
