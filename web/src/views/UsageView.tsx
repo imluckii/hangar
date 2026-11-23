@@ -2,12 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api/client";
 import type { AggRow } from "../lib/ranges";
 import { RANGES, resolveWindow, sumRows, type RangeId, type Window } from "../lib/ranges";
-import type { Account, AggRow as WireRow, ApiKey, ModelInfo, Summary } from "../api/types";
+import { DAY_MS, MIN_BASELINE_DAYS } from "../lib/ranges";
+import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, Summary } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { Dropdown } from "../components/Dropdown";
-import { fmtAgo, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, localDayKey, localMidnight, shortDuration, startOfHour, tzLabel } from "../lib/format";
+import { fmtAgo, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, shortDuration, startOfHour, tzLabel } from "../lib/format";
 import { Empty, Kpi, OpButton, RankRow, Section } from "../components/ui";
 
 type Metric = "tokens" | "requests";
@@ -15,8 +16,9 @@ type SpeedMetric = "latency" | "ttft" | "tok/s";
 type GroupBy = "none" | "provider" | "model" | "key" | "account" | "error_kind";
 
 /** How much of the long boards shows before "Show all". */
-const MODELS_PREVIEW = 8;
+const MODELS_PREVIEW = 5;
 const KEYS_PREVIEW = 10;
+const ACCOUNTS_PREVIEW = 3;
 
 /** Wire row plus the fields the new contract carries but api/types may lag on. */
 type Row = WireRow & { ttft_count?: number };
@@ -53,20 +55,18 @@ function fetchUsage(q: { from: Date; to: Date; bucket: Window["bucket"]; group_b
   return api.usage(q as unknown as UsageArgs) as unknown as Promise<UsageReply>;
 }
 
-/** Engine error kinds, in words people can read at a glance. */
-const KIND_LABEL: Record<string, string> = {
-  quota: "Quota",
-  auth: "Auth",
-  client: "Client cancel",
-  cancel: "Client cancel",
-  stream: "Stream cut",
-  transform: "Transform",
-  timeout: "Timeout",
-  unknown: "Other",
+/** Engine error kinds, in words people can read at a glance. "Quota" the
+ *  error kind is a 429 rate limit — the limit windows keep the Quota name. */
+const KIND_BUCKET: Record<string, string> = {
+  quota: "quota",
+  auth: "auth",
+  client: "client",
+  cancel: "client", // engine emits both spellings for one thing
+  stream: "stream",
+  transform: "transform",
+  timeout: "timeout",
+  transient: "transient",
 };
-
-const kindLabel = (kind: string): string =>
-  KIND_LABEL[kind] ?? (kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : "Other");
 
 export default function UsageView() {
   // the clock ticks: a panel left open must not report yesterday's window
@@ -98,6 +98,9 @@ export default function UsageView() {
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [summary, setSummary] = useState<SummaryX | null>(null);
+  const [chartShape, setChartShape] = useState<"daily" | "cumulative">("daily");
+  /** The previous equal span, only when the store holds all of it. */
+  const [prev, setPrev] = useState<{ tokens: number; latency: number; span: string } | null>(null);
   const periodRef = useRef("");
 
   useEffect(() => {
@@ -184,14 +187,49 @@ export default function UsageView() {
     };
   }, [win, nonce]);
 
+  // Honest deltas: the previous equal span, only when retention holds all of
+  // it — a partial baseline is not a growth rate.
+  useEffect(() => {
+    setPrev(null);
+    const end = win.from.getTime();
+    const start = end - (win.to.getTime() - end);
+    if (end - start < MIN_BASELINE_DAYS * DAY_MS) return;
+    if (dataStart > 0 && dataStart > start) return;
+    let dead = false;
+    fetchUsage({ from: new Date(start), to: new Date(end), bucket: "hour", group_by: "none" })
+      .then((r) => {
+        if (dead || r.truncated) return;
+        const t = sumRows(normalize(r.rows).map(toAgg));
+        if (t.requests === 0) return;
+        setPrev({
+          tokens: t.in + t.out,
+          latency: t.latencySum / t.requests,
+          span: RANGES.find((x) => x.id === range)?.label ?? "prior period",
+        });
+      })
+      .catch(() => {
+        if (!dead) setPrev(null);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [win, range, dataStart, nonce]);
+
   return (
     <div className="px-4 md:px-7 pt-5 md:pt-8 pb-24 md:pb-14 max-w-[1400px] mx-auto rise">
-      {/* header — the period is the title; the meta line carries only what the
-          title cannot say. The title block is a fixed two-line slot and the
-          tools row its own grid cell, so switching ranges moves nothing. */}
-      <div className="md:flex md:items-end md:justify-between gap-x-6 mb-8">
-        <div className="min-w-0 h-[58px] overflow-hidden md:w-[560px] md:shrink-0">
-          <h1 className="text-lead font-medium tracking-normal leading-tight truncate">{win.title}</h1>
+      {/* the h1 is the view; the range is ONE control beside it. The header is
+          a fixed two-line slot so switching ranges moves nothing. */}
+      <div className="md:flex md:items-center md:justify-between gap-x-6 mb-8">
+        <div className="min-w-0 h-[52px] overflow-hidden md:w-[560px] md:shrink-0">
+          <div className="flex items-center gap-3">
+            <h1 className="text-lead font-medium tracking-normal leading-none truncate">Usage</h1>
+            <Dropdown
+              ariaLabel="Range"
+              items={RANGES.map(({ id, label }) => ({ value: id, label }))}
+              value={range}
+              onChange={(v) => setRange(v as RangeId)}
+            />
+          </div>
           <p className="font-mono text-tiny text-low mt-1.5 truncate">
             {[
               tzLabel(),
@@ -202,17 +240,6 @@ export default function UsageView() {
               .filter(Boolean)
               .join(" · ")}
           </p>
-        </div>
-        {/* the view-tools row: the range lives here; the metric toggle sits on
-            the chart it controls */}
-        <div className="flex items-center gap-2 shrink-0 mt-3 md:mt-0">
-          <Dropdown
-            ariaLabel="Range"
-            items={RANGES.map(({ id, label, note }) => ({ value: id, label, note }))}
-            value={range}
-            onChange={(v) => setRange(v as RangeId)}
-            faceLabel={win.title}
-          />
         </div>
       </div>
 
@@ -241,6 +268,8 @@ export default function UsageView() {
             dataStart={dataStart}
             metric={metric}
             setMetric={setMetric}
+            chartShape={chartShape}
+            setChartShape={setChartShape}
             speedMetric={speedMetric}
             setSpeedMetric={setSpeedMetric}
             data={data}
@@ -249,6 +278,7 @@ export default function UsageView() {
             keys={keys}
             models={models}
             summary={summary}
+            prev={prev}
           />
         </>
       )}
@@ -264,6 +294,8 @@ function Body({
   dataStart,
   metric,
   setMetric,
+  chartShape,
+  setChartShape,
   speedMetric,
   setSpeedMetric,
   data,
@@ -272,12 +304,15 @@ function Body({
   keys,
   models,
   summary,
+  prev,
 }: {
   win: Window;
   range: RangeId;
   dataStart: number;
   metric: Metric;
   setMetric: (m: Metric) => void;
+  chartShape: "daily" | "cumulative";
+  setChartShape: (m: "daily" | "cumulative") => void;
   speedMetric: SpeedMetric;
   setSpeedMetric: (m: SpeedMetric) => void;
   data: Loaded;
@@ -286,7 +321,20 @@ function Body({
   keys: ApiKey[] | null;
   models: ModelInfo[] | null;
   summary: SummaryX | null;
+  prev: { tokens: number; latency: number; span: string } | null;
 }) {
+  // phones: shorter plots, and the legend rides above the chart
+  const [narrow, setNarrow] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 639px)").matches : false,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 639px)");
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  const [showAllModels, setShowAllModels] = useState(false);
+  const [showAllAccounts, setShowAllAccounts] = useState(false);
   const provRows = data.provider;
   const modelRows = data.model;
   const keyRows = data.key;
@@ -298,15 +346,36 @@ function Body({
   const freshTokens = Math.max(0, tokenTotal - totals.cached);
   const latencyAvg = totals.requests ? totals.latencySum / totals.requests : 0;
   const ttftAvg = totals.ttftCount > 0 ? totals.ttftSum / totals.ttftCount : null;
+  const pctDelta = (cur: number, before: number): string => {
+    if (!before || before <= 0) return "";
+    const pct = Math.round(((cur - before) / before) * 100);
+    return `${cur >= before ? "▲" : "▼"} ${Math.abs(pct)}%`;
+  };
+  const tokensDelta = prev ? `${pctDelta(tokenTotal, prev.tokens)} vs prior ${prev.span}` : "";
+  const latencyDelta = prev?.latency ? `${pctDelta(latencyAvg, prev.latency)} vs prior ${prev.span}` : "";
 
-  /* --- model catalog: the real provider, heuristic only as a fallback --- */
+  /* --- model catalog: model-family first (duplicate ids across catalogs
+      resolve to the family that owns the model), catalog as backup --- */
+  const MODEL_FAMILY: [RegExp, string][] = [
+    [/^glm/, "zai"],
+    [/^deepseek/, "opencode-go"],
+    [/^pulse/, "opencode-go"],
+    [/^mimo/, "opencode-go"],
+    [/^muse/, "opencode-go"],
+    [/^gpt|^codex/, "codex"],
+    [/^grok/, "grok"],
+  ];
+  const providerForModel = (id: string): string => {
+    const low = (id || "").toLowerCase();
+    for (const [re, prov] of MODEL_FAMILY) if (re.test(low)) return prov;
+    const hit = catalog.get(id) ?? catalog.get(id.split("/").pop() ?? "");
+    return hit ?? guessProvider(id);
+  };
   const catalog = useMemo(() => {
     const m = new Map<string, string>();
     for (const md of models ?? []) {
       if (!md?.id || !md.provider) continue;
       const add = (id: string, provider: string) => {
-        // the same model id can be served by two pools — keep the
-        // highest-priority provider so badges always match the legend hue
         const existing = m.get(id);
         if (existing === undefined || providerOrder(provider) < providerOrder(existing)) m.set(id, provider);
       };
@@ -316,7 +385,6 @@ function Body({
     }
     return m;
   }, [models]);
-  const modelProviderOf = (id: string) => catalog.get(id) ?? catalog.get(id.split("/").pop() ?? "") ?? guessProvider(id);
 
   /* --- boards, all over the same rows as the cards. Model ids are deduped
       across provider prefixes so pulse-alpha and opencode-go/pulse-alpha
@@ -324,35 +392,83 @@ function Body({
   const dedupeModelKey = (id: string): string => id.replace(/^(opencode-go|openai|anthropic|zai|grok)\//, "");
   const modelBoard = mergeRows(modelRows.map((r) => ({ ...r, group: dedupeModelKey(r.group) })))
     .filter((r) => r.requests > 0 && tok(r) > 0)
-    .sort((a, b) => tok(b) - tok(a));
+    .sort((a, b) => tok(b) - tok(a) || providerOrder(providerForModel(a.group)) - providerOrder(providerForModel(b.group)));
   const modelTokensSum = modelBoard.reduce((s, r) => s + tok(r), 0);
   const fav = modelBoard[0];
 
   const providerBoard = mergeRows(provRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const providerSum = providerBoard.reduce((s, r) => s + tok(r), 0);
 
-  const keyBoard = mergeRows(keyRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
-  const keySum = keyBoard.reduce((s, r) => s + tok(r), 0);
-  const liveKeyNames = keys ? new Set(keys.map((k) => k.name)) : null;
-  // active keys lead; revoked ones collapse behind a disclosure
-  const activeKeys = keyBoard.filter((r) => liveKeyNames === null || liveKeyNames.has(r.group));
-  const revokedKeys = keyBoard.filter((r) => liveKeyNames !== null && !liveKeyNames.has(r.group));
-  const [showAllModels, setShowAllModels] = useState(false);
-  const [chartShape, setChartShape] = useState<"daily" | "cumulative">("daily");
+  /* --- api keys: one board from the key list, traffic joined in. Revoked
+      and disabled keys collapse; usage rows without a key entry fall back. */
+  const usageKeyRows = mergeRows(keyRows).filter((r) => r.requests > 0);
+  const keyMeta = new Map((keys ?? []).map((k) => [k.name, k]));
+  const keysBoard: { group: string; lastUsed: string; scope: string; tok: number }[] = (() => {
+    if (keys === null) {
+      return usageKeyRows
+        .sort((a, b) => tok(b) - tok(a))
+        .map((r) => ({ group: r.group, lastUsed: "—", scope: "—", tok: tok(r) }));
+    }
+    const fromList = keys.map((k) => {
+      const u = usageKeyRows.find((r) => r.group === k.name);
+      return {
+        group: k.name,
+        lastUsed: k.last_used ? fmtStamp(new Date(k.last_used)) : "never",
+        scope: k.accounts && k.accounts.length > 0 ? `only ${k.accounts.join(", ")}` : "all clients",
+        tok: u ? tok(u) : 0,
+      };
+    });
+    return fromList.sort((a, b) => b.tok - a.tok || a.group.localeCompare(b.group));
+  })();
+  const activeKeys = keysBoard.filter((k) => {
+    const meta = keyMeta.get(k.group);
+    return keys === null || !meta?.disabled;
+  });
+  const revokedKeys = keysBoard.filter((k) => keyMeta.get(k.group)?.disabled);
   const [showAllKeys, setShowAllKeys] = useState(false);
   const [showRevokedKeys, setShowRevokedKeys] = useState(false);
 
   const accountById = new Map((accounts ?? []).map((a) => [a.id, a]));
   const accountBoard = mergeRows(acctRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const accountSum = accountBoard.reduce((s, r) => s + tok(r), 0);
+  const providerForAccount = (id: string, acct?: Account): string | undefined => {
+    if (acct?.provider) return acct.provider;
+    const low = (id || "").toLowerCase();
+    for (const p of ["codex", "zai", "grok", "opencode-go"]) if (low.startsWith(p)) return p;
+    return undefined;
+  };
 
-  const errorKinds = mergeRows(errRows).filter((r) => r.errors > 0).sort((a, b) => b.errors - a.errors);
-  // The kind set is stable across ranges: the canonical kinds stay listed at
-  // zero and unknown kinds fold into "Other", so the ledger never reshuffles.
-  const KIND_STABLE = ["quota", "auth", "client", "stream", "transform", "timeout", "transient"];
-  const kindRows = [...new Set([...KIND_STABLE, ...errorKinds.map((r) => r.group || "other")])]
-    .map((k) => ({ group: k, errors: errorKinds.find((r) => (r.group || "other") === k)?.errors ?? 0 }))
-    .sort((a, b) => b.errors - a.errors || a.group.localeCompare(b.group));
+  /* --- quota strip: every account that reports windows, compact --- */
+  const quotaStrip = (accounts ?? [])
+    .filter((a) => a.limits?.primary || a.limits?.secondary)
+    .map((a) => {
+      const windows = [a.limits?.primary, a.limits?.secondary]
+        .filter((l): l is LimitWindow => Boolean(l))
+        .map((l) => {
+          const pct = Math.max(0, Math.min(100, l.percent_used));
+          const lamp = pct >= 90 ? "var(--color-err)" : pct >= 50 ? "var(--color-warn)" : "var(--color-ok)";
+          return { label: shortDuration(l.window_seconds), pct, lamp, resets: shortDuration(l.resets_in_seconds) };
+        });
+      return { id: a.id, name: a.label, plan: a.plan ?? providerLabel(a.provider), windows };
+    });
+
+  /* --- failures by kind: cancel folds into client, quota reads as the 429
+      rate limit it is; zeros and duplicates never render --- */
+  const errAgg = new Map<string, number>();
+  for (const r of errRows) {
+    if (r.errors <= 0) continue;
+    const raw = r.group || "other";
+    const key = KIND_BUCKET[raw] ?? raw;
+    errAgg.set(key, (errAgg.get(key) ?? 0) + r.errors);
+  }
+  const kindRows = [...errAgg.entries()]
+    .map(([key, errors]) => ({
+      key,
+      raw: key,
+      label: key === "quota" ? "Rate limit (429)" : key.charAt(0).toUpperCase() + key.slice(1),
+      errors,
+    }))
+    .sort((a, b) => b.errors - a.errors || a.key.localeCompare(b.key));
 
   /* --- chart geometry: hour rows re-aggregated into LOCAL days/hours --- */
   let groups = bucketGroups(win);
@@ -416,40 +532,44 @@ function Body({
       return {
         key: m.group || "unknown",
         label: tailCode(m.group) || "Unknown",
-        color: providerColor(modelProviderOf(m.group)),
+        color: providerColor(providerForModel(m.group)),
         values,
       };
-    });
+    }).sort(
+      (a, b) =>
+        providerOrder(providerForModel(a.key)) - providerOrder(providerForModel(b.key)) ||
+        b.values.reduce<number>((s, v) => s + (v ?? 0), 0) - a.values.reduce<number>((s, v) => s + (v ?? 0), 0),
+    );
   })();
 
   return (
     <div>
-      {/* 1 · overview — today strip, the KPI cards in a panel, failures by kind.
-          Three identical cards on a clean panel: label whispers, figure leads,
-          one quiet secondary line. The chip states the window they cover. */}
+      {/* 1 · overview — today strip, the KPI cards, the quota strip and the
+          failures ledger: everything judged at a glance, in one place. */}
       <Section
         icon="activity"
         title="Overview"
-        right={<span className="font-mono text-tiny text-low border border-line rounded-chip px-2 py-0.5">{RANGES.find((r) => r.id === range)?.label}</span>}
       >
         <TodayStrip summary={summary} />
         <div className="bg-bg1 border border-line rounded-panel p-3">
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Kpi
               label="Tokens"
               value={tokenTotal}
               fmt={fmtCompact}
               sub={
-                <span>
+                <span title={`tokens: ${fmtCompact(tokenTotal)}${totals.cached > 0 ? `, ${fmtPct(totals.cached, tokenTotal, 1)} cached` : ""}${fav ? `, top model ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)})` : ""}`}>
+                  {tokensDelta}
                   {totals.cached > 0 && (
                     <span title={`${fmtCompact(freshTokens)} uncached`}>
+                      {tokensDelta ? " · " : ""}
                       {fmtPct(totals.cached, tokenTotal, 1)} cached
                     </span>
                   )}
                   {fav && (
                     <>
-                      {totals.cached > 0 ? " · " : ""}
-                      <span title={fav.group}>
+                      {(tokensDelta || totals.cached > 0) && " · "}
+                      <span title={`top model: ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)} of tokens)`}>
                         top {tailCode(fav.group)} {fmtPct(tok(fav), modelTokensSum, 0)}
                       </span>
                     </>
@@ -461,41 +581,65 @@ function Body({
               label="Response time"
               value={latencyAvg}
               fmt={fmtMs}
-              sub={<span title="Average time to first token; may include non-streaming samples">{ttftAvg == null ? "—" : `TTFT ${fmtMs(ttftAvg)}`}</span>}
+              sub={
+                <span title="average end-to-end response time per request; TTFT = time to first token, may include non-streaming samples">
+                  {latencyDelta}
+                  <span title="time to first token">{ttftAvg == null ? "—" : `TTFT ${fmtMs(ttftAvg)}`}</span>
+                </span>
+              }
             />
             <Kpi
               label="Models"
               value={modelBoard.length}
               fmt={fmtInt}
-              sub={models && models.length > 0 ? `of ${fmtInt(models.length)} enabled` : undefined}
+              sub={<span title={`${fmtInt(modelBoard.length)} models served traffic in this window`}>with traffic</span>}
             />
           </div>
+          {quotaStrip.length > 0 && (
+            <div className="mt-3 pt-3 border-t border-line space-y-1.5">
+              {quotaStrip.map((q) => (
+                <div key={q.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-tiny">
+                  <span className="text-mid w-28 truncate" title={q.id}>{q.id}</span>
+                  {q.windows.map((w, i) => (
+                    <span key={i} className="flex items-center gap-1.5">
+                      <span className="text-low">{w.label}</span>
+                      <span className="w-20 h-1 rounded-full bg-line overflow-hidden">
+                        <i className="block h-full rounded-full" style={{ width: `${w.pct}%`, background: w.lamp }} />
+                      </span>
+                      <span className="tabular" style={{ color: w.lamp }}>{Math.round(w.pct)}% used</span>
+                    </span>
+                  ))}
+                </div>
+              ))}
+              <p className="font-mono text-tiny text-low">updates on the next request each account serves</p>
+            </div>
+          )}
         </div>
 
-        {/* failures by kind — headed, period-scoped, totals up front. The kind
-            set is stable across ranges (zeros stay), so rows never jump. */}
+        {/* failures by kind — headed, period-scoped, totals up front; zero and
+            duplicate rows never appear, and the block keeps its height. */}
         {totals.errors > 0 && (
-          <div className="mt-5">
+          <div className="mt-5 min-h-[120px]">
             <div className="flex items-baseline justify-between gap-4 mb-1">
               <span className="font-mono text-mono font-medium text-mid">Errors · {win.title}</span>
-              <span className="font-mono text-tiny text-low tabular">
+              <span className="font-mono text-tiny tabular" style={{ color: "var(--color-warn)" }}>
                 {fmtInt(totals.errors)} · {fmtPct(totals.errors, totals.requests, 1)} of requests
               </span>
             </div>
             <div className="sm:hidden flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-tiny pt-1">
-              {kindRows.map((r) => (
-                <span key={r.group || "other"} className="text-mid">
-                  {kindLabel(r.group || "")} <span className={r.errors > 0 ? "text-hi tabular" : "text-low tabular"}>{fmtInt(r.errors)}</span>
+              {kindRows.filter((r) => r.errors > 0).map((r) => (
+                <span key={r.key} className="text-mid">
+                  {r.label} <span className="text-hi tabular">{fmtInt(r.errors)}</span>
                 </span>
               ))}
             </div>
             <div className="hidden sm:grid sm:grid-cols-2 xl:grid-cols-3 gap-x-10">
-              {kindRows.map((r) => (
+              {kindRows.filter((r) => r.errors > 0).map((r) => (
                 <div
-                  key={r.group || "other"}
+                  key={r.key}
                   className="flex items-baseline justify-between gap-4 py-2 border-b border-line font-mono text-tiny"
                 >
-                  <span className={r.errors > 0 ? "text-mid truncate" : "text-low truncate"} title={r.group || "unknown"}>{kindLabel(r.group || "")}</span>
+                  <span className="text-mid truncate" title={r.raw}>{r.label}</span>
                   <span className="text-hi tabular shrink-0">{fmtInt(r.errors)}</span>
                 </div>
               ))}
@@ -509,7 +653,7 @@ function Body({
       <Section
         icon="trend"
         title="Usage"
-        className="mt-10"
+        className="mt-6"
         right={
           <div className="flex flex-wrap items-center gap-2">
             <nav className="seg" aria-label="Chart shape">
@@ -535,19 +679,9 @@ function Body({
           <Empty note="No traffic in this window" />
         ) : (
           <>
-            {chartShape === "cumulative" && (
-              <p className="font-mono text-tiny text-low mb-1">cumulative total · {win.title}</p>
-            )}
-            <StackChart
-              groups={groups}
-              stacks={chartShape === "cumulative" ? cumulativeStacks : chartStacks}
-              height={300}
-              valueFmt={metric === "tokens" ? fmtCompact : fmtInt}
-              mode="stack"
-              animKey={`${win.title}-${metric}-${chartShape}-${groups.length}`}
-              ariaLabel={`${chartShape === "cumulative" ? "cumulative total" : metric} for ${win.title}`}
-            />
-            <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2">
+            {/* legend above the plot: dates and key stay visible even when a
+                phone screen ends mid-chart */}
+            <div className="flex flex-wrap gap-x-4 gap-y-1 mb-1">
               {chartStacks.map((st) => (
                 <span key={st.key} className="flex items-center gap-1.5 font-mono text-tiny text-mid">
                   <i className="w-[7px] h-[7px] rounded-full" style={{ background: st.color }} />
@@ -555,6 +689,18 @@ function Body({
                 </span>
               ))}
             </div>
+            {chartShape === "cumulative" && (
+              <p className="font-mono text-tiny text-low mb-1">y-axis: cumulative total · {win.title}</p>
+            )}
+            <StackChart
+              groups={groups}
+              stacks={chartShape === "cumulative" ? cumulativeStacks : chartStacks}
+              height={narrow ? 220 : 300}
+              valueFmt={metric === "tokens" ? fmtCompact : fmtInt}
+              mode="stack"
+              animKey={`${win.title}-${metric}-${chartShape}-${groups.length}`}
+              ariaLabel={`${chartShape === "cumulative" ? "cumulative total" : metric} for ${win.title}`}
+            />
           </>
         )}
       </Section>
@@ -571,7 +717,7 @@ function Body({
                 ? "TTFT per model"
                 : "Output tokens per second"
           }
-          className="mt-10"
+          className="mt-6"
           right={
             <nav className="seg" aria-label="Speed metric">
               {(["latency", "ttft", "tok/s"] as const).map((sm) => (
@@ -588,15 +734,15 @@ function Body({
           <LineChart
             groups={groups}
             lines={speedLines}
-            height={170}
+            height={narrow ? 150 : 170}
             valueFmt={speedFmt}
             ariaLabel={`${speedMetric === "ttft" ? "TTFT" : speedMetric} per model over the window`}
           />
         </Section>
       )}
 
-      {/* 4-8 · models left, providers / accounts / quota / keys right */}
-      <div className="grid gap-10 md:grid-cols-12 mt-10">
+      {/* 4 · models + providers — one row, one row component */}
+      <div className="grid gap-10 md:grid-cols-12 mt-6">
         <Section icon="layers" title="Models" className="md:col-span-7 min-w-0">
           {modelBoard.length === 0 ? (
             <Empty note="No traffic in this window" />
@@ -604,7 +750,7 @@ function Body({
             <>
               <div className="ledger">
                 {(showAllModels ? modelBoard : modelBoard.slice(0, MODELS_PREVIEW)).map((r) => {
-                  const prov = modelProviderOf(r.group);
+                  const prov = providerForModel(r.group);
                   return (
                     <RankRow
                       key={r.group || "unknown"}
@@ -628,135 +774,164 @@ function Body({
               {modelBoard.length > MODELS_PREVIEW && (
                 <button
                   onClick={() => setShowAllModels((v) => !v)}
-                  className="font-mono text-tiny text-low hover:text-hi transition-colors mt-3"
+                  className="block w-full text-left min-h-[40px] font-mono text-tiny text-low hover:text-hi transition-colors mt-1"
                 >
-                  {showAllModels ? "Show fewer" : `Show all ${fmtInt(modelBoard.length)}`}
+                  {showAllModels ? "Show fewer" : `Show all ${fmtInt(modelBoard.length)} models`}
                 </button>
               )}
             </>
           )}
         </Section>
 
-        <div className="md:col-span-5 space-y-10 min-w-0">
-          <Section icon="boxes" title="Providers">
-            {providerBoard.length === 0 ? (
-              <Empty note="No traffic in this window" />
-            ) : (
-              <>
-                <div className="flex h-1.5 rounded-full overflow-hidden gap-px mb-4" aria-hidden>
-                  {providerBoard.map((r) => (
-                    <i
-                      key={r.group || "other"}
-                      style={{ width: `${(tok(r) / (providerSum || 1)) * 100}%`, background: providerColor(r.group) }}
-                    />
-                  ))}
+        <Section icon="boxes" title="Providers" className="md:col-span-5 min-w-0">
+          {providerBoard.length === 0 ? (
+            <Empty note="No traffic in this window" />
+          ) : (
+            <div className="ledger">
+              {providerBoard.map((r) => (
+                <RankRow
+                  key={r.group || "other"}
+                  color={providerColor(r.group)}
+                  title={providerLabel(r.group)}
+                  value={fmtCompact(tok(r))}
+                  share={providerSum ? tok(r) / providerSum : 0}
+                  bar
+                  pct={providerSum ? tok(r) / providerSum : 0}
+                />
+              ))}
+            </div>
+          )}
+        </Section>
+      </div>
+
+      {/* 5 · accounts — top three, expand on demand */}
+      <Section icon="users" title="Accounts" className="mt-6">
+        {accountBoard.length === 0 ? (
+          <Empty note="No traffic in this window" />
+        ) : (
+          <>
+            <div className="ledger">
+              {(showAllAccounts ? accountBoard : accountBoard.slice(0, ACCOUNTS_PREVIEW)).map((r) => {
+                const acct = accountById.get(r.group);
+                return (
+                  <RankRow
+                    key={r.group || "unknown"}
+                    color={providerColor(providerForAccount(r.group, acct))}
+                    title={acct?.label ?? (r.group || "Unknown")}
+                    meta={`${fmtInt(r.requests)} req`}
+                    value={fmtCompact(tok(r))}
+                    share={accountSum ? tok(r) / accountSum : 0}
+                    bar
+                  />
+                );
+              })}
+            </div>
+            {accountBoard.length > ACCOUNTS_PREVIEW && (
+              <button
+                onClick={() => setShowAllAccounts((v) => !v)}
+                className="block w-full text-left min-h-[40px] font-mono text-tiny text-low hover:text-hi transition-colors mt-1"
+              >
+                {showAllAccounts ? "Show fewer" : `Show all ${fmtInt(accountBoard.length)} accounts`}
+              </button>
+            )}
+          </>
+        )}
+      </Section>
+
+      {/* 6 · quota — every account that reports windows, full width */}
+      <Section icon="gauge" title="Quota" className="mt-6">
+        {quotaStrip.length === 0 ? (
+          <p className="text-caption text-low py-3">Appears after the first served request</p>
+        ) : (
+          <div className="space-y-5">
+            {accountsError && <p role="status" className="font-mono text-tiny text-warn">Stale reading — the last update failed</p>}
+            {quotaStrip.map((q) => (
+              <div key={q.id}>
+                <div className="flex items-baseline justify-between gap-3 mb-1">
+                  <span className="text-small text-hi truncate">{q.name}</span>
+                  <span className="font-mono text-tiny text-low shrink-0">{q.plan}</span>
                 </div>
                 <div className="ledger">
-                  {providerBoard.map((r) => (
-                    <RankRow
-                      key={r.group || "other"}
-                      color={providerColor(r.group)}
-                      title={providerLabel(r.group)}
-                      value={fmtCompact(tok(r))}
-                      share={providerSum ? tok(r) / providerSum : 0}
-                      bar={false}
-                      pct={providerSum ? tok(r) / providerSum : 0}
-                    />
-                  ))}
-                </div>
-              </>
-            )}
-          </Section>
-
-          <Section icon="users" title="Accounts">
-            {accountBoard.length === 0 ? (
-              <Empty note="No traffic in this window" />
-            ) : (
-              <div className="ledger">
-                {accountBoard.map((r) => {
-                  const acct = accountById.get(r.group);
-                  return (
-                    <RankRow
-                      key={r.group || "unknown"}
-                      color={providerColor(acct?.provider)}
-                      title={acct?.label ?? (r.group || "Unknown")}
-                      meta={`${fmtInt(r.requests)} req`}
-                      value={fmtCompact(tok(r))}
-                      share={accountSum ? tok(r) / accountSum : 0}
-                      bar
-                    />
-                  );
-                })}
-              </div>
-            )}
-          </Section>
-
-          <Section icon="gauge" title="Quota">
-            <PoolWindows accounts={accounts} error={accountsError} />
-          </Section>
-
-          <Section icon="wrench" title="API keys">
-            {keyBoard.length === 0 && revokedKeys.length === 0 ? (
-              <Empty note="No traffic in this window" />
-            ) : (
-              <>
-                <div className="ledger">
-                  {(showAllKeys ? activeKeys : activeKeys.slice(0, KEYS_PREVIEW)).map((r) => (
-                    <RankRow
-                      key={r.group || "unknown"}
-                      title={<span className="truncate">{r.group || "Unknown"}</span>}
-                      value={fmtCompact(tok(r))}
-                      share={keySum ? tok(r) / keySum : 0}
-                      bar={false}
-                    />
-                  ))}
-                </div>
-                {activeKeys.length > KEYS_PREVIEW && (
-                  <button
-                    onClick={() => setShowAllKeys((v) => !v)}
-                    className="font-mono text-tiny text-low hover:text-hi transition-colors mt-3"
-                  >
-                    {showAllKeys ? "Show fewer" : `Show all ${fmtInt(activeKeys.length)}`}
-                  </button>
-                )}
-                {revokedKeys.length > 0 && (
-                  <div className="mt-3">
-                    <button
-                      onClick={() => setShowRevokedKeys((v) => !v)}
-                      className="font-mono text-tiny text-low hover:text-mid transition-colors"
-                    >
-                      {showRevokedKeys ? "▾" : "▸"} {fmtInt(revokedKeys.length)} revoked
-                    </button>
-                    {showRevokedKeys && (
-                      <div className="ledger mt-2">
-                        {revokedKeys.map((r) => (
-                          <RankRow
-                            key={r.group || "unknown"}
-                            title={
-                              <span className="flex items-center gap-2 min-w-0">
-                                <span className="truncate text-mid">{r.group || "Unknown"}</span>
-                                <span className="font-mono text-tiny text-low border border-line rounded px-1 leading-4 shrink-0">
-                                  revoked
-                                </span>
-                              </span>
-                            }
-                            value={fmtCompact(tok(r))}
-                            share={keySum ? tok(r) / keySum : 0}
-                            bar={false}
-                          />
-                        ))}
+                  {q.windows.map((w, i) => (
+                    <div key={i} className="flex items-center gap-3 py-2.5 border-b border-line last:border-0 min-h-[36px]">
+                      <span className="font-mono text-tiny text-low w-12 shrink-0 tabular">{w.label}</span>
+                      <div className="h-1 flex-1 rounded-full bg-line overflow-hidden min-w-0" title={`${Math.round(w.pct)}% of the ${w.label} window used`}>
+                        <i
+                          className="quota-fill block h-full w-full rounded-full"
+                          style={{ transform: `scaleX(${w.pct / 100})`, background: w.lamp }}
+                        />
                       </div>
-                    )}
+                      <span className="font-mono text-[13px] tabular text-right w-10 shrink-0" style={{ color: w.lamp }}>
+                        {Math.round(w.pct)}%
+                      </span>
+                      <span className="font-mono text-tiny text-low tabular shrink-0">used · resets {w.resets}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Section>
+
+      {/* 7 · api keys — one table: key, last used, scope, actions */}
+      <Section icon="wrench" title="API keys" className="mt-6">
+        {activeKeys.length === 0 && revokedKeys.length === 0 ? (
+          <Empty note="No keys yet — machines need one to send traffic" />
+        ) : (
+          <>
+            <div className="hidden md:grid grid-cols-[minmax(0,1fr)_140px_minmax(0,180px)_auto] gap-4 py-2 font-mono text-tiny text-low">
+              <span>Key</span>
+              <span>Last used</span>
+              <span>Scope</span>
+              <span />
+            </div>
+            <div className="ledger">
+              {(showAllKeys ? activeKeys : activeKeys.slice(0, KEYS_PREVIEW)).map((r) => (
+                <div key={r.group || "unknown"} className="grid md:grid-cols-[minmax(0,1fr)_140px_minmax(0,180px)_auto] gap-x-4 gap-y-1 items-center py-2.5 border-b border-line hover:bg-bg1 transition-colors">
+                  <span className="font-mono text-[13px] text-hi min-w-0 truncate" title={r.group || "Unknown"}>{r.group || "Unknown"}</span>
+                  <span className="font-mono text-tiny text-mid">{r.lastUsed}</span>
+                  <span className="font-mono text-tiny text-low truncate" title={r.scope}>{r.scope}</span>
+                </div>
+              ))}
+            </div>
+            {activeKeys.length > KEYS_PREVIEW && (
+              <button
+                onClick={() => setShowAllKeys((v) => !v)}
+                className="block w-full text-left min-h-[40px] font-mono text-tiny text-low hover:text-hi transition-colors"
+              >
+                {showAllKeys ? "Show fewer" : `Show all ${fmtInt(activeKeys.length)} keys`}
+              </button>
+            )}
+            {revokedKeys.length > 0 && (
+              <div className="mt-2">
+                <button
+                  onClick={() => setShowRevokedKeys((v) => !v)}
+                  className="block w-full text-left min-h-[40px] font-mono text-tiny text-low hover:text-mid transition-colors"
+                >
+                  {showRevokedKeys ? "▾" : "▸"} {fmtInt(revokedKeys.length)} revoked
+                </button>
+                {showRevokedKeys && (
+                  <div className="ledger mt-2">
+                    {revokedKeys.map((r) => (
+                      <div key={r.group || "unknown"} className="grid md:grid-cols-[minmax(0,1fr)_140px_minmax(0,180px)_auto] gap-x-4 items-center py-2.5 border-b border-line">
+                        <span className="font-mono text-[13px] text-mid min-w-0 truncate" title={r.group || "Unknown"}>{r.group || "Unknown"}</span>
+                        <span className="font-mono text-tiny text-low">{r.lastUsed}</span>
+                        <span className="font-mono text-tiny text-low truncate" title={r.scope}>{r.scope}</span>
+                      </div>
+                    ))}
                   </div>
                 )}
-              </>
+              </div>
             )}
-          </Section>
-        </div>
-      </div>
+            <p className="font-mono text-tiny text-low mt-3">revoke and enable live in Settings — this list reads traffic only</p>
+          </>
+        )}
+      </Section>
     </div>
   );
 }
+
 
 /* ---------- today strip ---------- */
 
@@ -772,77 +947,17 @@ function TodayStrip({ summary }: { summary: SummaryX | null }) {
       <span className="text-hi tabular">
         {fmtCompact(t.tokens_in + t.tokens_out)} <span className="text-low">tok</span>
       </span>
-      <span className={t.errors > 0 ? "text-hi tabular" : "text-low tabular"}>
+      <span className="tabular" style={{ color: t.errors > 0 ? "var(--color-warn)" : "var(--color-low)" }}>
         {fmtInt(t.errors)} <span className="text-low">err</span>
       </span>
       <span className="text-mid tabular" title="Requests per minute, last few minutes">
-        {fmtInt(summary.requests_per_minute)}/min
+        {fmtInt(summary.requests_per_minute)} <span className="text-low">req/min</span>
       </span>
     </div>
   );
 }
 
 /* ---------- quota (codex windows, live) ---------- */
-
-function PoolWindows({ accounts, error }: { accounts: Account[] | null; error: boolean }) {
-  if (!accounts) {
-    return <p className="font-mono text-tiny text-low py-3">{error ? "Quota unavailable — retrying" : "Loading…"}</p>;
-  }
-  const withLimits = accounts.filter((a) => a.limits?.primary || a.limits?.secondary);
-  if (withLimits.length === 0) {
-    return <p className="text-caption text-low py-3">Appears after the first served request</p>;
-  }
-  return (
-    <div className="space-y-6">
-      {error && <p role="status" className="font-mono text-tiny text-warn -mt-1">Stale reading — the last update failed</p>}
-      {withLimits.map((a) => (
-        <div key={a.id}>
-          <div className="flex items-baseline justify-between gap-3 mb-1">
-            <span className="text-small text-hi truncate">{a.label}</span>
-            <span className="font-mono text-tiny text-low shrink-0">{a.plan ?? a.provider}</span>
-          </div>
-          <div className="ledger">
-            {[a.limits?.primary, a.limits?.secondary].map((l, i) =>
-              l ? (
-                <QuotaRow
-                  key={i}
-                  label={shortDuration(l.window_seconds)}
-                  pct={l.percent_used}
-                  resets={l.resets_in_seconds}
-                  color={providerColor(a.provider)}
-                />
-              ) : null,
-            )}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** One window per ledger row: label, fill, percent, reset. The lamp color on
- *  the fill and the percent carries the state — no words needed. */
-function QuotaRow({ label, pct, resets, color }: { label: string; pct: number; resets: number; color: string }) {
-  const clamped = Math.max(0, Math.min(100, pct));
-  const lamp = clamped >= 90 ? "var(--color-err)" : clamped >= 50 ? "var(--color-warn)" : color;
-  return (
-    <div className="flex items-center gap-3 py-2.5 border-b border-line last:border-0 min-h-[36px]">
-      <span className="font-mono text-tiny text-low w-12 shrink-0 tabular">{label}</span>
-      <div className="h-1 flex-1 rounded-full bg-line overflow-hidden min-w-0" title={`${Math.round(clamped)}% used`}>
-        <i
-          className="quota-fill block h-full w-full rounded-full"
-          style={{ transform: `scaleX(${clamped / 100})`, background: lamp }}
-        />
-      </div>
-      <span className="font-mono text-[13px] tabular text-right w-10 shrink-0" style={{ color: lamp }}>
-        {Math.round(clamped)}%
-      </span>
-      <span className="font-mono text-tiny text-low tabular shrink-0" title="Resets in">
-        resets {shortDuration(resets)}
-      </span>
-    </div>
-  );
-}
 
 /* ---------- helpers ---------- */
 

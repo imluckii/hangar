@@ -61,16 +61,32 @@ export default function OpsView() {
     return () => clearInterval(timer);
   }, [loadAccounts, loadKeys, loadEnvs, loadModels, loadRouting, loadSettings, loadStatus, poll]);
 
+  const [activeSec, setActiveSec] = useState<string>("accounts");
+  useEffect(() => {
+    const onScroll = () => {
+      let cur: string = "accounts";
+      for (const s of SECTIONS) {
+        const el = document.getElementById(`sec-${s.id}`);
+        if (el && el.getBoundingClientRect().top <= 130) cur = s.id;
+      }
+      setActiveSec(cur);
+    };
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
   return (
     <div className="px-4 md:px-7 pt-5 md:pt-7 pb-24 md:pb-12 max-w-[1400px] mx-auto rise">
       <h1 className="text-lead font-medium tracking-normal leading-none mb-4">Settings</h1>
-      {/* phones: the section anchors become a sticky, scrollable chip bar */}
+      {/* phones: the section anchors become a sticky, wrapping chip row */}
       <div className="lg:hidden sticky top-12 z-20 -mx-4 px-4 bg-bg0/95 backdrop-blur border-b border-line">
-        <div className="flex gap-2 overflow-x-auto py-2 [scrollbar-width:none]">
+        <div className="flex flex-wrap gap-2 py-2">
           {SECTIONS.map((s) => (
             <button
               key={s.id}
-              className="font-mono text-tiny text-low border border-line rounded-full px-3 py-1 whitespace-nowrap shrink-0 hover:text-hi transition-colors"
+              className={`chip-btn${activeSec === s.id ? " on" : ""}`}
+              aria-current={activeSec === s.id ? "true" : undefined}
               onClick={() => scrollToSection(s.id)}
             >
               {s.label}
@@ -109,7 +125,12 @@ export default function OpsView() {
         <nav className="hidden lg:block w-36 shrink-0" aria-label="Settings sections">
           <div className="sticky top-6 flex flex-col items-stretch gap-0.5">
             {SECTIONS.map((s) => (
-              <button key={s.id} className="anchor-btn" onClick={() => scrollToSection(s.id)}>
+              <button
+                key={s.id}
+                className={`anchor-btn${activeSec === s.id ? " on" : ""}`}
+                aria-current={activeSec === s.id ? "true" : undefined}
+                onClick={() => scrollToSection(s.id)}
+              >
                 {s.label}
               </button>
             ))}
@@ -214,7 +235,7 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
   };
 
   return (
-    <Section icon="boxes" title="Accounts · 24h">
+    <Section icon="boxes" title="Accounts" sub="last 24h per account">
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
         !res.error && <Skeleton h={140} />
@@ -241,7 +262,7 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
                 {a.plan && <span className="hidden md:block font-mono text-tiny text-low">{a.plan}</span>}
                 <span className="hidden md:block font-mono text-tiny text-mid tabular w-20">{fmtInt(a.requests_24h ?? 0)} req</span>
                 <span className="hidden md:block font-mono text-tiny text-mid tabular w-24">{tok24} tok</span>
-                <span className="hidden md:flex items-center gap-4">
+                <span className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-tiny w-full md:w-auto">
                   {a.limits?.primary && <WindowBar limit={a.limits.primary} />}
                   {a.limits?.secondary && <WindowBar limit={a.limits.secondary} />}
                 </span>
@@ -305,7 +326,7 @@ function WindowBar({ limit }: { limit: NonNullable<Account["limits"]>["primary"]
         <i className="block h-full rounded-full" style={{ width: `${pct}%`, background: lamp }} />
       </span>
       <span className="tabular" style={{ color: lamp }}>
-        {Math.round(pct)}%
+        {Math.round(pct)}% used
       </span>
     </span>
   );
@@ -682,7 +703,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
                 className="w-[7px] h-[7px] rounded-full shrink-0"
                 style={{ background: k.disabled ? "var(--color-low)" : "var(--color-ok)" }}
               />
-              <span className="min-w-0 max-w-full break-all md:w-44 font-mono text-[13px] text-hi" title={k.name}>{k.name}</span>
+              <span className="min-w-0 max-w-full md:w-48 md:truncate font-mono text-[13px] text-hi" title={k.name}>{k.name}</span>
               <span className="font-mono text-tiny text-mid md:w-56">
                 used {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}
               </span>
@@ -876,11 +897,8 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
   return (
     <Section
       icon="layers"
-      title={
-        res.data === null
-          ? "Models"
-          : `${visibleCount} of ${catalog.length} models enabled`
-      }
+      title="Models"
+      sub={res.data === null ? undefined : `${visibleCount} of ${catalog.length} models enabled`}
       right={
         <span className="flex gap-1.5">
           <OpButton
@@ -934,7 +952,7 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
                       type="checkbox"
                       checked={visibleOf(m)}
                       onChange={() => toggle(qualified(m), visibleOf(m))}
-                      className="accent-ok"
+                      className="accent-ok chk"
                     />
                     <span className="font-mono text-[12px] text-mid truncate">{qualified(m)}</span>
                   </label>
@@ -1050,7 +1068,7 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
             type="checkbox"
             checked={routing.session_affinity}
             onChange={(e) => res.set({ ...routing, session_affinity: e.target.checked })}
-            className="accent-ok"
+            className="accent-ok chk"
           />
           <span className="text-small text-mid">Keep sessions on one account</span>
         </label>

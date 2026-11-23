@@ -33,12 +33,14 @@ export { Glyph };
 export function Section({
   icon,
   title,
+  sub,
   right,
   className = "",
   children,
 }: {
   icon: IconName;
   title: string;
+  sub?: ReactNode;
   right?: ReactNode;
   className?: string;
   children: ReactNode;
@@ -46,9 +48,12 @@ export function Section({
   return (
     <section className={className}>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-4">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="text-low flex items-center"><Glyph name={icon} /></span>
-          <h2 className="font-mono text-[14px] font-medium text-mid leading-none">{title}</h2>
+        <div className="flex items-start gap-2.5 min-w-0">
+          <span className="text-low mt-0.5 flex items-center"><Glyph name={icon} /></span>
+          <div className="min-w-0">
+            <h2 className="text-[20px] font-medium text-hi leading-tight">{title}</h2>
+            {sub && <p className="font-mono text-tiny text-low mt-0.5">{sub}</p>}
+          </div>
         </div>
         {right}
       </div>
@@ -129,7 +134,7 @@ export function RankRow({
       <div className="flex items-baseline justify-between gap-4">
         <span className="flex items-center gap-2.5 min-w-0">
           {color && <i className="w-[7px] h-[7px] rounded-full shrink-0" style={{ background: color }} />}
-          <span className="truncate text-small text-hi">{title}</span>
+          <span className="truncate text-[15px] text-hi">{title}</span>
           {/* request counts stay readable on phones — they are the point of the row */}
           {meta && <span className="font-mono text-tiny text-low shrink-0">{meta}</span>}
         </span>

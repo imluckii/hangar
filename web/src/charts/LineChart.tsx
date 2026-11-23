@@ -74,7 +74,8 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
   }, [lines, groups.length, band, yMax, plotH, m.left, m.top]);
 
   // direct labels: each line names itself at the end of its last run — no
-  // remote legend to match by eye. Collision-resolved top to bottom.
+  // remote legend to match by eye. Collision-resolved top to bottom and
+  // clamped inside the svg so long tails never overflow the edge.
   const endLabels = useMemo(() => {
     const pts = series
       .filter((s) => s.runs.length > 0)
@@ -86,14 +87,16 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
       .sort((a, b) => a.y - b.y);
     const min = m.top + 6;
     const max = m.top + plotH - 4;
+    const xMax = width - 58; // ≈ widest tail stamp; keeps text inside the svg
     let prev = -Infinity;
     for (const p of pts) {
       const yy = Math.max(min, Math.min(max, p.y));
       p.y = Math.max(yy, prev + 14);
       prev = p.y;
+      p.x = Math.min(p.x, xMax);
     }
     return pts;
-  }, [series, lines, m.top, plotH]);
+  }, [series, lines, m.top, plotH, width]);
 
   // stale hover after a data change (31 → 30 buckets) would point off-canvas,
   // so the index is tagged with the bucket signature and discarded on change
@@ -182,7 +185,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
           {endLabels.map((p) => (
             <text
               key={p.key}
-              x={p.x + 8}
+              x={p.x}
               y={p.y + 3.5}
               fontSize={AXIS_FONT_SIZE}
               fontFamily="var(--font-mono)"

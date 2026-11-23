@@ -36,12 +36,12 @@
   --color-err: #ee6a60;
   --color-warn: #e5b867;
 
-  --text-tiny: 0.75rem; /* 12px — the floor; mono meta, badges, axis */
-  --text-mono: 0.75rem; /* 12px — mono labels */
+  --text-tiny: 0.6875rem; /* 11px — eyebrow: card labels, stamps, chips */
+  --text-mono: 0.75rem; /* 12px — mono nav + anchors */
   --text-caption: 0.8125rem; /* 13px */
-  --text-small: 0.875rem; /* 14px */
+  --text-small: 0.8125rem; /* 13px — body */
   --text-body: 1rem; /* 16px */
-  --text-lead: 1.375rem; /* 22px — view headline */
+  --text-lead: 1.5rem; /* 24px — page headline */
   --text-kpi: 1.875rem; /* 30px — figures */
 
   --radius-ctrl: 8px;
@@ -251,6 +251,20 @@
     z-index: 30;
   }
 
+  /* phone chart tooltip: fixed strip above the plot, never covering it */
+  .tip-strip {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 32px;
+    padding: 0 12px;
+    margin-bottom: 6px;
+    background: var(--color-bg2);
+    border: 1px solid var(--color-line2);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+
   /* KPI cards: raised fill, hairline, fixed height — the row is a small
      panel and the cards inside it never move when ranges switch. */
   .kpi {
@@ -343,13 +357,18 @@
     font-family: var(--font-mono);
     font-size: 12px;
     color: var(--color-low);
-    border-left: 1px solid var(--color-line);
+    border-left: 2px solid var(--color-line);
     border-radius: 0 6px 6px 0;
     transition: color var(--motion-fast) var(--motion-standard),
       background-color var(--motion-fast) var(--motion-standard);
   }
   .anchor-btn:hover {
     color: var(--color-hi);
+    background: rgb(255 255 255 / 0.04);
+  }
+  .anchor-btn.on {
+    color: var(--color-hi);
+    border-left-color: var(--color-ok);
     background: rgb(255 255 255 / 0.04);
   }
 
@@ -411,15 +430,23 @@
   }
   /* ghost destructive — quiet until pointed at, red on hover/focus */
   .ghost-danger {
-    color: var(--color-low);
-    border-color: transparent;
+    color: rgb(238 106 96 / 0.85);
+    border-color: rgb(238 106 96 / 0.3);
     background: transparent;
   }
   .ghost-danger:hover:not(:disabled),
   .ghost-danger:focus-visible:not(:disabled) {
     color: var(--color-err);
-    border-color: rgb(238 106 96 / 0.5);
-    background: rgb(238 106 96 / 0.06);
+    border-color: rgb(238 106 96 / 0.6);
+    background: rgb(238 106 96 / 0.08);
+  }
+
+  /* roomy checkbox — 20px visual, sits in a 44px row */
+  input.chk,
+  input[type="checkbox"].chk {
+    width: 20px;
+    height: 20px;
+    flex: none;
   }
   .dd-btn:hover,
   .dd.open .dd-btn {
@@ -472,13 +499,14 @@
     align-items: center;
     gap: 8px;
     width: 100%;
+    min-height: 44px;
     padding: 8px 10px;
     border: 0;
     border-radius: 8px;
     background: transparent;
     color: var(--color-mid);
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 13px;
     text-align: left;
   }
   .dd-item:hover,

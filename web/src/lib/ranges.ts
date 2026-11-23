@@ -10,11 +10,11 @@ export type Bucket = "minute" | "hour" | "day";
 
 export type RangeId = "24h" | "7d" | "30d" | "all";
 
-export const RANGES: { id: RangeId; label: string; note?: string }[] = [
-  { id: "24h", label: "24h", note: "hourly" },
+export const RANGES: { id: RangeId; label: string }[] = [
+  { id: "24h", label: "24h" },
   { id: "7d", label: "7d" },
   { id: "30d", label: "30d" },
-  { id: "all", label: "All", note: "≈30d kept" },
+  { id: "all", label: "All · kept 30d" },
 ];
 
 export interface Window {

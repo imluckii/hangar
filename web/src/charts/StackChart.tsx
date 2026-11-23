@@ -48,6 +48,14 @@ export function StackChart({
 }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
   const hintId = useId();
+  // phones: the tooltip becomes a fixed strip above the plot
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const on = () => setNarrow(window.innerWidth <= 639);
+    on();
+    window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  }, []);
 
   // Touch scrubbing: Chrome's gesture detector starts tap/scroll disambiguation
   // on touchstart and cancels the active pointer once the tooltip renders. The
@@ -355,8 +363,32 @@ export function StackChart({
         </svg>
       )}
 
-      {/* tooltip */}
-      {active != null && groups[active] && (
+      {/* tooltip — floating card on desktop; on phones a fixed strip above
+          the plot so inspection never covers the chart */}
+      {narrow && (
+        <div className="tip-strip" aria-live="polite">
+          {active != null && groups[active] ? (
+            <>
+              <span className="font-mono text-[13px] text-hi">{groups[active].label}</span>
+              <span className="font-mono text-tiny text-mid truncate">
+                {[...stacks]
+                  .map((st) => ({ st, v: pos(st.values[active]) }))
+                  .filter((s) => s.v > 0)
+                  .sort((a, b) => b.v - a.v)
+                  .slice(0, 3)
+                  .map((s) => `${s.st.label} ${valueFmt(s.v)}`)
+                  .join(" · ")}
+              </span>
+              <span className="font-mono text-tiny text-hi tabular ml-auto">
+                total {valueFmt(totals[active] ?? 0)}
+              </span>
+            </>
+          ) : (
+            <span className="font-mono text-tiny text-low">touch the chart to inspect a bucket</span>
+          )}
+        </div>
+      )}
+      {!narrow && active != null && groups[active] && (
         <div
           className="tip absolute top-0"
           style={{
