@@ -2,7 +2,8 @@ import { useId, useEffect, useMemo, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, clampHover, niceCeil } from "./scale";
 import { areaPath, smoothPath } from "./smooth";
-import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, FROST24 } from "./theme";
+import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, FROST24, gidSlug, axisLeft } from "./theme";
+import { GRID_LINES } from "./theme";
 import { useMeasure } from "./useMeasure";
 
 export interface Stack {
@@ -63,11 +64,6 @@ export function StackChart({
     return () => el.removeEventListener("touchstart", stop);
   }, [wrapRef]);
 
-  const m = CHART_MARGIN;
-  const plotW = Math.max(0, width - m.left - m.right);
-  const plotH = Math.max(1, height - m.top - m.bottom);
-  const band = groups.length ? plotW / groups.length : plotW;
-
   // a single bucket, or bar modes, always draw bars — a lone area has no width
   const asBars = mode !== "stack" || groups.length <= 1;
 
@@ -84,6 +80,12 @@ export function StackChart({
         : niceCeil(Math.max(...totals, 0) * 1.05),
     [mode, stacks, totals],
   );
+
+  // the gutter grows to fit the widest compact tick — labels never clip left
+  const m = { ...CHART_MARGIN, left: axisLeft(yMax, GRID_LINES) };
+  const plotW = Math.max(0, width - m.left - m.right);
+  const plotH = Math.max(1, height - m.top - m.bottom);
+  const band = groups.length ? plotW / groups.length : plotW;
 
   const y = (v: number | null) => m.top + plotH - (pos(v) / yMax) * plotH;
   const xAt = (i: number) => m.left + band * (i + 0.5);
@@ -162,7 +164,8 @@ export function StackChart({
   const pick = (e: React.PointerEvent<SVGRectElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     if (!rect.width || !band) return;
-    const idx = Math.floor((e.clientX - rect.left) / band);
+    // clamp to the NEAREST bucket — no dead zone at the plot edges
+    const idx = Math.round((e.clientX - rect.left) / band - 0.5);
     setHover(clampHover(idx, groups.length));
   };
 
@@ -201,7 +204,7 @@ export function StackChart({
   const singleSeries = Boolean(s0) !== Boolean(s1);
   const barHeight = (v: number | null) => Math.max(0, y(0) - y(v));
 
-  const gid = (k: string) => `sg-${ariaLabel ?? "c"}-${k}`;
+  const gid = (k: string) => gidSlug("sg", ariaLabel, k);
 
   return (
     <div
@@ -225,7 +228,7 @@ export function StackChart({
               </linearGradient>
             ))}
           </defs>
-          <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} fmt={valueFmt} />
+          <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} />
 
           {/* bars (compare / single bucket) or smooth stacked area (stack) */}
           {asBars ? (
@@ -377,6 +380,10 @@ export function StackChart({
       {active != null && groups[active] && (
         <div
           className="tip absolute top-0"
+          role="status"
+          aria-label={`Scrubbing ${groups[active].label}${
+            mode !== "compare" ? `: total ${valueFmt(totals[active] ?? 0)}` : ""
+          }`}
           style={{
             left: tip.left,
             transform: tip.transform,

@@ -233,13 +233,9 @@ function Sidebar({ view, setView }: { view: Shell; setView: (v: Shell) => void }
           return (
             <button
               key={id}
-              className="flex items-center gap-2.5 h-11 px-2.5 rounded-[10px] text-callout font-medium transition-colors"
+              className={`nav-row${on ? " on" : ""}`}
               aria-pressed={on}
               onClick={() => setView(id)}
-              style={{
-                color: on ? "var(--color-accent)" : "var(--color-label2)",
-                background: on ? "rgb(10 132 255 / 0.12)" : undefined,
-              }}
             >
               <Glyph name={icon} size={19} strokeWidth={on ? 2.1 : 1.8} />
               {label}
@@ -286,10 +282,7 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
 
 function Splash({ note, retry }: { note: string; retry?: () => void }) {
   return (
-    <div
-      className="min-h-screen flex items-center justify-center px-6"
-      style={{ paddingTop: "env(safe-area-inset-top, 0px)" }}
-    >
+    <div className="min-h-dvh flex items-center justify-center px-6 py-10">
       <div className="text-center">
         <div className="flex items-center justify-center gap-2.5 mb-4">
           <AppMark size={30} />

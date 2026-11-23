@@ -1,5 +1,5 @@
 import { axisTicks, tickEvery } from "./scale";
-import { AXIS_FONT_SIZE, GRID_LINES, GRID_STROKE, BASELINE_STROKE } from "./theme";
+import { AXIS_FONT_SIZE, GRID_LINES, GRID_STROKE, BASELINE_STROKE, axisLabel } from "./theme";
 import type { ReactNode } from "react";
 
 interface YGridProps {
@@ -8,12 +8,12 @@ interface YGridProps {
   right: number;
   yMax: number;
   y: (v: number) => number;
-  fmt: (v: number) => string;
 }
 
 /** Apple Health grid: a few faint horizontal hairlines, no vertical grid.
- *  The baseline is the one brighter line. */
-export function YGrid({ width, left, right, yMax, y, fmt }: YGridProps) {
+ *  The baseline is the one brighter line. Labels are always compact —
+ *  never a raw float off the tick division. */
+export function YGrid({ width, left, right, yMax, y }: YGridProps) {
   const x2 = Math.max(left, width - right);
   return (
     <>
@@ -37,7 +37,7 @@ export function YGrid({ width, left, right, yMax, y, fmt }: YGridProps) {
               fontSize={AXIS_FONT_SIZE}
               fill="var(--color-label2)"
             >
-              {baseline ? "0" : fmt(v)}
+              {baseline ? "0" : axisLabel(v)}
             </text>
           </g>
         );

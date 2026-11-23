@@ -139,12 +139,14 @@
     letter-spacing: -0.022em;
     line-height: 1.05;
   }
+  /* Section headers: 13px uppercase. Secondary-label color — the tertiary
+     0.3 alpha is reserved for decorative glyphs (it fails AA as text). */
   .sec-h {
     font-size: var(--text-footnote);
     font-weight: 500;
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    color: var(--color-label3);
+    color: var(--color-label2);
     padding: 0 16px;
     margin-bottom: 7px;
   }
@@ -208,17 +210,28 @@
     font-weight: 500;
   }
 
-  /* ---- iOS switch: 51×31 visual, transparent border grows the hit area ---- */
+  /* ---- iOS switch: 51×31 track inside a 63×45 hit area, thumb centered ---- */
   .ioswitch {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 63px;
+    height: 45px;
+    padding: 0;
+    margin-right: -12px; /* the extra hit area must not push the row layout */
+    background: none;
+  }
+  .ioswitch .track {
     position: relative;
     flex: none;
     width: 51px;
     height: 31px;
-    border: 6px solid transparent;
     border-radius: 999px;
-    background-clip: padding-box;
     background-color: var(--color-card3);
     transition: background-color 220ms var(--motion-standard);
+  }
+  .ioswitch[aria-checked="true"] .track {
+    background-color: var(--color-green);
   }
   .ioswitch .knob {
     position: absolute;
@@ -230,9 +243,6 @@
     background: #fff;
     box-shadow: 0 2px 6px rgb(0 0 0 / 0.28);
     transition: transform 220ms var(--motion-standard);
-  }
-  .ioswitch[aria-checked="true"] {
-    background-color: var(--color-green);
   }
   .ioswitch[aria-checked="true"] .knob {
     transform: translateX(20px);
@@ -494,10 +504,40 @@
     background: rgb(16 16 18 / 0.72);
   }
   .tabbar {
-    background: rgb(18 18 20 / 0.82);
+    background: rgb(18 18 20 / 0.72);
   }
   .frostbar {
-    background: rgb(10 10 12 / 0.8);
+    background: rgb(18 18 20 / 0.9);
+  }
+  /* the sticky view rail: compact title + the view's primary control */
+  .rail-row {
+    min-height: 52px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  /* sidebar nav rows: iOS hover fill */
+  .nav-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 44px;
+    padding: 0 10px;
+    border-radius: 10px;
+    font-size: var(--text-callout);
+    font-weight: 500;
+    color: var(--color-label2);
+    transition: background-color var(--motion-fast) var(--motion-standard),
+      color var(--motion-fast) var(--motion-standard);
+  }
+  .nav-row:hover {
+    background: var(--color-fill);
+    color: var(--color-label);
+  }
+  .nav-row.on {
+    color: var(--color-accent);
+    background: rgb(10 132 255 / 0.12);
   }
 
   /* status word dot */
@@ -540,6 +580,132 @@
 
   .rise {
     animation: rise var(--motion-base) var(--motion-ease) backwards;
+  }
+
+  /*
+     Content-width layouts. The old md: breakpoints tracked the SIDEBAR, so
+     the boards and the live table collapsed into slivers between 768 and
+     1280. These containers measure the content column itself: narrow idiom
+     below, wide grid above.
+  */
+  .list-cq {
+    container-type: inline-size;
+  }
+  /* models + providers share one row of cards only when the column is wide */
+  .board-grid {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* rank rows: wide = one line + share bar; narrow = iOS two-line row */
+  .rk-wide {
+    display: none;
+  }
+  .rk-narrow {
+    display: block;
+  }
+  /* the board title column: ellipsis when wide, the full id when narrow */
+  .rk-wide .rk-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rk-narrow .rk-title {
+    overflow-wrap: anywhere;
+  }
+  @container (min-width: 640px) {
+    .board-grid {
+      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    }
+    .rk-wide {
+      display: block;
+    }
+    .rk-narrow {
+      display: none;
+    }
+  }
+  /* the live feed ledger: phone-row idiom until the column fits 7 tracks
+     (content caps at 816px inside the 880 view, so 760 it is) */
+  .feed-grid {
+    display: none;
+  }
+  .feed-compact {
+    display: block;
+  }
+  @container (min-width: 760px) {
+    .feed-grid {
+      display: grid;
+    }
+    .feed-compact {
+      display: none;
+    }
+  }
+  .feed-cols {
+    grid-template-columns: 72px minmax(0, 1fr) minmax(0, 180px) 76px 76px 88px 56px;
+    gap: 16px;
+    align-items: center;
+  }
+  .feed-cols > .min0 {
+    min-width: 0;
+  }
+
+  /* sheet header: Cancel / action as 17px text buttons, no × */
+  .sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 44px;
+    padding: 6px 8px 6px 16px;
+  }
+  @media (min-width: 768px) {
+    .sheet-head {
+      padding: 10px 12px 10px 20px;
+    }
+  }
+  .sheet-x {
+    flex: none;
+    height: 44px;
+    padding: 0 8px;
+    font-size: var(--text-body);
+    font-weight: 400;
+    color: var(--color-label2);
+  }
+  .sheet-x:hover {
+    color: var(--color-label);
+  }
+  .sheet-act {
+    flex: none;
+    height: 44px;
+    padding: 0 8px;
+    font-size: var(--text-body);
+    font-weight: 600;
+    color: var(--color-accent);
+  }
+  .sheet-act:disabled {
+    opacity: 0.4;
+  }
+  .sheet-act.danger {
+    color: var(--color-red);
+  }
+  .sheet-body-scroll {
+    overscroll-behavior: contain;
+  }
+
+  /* the settings anchor rail sets --rail-h at runtime; sections pin below it */
+  .sec-anchor {
+    scroll-margin-top: calc(var(--rail-h, 64px));
+  }
+  .chip-rail {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 8px 0;
+  }
+  .chip-rail::-webkit-scrollbar {
+    display: none;
   }
 }
 

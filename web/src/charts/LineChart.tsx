@@ -2,7 +2,8 @@ import { useId, useEffect, useMemo, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, clampHover } from "./scale";
 import { runPath, type Point } from "./smooth";
-import { CHART_MARGIN, AXIS_FONT_SIZE, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, FROST24 } from "./theme";
+import { CHART_MARGIN, AXIS_FONT_SIZE, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, FROST24, gidSlug, axisLeft } from "./theme";
+import { GRID_LINES } from "./theme";
 import { useMeasure } from "./useMeasure";
 
 export interface Line {
@@ -38,15 +39,16 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
     return () => el.removeEventListener("touchstart", stop);
   }, [wrapRef]);
 
-  const m = { ...CHART_MARGIN, right: 64 }; // room for the direct line labels
-  const plotW = Math.max(0, width - m.left - m.right);
-  const plotH = Math.max(1, height - m.top - m.bottom);
-  const band = groups.length ? plotW / groups.length : plotW;
-
   const yMax = useMemo(
     () => axisMax(lines.flatMap((l) => l.values.filter((v): v is number => v != null))),
     [lines],
   );
+
+  // the gutter grows to fit the widest compact tick — labels never clip left
+  const m = { ...CHART_MARGIN, right: 64, left: axisLeft(yMax, GRID_LINES) };
+  const plotW = Math.max(0, width - m.left - m.right);
+  const plotH = Math.max(1, height - m.top - m.bottom);
+  const band = groups.length ? plotW / groups.length : plotW;
 
   const y = (v: number) => m.top + plotH - (v / yMax) * plotH;
   const xAt = (i: number) => m.left + band * (i + 0.5);
@@ -132,7 +134,8 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
   const pick = (e: React.PointerEvent<SVGRectElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     if (!rect.width || !band) return;
-    const idx = Math.floor((e.clientX - rect.left) / band);
+    // clamp to the NEAREST bucket — no dead zone at the plot edges
+    const idx = Math.round((e.clientX - rect.left) / band - 0.5);
     setHover(clampHover(idx, groups.length));
   };
 
@@ -184,19 +187,19 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
         <svg width={width} height={height} aria-hidden="true" focusable="false">
           <defs>
             {grads.map((g) => (
-              <linearGradient key={g.key} id={`lg-${ariaLabel ?? "c"}-${g.key}`} x1="0" y1="0" x2="0" y2="1">
+              <linearGradient key={g.key} id={gidSlug("lg", ariaLabel, g.key)} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={g.color} stopOpacity="0.22" />
                 <stop offset="100%" stopColor={g.color} stopOpacity="0" />
               </linearGradient>
             ))}
           </defs>
-          <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} fmt={valueFmt} />
+          <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} />
 
           {grads.map((g) => (
             <path
               key={`fill-${g.key}`}
               d={g.d}
-              fill={`url(#lg-${ariaLabel ?? "c"}-${g.key})`}
+              fill={`url(#${gidSlug("lg", ariaLabel, g.key)})`}
               className="chart-line"
             />
           ))}
@@ -295,6 +298,13 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
       {active != null && groups[active] && (
         <div
           className="tip absolute top-0"
+          role="status"
+          aria-label={`Scrubbing ${groups[active].label}: ${lines
+            .map((l) => {
+              const v = l.values[active];
+              return `${l.label} ${v == null || !Number.isFinite(v) ? "unavailable" : valueFmt(v)}`;
+            })
+            .join(", ")}`}
           style={{
             left: tip.left,
             transform: tip.transform,

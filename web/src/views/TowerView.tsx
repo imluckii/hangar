@@ -4,6 +4,7 @@ import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, tailCode } from "../lib/palette";
 import { Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton } from "../components/ui";
+import { FROST24 } from "../charts/theme";
 
 /** Rows the feed keeps. */
 const CAP = 150;
@@ -230,56 +231,60 @@ export default function TowerView() {
 
   return (
     <div className="rise mx-auto w-full max-w-[880px] px-4 md:px-8 pt-[max(14px,env(safe-area-inset-top,0px))] md:pt-8 pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-16">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <h1 className="large-title">Live</h1>
-          {/* the feed's state, impossible to miss: a pill, not a dot. Hidden
-              from the accessibility tree — the h1 already names the view. */}
-          <span
-            aria-hidden="true"
-            className="flex items-center gap-1.5 text-footnote font-medium rounded-full px-2.5 py-1 min-h-[28px]"
-            style={{ color: connColor, background: `${connColor}1f` }}
-          >
-            <i
-              className="dot !w-2 !h-2"
-              style={{ background: connColor }}
+      {/* the view rail: compact title + feed state + transport controls,
+          always reachable. Density lives with the filters below. */}
+      <div className="sticky top-0 z-30 -mx-4 md:-mx-8 px-4 md:px-8 frostbar border-b border-sep" style={FROST24}>
+        <div className="rail-row !min-h-[56px]">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="text-body font-semibold text-label">Live</span>
+            <span
+              aria-hidden="true"
+              className="flex items-center gap-1.5 text-caption font-medium rounded-full px-2 py-0.5"
+              style={{ color: connColor, background: `${connColor}1f` }}
+            >
+              <i className="dot !w-2 !h-2" style={{ background: connColor }} />
+              {feedLabel}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Segmented
+              ariaLabel="Status"
+              options={[
+                { value: "all", label: "All" },
+                { value: "errors", label: "Errors" },
+              ]}
+              value={errorsOnly ? "errors" : "all"}
+              onChange={(v) => setErrorsOnly(v === "errors")}
             />
-            {feedLabel}
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Segmented
-            ariaLabel="Row density"
-            options={[
-              { value: "comfortable", label: "Comfortable" },
-              { value: "compact", label: "Compact" },
-            ]}
-            value={compact ? "compact" : "comfortable"}
-            onChange={(v) => setCompact(v === "compact")}
-          />
-          <Segmented
-            ariaLabel="Status"
-            options={[
-              { value: "all", label: "All" },
-              { value: "errors", label: "Errors" },
-            ]}
-            value={errorsOnly ? "errors" : "all"}
-            onChange={(v) => setErrorsOnly(v === "errors")}
-          />
-          {/* pause is a transport control, not a filter — last and distinct */}
-          <button
-            onClick={togglePause}
-            aria-pressed={paused}
-            className={`btn ${paused ? "btn-primary" : "btn-secondary"}`}
-          >
-            <Glyph name={paused ? "play" : "pause"} size={13} strokeWidth={2.2} />
-            {paused ? (buffered > 0 ? `Resume · ${buffered}` : "Resume") : "Pause"}
-          </button>
+            {/* pause is a transport control, not a filter — last and distinct */}
+            <button
+              onClick={togglePause}
+              aria-pressed={paused}
+              className={`btn ${paused ? "btn-primary" : "btn-secondary"}`}
+            >
+              <Glyph name={paused ? "play" : "pause"} size={13} strokeWidth={2.2} />
+              {paused ? (buffered > 0 ? `Resume · ${buffered}` : "Resume") : "Pause"}
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* filter row: provider pills, client and model menus, search */}
-      <div className="flex flex-nowrap md:flex-wrap items-center gap-2 mt-4 mb-3 overflow-x-auto md:overflow-visible pb-1 md:pb-0 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="large-title">Live</h1>
+        <Segmented
+          ariaLabel="Row density"
+          options={[
+            { value: "comfortable", label: "Comfortable" },
+            { value: "compact", label: "Compact" },
+          ]}
+          value={compact ? "compact" : "comfortable"}
+          onChange={(v) => setCompact(v === "compact")}
+        />
+      </div>
+
+      {/* filter row: provider pills, client and model menus, search — wraps,
+          nothing scrolls off-screen */}
+      <div className="flex flex-wrap items-center gap-2 mt-4 mb-3">
         <button
           className={`chip${providerFilter === null ? " on" : ""}`}
           aria-pressed={providerFilter === null}
@@ -372,14 +377,14 @@ export default function TowerView() {
           />
         </div>
       ) : (
-        <div className="card" aria-live="polite" aria-relevant="additions">
+        <div className="card list-cq" aria-live="polite" aria-relevant="additions">
           <div
-            className="hidden md:grid grid-cols-[72px_minmax(0,1fr)_minmax(0,180px)_76px_76px_88px_56px] gap-4 px-4 py-2 text-caption text-label2 sticky top-0 z-10 bg-card tnum"
+            className="feed-grid feed-cols px-4 py-2 text-caption text-label2 sticky top-0 z-10 bg-card tnum"
             role="row"
           >
             <span role="columnheader">Time</span>
-            <span role="columnheader">Model</span>
-            <span role="columnheader">Client</span>
+            <span role="columnheader" className="min0">Model</span>
+            <span role="columnheader" className="min0">Client</span>
             <span role="columnheader" className="text-right">Tokens</span>
             <span role="columnheader" className="text-right">TTFT</span>
             <span role="columnheader" className="text-right">Latency</span>
@@ -442,19 +447,20 @@ function TowerRow({ e, compact }: { e: RequestEvent; compact: boolean }) {
 
   return (
     <div className={`row ${pad} ${e.seq != null ? "feed-arrival" : ""}`}>
-      {/* md+: the ledger line */}
-      <div role="row" className={`hidden md:grid w-full grid-cols-[72px_minmax(0,1fr)_minmax(0,180px)_76px_76px_88px_56px] gap-4 items-center text-footnote tnum`}>
+      {/* wide: the ledger line — tag plus the full id, truncated in its own track */}
+      <div role="row" className="feed-grid feed-cols w-full text-footnote tnum">
         <span role="cell" className="text-label2">{rowClock(e)}</span>
-        <span role="cell" className="flex items-center gap-2 min-w-0">
-          <i className="dot !w-2 !h-2" style={{ background: providerColor(e.provider) }} />
+        <span role="cell" className="min0 flex items-baseline gap-2">
+          <i className="dot !w-2 !h-2 !self-center" style={{ background: providerColor(e.provider) }} />
           <span className="tailcode shrink-0" style={{ color: providerColor(e.provider) }}>{tailCode(e.model)}</span>
+          <span className="truncate text-label2 min-w-0" title={e.model}>{e.model}</span>
           {(bad || cancelled) && (
-            <span className="truncate text-footnote" style={{ color: bad ? "var(--color-red)" : "var(--color-orange)" }} title={e.error}>
+            <span className="truncate" style={{ color: bad ? "var(--color-red)" : "var(--color-orange)" }} title={e.error}>
               {failText}
             </span>
           )}
         </span>
-        <span role="cell" className="text-label2 truncate">{e.key_name}</span>
+        <span role="cell" className="min0 truncate text-label2">{e.key_name}</span>
         <span role="cell" className="text-right text-label2">{tokenText}</span>
         <span role="cell" className="text-right text-label2">{ttft}</span>
         <span role="cell" className="text-right" style={{ color: slow ? "var(--color-orange)" : "var(--color-label2)" }}>
@@ -465,8 +471,8 @@ function TowerRow({ e, compact }: { e: RequestEvent; compact: boolean }) {
         </span>
       </div>
 
-      {/* <md: two lines — model + client, then every number the phone needs */}
-      <div className="md:hidden w-full min-w-0">
+      {/* narrow: two lines — model + client, then every number the phone needs */}
+      <div className="feed-compact w-full min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-caption text-label2 tnum shrink-0">{rowClock(e)}</span>
           <i className="dot !w-2 !h-2" style={{ background: providerColor(e.provider) }} />

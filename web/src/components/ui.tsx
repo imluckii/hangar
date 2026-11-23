@@ -79,12 +79,14 @@ export function Figure({
       >
         {value}
       </div>
-      {sub != null && <div className="text-footnote text-label2 mt-2 leading-snug truncate">{sub}</div>}
+      {sub != null && <div className="text-footnote text-label2 mt-2 leading-snug line-clamp-2">{sub}</div>}
     </div>
   );
 }
 
-/** Ranked row for the boards: dot/tail + name left, figure right, share bar under. */
+/** Ranked row for the boards: dot/tail + name left, figure right, share bar
+ *  under. Two idioms share one row: wide (single line) and narrow (iOS
+ *  two-line row) — the .list-cq container picks by content width. */
 export function RankRow({
   color,
   title,
@@ -102,28 +104,50 @@ export function RankRow({
   bar: boolean;
   pct?: number;
 }) {
+  const shareBar = bar && (
+    <div className="sharebar mt-2">
+      <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: color ?? "var(--color-label2)" }} />
+    </div>
+  );
   return (
     <div className="row rank-row !block">
-      <div className="flex items-baseline justify-between gap-3">
-        <span className="flex items-baseline gap-2.5 min-w-0">
-          {color && <i className="dot !self-center" style={{ background: color }} />}
-          <span className="truncate text-callout text-label min-w-0">{title}</span>
-          {meta && <span className="text-caption text-label2 shrink-0 tnum">{meta}</span>}
-        </span>
-        <span className="flex items-baseline gap-2.5 shrink-0">
+      <div className="rk-wide">
+        <div className="flex items-baseline justify-between gap-3">
+          <span className="flex items-baseline gap-2.5 min-w-0">
+            {color && <i className="dot !self-center" style={{ background: color }} />}
+            <span className="min-w-0 flex-1 rk-title">{title}</span>
+            {meta && <span className="text-caption text-label2 shrink-0 tnum">{meta}</span>}
+          </span>
+          <span className="flex items-baseline gap-2.5 shrink-0">
+            {pct != null && (
+              <span className="text-caption text-label2 tnum">
+                {pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%
+              </span>
+            )}
+            {value != null && <span className="text-footnote text-label font-semibold tnum">{value}</span>}
+          </span>
+        </div>
+        {shareBar}
+      </div>
+      <div className="rk-narrow">
+        {/* iOS row: line 1 the identity, line 2 the numbers */}
+        <div className="flex items-baseline justify-between gap-3">
+          <span className="flex items-baseline gap-2.5 min-w-0 flex-1">
+            {color && <i className="dot !self-center" style={{ background: color }} />}
+            <span className="min-w-0 flex-1 rk-title">{title}</span>
+          </span>
+          {value != null && <span className="text-footnote text-label font-semibold tnum shrink-0">{value}</span>}
+        </div>
+        <div className="flex items-baseline gap-2.5 mt-1">
+          {meta && <span className="text-caption text-label2 tnum">{meta}</span>}
           {pct != null && (
             <span className="text-caption text-label2 tnum">
               {pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%
             </span>
           )}
-          {value != null && <span className="text-footnote text-label font-semibold tnum">{value}</span>}
-        </span>
-      </div>
-      {bar && (
-        <div className="sharebar mt-2">
-          <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: color ?? "var(--color-label2)" }} />
         </div>
-      )}
+        {shareBar}
+      </div>
     </div>
   );
 }
@@ -213,7 +237,9 @@ export function Switch({
       className="ioswitch"
       onClick={() => onChange(!checked)}
     >
-      <span className="knob" aria-hidden />
+      <span className="track" aria-hidden>
+        <span className="knob" />
+      </span>
     </button>
   );
 }
@@ -340,7 +366,9 @@ export function MenuButton({
         }}
       >
         <span className="truncate">{faceLabel ?? current?.label ?? value}</span>
-        <Glyph name="chevrons" size={11} strokeWidth={2.2} />
+        <span className="text-label2 flex" aria-hidden>
+          <Glyph name="chevron" size={13} strokeWidth={2.2} />
+        </span>
       </button>
       {open && pos && (
         <div
@@ -364,6 +392,7 @@ export function MenuButton({
               key={it.value}
               type="button"
               role="menuitemradio"
+              aria-checked={it.value === value}
               aria-selected={it.value === value}
               aria-disabled={it.disabled || undefined}
               className="menu-item"
@@ -398,6 +427,8 @@ export function Sheet({
   footer,
   wide,
   label,
+  closeLabel = "Cancel",
+  action,
 }: {
   title: string;
   sub?: ReactNode;
@@ -406,8 +437,26 @@ export function Sheet({
   footer?: ReactNode;
   wide?: boolean;
   label?: string;
+  /** Left text button (defaults to "Cancel"); pass "" to hide. */
+  closeLabel?: string;
+  /** Right text button — the sheet's primary verb, 17px accent. */
+  action?: { label: string; onClick: () => void; disabled?: boolean; tone?: "accent" | "red" };
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+
+  // The page behind a sheet must not scroll (iOS locks it), and the sheet's
+  // own scroll area never chains to the page.
+  useEffect(() => {
+    const html = document.documentElement;
+    const prevOverflow = html.style.overflow;
+    const prevOverscroll = html.style.overscrollBehavior;
+    html.style.overflow = "hidden";
+    html.style.overscrollBehavior = "contain";
+    return () => {
+      html.style.overflow = prevOverflow;
+      html.style.overscrollBehavior = prevOverscroll;
+    };
+  }, []);
 
   // focus lands inside; Tab stays inside; Escape is the caller's policy.
   useEffect(() => {
@@ -469,16 +518,30 @@ export function Sheet({
           onPointerCancel={onGrabPointerUp}
           aria-hidden
         />
-        <div className="flex items-start justify-between gap-3 pl-4 pr-2.5 py-2.5 md:py-3.5 md:px-5">
-          <div className="min-w-0">
-            <p className="text-body font-semibold text-label leading-tight truncate">{title}</p>
-            {sub != null && <p className="text-caption text-label2 mt-0.5">{sub}</p>}
+        <div className="sheet-head">
+          {closeLabel !== "" && (
+            <button type="button" className="sheet-x" onClick={onClose}>
+              {closeLabel}
+            </button>
+          )}
+          <div className="flex-1 min-w-0 text-center">
+            <p className="text-[17px] font-semibold text-label leading-tight truncate">{title}</p>
+            {sub != null && <p className="text-caption text-label2 mt-0.5 truncate">{sub}</p>}
           </div>
-          <button type="button" onClick={onClose} aria-label="Close" className="flex items-center justify-center w-9 h-9 -mr-1 rounded-full text-label2 hover:text-label">
-            <Glyph name="close" size={15} strokeWidth={2.2} />
-          </button>
+          {action ? (
+            <button
+              type="button"
+              className={`sheet-act${action.tone === "red" ? " danger" : ""}`}
+              onClick={action.onClick}
+              disabled={action.disabled}
+            >
+              {action.label}
+            </button>
+          ) : (
+            <span className="w-[64px] flex-none" aria-hidden />
+          )}
         </div>
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-4 md:px-5">{children}</div>
+        <div className="flex-1 min-h-0 overflow-y-auto sheet-body-scroll px-4 pb-4 md:px-5">{children}</div>
         {footer && (
           <div className="border-t border-sep px-4 py-3 md:px-5 flex flex-col gap-2 md:flex-row md:justify-end md:reverse">
             {footer}
@@ -514,6 +577,7 @@ export function ConfirmSheet({
       title={title}
       onClose={busy ? () => undefined : onClose}
       label={title}
+      closeLabel=""
       footer={
         <>
           <button type="button" className="btn btn-secondary btn-full md:!w-44" onClick={onClose} disabled={busy}>

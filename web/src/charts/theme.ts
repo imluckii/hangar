@@ -34,6 +34,41 @@ export const FROST24 = { WebkitBackdropFilter: "blur(24px)", backdropFilter: "bl
 export const FROST30 = { WebkitBackdropFilter: "blur(30px)", backdropFilter: "blur(30px)" } as const;
 export const FROST40 = { WebkitBackdropFilter: "blur(40px)", backdropFilter: "blur(40px)" } as const;
 
+/** Gradient/pattern id slug: aria labels carry spaces ("tokens for Last 30
+ *  days") and a space inside url(#…) is an invalid reference — the fill
+ *  silently drops to black. Everything that goes into an id goes through
+ *  here. */
+export function gidSlug(...parts: (string | number | null | undefined)[]): string {
+  return parts
+    .filter((p) => p != null && p !== "")
+    .join("-")
+    .replace(/[^a-zA-Z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .toLowerCase() || "g";
+}
+
+/** Y-axis label: compact above a thousand (16.7k), integral below, one
+ *  decimal only when it carries information. Never a raw float. */
+export function axisLabel(v: number): string {
+  if (!Number.isFinite(v)) return "0";
+  if (v >= 9999.5) {
+    const k = v / 1000;
+    return `${k >= 100 ? Math.round(k) : k >= 10 ? Math.round(k * 10) / 10 : Math.round(k * 100) / 100}k`;
+  }
+  if (v >= 100) return String(Math.round(v));
+  const r = Math.round(v * 10) / 10;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+
+/** Left gutter that always fits the widest axis label (SF Pro ≈ 6.4px/char
+ *  at 12px) — ticks like "16.7k" must never start left of the svg edge. */
+export function axisLeft(yMax: number, lines: number): number {
+  const ticks = Array.from({ length: lines + 1 }, (_, i) => (yMax * i) / lines);
+  const widest = Math.max(...ticks.map((t) => axisLabel(t).length), 1);
+  return Math.max(CHART_MARGIN.left, 12 + widest * 6.4);
+}
+
 /** Tooltip anchor: right of the crosshair, else left, else centred — always
  *  inside the chart, so a frosted card cannot hang off a phone. */
 export function tipPlacement(cx: number | null, width: number) {

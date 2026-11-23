@@ -7,6 +7,7 @@ import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, Summar
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
+import { FROST24 } from "../charts/theme";
 import { Empty, Figure, MenuButton, RankRow, Segmented } from "../components/ui";
 import { fmtAgo, fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, shortDuration, startOfHour, tzLabel } from "../lib/format";
 
@@ -218,17 +219,27 @@ export default function UsageView() {
 
   return (
     <div className={VIEW}>
-      {/* the h1 is the view; the range is ONE control beside it. The header is
-          a fixed two-line slot so switching ranges moves nothing. */}
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="large-title">Usage</h1>
-        <MenuButton
-          ariaLabel="Range"
-          items={RANGES.map(({ id, label }) => ({ value: id, label }))}
-          value={range}
-          onChange={(v) => setRange(v as RangeId)}
-        />
+      {/* the view rail: compact title + the range control, always reachable */}
+      <div className="sticky top-0 z-30 -mx-4 md:-mx-8 px-4 md:px-8 frostbar border-b border-sep" style={FROST24}>
+        <div className="rail-row max-w-[880px] mx-auto md:!max-w-none">
+          <span className="text-body font-semibold text-label">Usage</span>
+          <MenuButton
+            ariaLabel="Range"
+            items={RANGES.map(({ id, label }) => ({
+              value: id,
+              label: label === "All · kept 30d" ? "All" : label,
+              note: label === "All · kept 30d" ? "kept 30 days" : undefined,
+            }))}
+            faceLabel={RANGES.find((r) => r.id === range)?.label === "All · kept 30d" ? "All · 30d" : RANGES.find((r) => r.id === range)?.label}
+            value={range}
+            onChange={(v) => setRange(v as RangeId)}
+          />
+        </div>
       </div>
+
+      {/* the h1 is the view; the header is a fixed two-line slot so switching
+          ranges moves nothing. */}
+      <h1 className="large-title">Usage</h1>
       <p className="meta-line mt-1.5 mb-5 truncate tnum">
         {[
           tzLabel(),
@@ -598,7 +609,9 @@ function Body({
             </div>
             <div className="row !min-h-0 !py-2.5 text-footnote text-label2 tnum">
               {fmtInt(modelBoard.length)} models with traffic
-              {models && models.length > 0 ? ` · ${fmtInt(models.length)} enabled` : ""}
+              {models && models.length > 0
+                ? ` · ${fmtInt(models.filter((m) => m.visible).length)} of ${fmtInt(models.length)} enabled`
+                : ""}
             </div>
             {quotaStrip.length > 0 && (
               <div className="row !min-h-0 !block !py-3">
@@ -656,46 +669,46 @@ function Body({
         </div>
       </section>
 
-      {/* 2 · usage — the hero chart in a card. The metric and shape toggles
-          live here, on the thing they control. */}
+      {/* 2 · usage — the hero chart in a card. Both toggles live in the
+          section header row, right-aligned, on every view. */}
       <section className="mt-7">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
           <h2 className="sec-h !mb-0">Usage</h2>
-          <Segmented
-            ariaLabel="Chart shape"
-            options={[
-              { value: "daily", label: "Daily" },
-              { value: "cumulative", label: "Cumulative" },
-            ]}
-            value={chartShape}
-            onChange={setChartShape}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Segmented
+              ariaLabel="Chart shape"
+              options={[
+                { value: "daily", label: "Daily" },
+                { value: "cumulative", label: "Cumulative" },
+              ]}
+              value={chartShape}
+              onChange={setChartShape}
+            />
+            <Segmented
+              ariaLabel="Metric"
+              options={[
+                { value: "tokens", label: "Tokens" },
+                { value: "requests", label: "Requests" },
+              ]}
+              value={metric}
+              onChange={setMetric}
+            />
+          </div>
         </div>
         <div className="card p-4">
           {chartStacks.every((st) => st.values.every((v) => v == null || v === 0)) ? (
             <Empty note="No traffic in this window" />
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-3">
-                {/* legend above the plot: dates and key stay visible even when a
-                    phone screen ends mid-chart */}
-                <div className="flex flex-wrap gap-x-4 gap-y-1 min-w-0">
-                  {chartStacks.map((st) => (
-                    <span key={st.key} className="flex items-center gap-1.5 text-caption text-label2">
-                      <i className="dot !w-2 !h-2" style={{ background: st.color }} />
-                      {st.label}
-                    </span>
-                  ))}
-                </div>
-                <Segmented
-                  ariaLabel="Metric"
-                  options={[
-                    { value: "tokens", label: "Tokens" },
-                    { value: "requests", label: "Requests" },
-                  ]}
-                  value={metric}
-                  onChange={setMetric}
-                />
+              {/* legend above the plot: dates and key stay visible even when a
+                  phone screen ends mid-chart */}
+              <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 min-w-0">
+                {chartStacks.map((st) => (
+                  <span key={st.key} className="flex items-center gap-1.5 text-caption text-label2">
+                    <i className="dot !w-2 !h-2" style={{ background: st.color }} />
+                    {st.label}
+                  </span>
+                ))}
               </div>
               {chartShape === "cumulative" && (
                 <p className="text-caption text-label2 mb-1">y-axis: cumulative total · {win.title}</p>
@@ -752,14 +765,16 @@ function Body({
         </section>
       )}
 
-      {/* 4 · models + providers — one row, one row component */}
-      <div className="grid gap-3 md:grid-cols-5 mt-7">
-        <section className="md:col-span-3 min-w-0">
+      {/* 4 · models + providers — one row, one row component. The split is a
+          content-width decision (container query), not the sidebar's. */}
+      <div className="list-cq mt-7">
+      <div className="board-grid">
+        <section className="min-w-0">
           <h2 className="sec-h">Models</h2>
           {modelBoard.length === 0 ? (
             <div className="card"><Empty note="No traffic in this window" /></div>
           ) : (
-            <div className="card">
+            <div className="card list-cq">
               {(showAllModels ? modelBoard : modelBoard.slice(0, MODELS_PREVIEW)).map((r) => {
                 const prov = providerForModel(r.group);
                 return (
@@ -767,11 +782,11 @@ function Body({
                     key={r.group || "unknown"}
                     color={providerColor(prov)}
                     title={
-                      <span className="flex items-center gap-2 min-w-0">
+                      <span className="flex items-baseline gap-2 min-w-0">
                         <span className="tailcode shrink-0" style={{ color: providerColor(prov) }}>
                           {tailCode(r.group)}
                         </span>
-                        <span className="truncate text-callout text-label max-[430px]:whitespace-normal max-[430px]:leading-snug">{r.group || "Unknown"}</span>
+                        <span className="min-w-0">{r.group || "Unknown"}</span>
                       </span>
                     }
                     meta={`${fmtInt(r.requests)} req`}
@@ -793,12 +808,12 @@ function Body({
           )}
         </section>
 
-        <section className="md:col-span-2 min-w-0">
+        <section className="min-w-0">
           <h2 className="sec-h">Providers</h2>
           {providerBoard.length === 0 ? (
             <div className="card"><Empty note="No traffic in this window" /></div>
           ) : (
-            <div className="card">
+            <div className="card list-cq">
               {providerBoard.map((r) => (
                 <RankRow
                   key={r.group || "other"}
@@ -814,6 +829,7 @@ function Body({
           )}
         </section>
       </div>
+      </div>
 
       {/* 5 · accounts — top three, expand on demand */}
       <section className="mt-7">
@@ -821,7 +837,7 @@ function Body({
         {accountBoard.length === 0 ? (
           <div className="card"><Empty note="No traffic in this window" /></div>
         ) : (
-          <div className="card">
+          <div className="card list-cq">
             {(showAllAccounts ? accountBoard : accountBoard.slice(0, ACCOUNTS_PREVIEW)).map((r) => {
               const acct = accountById.get(r.group);
               return (
@@ -893,12 +909,16 @@ function Body({
         ) : (
           <div className="card">
             {(showAllKeys ? activeKeys : activeKeys.slice(0, KEYS_PREVIEW)).map((r) => (
-              <div key={r.group || "unknown"} className="row !block md:!flex !py-3">
-                <div className="flex items-center gap-3 min-w-0 md:w-[280px] shrink-0">
-                  <span className="text-callout text-label min-w-0 truncate" title={r.group || "Unknown"}>{r.group || "Unknown"}</span>
-                </div>
-                <span className="text-caption text-label2 tnum md:w-32 shrink-0">{r.lastUsed}</span>
-                <span className="text-caption text-label2 truncate min-w-0" title={r.scope}>{r.scope}</span>
+              <div
+                key={r.group || "unknown"}
+                className="row grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2 !py-3 text-caption"
+              >
+                <span className="text-callout text-label min-w-0 truncate" title={r.group || "Unknown"}>{r.group || "Unknown"}</span>
+                <span className="text-label2 tnum whitespace-nowrap">{r.lastUsed}</span>
+                <span className="text-label2 truncate max-w-[42vw] md:max-w-[240px]" title={r.scope}>
+                  <span aria-hidden>· </span>
+                  {r.scope}
+                </span>
               </div>
             ))}
             {activeKeys.length > KEYS_PREVIEW && (
@@ -919,12 +939,16 @@ function Body({
             )}
             {showRevokedKeys &&
               revokedKeys.map((r) => (
-                <div key={r.group || "unknown"} className="row !block md:!flex !py-3 opacity-60">
-                  <div className="flex items-center gap-3 min-w-0 md:w-[280px] shrink-0">
-                    <span className="text-callout text-label2 min-w-0 truncate" title={r.group || "Unknown"}>{r.group || "Unknown"}</span>
-                  </div>
-                  <span className="text-caption text-label2 tnum md:w-32 shrink-0">{r.lastUsed}</span>
-                  <span className="text-caption text-label2 truncate min-w-0" title={r.scope}>{r.scope}</span>
+                <div
+                  key={r.group || "unknown"}
+                  className="row grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2 !py-3 text-caption opacity-60"
+                >
+                  <span className="text-callout text-label2 min-w-0 truncate" title={r.group || "Unknown"}>{r.group || "Unknown"}</span>
+                  <span className="text-label2 tnum whitespace-nowrap">{r.lastUsed}</span>
+                  <span className="text-label2 truncate max-w-[42vw] md:max-w-[240px]" title={r.scope}>
+                    <span aria-hidden>· </span>
+                    {r.scope}
+                  </span>
                 </div>
               ))}
             <p className="row !min-h-0 !py-2.5 text-caption text-label2">revoke and enable live in Settings — this list reads traffic only</p>

@@ -51,10 +51,7 @@ export default function LoginView({
   };
 
   return (
-    <div
-      className="min-h-screen flex items-center justify-center px-6"
-      style={{ paddingTop: "env(safe-area-inset-top, 0px)" }}
-    >
+    <div className="min-h-dvh flex flex-col items-center justify-center px-6 py-10">
       <form onSubmit={submit} className="w-full max-w-[340px] rise">
         <div className="card px-5 py-7 md:px-7">
           <div className="flex items-center gap-2.5 mb-1.5">

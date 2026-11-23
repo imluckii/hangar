@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings } from "../api/types";
 import { fmtCompact, fmtInt, fmtStamp, shortDuration } from "../lib/format";
@@ -76,16 +76,37 @@ export default function OpsView() {
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
+  // The rail's real height drives the anchor scroll-margin — a wrapped or
+  // unwrapped chip row both pin headings just below it, never under it.
+  const railRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const apply = () => {
+      const h = Math.round(rail.getBoundingClientRect().height);
+      document.documentElement.style.setProperty("--rail-h", `${h + 8}px`);
+    };
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(rail);
+    return () => ro.disconnect();
+  }, []);
+
   return (
     <div className="rise mx-auto w-full max-w-[880px] px-4 md:px-8 pt-[max(14px,env(safe-area-inset-top,0px))] md:pt-8 pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-16">
       <h1 className="large-title">Settings</h1>
-      {/* phones + tablets: the section anchors become a sticky pill row */}
-      <div className="lg:hidden sticky top-0 z-30 -mx-4 px-4 frostbar border-b border-sep" style={FROST24}>
-        <div className="flex flex-wrap gap-2 py-2" style={{ paddingTop: "calc(env(safe-area-inset-top, 0px) + 8px)", marginTop: "calc(env(safe-area-inset-top, 0px) * -1)" }}>
+      {/* the section rail — one horizontally-scrolling chip row, at every
+          width; the sticky in-page nav (the desktop replacement included) */}
+      <div
+        ref={railRef}
+        className="sticky top-0 z-30 -mx-4 px-4 frostbar border-b border-sep"
+        style={FROST24}
+      >
+        <div className="chip-rail" style={{ paddingTop: "calc(env(safe-area-inset-top, 0px) + 8px)", marginTop: "calc(env(safe-area-inset-top, 0px) * -1)" }}>
           {SECTIONS.map((s) => (
             <button
               key={s.id}
-              className={`chip${activeSec === s.id ? " on" : ""}`}
+              className={`chip shrink-0${activeSec === s.id ? " on" : ""}`}
               aria-current={activeSec === s.id ? "true" : undefined}
               onClick={() => scrollToSection(s.id)}
             >
@@ -94,24 +115,24 @@ export default function OpsView() {
           ))}
         </div>
       </div>
-      <div className="lg:flex lg:gap-10 lg:pt-2">
-        <div className="min-w-0 flex-1 space-y-7">
-          <div id="sec-accounts" className="scroll-mt-[calc(64px+env(safe-area-inset-top,0px))] lg:scroll-mt-6">
+      <div className="pt-6">
+        <div className="min-w-0 space-y-7">
+          <div id="sec-accounts" className="sec-anchor">
             <AccountsSection res={accounts} reload={loadAccounts} />
           </div>
-          <div id="sec-keys" className="scroll-mt-[calc(64px+env(safe-area-inset-top,0px))] lg:scroll-mt-6">
+          <div id="sec-keys" className="sec-anchor">
             <KeysSection res={keys} reload={loadKeys} />
           </div>
-          <div id="sec-models" className="scroll-mt-[calc(64px+env(safe-area-inset-top,0px))] lg:scroll-mt-6">
+          <div id="sec-models" className="sec-anchor">
             <ModelsSection res={models} />
           </div>
-          <div id="sec-routing" className="scroll-mt-[calc(64px+env(safe-area-inset-top,0px))] lg:scroll-mt-6">
+          <div id="sec-routing" className="sec-anchor">
             <RoutingSection res={routing} />
           </div>
-          <div id="sec-access" className="scroll-mt-[calc(64px+env(safe-area-inset-top,0px))] lg:scroll-mt-6">
+          <div id="sec-access" className="sec-anchor">
             <AccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
           </div>
-          <div id="sec-environments" className="scroll-mt-[calc(64px+env(safe-area-inset-top,0px))] lg:scroll-mt-6">
+          <div id="sec-environments" className="sec-anchor">
             <EnvironmentsSection
               res={envs}
               onRemoved={() => {
@@ -120,27 +141,10 @@ export default function OpsView() {
               }}
             />
           </div>
-          {/* tail spacer: gives every section enough runway to pin at the
-              viewport top — without it the last sections clamp short */}
-          <div className="min-h-[calc(100vh-220px)]" aria-hidden="true" />
+          {/* tail spacer: just enough runway for the last section to pin
+              below the rail — never a full blank viewport */}
+          <div className="min-h-[calc(100dvh-300px)]" aria-hidden="true" />
         </div>
-        {/* in-page anchors — the section list follows the page on desktop */}
-        <nav className="hidden lg:block w-36 shrink-0" aria-label="Settings sections">
-          <div className="sticky top-6 flex flex-col items-stretch gap-0.5">
-            {SECTIONS.map((s) => (
-              <button
-                key={s.id}
-                className={`text-left px-2.5 py-1.5 rounded-lg text-footnote capitalize transition-colors${
-                  activeSec === s.id ? " text-accent font-medium bg-[rgb(10_132_255/0.1)]" : " text-label2 hover:text-label"
-                }`}
-                aria-current={activeSec === s.id ? "true" : undefined}
-                onClick={() => scrollToSection(s.id)}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-        </nav>
       </div>
     </div>
   );
@@ -225,6 +229,7 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
   const toast = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Account | null>(null);
+  const [detail, setDetail] = useState<Account | null>(null);
 
   const act = async (id: string, done: string, fn: () => Promise<unknown>) => {
     setBusyId(id);
@@ -252,52 +257,98 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
           {res.data.map((a) => {
             const tok24 = fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0));
             return (
-              <div key={a.id} className="row !block md:!flex md:items-center !py-3">
-                <div className="flex items-center gap-3 min-w-0 md:w-[300px] md:shrink-0">
+              <button
+                key={a.id}
+                type="button"
+                className="row w-full text-left"
+                onClick={() => setDetail(a)}
+                aria-label={`Account ${a.label}`}
+              >
+                <span className="w-4 flex-none flex">
                   <i className="dot" style={{ background: statusColor(a.state) }} title={a.state} />
-                  <div className="min-w-0">
-                    <span className="block text-callout text-label truncate" title={a.id}>
-                      {a.label}
-                    </span>
-                    <span className="block text-caption text-label2 truncate mt-0.5">
-                      {providerLabel(a.provider)}
-                      {a.plan ? ` · ${a.plan}` : ""}
-                      <span className="md:hidden"> · {fmtInt(a.requests_24h ?? 0)} req · {tok24} tok</span>
-                    </span>
-                  </div>
-                </div>
-                <div className="hidden md:flex flex-1 items-center flex-wrap gap-x-5 gap-y-1 text-caption text-label2 tnum min-w-0">
-                  <span className="w-20 shrink-0">{fmtInt(a.requests_24h ?? 0)} req</span>
-                  <span className="w-24 shrink-0">{tok24} tok</span>
-                  {a.limits?.primary && <WindowBar limit={a.limits.primary} />}
-                  {a.limits?.secondary && <WindowBar limit={a.limits.secondary} />}
-                </div>
-                <div className="flex gap-2 shrink-0 md:ml-auto mt-2 md:mt-0">
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    disabled={busyId !== null}
-                    onClick={() =>
-                      act(a.id, a.state === "paused" ? "Resumed" : "Paused", () =>
-                        a.state === "paused" ? api.resumeAccount(a.id) : api.pauseAccount(a.id),
-                      )
-                    }
-                  >
-                    {a.state === "paused" ? "Resume" : "Pause"}
-                  </button>
-                  <button
-                    className="btn btn-quiet-danger btn-sm"
-                    disabled={busyId !== null}
-                    onClick={() => setConfirm(a)}
-                  >
-                    Remove
-                  </button>
-                </div>
-              </div>
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-callout text-label truncate" title={a.id}>{a.label}</span>
+                  <span className="block text-caption text-label2 truncate mt-0.5 tnum">
+                    {providerLabel(a.provider)}
+                    {a.plan ? ` · ${a.plan}` : ""} · {fmtInt(a.requests_24h ?? 0)} req · {tok24} tok
+                  </span>
+                </span>
+                <span className="text-label2 flex flex-none" aria-hidden>
+                  <Glyph name="chevron" size={14} strokeWidth={2.2} />
+                </span>
+              </button>
             );
           })}
           <AddAccount onDone={reload} />
         </div>
       )}
+
+      {detail && (
+        <Sheet
+          title={detail.label}
+          sub={detail.state}
+          onClose={() => setDetail(null)}
+          label={`Account ${detail.label}`}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-full md:!w-44"
+                disabled={busyId !== null}
+                onClick={() =>
+                  act(detail.id, detail.state === "paused" ? "Resumed" : "Paused", () =>
+                    detail.state === "paused" ? api.resumeAccount(detail.id) : api.pauseAccount(detail.id),
+                  )
+                }
+              >
+                {detail.state === "paused" ? "Resume" : "Pause"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-quiet-danger btn-full md:!w-44"
+                disabled={busyId !== null}
+                onClick={() => setConfirm(detail)}
+              >
+                Remove
+              </button>
+            </>
+          }
+        >
+          <div className="card mt-1">
+            <div className="row !py-3">
+              <span className="text-callout text-label2">Provider</span>
+              <span className="ml-auto text-footnote text-label">{providerLabel(detail.provider)}</span>
+            </div>
+            {detail.plan && (
+              <div className="row !py-3">
+                <span className="text-callout text-label2">Plan</span>
+                <span className="ml-auto text-footnote text-label">{detail.plan}</span>
+              </div>
+            )}
+            <div className="row !py-3">
+              <span className="text-callout text-label2">Requests · 24h</span>
+              <span className="ml-auto text-footnote text-label tnum">{fmtInt(detail.requests_24h ?? 0)}</span>
+            </div>
+            <div className="row !py-3">
+              <span className="text-callout text-label2">Tokens · 24h</span>
+              <span className="ml-auto text-footnote text-label tnum">
+                {fmtCompact((detail.tokens_in_24h ?? 0) + (detail.tokens_out_24h ?? 0))}
+              </span>
+            </div>
+            {(detail.limits?.primary || detail.limits?.secondary) && (
+              <div className="row !block !py-3.5">
+                <span className="block text-callout text-label2 mb-2.5">Quota</span>
+                <div className="flex flex-wrap gap-x-5 gap-y-2">
+                  {detail.limits?.primary && <WindowBar limit={detail.limits.primary} />}
+                  {detail.limits?.secondary && <WindowBar limit={detail.limits.secondary} />}
+                </div>
+              </div>
+            )}
+          </div>
+        </Sheet>
+      )}
+
       {confirm && (
         <ConfirmSheet
           title={`Remove ${confirm.label}?`}
@@ -573,6 +624,7 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
   const [busy, setBusy] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<ApiKey | null>(null);
+  const [detail, setDetail] = useState<ApiKey | null>(null);
   const [minted, setMinted] = useState<{ raw: string; name: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [overwrite, setOverwrite] = useState(false);
@@ -684,38 +736,80 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
             </div>
           )}
           {res.data.map((k) => (
-            <div key={k.name} className="row !block md:!flex md:items-center !py-3">
-              <div className="flex items-center gap-3 min-w-0 md:w-[300px] md:shrink-0">
-                <i className="dot" style={{ background: k.disabled ? "var(--color-label3)" : "var(--color-green)" }} />
-                <span className="text-callout text-label truncate" title={k.name}>{k.name}</span>
-              </div>
-              <div className="flex flex-col md:flex-row md:items-center gap-x-5 gap-y-0.5 text-caption text-label2 min-w-0">
-                <span className="tnum">used {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}</span>
-                {k.accounts && k.accounts.length > 0 && (
-                  <span className="truncate">only {k.accounts.join(", ")}</span>
-                )}
-              </div>
-              <div className="flex gap-2 shrink-0 md:ml-auto mt-2 md:mt-0">
-                <button
-                  className="btn btn-secondary btn-sm"
-                  disabled={busyKey !== null}
-                  onClick={() =>
-                    act(k.name, k.disabled ? "Enabled" : "Disabled", () => api.setKeyDisabled(k.name, !k.disabled))
-                  }
-                >
-                  {k.disabled ? "Enable" : "Disable"}
-                </button>
-                <button
-                  className="btn btn-quiet-danger btn-sm"
-                  disabled={busyKey !== null}
-                  onClick={() => setConfirmRevoke(k)}
-                >
-                  Revoke
-                </button>
-              </div>
-            </div>
+            <button
+              key={k.name}
+              type="button"
+              className="row w-full text-left"
+              onClick={() => setDetail(k)}
+              aria-label={`API key ${k.name}`}
+            >
+              <span className="w-4 flex-none flex">
+                <i className="dot" style={{ background: k.disabled ? "var(--color-label2)" : "var(--color-green)" }} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-callout text-label truncate" title={k.name}>{k.name}</span>
+                <span className="block text-caption text-label2 truncate mt-0.5 tnum">
+                  {k.disabled ? "disabled" : "enabled"} · used {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}
+                </span>
+              </span>
+              <span className="text-label2 flex flex-none" aria-hidden>
+                <Glyph name="chevron" size={14} strokeWidth={2.2} />
+              </span>
+            </button>
           ))}
         </div>
+      )}
+
+      {detail && (
+        <Sheet
+          title={detail.name}
+          sub={detail.disabled ? "disabled" : "enabled"}
+          onClose={() => setDetail(null)}
+          label={`API key ${detail.name}`}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-full md:!w-44"
+                disabled={busyKey !== null}
+                onClick={() =>
+                  act(detail.name, detail.disabled ? "Enabled" : "Disabled", () => api.setKeyDisabled(detail.name, !detail.disabled))
+                }
+              >
+                {detail.disabled ? "Enable" : "Disable"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-quiet-danger btn-full md:!w-44"
+                disabled={busyKey !== null}
+                onClick={() => setConfirmRevoke(detail)}
+              >
+                Revoke
+              </button>
+            </>
+          }
+        >
+          <div className="card mt-1">
+            <div className="row !py-3">
+              <span className="text-callout text-label2">Last used</span>
+              <span className="ml-auto text-footnote text-label tnum">
+                {detail.last_used ? fmtStamp(new Date(detail.last_used)) : "never"}
+              </span>
+            </div>
+            <div className="row !py-3">
+              <span className="text-callout text-label2">Scope</span>
+              <span className="ml-auto text-footnote text-label text-right min-w-0 truncate" title={scopeText(detail)}>
+                {scopeText(detail)}
+              </span>
+            </div>
+            {detail.created && (
+              <div className="row !py-3">
+                <span className="text-callout text-label2">Created</span>
+                <span className="ml-auto text-footnote text-label tnum">{fmtStamp(new Date(detail.created))}</span>
+              </div>
+            )}
+          </div>
+        </Sheet>
       )}
 
       {overwrite && (
@@ -742,16 +836,9 @@ function KeysSection({ res, reload }: { res: Resource<ApiKey[]>; reload: () => v
           title="Copy your API key"
           sub="Shown once — clears in two minutes"
           onClose={dismissKey}
-          footer={
-            <>
-              <button type="button" className="btn btn-secondary btn-full md:!w-40" onClick={dismissKey}>
-                Done
-              </button>
-              <button type="button" className="btn btn-primary btn-full md:!w-40" onClick={() => void copy()}>
-                {copied ? "Copied" : "Copy key"}
-              </button>
-            </>
-          }
+          closeLabel="Done"
+          label="Copy your API key"
+          action={{ label: copied ? "Copied" : "Copy key", onClick: () => void copy() }}
         >
           <code className="block text-footnote text-green break-all select-all rounded-[10px] px-3.5 py-3" style={{ background: "var(--color-fill)" }}>
             {minted.raw}
@@ -779,6 +866,7 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
   const toast = useToast();
   const [busyId, setBusyId] = useState<number | null>(null);
   const [confirm, setConfirm] = useState<Environment | null>(null);
+  const [detail, setDetail] = useState<Environment | null>(null);
 
   const remove = async (env: Environment) => {
     setBusyId(env.id);
@@ -805,33 +893,70 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
       ) : (
         <div className="card">
           {res.data.map((e) => (
-            <div key={e.id} className="row !block md:!flex md:items-center !py-3">
-              <div className="flex items-center gap-3 min-w-0 md:w-[280px] md:shrink-0">
-                <i className="dot" style={{ background: e.key_disabled ? "var(--color-label3)" : "var(--color-green)" }} />
-                <div className="min-w-0">
-                  <span className="block text-callout text-label truncate">{e.name}</span>
-                  <span className="block text-caption text-label2 truncate mt-0.5">
-                    {e.platform} · v{e.client_version}
-                  </span>
-                </div>
-              </div>
-              <div className="flex flex-col md:flex-row md:items-center gap-x-5 gap-y-0.5 text-caption text-label2 tnum min-w-0">
-                <span>{fmtInt(e.requests)} req</span>
-                <span>seen {e.last_seen_at ? fmtStamp(new Date(e.last_seen_at)) : "never"}</span>
-              </div>
-              <div className="md:ml-auto mt-2 md:mt-0">
-                <button
-                  className="btn btn-quiet-danger btn-sm"
-                  disabled={busyId !== null}
-                  onClick={() => setConfirm(e)}
-                >
-                  Remove
-                </button>
-              </div>
-            </div>
+            <button
+              key={e.id}
+              type="button"
+              className="row w-full text-left"
+              onClick={() => setDetail(e)}
+              aria-label={`Environment ${e.name}`}
+            >
+              <span className="w-4 flex-none flex">
+                <i className="dot" style={{ background: e.key_disabled ? "var(--color-label2)" : "var(--color-green)" }} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-callout text-label truncate">{e.name}</span>
+                <span className="block text-caption text-label2 truncate mt-0.5 tnum">
+                  {e.platform} · v{e.client_version} · {fmtInt(e.requests)} req
+                </span>
+              </span>
+              <span className="text-label2 flex flex-none" aria-hidden>
+                <Glyph name="chevron" size={14} strokeWidth={2.2} />
+              </span>
+            </button>
           ))}
         </div>
       )}
+
+      {detail && (
+        <Sheet
+          title={detail.name}
+          sub={detail.key_disabled ? "consumer key disabled" : "reporting"}
+          onClose={() => setDetail(null)}
+          label={`Environment ${detail.name}`}
+          footer={
+            <button
+              type="button"
+              className="btn btn-quiet-danger btn-full md:!w-44"
+              disabled={busyId !== null}
+              onClick={() => setConfirm(detail)}
+            >
+              Remove
+            </button>
+          }
+        >
+          <div className="card mt-1">
+            <div className="row !py-3">
+              <span className="text-callout text-label2">Client key</span>
+              <span className="ml-auto text-footnote text-label truncate">{detail.key_name}</span>
+            </div>
+            <div className="row !py-3">
+              <span className="text-callout text-label2">Platform</span>
+              <span className="ml-auto text-footnote text-label">{detail.platform} · v{detail.client_version}</span>
+            </div>
+            <div className="row !py-3">
+              <span className="text-callout text-label2">Requests</span>
+              <span className="ml-auto text-footnote text-label tnum">{fmtInt(detail.requests)}</span>
+            </div>
+            <div className="row !py-3">
+              <span className="text-callout text-label2">Last seen</span>
+              <span className="ml-auto text-footnote text-label tnum">
+                {detail.last_seen_at ? fmtStamp(new Date(detail.last_seen_at)) : "never"}
+              </span>
+            </div>
+          </div>
+        </Sheet>
+      )}
+
       {confirm && (
         <ConfirmSheet
           title={`Remove ${confirm.name}?`}
@@ -1016,32 +1141,13 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
           sub={`${visibleCount} of ${catalog.length} enabled${draft.size > 0 ? ` · ${draft.size} unsaved` : ""}`}
           onClose={requestClose}
           label="Model visibility"
-          footer={
-            <>
-              <button
-                type="button"
-                className="btn btn-secondary btn-full md:!w-36"
-                onClick={() => {
-                  setDraft(new Map());
-                  setConfirmDiscard(false);
-                  setDrawer(false);
-                }}
-                disabled={saving}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-full md:!w-40"
-                onClick={() => void save()}
-                disabled={saving || draft.size === 0}
-              >
-                {saving ? "Saving…" : `Save ${draft.size} change${draft.size === 1 ? "" : "s"}`}
-              </button>
-            </>
-          }
+          action={{
+            label: saving ? "Saving…" : draft.size > 0 ? `Save (${draft.size})` : "Save",
+            onClick: () => void save(),
+            disabled: saving || draft.size === 0,
+          }}
         >
-          <div className="sticky -top-4 -mx-4 md:-mx-5 px-4 md:px-5 pt-1 pb-3 -mt-1 bg-page/85 backdrop-blur-xl z-10 space-y-2.5">
+          <div className="sticky -top-4 -mx-4 md:-mx-5 px-4 md:px-5 pt-1 pb-3 -mt-1 z-10 space-y-2.5" style={{ background: "rgb(20 20 22 / 0.85)", ...FROST24 }}>
             <SearchField value={query} onChange={setQuery} placeholder="Search models" ariaLabel="Search models" />
             <div className="flex flex-wrap gap-2">
               <button className={`chip${tab === "all" ? " on" : ""}`} aria-pressed={tab === "all"} onClick={() => setTab("all")}>
@@ -1112,6 +1218,11 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
 }
 
 const qualified = (m: ModelInfo) => `${m.provider}/${m.id}`;
+
+/** A key's scope in words — "all clients" or "only these accounts". */
+function scopeText(k: ApiKey): string {
+  return k.accounts && k.accounts.length > 0 ? `only ${k.accounts.join(", ")}` : "all clients";
+}
 
 /* ---------- routing ---------- */
 
@@ -1510,23 +1621,9 @@ function AccessSection({
             setSecret("");
             setCopied(false);
           }}
-          footer={
-            <>
-              <button
-                type="button"
-                className="btn btn-secondary btn-full md:!w-36"
-                onClick={() => {
-                  setSecret("");
-                  setCopied(false);
-                }}
-              >
-                Done
-              </button>
-              <button type="button" className="btn btn-primary btn-full md:!w-44" onClick={() => void copySecret()}>
-                {copied ? "Copied" : "Copy secret"}
-              </button>
-            </>
-          }
+          closeLabel="Done"
+          label="Gateway secret"
+          action={{ label: copied ? "Copied" : "Copy secret", onClick: () => void copySecret() }}
         >
           <p className="text-footnote text-label2 leading-relaxed mb-3">
             Paste it into the gateway before leaving this page.
