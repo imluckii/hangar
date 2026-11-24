@@ -152,13 +152,23 @@ export interface Bind {
   port: number;
 }
 
-/** GET /api/admin/settings. Deliberately carries no raw config and no
- *  gateway secret — the secret is minted/shown once by the auth POST. */
+/** GET /api/admin/settings. `config_yaml` is the raw file with the gateway
+ *  secret, password hash and consumer key hashes replaced by a mask; saving
+ *  the mask back keeps the stored value. */
 export interface Settings {
   bind: Bind;
   auth: { auth_mode: string; has_secret: boolean };
   /** config.yaml does not exist on disk yet */
   first_run: boolean;
+  config_yaml: string;
+}
+
+/** PUT /api/admin/settings — the fresh state plus which sections need a
+ *  restart before they take effect (bind, data_dir, log_level, providers,
+ *  usage.retention). Hot-reloadable edits are already live. */
+export interface SettingsSaveReply extends Settings {
+  restart_required: boolean;
+  restart_reasons?: string[];
 }
 
 /** POST /api/admin/settings/auth — the GET shape plus the new secret, which
@@ -167,6 +177,7 @@ export interface AuthUpdateReply {
   bind: Bind;
   auth: { auth_mode: string; has_secret: boolean; gateway_secret?: string };
   first_run: boolean;
+  config_yaml?: string;
 }
 
 export interface AuthStatus {

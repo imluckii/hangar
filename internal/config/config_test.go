@@ -423,3 +423,100 @@ func TestHotReload(t *testing.T) {
 		t.Errorf("invalid edit replaced snapshot: %+v", mgr.Current().APIKeys)
 	}
 }
+
+func TestMaskedCopyParsesBackWithStoredCredentials(t *testing.T) {
+	cfg := Default()
+	cfg.Admin.PasswordHash = "$2a$10$examplehashexamplehashexamplehash"
+	cfg.Admin.AuthMode = AuthModeGateway
+	cfg.Admin.GatewaySecret = gatewaySecret64
+	cfg.APIKeys = []APIKey{{Name: "fleet", KeyHash: hashHex("raw-fleet")}}
+	hash := cfg.APIKeys[0].KeyHash
+
+	masked, err := Marshal(MaskedCopy(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(masked)
+	for _, secret := range []string{gatewaySecret64, hash, cfg.Admin.PasswordHash} {
+		if strings.Contains(text, secret) {
+			t.Errorf("masked yaml leaked %q:\n%s", secret, text)
+		}
+	}
+	if strings.Count(text, MaskedValue) != 3 {
+		t.Errorf("masked yaml has %d placeholders, want 3:\n%s", strings.Count(text, MaskedValue), text)
+	}
+	// Masking must not mutate the live snapshot.
+	if cfg.Admin.GatewaySecret != gatewaySecret64 || cfg.APIKeys[0].KeyHash != hash {
+		t.Fatal("MaskedCopy mutated its input")
+	}
+
+	restored, err := ParseEditable(masked, cfg)
+	if err != nil {
+		t.Fatalf("ParseEditable: %v", err)
+	}
+	if restored.Admin.GatewaySecret != gatewaySecret64 ||
+		restored.Admin.PasswordHash != cfg.Admin.PasswordHash ||
+		len(restored.APIKeys) != 1 || restored.APIKeys[0].KeyHash != hash {
+		t.Errorf("masked credentials were not restored: %+v", restored.Admin)
+	}
+
+	// A placeholder on an entry that does not exist in the snapshot has no
+	// hash to restore: refuse instead of writing a bogus value.
+	renamed := strings.Replace(text, "name: fleet", "name: intruder", 1)
+	if _, err := ParseEditable([]byte(renamed), cfg); err == nil {
+		t.Fatal("unrestorable masked key was accepted")
+	}
+}
+
+func TestSaveKeepsPreviousConfigAsBackup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+
+	first := Default()
+	first.Routing.Strategy = StrategyFillFirst
+	if err := Save(path, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path + ".bak"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first save wrote a backup: %v", err)
+	}
+
+	second := Default()
+	second.Routing.Strategy = StrategyRoundRobin
+	if err := Save(path, second); err != nil {
+		t.Fatal(err)
+	}
+	bak, err := Load(path + ".bak")
+	if err != nil {
+		t.Fatalf("load backup: %v", err)
+	}
+	if bak.Routing.Strategy != StrategyFillFirst {
+		t.Errorf("backup strategy = %q, want the previous file", bak.Routing.Strategy)
+	}
+	disk, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk.Routing.Strategy != StrategyRoundRobin {
+		t.Errorf("saved strategy = %q", disk.Routing.Strategy)
+	}
+	info, err := os.Stat(path + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("backup perms = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestSaveRefusesInvalidConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	bad := Default()
+	bad.Server.Bind = "not an address"
+	if err := Save(path, bad); err == nil {
+		t.Fatal("Save accepted an invalid config")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid config was written: %v", err)
+	}
+}

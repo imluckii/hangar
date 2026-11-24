@@ -13,7 +13,9 @@ Facts that apply to every key below:
 - **Defaults** are applied to every empty field; a minimal config can be
   just `server.bind`.
 - **Writes are atomic** (temp file + rename, mode `0600`), so the watcher
-  never sees a half-written file.
+  never sees a half-written file. The previous file is kept beside it as
+  `config.yaml.bak`; the panel's raw editor shows the YAML with the gateway
+  secret and credential hashes masked.
 - **Secrets**: provider tokens live in auth files under `data_dir`, never
   in config.yaml. Consumer keys are stored as SHA-256 hashes; the raw key
   is shown exactly once when minted.

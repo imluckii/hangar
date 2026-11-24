@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -211,17 +212,23 @@ func (s *Server) handleAdminAccountRemove(w http.ResponseWriter, r *http.Request
 
 // ---- settings ----
 
-// settingsDTO is the panel's settings read: bind, the admin-auth state and
-// whether config.yaml exists yet. The raw config file and the gateway
-// secret are deliberately absent: the route is admin-gated, but the file
-// carries every consumer key hash and the secret, and neither belongs in a
-// browser payload. `gateway_secret` appears once, in the rotate reply
-// (POST /api/admin/settings/auth), which is the only moment an operator can
-// learn the new value.
+// settingsDTO is the panel's settings read: bind, the admin-auth state,
+// whether config.yaml exists yet, and the raw YAML for the editor. Credential
+// values inside the YAML are replaced by config.MaskedValue before they leave
+// the process; saving the placeholder restores the stored value.
 type settingsDTO struct {
-	Bind     bindDTO         `json:"bind"`
-	Auth     authSettingsDTO `json:"auth"`
-	FirstRun bool            `json:"first_run"` // config.yaml does not exist on disk yet
+	Bind       bindDTO         `json:"bind"`
+	Auth       authSettingsDTO `json:"auth"`
+	FirstRun   bool            `json:"first_run"`   // config.yaml does not exist on disk yet
+	ConfigYaml string          `json:"config_yaml"` // masked raw config.yaml
+}
+
+// settingsSaveDTO is the write reply: the fresh settings state plus an honest
+// answer about which edits only take effect after a restart.
+type settingsSaveDTO struct {
+	settingsDTO
+	RestartRequired bool     `json:"restart_required"`
+	RestartReasons  []string `json:"restart_reasons,omitempty"`
 }
 
 // authSettingsDTO is the admin-auth section: the active mode, whether a
@@ -260,22 +267,32 @@ func (s *Server) settingsSnapshot() settingsDTO {
 	if _, err := os.Stat(s.cfg.Path()); err != nil && errors.Is(err, os.ErrNotExist) {
 		firstRun = true
 	}
+	raw, err := config.Marshal(config.MaskedCopy(cfg))
+	if err != nil {
+		// Marshal of a validated snapshot cannot fail; keep the page honest
+		// rather than sending a half-rendered document.
+		s.logger.Warn("settings: could not render config.yaml", "error", err)
+		raw = nil
+	}
 	return settingsDTO{
-		Bind:     splitBind(cfg.Server.Bind),
-		Auth:     authToDTO(cfg.Admin),
-		FirstRun: firstRun,
+		Bind:       splitBind(cfg.Server.Bind),
+		Auth:       authToDTO(cfg.Admin),
+		FirstRun:   firstRun,
+		ConfigYaml: string(raw),
 	}
 }
 
-// handleAdminSettingsGet serves bind + the auth state. No config.yaml, no
-// secret: has_secret is the only thing the page needs.
+// handleAdminSettingsGet serves bind, the auth state and the masked raw
+// config. The gateway secret and credential hashes are placeholders only.
 func (s *Server) handleAdminSettingsGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.settingsSnapshot())
 }
 
 // handleAdminSettingsPut writes back bind and/or the whole config.yaml.
-// Raw YAML is parsed + validated before anything touches the disk, and the
-// live snapshot is swapped so hot reload semantics apply.
+// Raw YAML is parsed + validated before anything touches the disk, masked
+// credentials are restored from the live snapshot, and the live snapshot is
+// swapped so hot reload semantics apply. The reply names any section that
+// only takes effect after a restart.
 func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Bind       *bindDTO `json:"bind"`
@@ -284,10 +301,11 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 	if err := decodeJSON(w, r, io.LimitReader(r.Body, 1<<20), &in); err != nil {
 		return
 	}
+	before := s.cfg.Current()
 	var parsed *config.Config
 	if in.ConfigYaml != nil {
 		var err error
-		parsed, err = config.Parse([]byte(*in.ConfigYaml))
+		parsed, err = config.ParseEditable([]byte(*in.ConfigYaml), before)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 			return
@@ -306,20 +324,52 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	var after *config.Config
 	if parsed != nil || in.Bind != nil {
-		if _, err := s.cfg.Edit(func(c *config.Config) {
+		var err error
+		after, err = s.cfg.Edit(func(c *config.Config) {
 			if parsed != nil {
 				*c = *parsed
 			}
 			if in.Bind != nil {
 				c.Server.Bind = bind
 			}
-		}); err != nil {
+		})
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, s.settingsSnapshot())
+	reply := settingsSaveDTO{settingsDTO: s.settingsSnapshot()}
+	if after != nil {
+		reply.RestartReasons = restartReasons(before, after)
+		reply.RestartRequired = len(reply.RestartReasons) > 0
+	}
+	writeJSON(w, http.StatusOK, reply)
+}
+
+// restartReasons lists the sections the running process cannot adopt without
+// a restart: the listener, the data/store paths, the logger and the provider
+// clients are all built once at startup. Everything else (accounts, routing,
+// keys, models, admin auth) is read from the live snapshot per request.
+func restartReasons(before, after *config.Config) []string {
+	var reasons []string
+	if before.Server.Bind != after.Server.Bind {
+		reasons = append(reasons, "server.bind")
+	}
+	if before.DataDir != after.DataDir {
+		reasons = append(reasons, "data_dir")
+	}
+	if before.LogLevel != after.LogLevel {
+		reasons = append(reasons, "log_level")
+	}
+	if before.Usage.Retention.D() != after.Usage.Retention.D() {
+		reasons = append(reasons, "usage.retention")
+	}
+	if !reflect.DeepEqual(before.Providers, after.Providers) {
+		reasons = append(reasons, "providers")
+	}
+	return reasons
 }
 
 // handleAdminSettingsAuthPost flips admin.auth_mode and (re)generates the

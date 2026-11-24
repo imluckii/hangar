@@ -15,6 +15,7 @@ import { useToast } from "../components/Toast";
  */
 export default function OpsView() {
   const [uptime, setUptime] = useState<number | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
 
   const accounts = useResource(useCallback(() => api.accounts().then((r) => r.accounts), []));
   const keys = useResource(useCallback(() => api.keys(), []));
@@ -62,6 +63,16 @@ export default function OpsView() {
     return () => clearInterval(timer);
   }, [loadAccounts, loadKeys, loadEnvs, loadModels, loadRouting, loadSettings, loadStatus, poll]);
 
+  const signOut = async () => {
+    setSigningOut(true);
+    try {
+      await api.logout();
+    } catch {
+      /* leave anyway */
+    }
+    window.location.reload();
+  };
+
   // No navigation header: the page is the sections, in reading order.
   return (
     <div className="rise mx-auto w-full max-w-[880px] px-4 md:px-8 pt-[max(10px,env(safe-area-inset-top,0px))] md:pt-5 pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-14">
@@ -82,7 +93,10 @@ export default function OpsView() {
         <div id="sec-access" className="card-in" style={{ animationDelay: "160ms" }}>
           <AccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
         </div>
-        <div id="sec-environments" className="card-in" style={{ animationDelay: "200ms" }}>
+        <div id="sec-config" className="card-in" style={{ animationDelay: "200ms" }}>
+          <ConfigSection res={settings} onSaved={() => void loadRouting()} />
+        </div>
+        <div id="sec-environments" className="card-in" style={{ animationDelay: "240ms" }}>
           <EnvironmentsSection
             res={envs}
             onRemoved={() => {
@@ -90,6 +104,11 @@ export default function OpsView() {
               void loadKeys(); // the machine's consumer key went with it
             }}
           />
+        </div>
+        <div className="pt-2">
+          <button className="btn btn-secondary btn-full" disabled={signingOut} onClick={() => void signOut()}>
+            {signingOut ? "Signing out…" : "Sign out"}
+          </button>
         </div>
       </div>
     </div>
@@ -1283,59 +1302,78 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
             {saveError}
           </p>
         )}
-        <div className="row !py-3">
-          <span className="text-callout text-label">Accounts</span>
-          <span className="ml-auto">
-            <MenuButton
-              ariaLabel="Accounts"
-              align="right"
-              items={[
-                { value: "fill-first", label: "Use one account until it's full" },
-                { value: "round-robin", label: "Spread requests across accounts" },
-              ]}
-              value={routing.strategy}
-              onChange={(v) => res.set({ ...routing, strategy: v })}
+        <div className="row !block !py-3">
+          <div className="flex items-center gap-3">
+            <span className="text-callout text-label">Strategy</span>
+            <span className="ml-auto">
+              <MenuButton
+                ariaLabel="Strategy"
+                align="right"
+                items={[
+                  { value: "fill-first", label: "Use one account until it's full" },
+                  { value: "round-robin", label: "Spread requests across accounts" },
+                ]}
+                value={routing.strategy}
+                onChange={(v) => res.set({ ...routing, strategy: v })}
+              />
+            </span>
+          </div>
+          <p className="mt-1 text-caption text-label2">
+            Fill-first drains one account before using the next; round-robin spreads every request.
+          </p>
+        </div>
+        <div className="row !block !py-3">
+          <div className="flex items-center gap-3">
+            <span className="text-callout text-label flex-1 min-w-0">Keep sessions on one account</span>
+            <Switch
+              label="Keep sessions on one account"
+              checked={routing.session_affinity}
+              onChange={(v) => res.set({ ...routing, session_affinity: v })}
             />
-          </span>
+          </div>
+          <p className="mt-1 text-caption text-label2">
+            The same session stays on one account, so a conversation never jumps mid-thread.
+          </p>
         </div>
-        <div className="row !py-3">
-          <span className="text-callout text-label flex-1 min-w-0">Keep sessions on one account</span>
-          <Switch
-            label="Keep sessions on one account"
-            checked={routing.session_affinity}
-            onChange={(v) => res.set({ ...routing, session_affinity: v })}
-          />
+        <div className="row !block !py-3">
+          <div className="flex items-center gap-3">
+            <span className="text-callout text-label flex-1 min-w-0">Failover attempts</span>
+            <NumField
+              value={routing.failover.max_attempts}
+              min={1}
+              onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
+            />
+          </div>
+          <p className="mt-1 text-caption text-label2">
+            How many tries one request gets before its error is returned.
+          </p>
         </div>
-        <div className="row !py-3">
-          <span className="text-callout text-label flex-1 min-w-0">Failover attempts</span>
-          <NumField
-            value={routing.failover.max_attempts}
-            min={1}
-            onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
-          />
+        <div className="row !block !py-3">
+          <div className="flex items-center gap-3">
+            <label className="text-callout text-label flex-1 min-w-0" htmlFor="fo-cooldown">
+              Cooldown
+            </label>
+            <input
+              id="fo-cooldown"
+              value={cooldownEdit ?? shortCooldown(routing?.failover.cooldown ?? "")}
+              onFocus={() => setCooldownEdit(routing?.failover.cooldown ?? "")}
+              onBlur={() => setCooldownEdit(null)}
+              onChange={(e) => {
+                const text = e.target.value;
+                setCooldownEdit(text);
+                if (routing && isDuration(text)) res.set({ ...routing, failover: { ...routing.failover, cooldown: text } });
+              }}
+              placeholder="5m"
+              className="field w-24 tnum text-right"
+              style={isDuration(cooldown) ? undefined : { boxShadow: "0 0 0 1.5px rgb(255 69 58 / 0.55)" }}
+            />
+          </div>
+          <p className="mt-1 text-caption text-label2">
+            {isDuration(cooldown)
+              ? "How long a quota- or auth-failed account is skipped before it is tried again."
+              : "Use a duration like 5m, 90s or 1h."}
+          </p>
         </div>
-        <div className="row !py-3">
-          <label className="text-callout text-label flex-1 min-w-0" htmlFor="fo-cooldown">
-            Cooldown
-          </label>
-          <input
-            id="fo-cooldown"
-            value={cooldownEdit ?? shortCooldown(routing?.failover.cooldown ?? "")}
-            onFocus={() => setCooldownEdit(routing?.failover.cooldown ?? "")}
-            onBlur={() => setCooldownEdit(null)}
-            onChange={(e) => {
-              const text = e.target.value;
-              setCooldownEdit(text);
-              if (routing && isDuration(text)) res.set({ ...routing, failover: { ...routing.failover, cooldown: text } });
-            }}
-            placeholder="5m"
-            className="field w-24 tnum text-right"
-            style={isDuration(cooldown) ? undefined : { boxShadow: "0 0 0 1.5px rgb(255 69 58 / 0.55)" }}
-          />
-        </div>
-        {!isDuration(cooldown) && (
-          <p className="row !min-h-0 !py-2 text-caption text-label2">5m, 90s or 1h</p>
-        )}
         {pins.length > 0 && (
           <div className="row !block !py-3">
             <span className="block text-footnote text-label2 mb-2">Pinned routes</span>
@@ -1423,87 +1461,7 @@ function AccessSection({
   version: string;
   uptime: number | null;
 }) {
-  const toast = useToast();
-  const [hasSecret, setHasSecret] = useState<boolean | null>(null);
-  const [secret, setSecret] = useState("");
-  const [copied, setCopied] = useState(false);
-  const [confirmRotate, setConfirmRotate] = useState(false);
-  const [rotating, setRotating] = useState(false);
-  const [rotated, setRotated] = useState(false);
-  const [pwOpen, setPwOpen] = useState(false);
-  const [current, setCurrent] = useState("");
-  const [next, setNext] = useState("");
-  const [pwBusy, setPwBusy] = useState(false);
-  const [confirmSignOut, setConfirmSignOut] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
-
   const settings = res.data;
-  const secretSet = hasSecret ?? settings?.auth.has_secret ?? false;
-
-  const rotate = async () => {
-    setRotating(true);
-    try {
-      const reply = await api.updateAuth("gateway", true);
-      // The only moment the secret reaches a browser. Keep it in local state:
-      // asking settings() again would 401 in gateway mode and leave the page
-      // inert with the new secret already live on disk.
-      const minted = reply.auth.gateway_secret ?? "";
-      setSecret(minted);
-      setHasSecret(true);
-      setRotated(true);
-      setCopied(false);
-      setConfirmRotate(false);
-      toast(
-        minted ? "ok" : "err",
-        minted
-          ? "New gateway secret — paste it into the gateway now"
-          : "The engine rotated the secret but sent no value — read it from the config on the host",
-      );
-    } catch (e) {
-      toast("err", errText(e, "Could not rotate the secret"));
-      setConfirmRotate(false);
-    } finally {
-      setRotating(false);
-    }
-  };
-
-  const copySecret = async () => {
-    try {
-      await navigator.clipboard.writeText(secret);
-      setCopied(true);
-    } catch {
-      toast("err", "Clipboard blocked — select the secret and copy it by hand");
-    }
-  };
-
-  const savePassword = async () => {
-    if (!current || !next) {
-      toast("err", "Type the current and the new password");
-      return;
-    }
-    setPwBusy(true);
-    try {
-      await api.setPassword(current, next);
-      toast("ok", "Password changed");
-      setPwOpen(false);
-      setCurrent("");
-      setNext("");
-    } catch (e) {
-      toast("err", errText(e, "Could not change the password"));
-    } finally {
-      setPwBusy(false);
-    }
-  };
-
-  const signOut = async () => {
-    setSigningOut(true);
-    try {
-      await api.logout();
-    } catch {
-      /* leave anyway */
-    }
-    window.location.reload();
-  };
 
   return (
     <section>
@@ -1512,135 +1470,127 @@ function AccessSection({
       {settings === null ? (
         !res.error && <Skeleton h={60} />
       ) : (
+        <div className="card">
+          {[
+            ["Gateway trust", settings.auth.auth_mode === "gateway" ? "gateway trust" : "password"],
+            ["Address", `${settings.bind.host}:${settings.bind.port}`],
+            ...(version !== "" ? [["Version", version] as [string, string]] : []),
+            ...(uptime !== null ? [["Uptime", fmtUptime(uptime)] as [string, string]] : []),
+          ].map(([label, value]) => (
+            <div key={label} className="row !py-3">
+              <span className="text-callout text-label2">{label}</span>
+              <span className="ml-auto text-footnote text-label tnum truncate" title={value}>{value}</span>
+            </div>
+          ))}
+          {settings.first_run && (
+            <p className="row !min-h-0 !py-2.5 text-footnote" style={{ color: "var(--color-orange)" }}>
+              no config.yaml yet — defaults are in use
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* ---------- raw config ---------- */
+
+function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () => void }) {
+  const toast = useToast();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; restart: boolean } | null>(null);
+
+  const loaded = res.data?.config_yaml ?? "";
+  // A save writes the normalized reply back into draft; until then the
+  // textarea follows the loaded document without an effect.
+  const text = draft ?? loaded;
+
+  const save = async () => {
+    if (!text.trim()) {
+      setError("The config is empty — nothing was saved.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const reply = await api.saveConfig(text);
+      res.set(reply);
+      setDraft(reply.config_yaml ?? text);
+      const reasons = reply.restart_reasons ?? [];
+      if (reply.restart_required) {
+        setNotice({
+          text: `Saved. Restart hangar to apply ${reasons.length > 0 ? reasons.join(", ") : "the new settings"}.`,
+          restart: true,
+        });
+        toast("ok", "Config saved — restart to apply");
+      } else {
+        setNotice({ text: "Saved. The new config is live.", restart: false });
+        toast("ok", "Config saved");
+      }
+      onSaved();
+    } catch (e) {
+      setError(errText(e, "Could not save the config"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section>
+      <div className="flex items-center justify-between gap-3 mb-2">
+        <h2 className="sec-h !mb-0">Config file</h2>
+        <button className="btn btn-primary btn-sm" onClick={() => void save()} disabled={saving || res.data === null}>
+          {saving ? "Saving…" : "Save"}
+        </button>
+      </div>
+      {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
+      {res.data === null ? (
+        !res.error && <Skeleton h={140} />
+      ) : (
         <>
           <div className="card">
-            {[
-              ["Gateway trust", settings.auth.auth_mode === "gateway" ? "gateway trust" : "password"],
-              ["Address", `${settings.bind.host}:${settings.bind.port}`],
-              ...(version !== "" ? [["Version", version] as [string, string]] : []),
-              ...(uptime !== null ? [["Uptime", fmtUptime(uptime)] as [string, string]] : []),
-            ].map(([label, value]) => (
-              <div key={label} className="row !py-3">
-                <span className="text-callout text-label2">{label}</span>
-                <span className="ml-auto text-footnote text-label tnum truncate" title={value}>{value}</span>
-              </div>
-            ))}
-            {settings.first_run && (
-              <p className="row !min-h-0 !py-2.5 text-footnote" style={{ color: "var(--color-orange)" }}>
-                no config.yaml yet — defaults are in use
-              </p>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2 mt-3">
-            <button className="btn btn-secondary" onClick={() => setPwOpen((v) => !v)} disabled={pwBusy}>
-              Change password
-            </button>
-            <button className="btn btn-secondary" disabled={signingOut} onClick={() => setConfirmSignOut(true)}>
-              {signingOut ? "Signing out…" : "Sign out"}
-            </button>
-          </div>
-
-          {settings.auth.auth_mode === "gateway" && (
-            <div className="card mt-3">
-              <div className="row !py-3">
-                <span className="text-callout text-label2">Gateway secret</span>
-                <span className="ml-auto text-footnote text-label">{secretSet ? "set" : "not set"}</span>
-              </div>
-              <div className="row !py-3">
-                <button
-                  className="btn btn-quiet-danger btn-full"
-                  onClick={() => setConfirmRotate(true)}
-                  disabled={rotating}
-                >
-                  Regenerate secret
-                </button>
-              </div>
-              {rotated && !secret && (
-                <p className="row !min-h-0 !py-2.5 text-caption text-label2">
-                  Rotated — the gateway keeps the old value until you update it.
-                </p>
-              )}
+            <div className="row !block !py-3">
+              <textarea
+                aria-label="config.yaml"
+                spellCheck={false}
+                value={text}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  setNotice(null);
+                }}
+                className="field w-full"
+                style={{
+                  minHeight: 320,
+                  resize: "vertical",
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                  fontSize: 12,
+                  lineHeight: 1.55,
+                  whiteSpace: "pre",
+                  overflowX: "auto",
+                }}
+              />
             </div>
+          </div>
+          <p className="mt-2 px-1 text-caption text-label2">
+            Everything the panel does not expose lives here. The gateway secret and key hashes stay masked; saving keeps the stored values.
+          </p>
+          {error && (
+            <p className="mt-2 px-1 text-footnote" style={{ color: "var(--color-red)" }}>
+              {error}
+            </p>
           )}
-
-          {pwOpen && (
-            <div className="card mt-3">
-              <div className="row !block !py-3.5">
-                <div className="flex flex-col gap-2.5">
-                  <input
-                    type="password"
-                    value={current}
-                    onChange={(e) => setCurrent(e.target.value)}
-                    placeholder="Current password"
-                    aria-label="Current password"
-                    disabled={pwBusy}
-                    className="field w-full sm:w-56"
-                  />
-                  <input
-                    type="password"
-                    value={next}
-                    onChange={(e) => setNext(e.target.value)}
-                    placeholder="New password"
-                    aria-label="New password"
-                    disabled={pwBusy}
-                    className="field w-full sm:w-56"
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !pwBusy) void savePassword();
-                    }}
-                  />
-                </div>
-              </div>
-              <div className="row !py-3">
-                <button className="btn btn-primary btn-full" onClick={() => void savePassword()} disabled={pwBusy}>
-                  {pwBusy ? "Saving…" : "Save password"}
-                </button>
-              </div>
-            </div>
+          {notice && (
+            <p
+              className="mt-2 px-1 text-footnote"
+              style={{ color: notice.restart ? "var(--color-orange)" : "var(--color-green)" }}
+            >
+              {notice.text}
+            </p>
           )}
         </>
-      )}
-
-      {confirmRotate && (
-        <ConfirmSheet
-          title="Rotate the gateway secret?"
-          message="The new value is shown once and the old one stops working at the gateway — until you paste the new one in, this panel and every machine behind it are locked out of admin."
-          confirmLabel={rotating ? "Rotating…" : "Yes, rotate"}
-          busy={rotating}
-          onClose={() => setConfirmRotate(false)}
-          onConfirm={() => void rotate()}
-        />
-      )}
-
-      {secret && (
-        <Sheet
-          title="Gateway secret"
-          sub="Copy this now — the engine will not show it again"
-          onClose={() => {
-            setSecret("");
-            setCopied(false);
-          }}
-          closeLabel="Done"
-          label="Gateway secret"
-          action={{ label: copied ? "Copied" : "Copy secret", onClick: () => void copySecret() }}
-        >
-          <p className="text-footnote text-label2 leading-relaxed mb-3">
-            Paste it into the gateway before leaving this page.
-          </p>
-          <code className="block text-footnote text-green break-all select-all rounded-[10px] px-3.5 py-3" style={{ background: "var(--color-fill)" }}>
-            {secret}
-          </code>
-        </Sheet>
-      )}
-
-      {confirmSignOut && (
-        <ConfirmSheet
-          title="Sign out?"
-          message="You will need the admin password (or the gateway login) to get back in."
-          confirmLabel={signingOut ? "Signing out…" : "Sign out"}
-          busy={signingOut}
-          onClose={() => setConfirmSignOut(false)}
-          onConfirm={() => void signOut()}
-        />
       )}
     </section>
   );

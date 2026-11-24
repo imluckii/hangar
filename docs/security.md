@@ -87,7 +87,7 @@ Mint keys before exposing.
 - Provider OAuth tokens live in files under `data_dir` (never in
   config.yaml), written with restrictive permissions.
 - config.yaml is written atomically at mode `0600` (it holds the password
-  hash and key hashes).
+  hash and key hashes); the previous file is kept as `config.yaml.bak`.
 - The systemd unit installed by `hangar service install` sets `UMask=0077`
   so runtime-created files (usage db, auth files) stay owner-only.
 

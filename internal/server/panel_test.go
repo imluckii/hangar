@@ -207,7 +207,10 @@ func TestAdminAccountsExposeLimits(t *testing.T) {
 // ---- settings ----
 
 func TestAdminSettingsRoundTrip(t *testing.T) {
-	h := newHarness(t, nil)
+	keyHash := auth.HashKey("fleet-key")
+	h := newHarness(t, func(c *config.Config) {
+		c.APIKeys = []config.APIKey{{Name: "fleet", KeyHash: keyHash}}
+	})
 	base := h.srv.URL
 
 	var got struct {
@@ -226,44 +229,67 @@ func TestAdminSettingsRoundTrip(t *testing.T) {
 	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/settings", "", &got); code != 200 {
 		t.Fatal("settings GET failed")
 	}
-	diskYAML, err := os.ReadFile(h.cfgMgr.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.FirstRun || !strings.Contains(string(diskYAML), "server:") {
+	if got.FirstRun || !strings.Contains(got.ConfigYaml, "server:") {
 		t.Errorf("settings = %+v", got)
 	}
-	// The GET must not carry the raw file or the gateway secret: both are
-	// credentials-adjacent and the panel only needs has_secret.
-	if got.ConfigYaml != "" || got.Auth.GatewaySecret != "" {
-		t.Errorf("settings leaked config_yaml=%q gateway_secret=%q", got.ConfigYaml, got.Auth.GatewaySecret)
+	// The GET carries the raw YAML for the editor, but never a real
+	// credential: hashes become the mask and the gateway secret stays hidden.
+	if !strings.Contains(got.ConfigYaml, config.MaskedValue) {
+		t.Errorf("config_yaml is not masked:\n%s", got.ConfigYaml)
+	}
+	if strings.Contains(got.ConfigYaml, keyHash) || got.Auth.GatewaySecret != "" {
+		t.Errorf("settings leaked a credential: yaml=%q gateway_secret=%q", got.ConfigYaml, got.Auth.GatewaySecret)
+	}
+	if _, err := config.ParseEditable([]byte(got.ConfigYaml), h.cfgMgr.Current()); err != nil {
+		t.Fatalf("config_yaml does not round-trip: %v", err)
 	}
 
-	// Bind write-back lands in config.yaml.
-	if code, body := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings",
-		`{"bind":{"host":"","port":18080}}`, nil); code != 200 {
-		t.Fatalf("bind PUT: %d %s", code, body)
-	}
-	disk, _ := config.Load(h.cfgMgr.Path())
-	if disk.Server.Bind != ":18080" {
-		t.Errorf("bind on disk = %q", disk.Server.Bind)
-	}
-
-	// Raw YAML write-back: valid doc persists + goes live, invalid rejected.
-	raw := strings.Replace(string(diskYAML), "fill-first", "round-robin", 1)
+	// Raw YAML write-back: valid doc persists + goes live, masked credentials
+	// come back from the live snapshot, invalid rejects.
+	raw := strings.Replace(got.ConfigYaml, "fill-first", "round-robin", 1)
 	var put struct {
-		ConfigYaml string `json:"config_yaml"`
+		ConfigYaml      string   `json:"config_yaml"`
+		RestartRequired bool     `json:"restart_required"`
+		RestartReasons  []string `json:"restart_reasons"`
 	}
-	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings",
+	if code, body := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings",
 		`{"config_yaml":`+mustJSON(t, raw)+`}`, &put); code != 200 {
-		t.Fatal("yaml PUT failed")
+		t.Fatalf("yaml PUT: %d %s", code, body)
 	}
 	if h.cfgMgr.Current().Routing.Strategy != config.StrategyRoundRobin {
 		t.Errorf("live strategy = %q", h.cfgMgr.Current().Routing.Strategy)
 	}
+	if put.RestartRequired {
+		t.Errorf("routing-only save demanded a restart: %v", put.RestartReasons)
+	}
+	disk, err := config.Load(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(disk.APIKeys) != 1 || disk.APIKeys[0].KeyHash != keyHash {
+		t.Errorf("masked key hash was not restored: %+v", disk.APIKeys)
+	}
 	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings",
 		`{"config_yaml":"routing:\n  strategy: nonsense\n"}`, nil); code != 400 {
 		t.Errorf("invalid yaml accepted: %d", code)
+	}
+
+	// Bind write-back lands in config.yaml and honestly asks for a restart:
+	// the listener was built at startup.
+	var bindReply struct {
+		RestartRequired bool     `json:"restart_required"`
+		RestartReasons  []string `json:"restart_reasons"`
+	}
+	if code, body := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings",
+		`{"bind":{"host":"","port":18080}}`, &bindReply); code != 200 {
+		t.Fatalf("bind PUT: %d %s", code, body)
+	}
+	disk, _ = config.Load(h.cfgMgr.Path())
+	if disk.Server.Bind != ":18080" {
+		t.Errorf("bind on disk = %q", disk.Server.Bind)
+	}
+	if !bindReply.RestartRequired || len(bindReply.RestartReasons) == 0 || bindReply.RestartReasons[0] != "server.bind" {
+		t.Errorf("bind reply = %+v, want restart_required with server.bind", bindReply)
 	}
 }
 

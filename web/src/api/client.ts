@@ -18,6 +18,7 @@ import type {
   RequestEvent,
   Routing,
   Settings,
+  SettingsSaveReply,
   StreamEvent,
   StreamGap,
   Summary,
@@ -354,8 +355,11 @@ export const api = {
       failover: r.failover,
     }),
 
-  /** No config_yaml and no gateway secret here — the write-only contract. */
+  /** The GET carries config.yaml with credentials masked. */
   settings: () => get<Settings>("/api/admin/settings"),
+  /** Validate + save the raw config; the reply says whether a restart is needed. */
+  saveConfig: (config_yaml: string) =>
+    put<SettingsSaveReply>("/api/admin/settings", { config_yaml }),
   /** Mint/rotate reply carries the new secret exactly once. */
   updateAuth: (auth_mode: string, regenerate_secret: boolean, password?: string) =>
     post<AuthUpdateReply>("/api/admin/settings/auth", {
