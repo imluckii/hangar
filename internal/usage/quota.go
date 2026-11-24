@@ -27,7 +27,27 @@ const (
 	// quotaDedupWindow: an unchanged snapshot for an account is skipped
 	// when the account's last row is younger than this.
 	quotaDedupWindow = 60 * time.Second
+
+	// quotaWindowDedupWindow: same idea for polled per-window rows. The
+	// poller and the 5-minute sampler can land seconds apart, so a slightly
+	// wider window keeps one row per cadence instead of two.
+	quotaWindowDedupWindow = 90 * time.Second
 )
+
+// QuotaWindowSnapshot is one polled usage window (OpenCode Go rolling /
+// weekly / monthly, Z.AI 5-hour / weekly, Grok weekly, Cursor models). Unlike
+// QuotaSnapshot's primary/secondary pair it keeps the upstream window key and
+// human label, so history stays readable per provider after a restart.
+type QuotaWindowSnapshot struct {
+	TS            time.Time  `json:"ts"`
+	AccountID     string     `json:"account_id"`
+	Provider      string     `json:"provider,omitempty"`
+	Key           string     `json:"key"`
+	Label         string     `json:"label"`
+	PercentUsed   float64    `json:"percent_used"`
+	WindowSeconds int64      `json:"window_seconds,omitempty"`
+	ResetsAt      *time.Time `json:"resets_at,omitempty"`
+}
 
 // QuotaSnapshot is one persisted usage-window reading for one account.
 // PrimaryUsed/SecondaryUsed of -1 mean that window was absent on the
@@ -49,6 +69,13 @@ type QuotaStore interface {
 	// RecordQuota queues one snapshot write; drops (with a log line) when
 	// the buffer is full.
 	RecordQuota(snap QuotaSnapshot)
+	// RecordQuotaWindows queues polled per-window rows (one per provider
+	// window, keeping its key and label); drops when the buffer is full.
+	RecordQuotaWindows(snaps []QuotaWindowSnapshot)
+	// QuotaWindowSeries returns polled window rows with TS >= since, oldest
+	// first, at most limit (clamped to [1, 5000]). accountID empty means
+	// every account.
+	QuotaWindowSeries(ctx context.Context, since time.Time, accountID string, limit int) ([]QuotaWindowSnapshot, error)
 	// QuotaRows returns rows with TS >= since, oldest first, at most limit
 	// (clamped to [1, 5000]). It pages the whole window by time cursor, so a
 	// row cap no longer truncates the window: when the window holds more
@@ -103,6 +130,137 @@ func (s *Store) RecordQuota(snap QuotaSnapshot) {
 		s.droppedQuota.Add(1)
 		s.logDrop("quota write queue full; dropping snapshot", "account", snap.AccountID)
 	}
+}
+
+// RecordQuotaWindows implements QuotaStore: every polled window row goes on
+// the same buffered queue as header snapshots, so a slow disk never blocks
+// the reporter. Rows older than the quota retention are dropped outright;
+// rows with no account or window key cannot be read back and are ignored.
+func (s *Store) RecordQuotaWindows(snaps []QuotaWindowSnapshot) {
+	for _, snap := range snaps {
+		if snap.TS.IsZero() {
+			snap.TS = s.now()
+		}
+		if snap.AccountID == "" || snap.Key == "" {
+			continue
+		}
+		if snap.TS.Before(s.now().Add(-quotaRetention)) {
+			continue
+		}
+		enqueued := false
+		s.chMu.RLock()
+		if !s.closed {
+			select {
+			case s.quotaWindowCh <- snap:
+				enqueued = true
+			default:
+			}
+		}
+		s.chMu.RUnlock()
+		if !enqueued {
+			s.droppedQuotaWindows.Add(1)
+			s.logDrop("quota window write queue full; dropping snapshot",
+				"account", snap.AccountID, "window", snap.Key)
+		}
+	}
+}
+
+// insertQuotaWindow appends one polled window row, deduplicated per
+// (account, window): unchanged values within quotaWindowDedupWindow are
+// skipped, and a row older than what is already stored never regresses the
+// series. Runs on the writer goroutine.
+func (s *Store) insertQuotaWindow(snap QuotaWindowSnapshot) error {
+	var (
+		lastTs    int64
+		lastPct   float64
+		lastSecs  int64
+		lastReset sql.NullInt64
+	)
+	err := s.db.QueryRow(
+		`SELECT ts, percent_used, window_seconds, resets_at
+		 FROM quota_windows WHERE account_id = ? AND window_key = ?
+		 ORDER BY ts DESC, rowid DESC LIMIT 1`,
+		snap.AccountID, snap.Key,
+	).Scan(&lastTs, &lastPct, &lastSecs, &lastReset)
+	switch {
+	case err == nil:
+		if snap.TS.Unix() < lastTs {
+			return nil // a stale report must not rewrite history backwards
+		}
+		resetSame := (!lastReset.Valid && snap.ResetsAt == nil) ||
+			(lastReset.Valid && snap.ResetsAt != nil && lastReset.Int64 == snap.ResetsAt.Unix())
+		unchanged := eqWithin(lastPct, snap.PercentUsed) &&
+			lastSecs == snap.WindowSeconds && resetSame
+		fresh := snap.TS.Sub(time.Unix(lastTs, 0)) <= quotaWindowDedupWindow
+		if unchanged && fresh {
+			return nil
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		// first row for this account+window: fall through to the insert
+	default:
+		return fmt.Errorf("usage: quota window dedup lookup: %w", err)
+	}
+	var resetArg any
+	if snap.ResetsAt != nil {
+		resetArg = snap.ResetsAt.Unix()
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO quota_windows
+		 (ts, account_id, provider, window_key, window_label, percent_used, window_seconds, resets_at)
+		 VALUES (?,?,?,?,?,?,?,?)`,
+		snap.TS.Unix(), snap.AccountID, snap.Provider, snap.Key, snap.Label,
+		snap.PercentUsed, snap.WindowSeconds, resetArg)
+	if err != nil {
+		return fmt.Errorf("usage: quota window insert: %w", err)
+	}
+	return nil
+}
+
+// QuotaWindowSeries implements QuotaStore: polled window history, oldest
+// first, bounded by limit.
+func (s *Store) QuotaWindowSeries(ctx context.Context, since time.Time, accountID string, limit int) ([]QuotaWindowSnapshot, error) {
+	if limit <= 0 {
+		limit = 5000
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	query := `SELECT ts, account_id, provider, window_key, window_label,
+		percent_used, window_seconds, resets_at FROM quota_windows WHERE ts >= ?`
+	args := []any{since.Unix()}
+	if accountID != "" {
+		query += " AND account_id = ?"
+		args = append(args, accountID)
+	}
+	query += " ORDER BY ts ASC, rowid ASC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("usage: quota windows: %w", err)
+	}
+	defer rows.Close()
+	out := make([]QuotaWindowSnapshot, 0, 128)
+	for rows.Next() {
+		var (
+			q      QuotaWindowSnapshot
+			ts     int64
+			resets sql.NullInt64
+		)
+		if err := rows.Scan(&ts, &q.AccountID, &q.Provider, &q.Key, &q.Label,
+			&q.PercentUsed, &q.WindowSeconds, &resets); err != nil {
+			return nil, fmt.Errorf("usage: quota windows: %w", err)
+		}
+		q.TS = time.Unix(ts, 0).UTC()
+		if resets.Valid {
+			t := time.Unix(resets.Int64, 0).UTC()
+			q.ResetsAt = &t
+		}
+		out = append(out, q)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("usage: quota windows: %w", err)
+	}
+	return out, nil
 }
 
 // insertQuota appends one row, deduplicated: an unchanged snapshot for an
@@ -321,6 +479,30 @@ func (s *Store) pruneQuota(ctx context.Context) (int64, error) {
 		n, err := res.RowsAffected()
 		if err != nil {
 			return total, fmt.Errorf("usage: quota prune: %w", err)
+		}
+		total += n
+		if n < sweepChunk || ctx.Err() != nil {
+			return total, nil
+		}
+	}
+}
+
+// pruneQuotaWindows drops polled window rows older than the quota retention,
+// in the same bounded chunks as the header snapshot prune.
+func (s *Store) pruneQuotaWindows(ctx context.Context) (int64, error) {
+	cutoff := s.now().Add(-quotaRetention).Unix()
+	var total int64
+	for {
+		res, err := s.db.ExecContext(ctx,
+			`DELETE FROM quota_windows WHERE rowid IN (
+			   SELECT rowid FROM quota_windows WHERE ts < ? LIMIT ?)`,
+			cutoff, sweepChunk)
+		if err != nil {
+			return total, fmt.Errorf("usage: quota window prune: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("usage: quota window prune: %w", err)
 		}
 		total += n
 		if n < sweepChunk || ctx.Err() != nil {

@@ -32,10 +32,11 @@ type Store struct {
 
 	retention time.Duration
 
-	writeCh chan Event
-	quotaCh chan QuotaSnapshot
-	done    chan struct{}
-	wg      sync.WaitGroup
+	writeCh       chan Event
+	quotaCh       chan QuotaSnapshot
+	quotaWindowCh chan QuotaWindowSnapshot
+	done          chan struct{}
+	wg            sync.WaitGroup
 
 	// chMu guards closed and the queue sends: Record may not send on a
 	// closed channel, and Close may not close one under a live sender.
@@ -55,21 +56,23 @@ type Store struct {
 	catalogHash string
 
 	// Health counters, exposed through Stats().
-	droppedEvents  atomic.Int64
-	droppedQuota   atomic.Int64
-	droppedRows    atomic.Int64
-	retriedBatches atomic.Int64
-	lastDropLog    atomic.Int64 // unix nanos of the last rate-limited drop log
+	droppedEvents       atomic.Int64
+	droppedQuota        atomic.Int64
+	droppedQuotaWindows atomic.Int64
+	droppedRows         atomic.Int64
+	retriedBatches      atomic.Int64
+	lastDropLog         atomic.Int64 // unix nanos of the last rate-limited drop log
 }
 
 // StoreStats is a snapshot of the store's loss counters. Non-zero drop
 // counts mean events reached the live feed but not the database (queue full)
 // or a batch failed twice and was discarded.
 type StoreStats struct {
-	DroppedEvents  int64 `json:"dropped_events"`
-	DroppedQuota   int64 `json:"dropped_quota"`
-	DroppedRows    int64 `json:"dropped_rows"`
-	RetriedBatches int64 `json:"retried_batches"`
+	DroppedEvents       int64 `json:"dropped_events"`
+	DroppedQuota        int64 `json:"dropped_quota"`
+	DroppedQuotaWindows int64 `json:"dropped_quota_windows"`
+	DroppedRows         int64 `json:"dropped_rows"`
+	RetriedBatches      int64 `json:"retried_batches"`
 }
 
 // Options configures Open.
@@ -87,6 +90,9 @@ type Options struct {
 type Query interface {
 	Recent(ctx context.Context, limit int) ([]Event, error)
 	Aggregate(ctx context.Context, q AggregateQuery) ([]AggRow, error)
+	// Insights is the per-model/per-session/per-client read model the
+	// admin insights endpoint serves.
+	Insights(ctx context.Context, q InsightsQuery) (Insights, error)
 	StatsSince(ctx context.Context, since time.Time) (TimeStats, error)
 	Subscribe(fn func(Event)) (cancel func())
 	// DataStart returns the timestamp of the oldest retained event (the
@@ -133,14 +139,15 @@ func Open(path string, opts Options) (*Store, error) {
 		}
 	}
 	s := &Store{
-		db:        db,
-		logger:    opts.Logger,
-		now:       opts.Now,
-		retention: opts.Retention,
-		writeCh:   make(chan Event, writeQueueSize),
-		quotaCh:   make(chan QuotaSnapshot, quotaQueueSize),
-		done:      make(chan struct{}),
-		subs:      make(map[int]func(Event)),
+		db:            db,
+		logger:        opts.Logger,
+		now:           opts.Now,
+		retention:     opts.Retention,
+		writeCh:       make(chan Event, writeQueueSize),
+		quotaCh:       make(chan QuotaSnapshot, quotaQueueSize),
+		quotaWindowCh: make(chan QuotaWindowSnapshot, quotaQueueSize),
+		done:          make(chan struct{}),
+		subs:          make(map[int]func(Event)),
 	}
 	if err := s.migrate(); err != nil {
 		db.Close()
@@ -178,6 +185,11 @@ func Open(path string, opts Options) (*Store, error) {
 		s.logger.Warn("quota history prune failed", "error", err)
 	} else if n > 0 {
 		s.logger.Info("quota history prune", "deleted", n)
+	}
+	if n, err := s.pruneQuotaWindows(context.Background()); err != nil {
+		s.logger.Warn("quota window prune failed", "error", err)
+	} else if n > 0 {
+		s.logger.Info("quota window prune", "deleted", n)
 	}
 	s.wg.Add(1)
 	go s.writeLoop()
@@ -225,6 +237,9 @@ CREATE INDEX IF NOT EXISTS idx_requests_account ON requests (account, ts);
 	}
 	if err := s.migrateV4(); err != nil {
 		return fmt.Errorf("usage: migrate v4: %w", err)
+	}
+	if err := s.migrateV5(); err != nil {
+		return fmt.Errorf("usage: migrate v5: %w", err)
 	}
 	return nil
 }
@@ -344,6 +359,43 @@ func (s *Store) migrateV4() error {
 		   WHERE effort <> lower(trim(effort))`,
 		`UPDATE requests SET effort = substr(effort, 1, 16)
 		   WHERE length(effort) > 16`,
+	})
+}
+
+// migrateV5 adds polled per-window quota history: every provider the
+// background pollers cover (OpenCode Go, Z.AI, Grok, Cursor) keeps its own
+// rows with the upstream window key and label, so a restart no longer loses
+// what was last observed. Separate from quota_snapshots, whose
+// primary/secondary shape stays the Codex header contract.
+func (s *Store) migrateV5() error {
+	version, err := s.userVersion()
+	if err != nil {
+		return err
+	}
+	if version >= 5 {
+		return nil
+	}
+	return s.applyMigration(5, []string{
+		`CREATE TABLE IF NOT EXISTS quota_windows (
+		   ts             INTEGER NOT NULL,          -- unix seconds
+		   account_id     TEXT    NOT NULL,
+		   provider       TEXT    NOT NULL DEFAULT '',
+		   window_key     TEXT    NOT NULL,
+		   window_label   TEXT    NOT NULL DEFAULT '',
+		   percent_used   REAL    NOT NULL,
+		   window_seconds INTEGER NOT NULL DEFAULT 0,
+		   resets_at      INTEGER                    -- unix seconds, NULL = not reported
+		 )`,
+		`CREATE INDEX IF NOT EXISTS idx_quota_windows_ts
+		   ON quota_windows (ts)`,
+		`CREATE INDEX IF NOT EXISTS idx_quota_windows_account
+		   ON quota_windows (account_id, window_key, ts)`,
+		// Insights groups by session and by distinct user agent; both were
+		// unindexed. Partial on session keeps the empty (headerless) rows out.
+		`CREATE INDEX IF NOT EXISTS idx_requests_session
+		   ON requests (session, ts) WHERE session != ''`,
+		`CREATE INDEX IF NOT EXISTS idx_requests_user_agent
+		   ON requests (user_agent, ts)`,
 	})
 }
 
@@ -501,16 +553,18 @@ func (s *Store) logDrop(msg string, args ...any) {
 	s.logger.Warn(msg, append(args,
 		"dropped_events", st.DroppedEvents,
 		"dropped_quota", st.DroppedQuota,
+		"dropped_quota_windows", st.DroppedQuotaWindows,
 		"dropped_rows", st.DroppedRows)...)
 }
 
 // Stats reports the store's loss counters.
 func (s *Store) Stats() StoreStats {
 	return StoreStats{
-		DroppedEvents:  s.droppedEvents.Load(),
-		DroppedQuota:   s.droppedQuota.Load(),
-		DroppedRows:    s.droppedRows.Load(),
-		RetriedBatches: s.retriedBatches.Load(),
+		DroppedEvents:       s.droppedEvents.Load(),
+		DroppedQuota:        s.droppedQuota.Load(),
+		DroppedQuotaWindows: s.droppedQuotaWindows.Load(),
+		DroppedRows:         s.droppedRows.Load(),
+		RetriedBatches:      s.retriedBatches.Load(),
 	}
 }
 
@@ -581,6 +635,22 @@ func (s *Store) writeLoop() {
 					s.logger.Error("quota insert failed", "account", snap.AccountID, "error", err)
 				}
 			}
+		case w := <-s.quotaWindowCh:
+			batch := []QuotaWindowSnapshot{w}
+		drainQuotaWindows:
+			for len(batch) < 64 {
+				select {
+				case more := <-s.quotaWindowCh:
+					batch = append(batch, more)
+				default:
+					break drainQuotaWindows
+				}
+			}
+			for _, snap := range batch {
+				if err := s.insertQuotaWindow(snap); err != nil {
+					s.logger.Error("quota window insert failed", "account", snap.AccountID, "window", snap.Key, "error", err)
+				}
+			}
 		case <-sweep.C:
 			if s.retention > 0 {
 				if n, err := s.Sweep(context.Background()); err != nil {
@@ -594,6 +664,11 @@ func (s *Store) writeLoop() {
 			} else if n > 0 {
 				s.logger.Info("quota history prune", "deleted", n)
 			}
+			if n, err := s.pruneQuotaWindows(context.Background()); err != nil {
+				s.logger.Warn("quota window prune failed", "error", err)
+			} else if n > 0 {
+				s.logger.Info("quota window prune", "deleted", n)
+			}
 		case <-s.done:
 			for {
 				select {
@@ -605,6 +680,11 @@ func (s *Store) writeLoop() {
 				case q := <-s.quotaCh:
 					if err := s.insertQuota(q); err != nil {
 						s.logger.Error("quota insert failed on close", "error", err)
+					}
+					continue
+				case w := <-s.quotaWindowCh:
+					if err := s.insertQuotaWindow(w); err != nil {
+						s.logger.Error("quota window insert failed on close", "error", err)
 					}
 					continue
 				default:
@@ -720,6 +800,7 @@ func (s *Store) Close() error {
 		// queues can be closed without racing a sender.
 		close(s.writeCh)
 		close(s.quotaCh)
+		close(s.quotaWindowCh)
 
 		if s.readDB != nil {
 			if err := s.readDB.Close(); err != nil {
@@ -767,6 +848,9 @@ func (s *Store) FlushNow() {
 	// committed in the same or an earlier batch.
 	sentinel := Event{Time: time.Unix(0, 0), AccountID: "\x00flush"}
 	quotaSentinel := QuotaSnapshot{TS: s.now(), AccountID: "\x00flush"}
+	// Ahead of any real row: the stale-report guard would otherwise drop a
+	// sentinel stamped before the newest snapshot.
+	windowSentinel := QuotaWindowSnapshot{TS: s.now().Add(time.Hour), AccountID: "\x00flush", Key: "\x00flush", Label: "flush"}
 	s.chMu.RLock()
 	if s.closed {
 		s.chMu.RUnlock()
@@ -774,12 +858,14 @@ func (s *Store) FlushNow() {
 	}
 	s.writeCh <- sentinel
 	s.quotaCh <- quotaSentinel
+	s.quotaWindowCh <- windowSentinel
 	s.chMu.RUnlock()
 
 	deadline := time.Now().Add(5 * time.Second)
 	eventsDone := false
 	quotaDone := false
-	for time.Now().Before(deadline) && !(eventsDone && quotaDone) {
+	windowDone := false
+	for time.Now().Before(deadline) && !(eventsDone && quotaDone && windowDone) {
 		var one int
 		if !eventsDone {
 			if err := s.reader().QueryRow(
@@ -795,6 +881,14 @@ func (s *Store) FlushNow() {
 			).Scan(&one); err == nil && one > 0 {
 				_, _ = s.db.Exec("DELETE FROM quota_snapshots WHERE account_id = ?", quotaSentinel.AccountID)
 				quotaDone = true
+			}
+		}
+		if !windowDone {
+			if err := s.reader().QueryRow(
+				"SELECT COUNT(*) FROM quota_windows WHERE account_id = ?", windowSentinel.AccountID,
+			).Scan(&one); err == nil && one > 0 {
+				_, _ = s.db.Exec("DELETE FROM quota_windows WHERE account_id = ?", windowSentinel.AccountID)
+				windowDone = true
 			}
 		}
 		time.Sleep(5 * time.Millisecond)

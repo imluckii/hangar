@@ -486,3 +486,41 @@ func TestQuotaFixturesAreJSON(t *testing.T) {
 		}
 	}
 }
+
+// Polled reports persist per-window rows with their upstream key and label
+// and the observation time, while a failed check persists nothing.
+func TestQuotaWindowSnapshotsKeepLabels(t *testing.T) {
+	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(6 * time.Hour)
+	report := &quotaReport{
+		AccountID: "go", Provider: "opencode-go", Connected: true, CapturedAt: now,
+		Windows: []provider.UsageWindow{
+			{Key: "rolling", Label: "Rolling", PercentUsed: 3},
+			{Key: "weekly", Label: "Weekly", PercentUsed: 4, WindowSeconds: 7 * 24 * 3600, ResetsAt: &reset},
+		},
+	}
+	snaps := quotaWindowSnapshots(report, now.Add(time.Minute))
+	if len(snaps) != 2 {
+		t.Fatalf("snapshots = %+v, want 2", snaps)
+	}
+	if snaps[0].TS != now.Add(time.Minute) || snaps[0].Key != "rolling" || snaps[0].Label != "Rolling" {
+		t.Errorf("rolling snapshot = %+v", snaps[0])
+	}
+	if snaps[1].Key != "weekly" || snaps[1].Label != "Weekly" ||
+		snaps[1].WindowSeconds != 7*24*3600 || snaps[1].ResetsAt == nil {
+		t.Errorf("weekly snapshot = %+v", snaps[1])
+	}
+
+	// A failed check carries the last good windows but is not a new
+	// observation; a never-connected report has no windows to save.
+	stale := *report
+	stale.Stale = true
+	if got := quotaWindowSnapshots(&stale, now); got != nil {
+		t.Errorf("stale report persisted windows: %+v", got)
+	}
+	disconnected := *report
+	disconnected.Connected = false
+	if got := quotaWindowSnapshots(&disconnected, now); got != nil {
+		t.Errorf("disconnected report persisted windows: %+v", got)
+	}
+}

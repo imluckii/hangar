@@ -33,7 +33,7 @@ func userVersionOf(t *testing.T, s *Store) int {
 }
 
 // A half-applied v2 migration (one ADD COLUMN landed before the crash,
-// user_version still 0) must boot, finish the remaining steps and end at v4.
+// user_version still 0) must boot, finish the remaining steps and end at v5.
 func TestMigrationHalfAppliedRecovers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.db")
 	raw, err := sql.Open("sqlite", path)
@@ -57,8 +57,8 @@ func TestMigrationHalfAppliedRecovers(t *testing.T) {
 	_ = raw.Close()
 
 	s := openAt(t, path, Options{})
-	if v := userVersionOf(t, s); v != 4 {
-		t.Fatalf("user_version after recovery = %d, want 4", v)
+	if v := userVersionOf(t, s); v != 5 {
+		t.Fatalf("user_version after recovery = %d, want 5", v)
 	}
 	// The recovered schema is complete: a write touching every v2/v3/v4
 	// column round-trips.
@@ -79,7 +79,7 @@ func TestMigrationHalfAppliedRecovers(t *testing.T) {
 }
 
 // Replaying every step over an already-complete schema (user_version forced
-// back to 0) must not fail on "duplicate column name" and must land at v4.
+// back to 0) must not fail on "duplicate column name" and must land at v5.
 func TestMigrationReplayIsIdempotent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.db")
 	s := openAt(t, path, Options{})
@@ -91,8 +91,8 @@ func TestMigrationReplayIsIdempotent(t *testing.T) {
 	}
 
 	s = openAt(t, path, Options{})
-	if v := userVersionOf(t, s); v != 4 {
-		t.Fatalf("user_version after replay = %d, want 4", v)
+	if v := userVersionOf(t, s); v != 5 {
+		t.Fatalf("user_version after replay = %d, want 5", v)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)

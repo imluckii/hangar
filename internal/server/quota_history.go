@@ -100,6 +100,69 @@ func (s *Server) SampleQuotaSnapshots(ctx context.Context, every time.Duration) 
 			for id, snap := range s.allLimits() {
 				s.quota.RecordQuota(quotaSnapshotFrom(id, snap, time.Now()))
 			}
+			// Polled providers (OpenCode Go, Z.AI, Grok, Cursor) keep their
+			// windows in memory only between checks; re-record them on the
+			// same cadence so a restart does not lose the history.
+			s.recordPolledQuotaWindows(time.Now())
+		}
+	}
+}
+
+// quotaWindowSnapshots converts one polled report into per-window history
+// rows, keeping the upstream key and label (Rolling / Weekly / Monthly /
+// 5-hour window) rather than flattening it into primary/secondary. observedAt
+// is when the state was written. A stale or never-connected report persists
+// nothing: a failed check is not an observation, so the history shows the
+// gap honestly instead of repeating old numbers as if they were fresh.
+func quotaWindowSnapshots(report *quotaReport, observedAt time.Time) []usage.QuotaWindowSnapshot {
+	if report == nil || report.Stale || !report.Connected || len(report.Windows) == 0 {
+		return nil
+	}
+	if observedAt.IsZero() {
+		observedAt = report.CapturedAt
+	}
+	out := make([]usage.QuotaWindowSnapshot, 0, len(report.Windows))
+	for _, w := range report.Windows {
+		if w.Key == "" {
+			continue
+		}
+		label := w.Label
+		if label == "" {
+			label = w.Key
+		}
+		out = append(out, usage.QuotaWindowSnapshot{
+			TS:            observedAt,
+			AccountID:     report.AccountID,
+			Provider:      report.Provider,
+			Key:           w.Key,
+			Label:         label,
+			PercentUsed:   w.PercentUsed,
+			WindowSeconds: int64(w.WindowSeconds),
+			ResetsAt:      w.ResetsAt,
+		})
+	}
+	return out
+}
+
+// recordPolledQuotaWindows persists every in-memory poller report. Called
+// after a poll and again by the 5-minute sampler; the store's dedup keeps
+// that to one row per window per cadence.
+func (s *Server) recordPolledQuotaWindows(now time.Time) {
+	if s.quota == nil {
+		return
+	}
+	s.quotaMu.Lock()
+	reports := make([]*quotaReport, 0, len(s.quotaReports)+1)
+	for _, r := range s.quotaReports {
+		reports = append(reports, r)
+	}
+	if s.cursorReport != nil {
+		reports = append(reports, s.cursorReport)
+	}
+	s.quotaMu.Unlock()
+	for _, r := range reports {
+		if snaps := quotaWindowSnapshots(r, now); len(snaps) > 0 {
+			s.quota.RecordQuotaWindows(snaps)
 		}
 	}
 }

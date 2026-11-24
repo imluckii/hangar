@@ -218,6 +218,9 @@ func (s *Server) finishQuotaReport(report *quotaReport, windows []provider.Usage
 	s.quotaReports[report.AccountID] = report
 	s.quotaAttempts[report.AccountID] = now
 	s.quotaMu.Unlock()
+	// Persist the fresh windows right away; the sampler repeats this on the
+	// 5-minute cadence so history survives a restart even while polling.
+	s.recordPolledQuotaWindows(now)
 }
 
 // quotaErrorText keeps reports free of upstream bodies and credentials;
@@ -414,6 +417,7 @@ func (s *Server) pollCursor(ctx context.Context, cfg *config.Config, now time.Ti
 	}
 	s.quotaAttempts["cursor"] = now
 	s.quotaMu.Unlock()
+	s.recordPolledQuotaWindows(now)
 }
 
 // quotaGet performs one bounded GET with the given headers. Responses are
