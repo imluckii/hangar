@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, api } from "../api/client";
+import { BOARD_FOLD_TOKENS, foldBoard } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
 import { RANGES, resolveWindow, sumRows, type RangeId, type Window } from "../lib/ranges";
 import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
@@ -15,10 +16,9 @@ type Metric = "tokens" | "requests";
 type SpeedMetric = "latency" | "ttft" | "tok/s";
 type GroupBy = "none" | "provider" | "model" | "key" | "account" | "error_kind";
 
-/** How much of the long boards shows before "Show all". */
-const MODELS_PREVIEW = 5;
+/** How many keys show before "Show all"; the token boards fold by volume
+ *  instead (BOARD_FOLD_TOKENS). */
 const KEYS_PREVIEW = 10;
-const ACCOUNTS_PREVIEW = 3;
 
 /** Wire row plus the fields the new contract carries but api/types may lag on. */
 type Row = WireRow & { ttft_count?: number };
@@ -457,8 +457,9 @@ function Body({
     mq.addEventListener("change", on);
     return () => mq.removeEventListener("change", on);
   }, []);
-  const [showAllModels, setShowAllModels] = useState(false);
-  const [showAllAccounts, setShowAllAccounts] = useState(false);
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const [providersOpen, setProvidersOpen] = useState(false);
+  const [accountsOpen, setAccountsOpen] = useState(false);
   /** Cumulative graph: off by default, toggled from the Usage header line.
    *  The running sum covers the selected range only. */
   const [cumulative, setCumulative] = useState(false);
@@ -533,6 +534,15 @@ function Body({
 
   const providerBoard = mergeRows(provRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const providerSum = providerBoard.reduce((s, r) => s + tok(r), 0);
+  /* --- first view: every row over its board's token floor in the selected
+      range; the rest folds behind the fade. A pinned model stays up whatever
+      it carries — the same override the latency chart gives pins. --- */
+  const modelFold = foldBoard(modelBoard, {
+    tokensOf: tok,
+    floor: BOARD_FOLD_TOKENS.model,
+    keep: (r) => pinned.includes(r.group),
+  });
+  const providerFold = foldBoard(providerBoard, { tokensOf: tok, floor: BOARD_FOLD_TOKENS.provider });
 
   const accountById = new Map((accounts ?? []).map((a) => [a.id, a]));
   // Key scopes resolve to account labels; absent ids use a neutral provider
@@ -570,11 +580,62 @@ function Body({
 
   const accountBoard = mergeRows(acctRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const accountSum = accountBoard.reduce((s, r) => s + tok(r), 0);
+  const accountFold = foldBoard(accountBoard, { tokensOf: tok, floor: BOARD_FOLD_TOKENS.account });
   const providerForAccount = (id: string, acct?: Account): string | undefined => {
     if (acct?.provider) return acct.provider;
     const low = (id || "").toLowerCase();
     for (const p of ["codex", "zai", "grok", "opencode-go"]) if (low.startsWith(p)) return p;
     return undefined;
+  };
+  // one row component per board; the shown rows and the fold's render the same
+  const modelRow = (r: Row) => {
+    const prov = providerForModel(r.group);
+    return (
+      <RankRow
+        key={r.group || "unknown"}
+        color={providerColor(prov)}
+        title={
+          <span className="flex items-baseline gap-2 min-w-0">
+            <span className="tailcode shrink-0" style={{ color: providerColor(prov) }}>
+              {tailCode(r.group)}
+            </span>
+            <span className="min-w-0">{r.group || "Unknown"}</span>
+          </span>
+        }
+        meta={`${fmtInt(r.requests)} req`}
+        value={fmtCompact(tok(r))}
+        share={modelTokensSum ? tok(r) / modelTokensSum : 0}
+        bar
+        pinned={pinned.includes(r.group)}
+        onPin={() => togglePin(r.group)}
+        pinLabel={r.group}
+      />
+    );
+  };
+  const providerRow = (r: Row) => (
+    <RankRow
+      key={r.group || "other"}
+      color={providerColor(r.group)}
+      title={providerLabel(r.group)}
+      value={fmtCompact(tok(r))}
+      share={providerSum ? tok(r) / providerSum : 0}
+      bar
+      pct={providerSum ? tok(r) / providerSum : 0}
+    />
+  );
+  const accountRow = (r: Row) => {
+    const acct = accountById.get(r.group);
+    return (
+      <RankRow
+        key={r.group || "unknown"}
+        color={providerColor(providerForAccount(r.group, acct))}
+        title={displayAccountName(acct?.label, acct?.provider ?? providerForAccount(r.group, acct))}
+        meta={`${fmtInt(r.requests)} req`}
+        value={fmtCompact(tok(r))}
+        share={accountSum ? tok(r) / accountSum : 0}
+        bar
+      />
+    );
   };
 
   /* --- quota: every account that reports windows. Polled reporters keep
@@ -969,37 +1030,18 @@ function Body({
                   pinLabel={g}
                 />
               ))}
-              {(showAllModels ? modelBoard : modelBoard.slice(0, MODELS_PREVIEW)).map((r) => {
-                const prov = providerForModel(r.group);
-                return (
-                  <RankRow
-                    key={r.group || "unknown"}
-                    color={providerColor(prov)}
-                    title={
-                      <span className="flex items-baseline gap-2 min-w-0">
-                        <span className="tailcode shrink-0" style={{ color: providerColor(prov) }}>
-                          {tailCode(r.group)}
-                        </span>
-                        <span className="min-w-0">{r.group || "Unknown"}</span>
-                      </span>
-                    }
-                    meta={`${fmtInt(r.requests)} req`}
-                    value={fmtCompact(tok(r))}
-                    share={modelTokensSum ? tok(r) / modelTokensSum : 0}
-                    bar
-                    pinned={pinned.includes(r.group)}
-                    onPin={() => togglePin(r.group)}
-                    pinLabel={r.group}
-                  />
-                );
-              })}
-              {modelBoard.length > MODELS_PREVIEW && (
-                <button
-                  onClick={() => setShowAllModels((v) => !v)}
-                  className="link-btn !min-h-[44px] border-t border-sep"
+              {modelFold.shown.map(modelRow)}
+              {modelFold.hidden.length > 0 && (
+                <Fold
+                  open={modelsOpen}
+                  collapsedPx={BOARD_PEEK_PX}
+                  board
+                  moreLabel={showMore(modelFold.hidden.length, "model")}
+                  lessLabel="Show fewer"
+                  onToggle={() => setModelsOpen((v) => !v)}
                 >
-                  {showAllModels ? "Show fewer" : `Show all ${fmtInt(modelBoard.length)} models`}
-                </button>
+                  {modelFold.hidden.map(modelRow)}
+                </Fold>
               )}
             </div>
           )}
@@ -1011,51 +1053,44 @@ function Body({
             <div className="card"><Empty note="No traffic in this window" /></div>
           ) : (
             <div className="card list-cq">
-              {providerBoard.map((r) => (
-                <RankRow
-                  key={r.group || "other"}
-                  color={providerColor(r.group)}
-                  title={providerLabel(r.group)}
-                  value={fmtCompact(tok(r))}
-                  share={providerSum ? tok(r) / providerSum : 0}
-                  bar
-                  pct={providerSum ? tok(r) / providerSum : 0}
-                />
-              ))}
+              {providerFold.shown.map(providerRow)}
+              {providerFold.hidden.length > 0 && (
+                <Fold
+                  open={providersOpen}
+                  collapsedPx={BOARD_PEEK_PX}
+                  board
+                  moreLabel={showMore(providerFold.hidden.length, "provider")}
+                  lessLabel="Show fewer"
+                  onToggle={() => setProvidersOpen((v) => !v)}
+                >
+                  {providerFold.hidden.map(providerRow)}
+                </Fold>
+              )}
             </div>
           )}
         </section>
       </div>
       </div>
 
-      {/* 6 · accounts — top three, expand on demand */}
+      {/* 6 · accounts — the heavy ones, the rest folded */}
       <section className="mt-6 card-in" style={{ animationDelay: "200ms" }}>
         <h2 className="sec-h">Accounts</h2>
         {accountBoard.length === 0 ? (
           <div className="card"><Empty note="No traffic in this window" /></div>
         ) : (
           <div className="card list-cq">
-            {(showAllAccounts ? accountBoard : accountBoard.slice(0, ACCOUNTS_PREVIEW)).map((r) => {
-              const acct = accountById.get(r.group);
-              return (
-                <RankRow
-                  key={r.group || "unknown"}
-                  color={providerColor(providerForAccount(r.group, acct))}
-                  title={displayAccountName(acct?.label, acct?.provider ?? providerForAccount(r.group, acct))}
-                  meta={`${fmtInt(r.requests)} req`}
-                  value={fmtCompact(tok(r))}
-                  share={accountSum ? tok(r) / accountSum : 0}
-                  bar
-                />
-              );
-            })}
-            {accountBoard.length > ACCOUNTS_PREVIEW && (
-              <button
-                onClick={() => setShowAllAccounts((v) => !v)}
-                className="link-btn !min-h-[44px] border-t border-sep"
+            {accountFold.shown.map(accountRow)}
+            {accountFold.hidden.length > 0 && (
+              <Fold
+                open={accountsOpen}
+                collapsedPx={BOARD_PEEK_PX}
+                board
+                moreLabel={showMore(accountFold.hidden.length, "account")}
+                lessLabel="Show fewer"
+                onToggle={() => setAccountsOpen((v) => !v)}
               >
-                {showAllAccounts ? "Show fewer" : `Show all ${fmtInt(accountBoard.length)} accounts`}
-              </button>
+                {accountFold.hidden.map(accountRow)}
+              </Fold>
             )}
           </div>
         )}
@@ -1119,13 +1154,89 @@ function Body({
   );
 }
 
-/* ---------- today strip ---------- */
+/* ---------- fold ---------- */
 
 /** Collapsed-height rows before the fade hides the rest. */
 const ERRORS_COLLAPSED_PX = 92;
+/** A board's fold keeps less: the next row's title line, dissolving. */
+const BOARD_PEEK_PX = 32;
 
-/** The failures ledger: collapsed by default behind a blur fade, expands in
- *  place (height animates; the numbers themselves never tween). */
+/**
+ * A list's tail behind a blur fade, expanded in place: the Errors ledger's
+ * collapse, shared with the Usage boards. The height animates; the numbers
+ * themselves never tween. Collapsed, the tail is inert, so its rows (the
+ * Models board's are pin switches) never take focus while clipped away.
+ */
+function Fold({
+  open,
+  collapsedPx,
+  moreLabel,
+  lessLabel,
+  onToggle,
+  board,
+  children,
+}: {
+  open: boolean;
+  /** Height the tail keeps while collapsed, under the fade. */
+  collapsedPx: number;
+  moreLabel: string;
+  lessLabel: string;
+  /** Omitted where the tail is never long enough to fold. */
+  onToggle?: () => void;
+  /** A one-row peek under a top-to-bottom fade, opened on a row's hairline. */
+  board?: boolean;
+  children: ReactNode;
+}) {
+  const innerRef = useRef<HTMLDivElement>(null);
+  /** The tail's natural height — what `open` animates to. */
+  const [fullH, setFullH] = useState(0);
+
+  // Read from the tail's own size, never on click: a refresh can add rows
+  // and a resize can switch the row idiom while the fold is open. The
+  // observer's first notice is the initial measurement.
+  useEffect(() => {
+    const el = innerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setFullH(Math.ceil(el.getBoundingClientRect().height)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  return (
+    <>
+      <div
+        className={`expandable${open ? "" : " clamped"}${board ? " board-fold" : ""}`}
+        inert={!open}
+        style={{ maxHeight: open ? fullH || undefined : collapsedPx }}
+      >
+        <div ref={innerRef}>{children}</div>
+        {/* the blur fade over the tail's bottom edge (see .fold-fade) */}
+        <span className="fold-fade" aria-hidden />
+      </div>
+      {onToggle && (
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open}
+          className="link-btn !min-h-[44px] border-t border-sep"
+        >
+          {open ? lessLabel : moreLabel}
+        </button>
+      )}
+    </>
+  );
+}
+
+/** The fold's collapsed label: "Show 14 more models", never "1 more models". */
+function showMore(count: number, noun: string): string {
+  return `Show ${fmtInt(count)} more ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/* ---------- today strip ---------- */
+
+/** The failures ledger: collapsed by default behind the blur fade, expands
+ *  in place. Three kinds or fewer fit the collapsed height whole, so only a
+ *  longer ledger gets the toggle. */
 function ErrorsCard({
   kindRows,
   total,
@@ -1136,12 +1247,7 @@ function ErrorsCard({
   requests: number;
 }) {
   const [open, setOpen] = useState(false);
-  const [expandedH, setExpandedH] = useState<number>(9999);
-  const bodyRef = useRef<HTMLDivElement>(null);
-
-  useLayoutEffect(() => {
-    if (open && bodyRef.current) setExpandedH(bodyRef.current.scrollHeight);
-  }, [open, kindRows.length]);
+  const folds = kindRows.length > 3;
 
   return (
     <div className="card">
@@ -1151,10 +1257,12 @@ function ErrorsCard({
           {fmtInt(total)} · {fmtPct(total, requests, 1)} of requests
         </span>
       </div>
-      <div
-        ref={bodyRef}
-        className={`expandable${open ? "" : " clamped"}`}
-        style={{ maxHeight: open ? expandedH : ERRORS_COLLAPSED_PX }}
+      <Fold
+        open={open || !folds}
+        collapsedPx={ERRORS_COLLAPSED_PX}
+        moreLabel="Show more"
+        lessLabel="Show less"
+        onToggle={folds ? () => setOpen((v) => !v) : undefined}
       >
         <div className="px-4 py-3">
           <div className="sm:hidden flex flex-col gap-2">
@@ -1174,16 +1282,7 @@ function ErrorsCard({
             ))}
           </div>
         </div>
-      </div>
-      {kindRows.length > 3 && (
-        <button
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-          className="link-btn !min-h-[44px] border-t border-sep"
-        >
-          {open ? "Show less" : "Show more"}
-        </button>
-      )}
+      </Fold>
     </div>
   );
 }

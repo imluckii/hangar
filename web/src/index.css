@@ -672,14 +672,45 @@
     animation: card-in var(--motion-base) var(--motion-ease) both;
   }
 
-  /* the errors ledger's expand-in-place: animate height, not contents */
+  /* the fold (errors ledger, usage boards): a list's tail expands in place
+     — animate height, not contents. The fade is a card-colored veil riding
+     the tail's bottom edge, dimming in and out with the height: a closing
+     fold keeps its rows until they are clipped instead of blanking first
+     and shrinking after. (A mask-image fade cannot do that — the property
+     is discrete, so it snaps.) */
   .expandable {
+    position: relative;
     overflow: hidden;
-    transition: max-height 280ms var(--motion-ease), mask-image 280ms linear;
+    transition: max-height 280ms var(--motion-ease);
   }
-  .expandable.clamped {
-    mask-image: linear-gradient(to bottom, black 55%, transparent 96%);
-    -webkit-mask-image: linear-gradient(to bottom, black 55%, transparent 96%);
+  .fold-fade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: var(--fold-band, 41%);
+    background: linear-gradient(to top, var(--color-card) 8%, transparent);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 280ms linear;
+  }
+  .expandable.clamped .fold-fade {
+    opacity: 1;
+  }
+  /* a board's fold keeps a single row, so its veil covers that whole row
+     where the ledger's leaves two above it; and the tail opens on the same
+     inset hairline as any row */
+  .board-fold {
+    --fold-band: 85%;
+  }
+  .board-fold::before {
+    content: "";
+    position: absolute;
+    left: 16px;
+    right: 0;
+    top: 0;
+    height: 1px;
+    background: var(--color-sep);
   }
 
   /* disclosure rows (Live filters) */
@@ -804,9 +835,12 @@
       display: none;
     }
   }
+  /* Eight tracks. The numbers take only what their widest value needs, so
+     the provider fits between the model and the environment without
+     squeezing the model id below what it had in seven. */
   .feed-cols {
-    grid-template-columns: 72px minmax(0, 1fr) minmax(0, 180px) 76px 76px 88px 56px;
-    gap: 16px;
+    grid-template-columns: 60px minmax(0, 1fr) minmax(0, 84px) minmax(0, 128px) 60px 56px 68px 46px;
+    gap: 12px;
     align-items: center;
   }
   .feed-cols > .min0 {
@@ -946,10 +980,9 @@
     animation: none !important;
     transform: none !important;
   }
-  .expandable {
+  .expandable,
+  .fold-fade {
     transition: none !important;
-    mask-image: none !important;
-    -webkit-mask-image: none !important;
   }
 }
 

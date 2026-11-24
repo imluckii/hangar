@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
-import { providerColor, tailCode } from "../lib/palette";
+import { providerColor, providerLabel, tailCode } from "../lib/palette";
 import { displayKeyName } from "../lib/identity";
 import { Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton } from "../components/ui";
 
@@ -82,10 +82,10 @@ export default function TowerView() {
   /** The feed renders a window; older rows load on demand. */
   const [rowLimit, setRowLimit] = useState(50);
   const [providerFilter, setProviderFilter] = useState<string | null>(null);
-  const [accountFilter, setAccountFilter] = useState<string | null>(null);
+  /** The environment is the key a request came in on. */
+  const [envFilter, setEnvFilter] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [compact, setCompact] = useState(false);
   /** The filter cluster hides behind one disclosure — the top row stays
    *  search + status + pause and nothing else. */
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -208,7 +208,7 @@ export default function TowerView() {
   const filtered = merged.filter(
     (e) =>
       (!providerFilter || e.provider === providerFilter) &&
-      (!accountFilter || e.key_name === accountFilter) &&
+      (!envFilter || e.key_name === envFilter) &&
       (!modelFilter || e.model === modelFilter) &&
       (!search ||
         e.model.toLowerCase().includes(search.toLowerCase()) ||
@@ -216,7 +216,7 @@ export default function TowerView() {
   );
   const shown = (errorsOnly ? filtered.filter(isFailureOrCancel) : filtered).slice(0, CAP);
   const providersInFeed = [...new Set(merged.map((e) => e.provider).filter(Boolean))];
-  const accountsInFeed = [...new Set(merged.map((e) => e.key_name).filter(Boolean))].sort();
+  const envsInFeed = [...new Set(merged.map((e) => e.key_name).filter(Boolean))].sort();
   const modelsInFeed = [...new Set(merged.map((e) => e.model).filter(Boolean))].sort();
   const recent = merged.filter((e) => Date.now() - eventMs(e) < 5 * 60_000);
   const recentErr = recent.filter(isFailure).length;
@@ -224,7 +224,7 @@ export default function TowerView() {
 
   const connLabel = conn === "live" ? "live" : conn === "disconnected" ? "disconnected" : "connecting";
   const activeFilterCount =
-    (providerFilter ? 1 : 0) + (accountFilter ? 1 : 0) + (modelFilter ? 1 : 0);
+    (providerFilter ? 1 : 0) + (envFilter ? 1 : 0) + (modelFilter ? 1 : 0);
   const feedLabel =
     paused && buffered > 0
       ? `paused · ${buffered} held`
@@ -251,7 +251,7 @@ export default function TowerView() {
           value={search}
           onChange={setSearch}
           placeholder="Search"
-          ariaLabel="Search model or client"
+          ariaLabel="Search model or environment"
           className="flex-1 min-w-0"
         />
         <Segmented
@@ -305,18 +305,18 @@ export default function TowerView() {
               onClick={() => setProviderFilter(providerFilter === p ? null : p)}
             >
               <i className="dot !w-2 !h-2" style={{ background: providerColor(p) }} />
-              {p}
+              {providerLabel(p)}
             </button>
           ))}
           <MenuButton
-            ariaLabel="Client"
+            ariaLabel="Environment"
             width={230}
             items={[
-              { value: "", label: "All clients" },
-              ...accountsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: displayKeyName(a) })),
+              { value: "", label: "All environments" },
+              ...envsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: displayKeyName(a) })),
             ]}
-            value={accountFilter ?? ""}
-            onChange={(v) => setAccountFilter(v === "" ? null : v)}
+            value={envFilter ?? ""}
+            onChange={(v) => setEnvFilter(v === "" ? null : v)}
           />
           <MenuButton
             ariaLabel="Model"
@@ -327,15 +327,6 @@ export default function TowerView() {
             ]}
             value={modelFilter ?? ""}
             onChange={(v) => setModelFilter(v === "" ? null : v)}
-          />
-          <Segmented
-            ariaLabel="Row density"
-            options={[
-              { value: "comfortable", label: "Comfortable" },
-              { value: "compact", label: "Compact" },
-            ]}
-            value={compact ? "compact" : "comfortable"}
-            onChange={(v) => setCompact(v === "compact")}
           />
         </div>
       )}
@@ -390,7 +381,8 @@ export default function TowerView() {
           >
             <span role="columnheader">Time</span>
             <span role="columnheader" className="min0">Model</span>
-            <span role="columnheader" className="min0">Client</span>
+            <span role="columnheader" className="min0">Provider</span>
+            <span role="columnheader" className="min0">Environment</span>
             <span role="columnheader" className="text-right">Tokens</span>
             <span role="columnheader" className="text-right">TTFT</span>
             <span role="columnheader" className="text-right">Latency</span>
@@ -409,7 +401,7 @@ export default function TowerView() {
                     <span className="text-caption text-label2 tnum">{sep}</span>
                   </div>
                 )}
-                <TowerRow e={e} compact={compact} />
+                <TowerRow e={e} />
               </div>
             );
           })}
@@ -454,7 +446,9 @@ function ReconnectButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-function TowerRow({ e, compact }: { e: RequestEvent; compact: boolean }) {
+/** One request. Always the compact row: a single ledger line when the
+ *  column is wide, two lines on a phone. The provider is named on both. */
+function TowerRow({ e }: { e: RequestEvent }) {
   const bad = isFailure(e);
   const cancelled = e.error_kind === "cancel" || e.status === 499;
   const tokens = e.total_tokens || e.input_tokens + e.output_tokens;
@@ -463,15 +457,15 @@ function TowerRow({ e, compact }: { e: RequestEvent; compact: boolean }) {
   const slow = e.latency_ms > 30_000;
   const statusColor = bad ? "var(--color-red)" : cancelled ? "var(--color-orange)" : "var(--color-label2)";
   const failText = e.error_kind || String(e.status);
-  const pad = compact ? "!py-1.5" : "!py-2.5";
+  const provider = providerLabel(e.provider);
 
   return (
-    <div className={`row ${pad} ${e.seq != null ? "feed-arrival" : ""}`}>
-      {/* wide: the ledger line — tag plus the full id, truncated in its own track */}
+    <div className={`row !py-1.5 ${e.seq != null ? "feed-arrival" : ""}`}>
+      {/* wide: the ledger line — tag plus the full id, truncated in its own
+          track. The provider's dot sits in its own column here. */}
       <div role="row" className="feed-grid feed-cols w-full text-footnote tnum">
         <span role="cell" className="text-label2">{rowClock(e)}</span>
         <span role="cell" className="min0 flex items-baseline gap-2">
-          <i className="dot !w-2 !h-2 !self-center" style={{ background: providerColor(e.provider) }} />
           <span className="tailcode shrink-0" style={{ color: providerColor(e.provider) }}>{tailCode(e.model)}</span>
           <span className="truncate text-label2 min-w-0" title={e.model}>{e.model}</span>
           {(bad || cancelled) && (
@@ -479,6 +473,10 @@ function TowerRow({ e, compact }: { e: RequestEvent; compact: boolean }) {
               {failText}
             </span>
           )}
+        </span>
+        <span role="cell" className="min0 flex items-center gap-1.5 text-label2" title={provider}>
+          <i className="dot" style={{ background: providerColor(e.provider) }} />
+          <span className="truncate">{provider}</span>
         </span>
         <span role="cell" className="min0 truncate text-label2">{displayKeyName(e.key_name)}</span>
         <span role="cell" className="text-right text-label2">{tokenText}</span>
@@ -491,7 +489,8 @@ function TowerRow({ e, compact }: { e: RequestEvent; compact: boolean }) {
         </span>
       </div>
 
-      {/* narrow: two lines — model + client, then every number the phone needs */}
+      {/* narrow: two lines — model, then the provider, the environment and
+          every number the phone needs */}
       <div className="feed-compact w-full min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-caption text-label2 tnum shrink-0">{rowClock(e)}</span>
@@ -506,6 +505,7 @@ function TowerRow({ e, compact }: { e: RequestEvent; compact: boolean }) {
           </span>
         </div>
         <div className="flex items-center gap-x-3 flex-wrap gap-y-0.5 mt-1 text-caption text-label2 tnum min-w-0">
+          <span className="shrink-0">{provider}</span>
           <span className="truncate">{displayKeyName(e.key_name)}</span>
           <span className="shrink-0">{tokenText} tok</span>
           <span className="shrink-0">{fmtMs(e.latency_ms)}</span>
