@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/provider"
@@ -36,6 +37,8 @@ const (
 type Client struct {
 	baseURL    string
 	dataDir    string
+	catMu      sync.Mutex
+	catalogs   map[string]zaiCatalogCache
 	httpClient *http.Client
 }
 
@@ -45,7 +48,7 @@ func New(settings config.ZaiSettings, dataDir string) *Client {
 	if base == "" {
 		base = defaultBaseURL
 	}
-	return &Client{baseURL: base, dataDir: dataDir, httpClient: &http.Client{Timeout: 0}}
+	return &Client{baseURL: base, dataDir: dataDir, catalogs: make(map[string]zaiCatalogCache), httpClient: &http.Client{Timeout: 0}}
 }
 
 // Name identifies the provider.

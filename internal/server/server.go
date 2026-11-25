@@ -51,6 +51,11 @@ type Options struct {
 	// non-nil error is a catalog-fetch failure: treat the model as not
 	// owned. Nil means the gateway claims nothing.
 	OpencodeGoServesModel func(ctx context.Context, model string) (bool, error)
+	// ZaiServesModel reports whether the zai coding plan's native
+	// catalog lists a model id (live listing cached in-process). A
+	// non-nil error is a catalog-fetch failure: treat the model as not
+	// owned. Nil means the plan claims nothing.
+	ZaiServesModel func(ctx context.Context, model string) (bool, error)
 	// Keys owns consumer-key state (rate limits, last_used). Nil builds a
 	// default store over Config.
 	Keys *auth.KeyStore
@@ -82,6 +87,7 @@ type Server struct {
 	codexServes func(model string) bool
 	grokServes  func(ctx context.Context, model string) (bool, error)
 	goServes    func(ctx context.Context, model string) (bool, error)
+	zaiServes   func(ctx context.Context, model string) (bool, error)
 	keys        *auth.KeyStore
 	sessions    *auth.SessionStore
 	usageQ      usage.Query
@@ -150,6 +156,7 @@ func New(opts Options) *Server {
 		codexServes:   opts.CodexServesModel,
 		grokServes:    opts.GrokServesModel,
 		goServes:      opts.OpencodeGoServesModel,
+		zaiServes:     opts.ZaiServesModel,
 		keys:          opts.Keys,
 		sessions:      opts.AdminSessions,
 		usageQ:        opts.UsageQuery,
@@ -913,9 +920,10 @@ func (s *Server) providerScope(name string, keyScope []string, noAccountMsg stri
 // preferredChatProvider decides whether a chat/completions model scopes
 // to one provider: the routing.model_providers override wins; otherwise
 // codex keeps its own catalog, native Grok claims the proxy catalog while a
-// Grok account is configured, and the opencode-go gateway takes whatever is
-// left. Catalog lookups ride the providers' in-process caches — no
-// per-request upstream round-trip after the first — and a catalog-fetch
+// Grok account is configured, the zai coding plan claims its native glm
+// catalog while a zai account exists, and the opencode-go gateway takes
+// whatever is left. Catalog lookups ride the providers' in-process caches —
+// no per-request upstream round-trip after the first — and a catalog-fetch
 // failure counts as "not owned" so a proxy blip keeps today's routing.
 func (s *Server) preferredChatProvider(ctx context.Context, model string) string {
 	if model == "" {
@@ -944,6 +952,16 @@ func (s *Server) preferredChatProvider(ctx context.Context, model string) string
 	if s.grokServes != nil && s.providerHasAccounts("grok") && !vis.rowHidden("grok", model) {
 		if owned, err := s.grokServes(ctx, model); err == nil && owned {
 			return "grok"
+		}
+	}
+
+	// The zai coding plan claims whatever its native catalog lists
+	// (glm-family ids), so a newly released plan model routes to zai
+	// instead of falling through to the model-blind pool and landing on
+	// codex. Only while a zai account actually exists.
+	if s.zaiServes != nil && s.providerHasAccounts("zai") && !vis.rowHidden("zai", model) {
+		if owned, err := s.zaiServes(ctx, model); err == nil && owned {
+			return "zai"
 		}
 	}
 

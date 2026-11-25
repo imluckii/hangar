@@ -130,10 +130,19 @@ func cmdServe(args []string) error {
 		EnvStore:   store,
 		ModelSync:  store,
 		// Model-ownership hooks for chat routing: which pool serves a
-		// given model id (both are cached in-process, no per-request
+		// given model id (all cached in-process, no per-request
 		// upstream round-trips).
-		CodexServesModel:      codexProvider.ServesModel,
-		GrokServesModel:       grokProvider.ServesModel,
+		CodexServesModel: codexProvider.ServesModel,
+		GrokServesModel:  grokProvider.ServesModel,
+		ZaiServesModel: func(ctx context.Context, model string) (bool, error) {
+			for _, a := range current.EnabledAccounts() {
+				if a.Provider == zaiProvider.Name() {
+					acct := provider.Account{ID: a.ID, Provider: a.Provider, Label: a.Label, AuthFile: a.AuthFile}
+					return zaiProvider.ServesModel(ctx, acct, model)
+				}
+			}
+			return false, nil
+		},
 		OpencodeGoServesModel: goProvider.ServesModel,
 	})
 
