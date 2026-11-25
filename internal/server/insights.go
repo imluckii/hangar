@@ -76,6 +76,9 @@ func (s *Server) handleAdminInsights(w http.ResponseWriter, r *http.Request) {
 		"sessions_truncated": ins.SessionsTruncated,
 		"environments":       ins.Environments,
 		"clients":            ins.Clients,
+		"streams":            ins.Streams,
+		"tools":              ins.Tools,
+		"plan_limits":        ins.PlanLimits,
 	})
 }
 

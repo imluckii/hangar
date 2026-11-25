@@ -19,6 +19,13 @@ type Insights struct {
 	SessionCount int64                `json:"session_count"`
 	Environments []EnvironmentInsight `json:"environments"`
 	Clients      []ClientInsight      `json:"clients"`
+	// Streams and Tools are the tracking-depth sections: streaming quality
+	// and tool-call counts per model. PlanLimits carries the current quota
+	// windows, completed cycles and the plan-limit audit trail (always the
+	// recent horizon, independent of the requested window).
+	Streams    []StreamInsight `json:"streams"`
+	Tools      []ToolInsight   `json:"tools"`
+	PlanLimits PlanLimits      `json:"plan_limits"`
 	// SessionsTruncated reports that the session row cap cut the list; the
 	// counts above still describe the whole window.
 	SessionsTruncated bool `json:"sessions_truncated,omitempty"`
@@ -111,6 +118,8 @@ func (s *Store) Insights(ctx context.Context, q InsightsQuery) (Insights, error)
 		Sessions:     []SessionInsight{},
 		Environments: []EnvironmentInsight{},
 		Clients:      []ClientInsight{},
+		Streams:      []StreamInsight{},
+		Tools:        []ToolInsight{},
 	}
 	cond, args := q.where("")
 	modelCond, modelArgs := q.where("r")
@@ -146,6 +155,19 @@ func (s *Store) Insights(ctx context.Context, q InsightsQuery) (Insights, error)
 		return Insights{}, err
 	}
 	if out.Clients, err = s.clientInsights(ctx, cond, args); err != nil {
+		return Insights{}, err
+	}
+	if out.Streams, err = s.streamInsights(ctx, cond, args); err != nil {
+		return Insights{}, err
+	}
+	if out.Tools, err = s.toolInsights(ctx, cond, args); err != nil {
+		return Insights{}, err
+	}
+	now := q.Until
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if out.PlanLimits, err = s.PlanLimitHistory(ctx, now); err != nil {
 		return Insights{}, err
 	}
 	return out, nil

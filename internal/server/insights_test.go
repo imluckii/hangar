@@ -50,10 +50,21 @@ func TestAdminInsightsEmptyDB(t *testing.T) {
 	if code, body := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/insights?window=24h", "", &raw); code != 200 {
 		t.Fatalf("insights: %d %s", code, body)
 	}
-	for _, key := range []string{"models", "sessions", "environments", "clients"} {
+	for _, key := range []string{"models", "sessions", "environments", "clients", "streams", "tools"} {
 		if string(raw[key]) != "[]" {
 			t.Errorf("%s = %s, want []", key, raw[key])
 		}
+	}
+	var planLimits struct {
+		Windows []json.RawMessage `json:"windows"`
+		Cycles  []json.RawMessage `json:"cycles"`
+		Events  []json.RawMessage `json:"events"`
+	}
+	if err := json.Unmarshal(raw["plan_limits"], &planLimits); err != nil {
+		t.Fatalf("plan_limits = %s: %v", raw["plan_limits"], err)
+	}
+	if len(planLimits.Windows)+len(planLimits.Cycles)+len(planLimits.Events) != 0 {
+		t.Errorf("plan_limits = %s, want empty arrays", raw["plan_limits"])
 	}
 	if err := json.Unmarshal(raw["session_count"], &out.SessionCount); err != nil || out.SessionCount != 0 {
 		t.Errorf("session_count = %s, want 0", raw["session_count"])
@@ -188,5 +199,132 @@ func TestAdminInsightsPopulated(t *testing.T) {
 	// all covers the same rows and still answers.
 	if code, body := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/insights?window=all", "", &out); code != 200 || out.Window != "all" || len(out.Models) != 2 {
 		t.Fatalf("window=all: %d %s window=%q models=%d", code, body, out.Window, len(out.Models))
+	}
+}
+
+type trackingInsightsReply struct {
+	Streams []struct {
+		Provider      string  `json:"provider"`
+		Model         string  `json:"model"`
+		Streams       int64   `json:"streams"`
+		StallRequests int64   `json:"stall_requests"`
+		Stalls        int64   `json:"stalls"`
+		GapP50MS      float64 `json:"gap_p50_ms"`
+		GapP95MS      float64 `json:"gap_p95_ms"`
+		TPSP50        float64 `json:"tps_p50"`
+	} `json:"streams"`
+	Tools []struct {
+		Provider string `json:"provider"`
+		Model    string `json:"model"`
+		Requests int64  `json:"requests"`
+		Calls    int64  `json:"calls"`
+		Tools    []struct {
+			Name     string `json:"name"`
+			Calls    int64  `json:"calls"`
+			Requests int64  `json:"requests"`
+		} `json:"tools"`
+	} `json:"tools"`
+	PlanLimits struct {
+		Windows []struct {
+			AccountID   string  `json:"account_id"`
+			WindowKey   string  `json:"window_key"`
+			WindowLabel string  `json:"window_label"`
+			PercentUsed float64 `json:"percent_used"`
+		} `json:"windows"`
+		Cycles []json.RawMessage `json:"cycles"`
+		Events []struct {
+			WindowKey string `json:"window_key"`
+			Kind      string `json:"kind"`
+		} `json:"events"`
+	} `json:"plan_limits"`
+}
+
+// The insights reply carries the tracking-depth sections: streaming quality
+// and tool-call counts per model, plus the plan-limit state the pollers saw.
+func TestAdminInsightsTrackingDepth(t *testing.T) {
+	h := newHarnessN(t, []string{"a"}, nil, true)
+	base := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second)
+
+	events := []usage.Event{
+		{Time: base, AccountID: "a", Provider: "codex", Model: "m1", Session: "s1",
+			Status: 200, Stream: true, LatencyMS: 100, TTFTMS: 20, InputTok: 10, OutputTok: 40,
+			GapP50MS: 400, GapMaxMS: 2500, Stalls: 1, TPSP50: 30,
+			ToolCalls: 3, Tools: []usage.ToolUse{{Name: "read", Calls: 2}, {Name: "grep", Calls: 1}}},
+		{Time: base.Add(time.Minute), AccountID: "a", Provider: "codex", Model: "m1", Session: "s1",
+			Status: 200, Stream: true, LatencyMS: 100, TTFTMS: 20, InputTok: 10, OutputTok: 40,
+			GapP50MS: 600, GapMaxMS: 600, TPSP50: 50,
+			ToolCalls: 1, Tools: []usage.ToolUse{{Name: "read", Calls: 1}}},
+		{Time: base.Add(2 * time.Minute), AccountID: "a", Provider: "codex", Model: "m2", Session: "s2",
+			Status: 200, LatencyMS: 200, InputTok: 5, OutputTok: 5,
+			ToolCalls: 1, Tools: []usage.ToolUse{{Name: "shell", Calls: 1}}},
+	}
+	for _, e := range events {
+		h.store.Record(e)
+	}
+	h.store.FlushNow()
+
+	reset := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Second)
+	h.store.RecordQuotaWindows([]usage.QuotaWindowSnapshot{
+		{TS: base, AccountID: "a", Provider: "codex", Key: "weekly", Label: "Weekly",
+			PercentUsed: 20, WindowSeconds: 604800, ResetsAt: &reset},
+	})
+	h.store.FlushNow()
+	h.store.RecordQuotaWindows([]usage.QuotaWindowSnapshot{
+		{TS: base.Add(time.Hour), AccountID: "a", Provider: "codex", Key: "weekly", Label: "Weekly",
+			PercentUsed: 30, WindowSeconds: 604800, ResetsAt: &reset},
+	})
+	h.store.FlushNow()
+
+	var out trackingInsightsReply
+	if code, body := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/insights?window=24h", "", &out); code != 200 {
+		t.Fatalf("insights: %d %s", code, body)
+	}
+	if len(out.Streams) != 1 {
+		t.Fatalf("streams = %+v, want one model", out.Streams)
+	}
+	st := out.Streams[0]
+	if st.Model != "m1" || st.Streams != 2 || st.StallRequests != 1 || st.Stalls != 1 {
+		t.Errorf("stream row = %+v", st)
+	}
+	if st.GapP50MS != 500 || st.GapP95MS != 590 || st.TPSP50 != 40 {
+		t.Errorf("stream percentiles = %v/%v/%v, want 500/590/40", st.GapP50MS, st.GapP95MS, st.TPSP50)
+	}
+
+	tools := make(map[string]struct {
+		requests, calls int64
+		names           map[string]int64
+	}, len(out.Tools))
+	for _, row := range out.Tools {
+		names := make(map[string]int64, len(row.Tools))
+		for _, tl := range row.Tools {
+			names[tl.Name] = tl.Requests
+		}
+		tools[row.Model] = struct {
+			requests, calls int64
+			names           map[string]int64
+		}{row.Requests, row.Calls, names}
+	}
+	if m1 := tools["m1"]; m1.requests != 2 || m1.calls != 4 || m1.names["read"] != 2 || m1.names["grep"] != 1 {
+		t.Errorf("m1 tools = %+v", m1)
+	}
+	if m2 := tools["m2"]; m2.requests != 1 || m2.calls != 1 || m2.names["shell"] != 1 {
+		t.Errorf("m2 tools = %+v", m2)
+	}
+
+	if len(out.PlanLimits.Windows) != 1 {
+		t.Fatalf("plan_limits.windows = %+v, want one window", out.PlanLimits.Windows)
+	}
+	win := out.PlanLimits.Windows[0]
+	if win.WindowKey != "weekly" || win.WindowLabel != "Weekly" || win.PercentUsed != 30 {
+		t.Errorf("plan window = %+v", win)
+	}
+	found := false
+	for _, ev := range out.PlanLimits.Events {
+		if ev.WindowKey == "weekly" && ev.Kind == "window_added" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("plan_limits.events = %+v, want a window_added for weekly", out.PlanLimits.Events)
 	}
 }

@@ -99,6 +99,8 @@ type Query interface {
 	// Insights is the per-model/per-session/per-client read model the
 	// admin insights endpoint serves.
 	Insights(ctx context.Context, q InsightsQuery) (Insights, error)
+	// Forecast projects each quota window's burn rate from recent history.
+	Forecast(ctx context.Context, now, since time.Time) ([]ForecastWindow, error)
 	StatsSince(ctx context.Context, since time.Time) (TimeStats, error)
 	Subscribe(fn func(Event)) (cancel func())
 	// DataStart returns the timestamp of the oldest retained event (the
