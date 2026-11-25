@@ -457,7 +457,9 @@
       max-height: min(86dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 12px));
       border-radius: 20px 20px 0 0;
       padding-bottom: env(safe-area-inset-bottom, 0px);
-      animation: sheet-up 280ms var(--motion-ease) both;
+      /* entrance runs via Web Animations in the Sheet component — a CSS
+         animation here froze at its first keyframe on some compositor
+         paths and left the panel stuck over the page */
     }
   }
   @media (min-width: 768px) {
@@ -468,7 +470,6 @@
       width: min(92vw, 460px);
       max-height: 80dvh;
       border-radius: 16px;
-      animation: pop-in 200ms var(--motion-ease) both;
     }
     .sheet-panel.wide {
       width: min(94vw, 680px);
@@ -903,17 +904,6 @@
   from {
     opacity: 0;
     transform: scale(0.96) translateY(-2px);
-  }
-}
-@keyframes sheet-up {
-  from {
-    transform: translateY(60%);
-  }
-}
-@keyframes pop-in {
-  from {
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(0.94);
   }
 }
 @keyframes skeleton-breathe {

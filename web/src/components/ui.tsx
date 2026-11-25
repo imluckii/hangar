@@ -611,6 +611,28 @@ export function Sheet({
     if (d && d.dy > 110) onClose();
   };
 
+  // Entrance via Web Animations, cancelled a tick after it should end. The
+  // old CSS animation (fill both) froze at its first keyframe on some
+  // compositor paths — the panel sat stuck at translateY(60%) over the page
+  // (reported from a phone). WAAPI plus an explicit cancel can never leave
+  // the panel off-position or invisible.
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    const desktop = window.matchMedia("(min-width: 768px)").matches;
+    const anim = desktop
+      ? panel.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease-out" })
+      : panel.animate([{ transform: "translateY(60%)" }, { transform: "translateY(0)" }], {
+          duration: 280,
+          easing: "cubic-bezier(0.32, 0.72, 0, 1)",
+        });
+    const fail = setTimeout(() => anim.cancel(), 600);
+    return () => {
+      clearTimeout(fail);
+      if (anim.playState !== "finished") anim.cancel();
+    };
+  }, []);
+
   return createPortal(
     <div role="dialog" aria-modal="true" aria-label={label ?? title}>
       <div className="sheet-backdrop" onClick={onClose} aria-hidden />

@@ -64,6 +64,12 @@ export default function App() {
   const initial = parseHash();
   const [shell, setShell] = useState<Shell>(initial);
 
+  // A tab switch starts the new view at the top: all three views stay
+  // mounted, so without this the old view's scroll offset carries over.
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [shell]);
+
   // Listeners outlive renders; the gate must be readable without re-binding.
   const gateRef = useRef<Gate>("loading");
   const lastCheck = useRef(0);
