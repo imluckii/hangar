@@ -634,6 +634,32 @@
     }
   }
 
+  /* ---- quota forecast: two quiet lines under a polled window's row ---- */
+  .quota-fc {
+    padding: 3px 0 9px;
+    min-width: 0;
+  }
+  /* both lines wrap as units, never mid-phrase: the figures first, then how
+     far to trust them. No dot separators on the second line — a wrapped dot
+     reads as a stray mark at a line start. */
+  .quota-fc-nums,
+  .quota-fc-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 1px 10px;
+    font-size: var(--text-caption);
+    font-variant-numeric: tabular-nums;
+    color: var(--color-label2);
+  }
+  .quota-fc-nums > span,
+  .quota-fc-meta > span {
+    white-space: nowrap;
+  }
+  .quota-fc-meta > .stale {
+    color: var(--color-orange);
+  }
+
   /* ---- frosted chrome ---- */
   .sidebar {
     background: rgb(16 16 18 / 0.72);

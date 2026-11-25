@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api/client";
-import { BOARD_FOLD_TOKENS, foldBoard } from "../lib/fold";
+import { BOARD_FOLD_TOKENS, BOARD_PEEK_PX, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
 import { RANGES, resolveWindow, sumRows, type RangeId, type Window } from "../lib/ranges";
-import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
+import type { Account, AggRow as WireRow, ApiKey, ForecastReply, ForecastWindow, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
-import { Empty, Figure, MenuButton, RankRow, Segmented, Switch } from "../components/ui";
+import { Empty, Figure, Fold, MenuButton, QuotaWindowRow, RankRow, Segmented, StatStrip, Switch } from "../components/ui";
+import { ForecastLine } from "../components/ForecastLine";
+import { forecastAccounts, matchForecast } from "../lib/forecast";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
 
@@ -69,7 +71,6 @@ interface QuotaWindowView {
   key: string;
   label: string;
   pct: number;
-  lamp: string;
   reset: string;
 }
 
@@ -81,6 +82,11 @@ interface QuotaAccountView {
   windows: QuotaWindowView[];
   stale: boolean;
   error?: string;
+  /** A window the forecast still projects, for an account that is no
+   *  longer configured: its rows leave the fit 48 hours after removal. */
+  removed?: boolean;
+  /** The account's forecast rows, attached once the forecast reply lands. */
+  forecast?: ForecastWindow[];
 }
 
 /** Prefer the absolute reset reported by a polled usage endpoint; fall back
@@ -206,6 +212,23 @@ export default function UsageView() {
     api.models().then(setModels).catch(() => setModels([]));
     return () => { dead = true; window.clearInterval(timer); };
   }, []);
+
+  // the quota forecast: each polled window's burn, for the lines under the
+  // quota rows. Windows are polled every five minutes, so a minute keeps
+  // "seen ago" honest between polls; a failed read keeps the last good
+  // lines and the section says so.
+  const [forecast, setForecast] = useState<ForecastReply | null>(null);
+  const [forecastFailed, setForecastFailed] = useState(false);
+  useEffect(() => {
+    let dead = false;
+    const loadForecast = () =>
+      api.forecast()
+        .then((r) => { if (!dead) { setForecast(r); setForecastFailed(false); } })
+        .catch(() => { if (!dead) setForecastFailed(true); });
+    void loadForecast();
+    const timer = window.setInterval(loadForecast, 60_000);
+    return () => { dead = true; window.clearInterval(timer); };
+  }, [nonce]);
 
   const reload = () => setNonce((n) => n + 1);
 
@@ -397,6 +420,10 @@ export default function UsageView() {
             models={models}
             summary={summary}
             prev={prev}
+            now={now.getTime()}
+            forecast={forecast?.forecast ?? null}
+            forecastFailed={forecastFailed}
+            reload={reload}
           />
         </>
       )}
@@ -426,6 +453,10 @@ function Body({
   models,
   summary,
   prev,
+  now,
+  forecast,
+  forecastFailed,
+  reload,
 }: {
   win: Window;
   range: RangeId;
@@ -446,6 +477,14 @@ function Body({
   models: ModelInfo[] | null;
   summary: SummaryX | null;
   prev: { tokens: number; latency: number; period: string } | null;
+  /** The page clock, epoch ms — the forecast lines age against it. */
+  now: number;
+  /** Every polled window's projection; null until the first reply. */
+  forecast: ForecastWindow[] | null;
+  /** The last forecast read failed: the quota rows stay, the section says so. */
+  forecastFailed: boolean;
+  /** Re-runs the page's reads; the forecast card's Retry. */
+  reload: () => void;
 }) {
   // phones: shorter plots, and the legend rides above the chart
   const [narrow, setNarrow] = useState(() =>
@@ -641,17 +680,12 @@ function Body({
   /* --- quota: every account that reports windows. Polled reporters keep
       all real windows (OpenCode Go: Rolling/Weekly/Monthly); Codex keeps
       its header pair; legacy records still parse. --- */
-  const windowViews = (w: UsageWindow): QuotaWindowView => {
-    const pct = Math.max(0, Math.min(100, w.percent_used));
-    const lamp = pct >= 90 ? "var(--color-red)" : pct >= 50 ? "var(--color-orange)" : "var(--color-green)";
-    return {
-      key: w.key || w.label,
-      label: w.label || windowLabel(w.window_seconds ?? 0),
-      pct,
-      lamp,
-      reset: resetFromWindow(w),
-    };
-  };
+  const windowViews = (w: UsageWindow): QuotaWindowView => ({
+    key: w.key || w.label,
+    label: w.label || windowLabel(w.window_seconds ?? 0),
+    pct: Math.max(0, Math.min(100, w.percent_used)),
+    reset: resetFromWindow(w),
+  });
   const quotaStrip: QuotaAccountView[] = (accounts ?? []).map((a) => {
     const reported = a.quota?.windows ?? [];
     const windows = reported.length > 0
@@ -687,6 +721,39 @@ function Body({
     });
   }
   const cursorDisconnected = cursorReport ? !cursorReport.connected && cursorReport.windows.length === 0 : false;
+
+  /* --- forecast: each account's projection rows ride its card. A polled
+       window no configured account claims — an account removed inside the
+       48h fit — still gets a card, marked removed, so nothing the engine
+       projects is dropped. Only once the account list itself is in hand:
+       while it is unreadable, "not in the list" would claim nothing. --- */
+  const forecastRows = forecast ?? [];
+  for (const q of quotaReported) q.forecast = forecastRows.filter((f) => f.account_id === q.id);
+  const configured = new Set(quotaReported.map((q) => q.id));
+  if (accounts !== null) {
+    for (const id of forecastAccounts(forecastRows)) {
+      if (configured.has(id)) continue;
+      const rows = forecastRows.filter((f) => f.account_id === id);
+      quotaReported.push({
+        id,
+        name: displayAccountName(undefined, rows[0].provider),
+        plan: providerLabel(rows[0].provider),
+        windows: rows.map((f) =>
+          windowViews({
+            key: f.window_key,
+            label: f.window_label,
+            percent_used: f.percent_used,
+            window_seconds: f.window_seconds,
+            resets_at: f.resets_at,
+          }),
+        ),
+        stale: false,
+        removed: true,
+        forecast: rows,
+      });
+    }
+  }
+  const hasForecast = quotaReported.some((q) => matchForecast(q.windows, q.forecast).size > 0);
 
   /* --- failures by kind: cancel folds into client, quota reads as the 429
       rate limit it is; zeros and duplicates never render --- */
@@ -964,7 +1031,8 @@ function Body({
         </section>
       )}
 
-      {/* 4 · quota — one card per account, one line per real usage window.
+      {/* 4 · quota — one card per account, one line per real usage window,
+          and under each polled window the forecast: what its burn projects.
           Accounts without snapshots get one quiet line. */}
       <section className="mt-6 card-in" style={{ animationDelay: "120ms" }}>
         <h2 className="sec-h">Quota</h2>
@@ -979,7 +1047,7 @@ function Body({
           <>
             <div className="quota-grid">
               {quotaReported.map((q) => (
-                <QuotaCard key={q.id} account={q} />
+                <QuotaCard key={q.id} account={q} now={now} />
               ))}
               {cursorDisconnected && (
                 <div className="card quota-card">
@@ -992,9 +1060,24 @@ function Body({
                 </div>
               )}
             </div>
+            {hasForecast && (
+              <p className="text-caption text-label2 px-4 mt-2.5">
+                forecast lines are estimates: each window’s burn over its current cycle, from the last 48 hours
+              </p>
+            )}
             <p className="text-caption text-label2 px-4 mt-2.5">
               background usage checks every 5 minutes; Codex updates on its next request
             </p>
+            {forecastFailed && (
+              <div className="card mt-3" role="status">
+                <p className="row !min-h-0 !py-2.5 text-footnote" style={{ color: "var(--color-orange)" }}>
+                  forecast unavailable — the quota readings above are unaffected
+                </p>
+                <button type="button" className="link-btn !min-h-[44px] border-t border-sep" onClick={reload}>
+                  Retry
+                </button>
+              </div>
+            )}
           </>
         )}
       </section>
@@ -1158,79 +1241,6 @@ function Body({
 
 /** Collapsed-height rows before the fade hides the rest. */
 const ERRORS_COLLAPSED_PX = 92;
-/** A board's fold keeps less: the next row's title line, dissolving. */
-const BOARD_PEEK_PX = 32;
-
-/**
- * A list's tail behind a blur fade, expanded in place: the Errors ledger's
- * collapse, shared with the Usage boards. The height animates; the numbers
- * themselves never tween. Collapsed, the tail is inert, so its rows (the
- * Models board's are pin switches) never take focus while clipped away.
- */
-function Fold({
-  open,
-  collapsedPx,
-  moreLabel,
-  lessLabel,
-  onToggle,
-  board,
-  children,
-}: {
-  open: boolean;
-  /** Height the tail keeps while collapsed, under the fade. */
-  collapsedPx: number;
-  moreLabel: string;
-  lessLabel: string;
-  /** Omitted where the tail is never long enough to fold. */
-  onToggle?: () => void;
-  /** A one-row peek under a top-to-bottom fade, opened on a row's hairline. */
-  board?: boolean;
-  children: ReactNode;
-}) {
-  const innerRef = useRef<HTMLDivElement>(null);
-  /** The tail's natural height — what `open` animates to. */
-  const [fullH, setFullH] = useState(0);
-
-  // Read from the tail's own size, never on click: a refresh can add rows
-  // and a resize can switch the row idiom while the fold is open. The
-  // observer's first notice is the initial measurement.
-  useEffect(() => {
-    const el = innerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => setFullH(Math.ceil(el.getBoundingClientRect().height)));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  return (
-    <>
-      <div
-        className={`expandable${open ? "" : " clamped"}${board ? " board-fold" : ""}`}
-        inert={!open}
-        style={{ maxHeight: open ? fullH || undefined : collapsedPx }}
-      >
-        <div ref={innerRef}>{children}</div>
-        {/* the blur fade over the tail's bottom edge (see .fold-fade) */}
-        <span className="fold-fade" aria-hidden />
-      </div>
-      {onToggle && (
-        <button
-          type="button"
-          onClick={onToggle}
-          aria-expanded={open}
-          className="link-btn !min-h-[44px] border-t border-sep"
-        >
-          {open ? lessLabel : moreLabel}
-        </button>
-      )}
-    </>
-  );
-}
-
-/** The fold's collapsed label: "Show 14 more models", never "1 more models". */
-function showMore(count: number, noun: string): string {
-  return `Show ${fmtInt(count)} more ${noun}${count === 1 ? "" : "s"}`;
-}
 
 /* ---------- today strip ---------- */
 
@@ -1296,21 +1306,7 @@ function TodayStrip({ summary }: { summary: SummaryX | null }) {
     { label: "errors", value: fmtInt(t.errors), tone: t.errors > 0 ? "var(--color-orange)" : undefined },
     { label: "req/min", value: fmtInt(summary.requests_per_minute) },
   ];
-  return (
-    <div className="card">
-      <div className="row !min-h-0 !py-2.5 text-caption text-label2">Today</div>
-      <div className="grid grid-cols-4 gap-2 px-4 pb-3.5">
-        {cells.map((c) => (
-          <div key={c.label} className="min-w-0">
-            <div className="text-[20px] font-bold text-label tnum leading-none truncate" style={c.tone ? { color: c.tone } : undefined}>
-              {c.value}
-            </div>
-            <div className="text-caption text-label2 mt-1.5 truncate">{c.label}</div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
+  return <StatStrip label="Today" cells={cells} />;
 }
 
 /* ---------- helpers ---------- */
@@ -1327,9 +1323,12 @@ function ttftCountOf(r: Row): number {
 /** One account's quota as its own card: a title row, then one line per real
  *  usage window — label, bar, percent, and when it resets. The reset column
  *  is captioned once per card instead of repeating "resets in" on every
- *  row, which is what made the old shared strip read as a ledger. */
-function QuotaCard({ account }: { account: QuotaAccountView }) {
+ *  row, which is what made the old shared strip read as a ledger. Under a
+ *  polled window sits its forecast line; windows the engine cannot project
+ *  (Codex's header snapshots are never polled) simply have none. */
+function QuotaCard({ account, now }: { account: QuotaAccountView; now: number }) {
   const hasReset = account.windows.some((w) => w.reset);
+  const forecastBy = matchForecast(account.windows, account.forecast);
   return (
     <div className="card quota-card">
       <div className="quota-card-head">
@@ -1340,19 +1339,23 @@ function QuotaCard({ account }: { account: QuotaAccountView }) {
               stale
             </span>
           )}
+          {account.removed && (
+            <span className="quota-stale" title="no longer a configured account — its projection leaves the list after 48 hours">
+              removed
+            </span>
+          )}
         </span>
         {hasReset && <span className="quota-reset-hint">resets in</span>}
       </div>
-      {account.windows.map((w) => (
-        <div key={w.key} className="quota-row">
-          <span className="quota-row-label" title={w.label}>{w.label}</span>
-          <span className="pctbar" title={`${Math.round(w.pct)}% of the ${w.label} used`}>
-            <i style={{ transform: `scaleX(${w.pct / 100})`, background: w.lamp }} />
-          </span>
-          <span className="quota-pct" style={{ color: w.lamp }}>{Math.round(w.pct)}%</span>
-          <span className="quota-row-reset tnum">{w.reset}</span>
-        </div>
-      ))}
+      {account.windows.map((w) => {
+        const fc = forecastBy.get(w.key);
+        return (
+          <div key={w.key}>
+            <QuotaWindowRow label={w.label} pct={w.pct} reset={w.reset} />
+            {fc && <ForecastLine forecast={fc} now={now} />}
+          </div>
+        );
+      })}
     </div>
   );
 }
