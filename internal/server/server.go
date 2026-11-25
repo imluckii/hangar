@@ -790,6 +790,9 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	ev.CacheWriteTok = stats.tokens.CacheWrite
 	ev.Finish = stats.finish
 	ev.BytesOut = stats.bytesOut
+	ev.GapP50MS, ev.GapMaxMS = stats.quality.GapP50MS, stats.quality.GapMaxMS
+	ev.Stalls, ev.TPSP50 = stats.quality.Stalls, stats.quality.TPSP50
+	ev.ToolCalls, ev.Tools, ev.Samples = stats.toolCalls, stats.tools, stats.samples
 	switch {
 	case stats.cancelled:
 		ev.Status, ev.Error, ev.ErrorKind = statusClientClosed, "client canceled", "cancel"
@@ -1028,6 +1031,13 @@ type copyStats struct {
 	bytesOut  int64
 	err       error
 	cancelled bool // the client went away mid-stream: a cancel, not a failure
+
+	// Tracking depth: streaming quality summary, tool-call counts and the
+	// raw stream curve persisted to stream_samples.
+	quality   usage.StreamResult
+	toolCalls int
+	tools     []usage.ToolUse
+	samples   []usage.StreamSample
 }
 
 // isClientCancel reports whether a relay error is really the caller hanging
@@ -1043,8 +1053,8 @@ func isClientCancel(r *http.Request, err error) bool {
 
 // copyResponse streams provider bytes to the client, flushing SSE chunks as
 // they arrive, and sniffs token usage out of the passing payload.
-func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *provider.Response) copyStats {
-	stats := copyStats{status: resp.StatusCode}
+func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *provider.Response) (stats copyStats) {
+	stats = copyStats{status: resp.StatusCode}
 	header := w.Header()
 	provider.CopyHeaders(header, resp.Header)
 	if resp.ContentType != "" {
@@ -1081,6 +1091,7 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 				stats.tokens = tokens
 			}
 			stats.finish = usage.ParseFinish(body)
+			stats.toolCalls, stats.tools = usage.ParseToolUses(body)
 			if len(body) > 0 {
 				_, _ = w.Write(body)
 				stats.ttftMS = time.Since(started).Milliseconds()
@@ -1091,8 +1102,15 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 	}
 	w.WriteHeader(resp.StatusCode)
 
-	sniffer := &sseSniffer{inner: resp.Body}
+	sniffer := &sseSniffer{inner: resp.Body, start: time.Now()}
 	defer resp.Body.Close()
+	// Publish whatever the sniffer observed, however the stream ended: a
+	// cancel mid-stream still has a partial quality curve and tool count.
+	defer func() {
+		stats.toolCalls, stats.tools = sniffer.tools.Result()
+		stats.quality = sniffer.quality.Result()
+		stats.samples = sniffer.quality.Samples()
+	}()
 	flusher, _ := w.(http.Flusher)
 	started := time.Now()
 	buf := make([]byte, 32<<10)
@@ -1154,12 +1172,18 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 }
 
 // sseSniffer is an io.Reader that watches SSE data lines pass through and
-// keeps the last usage object seen (the terminal event carries totals).
+// keeps the last usage object seen (the terminal event carries totals). It
+// also feeds the streaming-quality sampler and the tool-call counter; neither
+// retains prompt text or tool arguments.
 type sseSniffer struct {
-	inner  io.Reader
-	line   []byte
-	tokens usage.Tokens
-	finish string
+	inner   io.Reader
+	line    []byte
+	tokens  usage.Tokens
+	finish  string
+	start   time.Time
+	chars   int64
+	quality usage.StreamQuality
+	tools   usage.ToolCounter
 }
 
 func (s *sseSniffer) Read(p []byte) (int, error) {
@@ -1213,6 +1237,21 @@ func (s *sseSniffer) process(line []byte) {
 		bytes.Contains(payload, []byte(`"status"`)) {
 		if f := usage.ParseFinish(payload); f != "" {
 			s.finish = f
+		}
+	}
+	// Progress tracking only needs lines that can carry a delta or a tool
+	// call; skipping the rest keeps the hot path cheap.
+	if bytes.Contains(payload, []byte(`"delta"`)) ||
+		bytes.Contains(payload, []byte(`"content_block_start"`)) ||
+		bytes.Contains(payload, []byte(`"output_item.added"`)) {
+		delta := usage.ParseStreamDelta(payload)
+		s.tools.Observe(delta.Tools)
+		if delta.Chars > 0 {
+			s.chars += int64(delta.Chars)
+			if s.start.IsZero() {
+				s.start = time.Now()
+			}
+			s.quality.Observe(time.Since(s.start), usage.ApproximateOutputTokens(int(min(s.chars, 1<<30))))
 		}
 	}
 }

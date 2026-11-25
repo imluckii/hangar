@@ -138,6 +138,9 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	ev.InputTok, ev.OutputTok, ev.CachedTok = stats.tokens.Input, stats.tokens.Output, stats.tokens.Cached
 	ev.ReasoningTok, ev.CacheWriteTok = stats.tokens.Reasoning, stats.tokens.CacheWrite
 	ev.Finish, ev.BytesOut = stats.finish, stats.bytesOut
+	ev.GapP50MS, ev.GapMaxMS = stats.quality.GapP50MS, stats.quality.GapMaxMS
+	ev.Stalls, ev.TPSP50 = stats.quality.Stalls, stats.quality.TPSP50
+	ev.ToolCalls, ev.Tools, ev.Samples = stats.toolCalls, stats.tools, stats.samples
 	switch {
 	case stats.cancelled:
 		ev.Status, ev.Error, ev.ErrorKind = statusClientClosed, "client canceled", "cancel"

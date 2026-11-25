@@ -34,9 +34,15 @@ type Store struct {
 
 	writeCh       chan Event
 	quotaCh       chan QuotaSnapshot
-	quotaWindowCh chan QuotaWindowSnapshot
+	quotaWindowCh chan []QuotaWindowSnapshot
 	done          chan struct{}
 	wg            sync.WaitGroup
+
+	// quotaWindowState is owned exclusively by the writer goroutine (loaded
+	// once before the loop starts): the last label/length seen per quota
+	// window, plus how many consecutive reports omitted it. Drives
+	// plan_limit_events.
+	quotaWindowState map[string]map[string]quotaWindowMeta
 
 	// chMu guards closed and the queue sends: Record may not send on a
 	// closed channel, and Close may not close one under a live sender.
@@ -145,11 +151,15 @@ func Open(path string, opts Options) (*Store, error) {
 		retention:     opts.Retention,
 		writeCh:       make(chan Event, writeQueueSize),
 		quotaCh:       make(chan QuotaSnapshot, quotaQueueSize),
-		quotaWindowCh: make(chan QuotaWindowSnapshot, quotaQueueSize),
+		quotaWindowCh: make(chan []QuotaWindowSnapshot, quotaQueueSize),
 		done:          make(chan struct{}),
 		subs:          make(map[int]func(Event)),
 	}
 	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.loadQuotaWindowState(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -190,6 +200,11 @@ func Open(path string, opts Options) (*Store, error) {
 		s.logger.Warn("quota window prune failed", "error", err)
 	} else if n > 0 {
 		s.logger.Info("quota window prune", "deleted", n)
+	}
+	if n, err := s.prunePlanLimitEvents(context.Background()); err != nil {
+		s.logger.Warn("plan limit event prune failed", "error", err)
+	} else if n > 0 {
+		s.logger.Info("plan limit event prune", "deleted", n)
 	}
 	s.wg.Add(1)
 	go s.writeLoop()
@@ -240,6 +255,9 @@ CREATE INDEX IF NOT EXISTS idx_requests_account ON requests (account, ts);
 	}
 	if err := s.migrateV5(); err != nil {
 		return fmt.Errorf("usage: migrate v5: %w", err)
+	}
+	if err := s.migrateV6(); err != nil {
+		return fmt.Errorf("usage: migrate v6: %w", err)
 	}
 	return nil
 }
@@ -396,6 +414,73 @@ func (s *Store) migrateV5() error {
 		   ON requests (session, ts) WHERE session != ''`,
 		`CREATE INDEX IF NOT EXISTS idx_requests_user_agent
 		   ON requests (user_agent, ts)`,
+	})
+}
+
+// migrateV6 adds the tracking-depth columns and rollup tables:
+//   - per-request streaming quality (gap/stall/tps summary) plus tool-call
+//     counts and deduped tool names (never arguments or content);
+//   - stream_samples, a small ring of raw (t_ms, out_tokens) points kept for
+//     the newest ~500 sampled requests;
+//   - session_tools, an all-time per-session tool counter upserted as
+//     requests finish;
+//   - plan_limit_events, the audit trail of quota-window add/remove/length/
+//     label changes seen by the pollers.
+func (s *Store) migrateV6() error {
+	version, err := s.userVersion()
+	if err != nil {
+		return err
+	}
+	if version >= 6 {
+		return nil
+	}
+	return s.applyMigration(6, []string{
+		`ALTER TABLE requests ADD COLUMN gap_p50_ms INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE requests ADD COLUMN gap_max_ms INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE requests ADD COLUMN stalls INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE requests ADD COLUMN tps_p50 REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE requests ADD COLUMN tool_calls INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE requests ADD COLUMN tools_json TEXT NOT NULL DEFAULT '[]'`,
+		// Partial indexes keep the per-model stream percentile queries off
+		// the full requests table.
+		`CREATE INDEX IF NOT EXISTS idx_requests_stream_gap
+		   ON requests (provider, model, gap_p50_ms)
+		   WHERE stream = 1 AND gap_max_ms > 0`,
+		`CREATE INDEX IF NOT EXISTS idx_requests_stream_tps
+		   ON requests (provider, model, tps_p50)
+		   WHERE stream = 1 AND gap_max_ms > 0`,
+		`CREATE INDEX IF NOT EXISTS idx_requests_tool_calls
+		   ON requests (provider, model) WHERE tool_calls > 0`,
+		`CREATE TABLE IF NOT EXISTS stream_samples (
+		   request_id INTEGER NOT NULL,
+		   t_ms       INTEGER NOT NULL,          -- ms since request start
+		   out_tokens INTEGER NOT NULL,          -- cumulative observed output
+		   PRIMARY KEY (request_id, t_ms)
+		 ) WITHOUT ROWID`,
+		`CREATE TABLE IF NOT EXISTS session_tools (
+		   session  TEXT    NOT NULL,
+		   tool     TEXT    NOT NULL,
+		   calls    INTEGER NOT NULL DEFAULT 0,
+		   first_ts INTEGER NOT NULL DEFAULT 0,  -- unix milliseconds
+		   last_ts  INTEGER NOT NULL DEFAULT 0,
+		   PRIMARY KEY (session, tool)
+		 ) WITHOUT ROWID`,
+		`CREATE INDEX IF NOT EXISTS idx_session_tools_last
+		   ON session_tools (last_ts)`,
+		`CREATE TABLE IF NOT EXISTS plan_limit_events (
+		   id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		   ts         INTEGER NOT NULL,          -- unix seconds
+		   account_id TEXT    NOT NULL,
+		   provider   TEXT    NOT NULL DEFAULT '',
+		   window_key TEXT    NOT NULL,
+		   kind       TEXT    NOT NULL,          -- window_added|window_removed|window_length_changed|label_changed
+		   old_value  TEXT    NOT NULL DEFAULT '',
+		   new_value  TEXT    NOT NULL DEFAULT ''
+		 )`,
+		`CREATE INDEX IF NOT EXISTS idx_plan_limit_events_ts
+		   ON plan_limit_events (ts)`,
+		`CREATE INDEX IF NOT EXISTS idx_plan_limit_events_account
+		   ON plan_limit_events (account_id, provider, window_key, ts)`,
 	})
 }
 
@@ -636,19 +721,23 @@ func (s *Store) writeLoop() {
 				}
 			}
 		case w := <-s.quotaWindowCh:
-			batch := []QuotaWindowSnapshot{w}
+			batches := [][]QuotaWindowSnapshot{w}
 		drainQuotaWindows:
-			for len(batch) < 64 {
+			for len(batches) < 64 {
 				select {
 				case more := <-s.quotaWindowCh:
-					batch = append(batch, more)
+					batches = append(batches, more)
 				default:
 					break drainQuotaWindows
 				}
 			}
-			for _, snap := range batch {
-				if err := s.insertQuotaWindow(snap); err != nil {
-					s.logger.Error("quota window insert failed", "account", snap.AccountID, "window", snap.Key, "error", err)
+			for _, batch := range batches {
+				if err := s.applyQuotaWindowBatch(batch); err != nil {
+					account := ""
+					if len(batch) > 0 {
+						account = batch[0].AccountID
+					}
+					s.logger.Error("quota window insert failed", "account", account, "error", err)
 				}
 			}
 		case <-sweep.C:
@@ -669,6 +758,11 @@ func (s *Store) writeLoop() {
 			} else if n > 0 {
 				s.logger.Info("quota window prune", "deleted", n)
 			}
+			if n, err := s.prunePlanLimitEvents(context.Background()); err != nil {
+				s.logger.Warn("plan limit event prune failed", "error", err)
+			} else if n > 0 {
+				s.logger.Info("plan limit event prune", "deleted", n)
+			}
 		case <-s.done:
 			for {
 				select {
@@ -683,7 +777,7 @@ func (s *Store) writeLoop() {
 					}
 					continue
 				case w := <-s.quotaWindowCh:
-					if err := s.insertQuotaWindow(w); err != nil {
+					if err := s.applyQuotaWindowBatch(w); err != nil {
 						s.logger.Error("quota window insert failed on close", "error", err)
 					}
 					continue
@@ -727,24 +821,103 @@ func (s *Store) insertBatchOnce(batch []Event) error {
 		(ts, account, provider, model, key_name, face, stream, status,
 		 latency_ms, ttft_ms, input_tokens, output_tokens, cached_tokens,
 		 reasoning_tokens, cache_write_tokens, finish, bytes_in, bytes_out,
-		 attempts, session, user_agent, effort, error_kind, error)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		 attempts, session, user_agent, effort, error_kind, error,
+		 gap_p50_ms, gap_max_ms, stalls, tps_p50, tool_calls, tools_json)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
+	sampleStmt, err := tx.Prepare(`INSERT OR REPLACE INTO stream_samples
+		(request_id, t_ms, out_tokens) VALUES (?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer sampleStmt.Close()
+	toolStmt, err := tx.Prepare(`INSERT INTO session_tools
+		(session, tool, calls, first_ts, last_ts) VALUES (?,?,?,?,?)
+		ON CONFLICT(session, tool) DO UPDATE SET
+		  calls = calls + excluded.calls,
+		  first_ts = MIN(first_ts, excluded.first_ts),
+		  last_ts = MAX(last_ts, excluded.last_ts)`)
+	if err != nil {
+		return err
+	}
+	defer toolStmt.Close()
+
+	sampled := false
 	for _, e := range batch {
-		if _, err := stmt.Exec(
+		res, err := stmt.Exec(
 			e.Time.UnixMilli(), e.AccountID, e.Provider, e.Model, e.KeyName,
 			e.Face, boolInt(e.Stream), e.Status, e.LatencyMS, e.TTFTMS,
 			e.InputTok, e.OutputTok, e.CachedTok, e.ReasoningTok, e.CacheWriteTok,
 			e.Finish, e.BytesIn, e.BytesOut, e.Attempts, e.Session, e.UserAgent,
-			e.Effort, e.ErrorKind, e.Error,
-		); err != nil {
+			e.Effort, e.ErrorKind, e.Error, e.GapP50MS, e.GapMaxMS, e.Stalls,
+			e.TPSP50, e.ToolCalls, toolsJSON(e.Tools),
+		)
+		if err != nil {
+			return err
+		}
+		requestID, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		if len(e.Samples) > 0 {
+			sampled = true
+			for _, p := range e.Samples {
+				if _, err := sampleStmt.Exec(requestID, p.TMS, p.OutTokens); err != nil {
+					return err
+				}
+			}
+		}
+		if e.Session != "" && len(e.Tools) > 0 {
+			ts := e.Time.UnixMilli()
+			for _, tool := range e.Tools {
+				calls := tool.Calls
+				if calls < 1 {
+					calls = 1
+				}
+				if _, err := toolStmt.Exec(e.Session, tool.Name, calls, ts, ts); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if sampled {
+		if _, err := tx.Exec(trimStreamSamplesSQL); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// streamSampleKeep is how many sampled requests keep their raw stream curve.
+const streamSampleKeep = 500
+
+// trimStreamSamplesSQL drops the raw points of every sampled request older
+// than the newest streamSampleKeep, keeping the ring tiny without a scan of
+// the whole requests table (the primary key prefix makes the distinct scan
+// index-only).
+const trimStreamSamplesSQL = `
+	DELETE FROM stream_samples WHERE request_id < (
+	  SELECT MIN(request_id) FROM (
+	    SELECT DISTINCT request_id FROM stream_samples
+	    ORDER BY request_id DESC LIMIT 500))`
+
+// toolsJSON renders the deduped tool names for requests.tools_json. Names
+// only, capped at ToolNameCap; arguments and content never reach the store.
+func toolsJSON(uses []ToolUse) string {
+	if len(uses) == 0 {
+		return "[]"
+	}
+	if len(uses) > ToolNameCap {
+		uses = uses[:ToolNameCap]
+	}
+	b, err := json.Marshal(ToolNames(uses))
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }
 
 func boolInt(b bool) int {
@@ -817,26 +990,49 @@ func (s *Store) Close() error {
 const eventCols = `ts, account, provider, model, key_name, face, stream,
 	status, latency_ms, ttft_ms, input_tokens, output_tokens, cached_tokens,
 	reasoning_tokens, cache_write_tokens, finish, bytes_in, bytes_out,
-	attempts, session, user_agent, effort, error_kind, error`
+	attempts, session, user_agent, effort, error_kind, error,
+	gap_p50_ms, gap_max_ms, stalls, tps_p50, tool_calls, tools_json`
 
 func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 	var (
 		e      Event
 		stream int
 		millis int64
+		tools  string
 	)
 	err := row.Scan(&millis, &e.AccountID, &e.Provider, &e.Model, &e.KeyName,
 		&e.Face, &stream, &e.Status, &e.LatencyMS, &e.TTFTMS,
 		&e.InputTok, &e.OutputTok, &e.CachedTok, &e.ReasoningTok, &e.CacheWriteTok,
 		&e.Finish, &e.BytesIn, &e.BytesOut, &e.Attempts, &e.Session, &e.UserAgent,
-		&e.Effort, &e.ErrorKind, &e.Error)
+		&e.Effort, &e.ErrorKind, &e.Error,
+		&e.GapP50MS, &e.GapMaxMS, &e.Stalls, &e.TPSP50, &e.ToolCalls, &tools)
 	if err != nil {
 		return Event{}, err
 	}
 	e.Time = time.UnixMilli(millis).UTC()
 	e.Stream = stream != 0
 	e.TotalTok = e.InputTok + e.OutputTok
+	if names := decodeToolNames(tools); len(names) > 0 {
+		e.Tools = names
+	}
 	return e, nil
+}
+
+// decodeToolNames reads requests.tools_json back into ToolUse rows (call
+// counts are not stored per request; the per-session rollup owns them).
+func decodeToolNames(raw string) []ToolUse {
+	if raw == "" || raw == "[]" {
+		return nil
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(raw), &names); err != nil {
+		return nil
+	}
+	out := make([]ToolUse, 0, len(names))
+	for _, name := range names {
+		out = append(out, ToolUse{Name: name})
+	}
+	return out
 }
 
 // FlushNow waits until every event and quota snapshot recorded so far is
@@ -858,7 +1054,7 @@ func (s *Store) FlushNow() {
 	}
 	s.writeCh <- sentinel
 	s.quotaCh <- quotaSentinel
-	s.quotaWindowCh <- windowSentinel
+	s.quotaWindowCh <- []QuotaWindowSnapshot{windowSentinel}
 	s.chMu.RUnlock()
 
 	deadline := time.Now().Add(5 * time.Second)

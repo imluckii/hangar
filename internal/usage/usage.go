@@ -36,6 +36,20 @@ type Event struct {
 	Effort        string `json:"effort,omitempty"` // requested reasoning effort
 	ErrorKind     string `json:"error_kind,omitempty"` // transient|quota|auth|client|unknown
 	Error         string `json:"error,omitempty"`
+
+	// Streaming quality (v6): gaps between token-bearing observations,
+	// stall count and median throughput. All zero for non-streamed replies.
+	GapP50MS int64   `json:"gap_p50_ms,omitempty"`
+	GapMaxMS int64   `json:"gap_max_ms,omitempty"`
+	Stalls   int     `json:"stalls,omitempty"`
+	TPSP50   float64 `json:"tps_p50,omitempty"`
+
+	// Tool calls (v6): total calls and deduped names. Arguments and any
+	// other content are never captured. Samples holds the raw streaming
+	// curve for the stream_samples ring; it is not part of the event feed.
+	ToolCalls int            `json:"tool_calls,omitempty"`
+	Tools     []ToolUse      `json:"tools,omitempty"`
+	Samples   []StreamSample `json:"-"`
 }
 
 // Sink receives events. Record must not block: implementations buffer.

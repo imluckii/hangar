@@ -148,7 +148,7 @@ func TestQuotaWindowsMigrationFromV4(t *testing.T) {
 	s = openAt(t, path, Options{})
 	defer s.Close()
 	if v := userVersionOf(t, s); v != 5 {
-		t.Fatalf("user_version = %d, want 5", v)
+		t.Fatalf("user_version = %d, want 6", v)
 	}
 	// The migrated table accepts a window row.
 	s.RecordQuotaWindows([]QuotaWindowSnapshot{{TS: time.Now(), AccountID: "gd",

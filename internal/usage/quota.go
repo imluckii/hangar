@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -136,7 +137,10 @@ func (s *Store) RecordQuota(snap QuotaSnapshot) {
 // the same buffered queue as header snapshots, so a slow disk never blocks
 // the reporter. Rows older than the quota retention are dropped outright;
 // rows with no account or window key cannot be read back and are ignored.
+// One call is one poll observation for the account: it is queued as a set so
+// the writer can detect windows that disappeared.
 func (s *Store) RecordQuotaWindows(snaps []QuotaWindowSnapshot) {
+	filtered := make([]QuotaWindowSnapshot, 0, len(snaps))
 	for _, snap := range snaps {
 		if snap.TS.IsZero() {
 			snap.TS = s.now()
@@ -147,41 +151,252 @@ func (s *Store) RecordQuotaWindows(snaps []QuotaWindowSnapshot) {
 		if snap.TS.Before(s.now().Add(-quotaRetention)) {
 			continue
 		}
-		enqueued := false
-		s.chMu.RLock()
-		if !s.closed {
-			select {
-			case s.quotaWindowCh <- snap:
-				enqueued = true
-			default:
-			}
+		filtered = append(filtered, snap)
+	}
+	if len(filtered) == 0 {
+		return
+	}
+	enqueued := false
+	s.chMu.RLock()
+	if !s.closed {
+		select {
+		case s.quotaWindowCh <- filtered:
+			enqueued = true
+		default:
 		}
-		s.chMu.RUnlock()
-		if !enqueued {
-			s.droppedQuotaWindows.Add(1)
-			s.logDrop("quota window write queue full; dropping snapshot",
-				"account", snap.AccountID, "window", snap.Key)
-		}
+	}
+	s.chMu.RUnlock()
+	if !enqueued {
+		s.droppedQuotaWindows.Add(int64(len(filtered)))
+		s.logDrop("quota window write queue full; dropping snapshots",
+			"account", filtered[0].AccountID)
 	}
 }
 
-// insertQuotaWindow appends one polled window row, deduplicated per
+// quotaWindowMeta is the plan-limit watcher's memory of one window: the last
+// label and length seen, the newest observation time, and how many
+// consecutive poll reports omitted it.
+type quotaWindowMeta struct {
+	Label   string
+	Seconds int64
+	LastTS  int64
+	Missing int
+}
+
+// quotaStateKey namespaces the per-account window state.
+func quotaStateKey(accountID, provider string) string {
+	return accountID + "\x00" + provider
+}
+
+// loadQuotaWindowState seeds the plan-limit watcher from stored history so a
+// restart does not re-announce every existing window as new.
+func (s *Store) loadQuotaWindowState() error {
+	rows, err := s.db.Query(`
+		SELECT account_id, provider, window_key, window_label, window_seconds, ts
+		FROM (
+		  SELECT account_id, provider, window_key, window_label, window_seconds, ts,
+		         ROW_NUMBER() OVER (
+		           PARTITION BY account_id, provider, window_key
+		           ORDER BY ts DESC, rowid DESC) AS rn
+		  FROM quota_windows
+		) WHERE rn = 1`)
+	if err != nil {
+		return fmt.Errorf("usage: load quota window state: %w", err)
+	}
+	defer rows.Close()
+	state := make(map[string]map[string]quotaWindowMeta)
+	for rows.Next() {
+		var (
+			account, provider, key, label string
+			seconds, ts                   int64
+		)
+		if err := rows.Scan(&account, &provider, &key, &label, &seconds, &ts); err != nil {
+			return fmt.Errorf("usage: load quota window state: %w", err)
+		}
+		group := state[quotaStateKey(account, provider)]
+		if group == nil {
+			group = make(map[string]quotaWindowMeta)
+			state[quotaStateKey(account, provider)] = group
+		}
+		group[key] = quotaWindowMeta{Label: label, Seconds: seconds, LastTS: ts}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("usage: load quota window state: %w", err)
+	}
+	s.quotaWindowState = state
+	return nil
+}
+
+// applyQuotaWindowBatch processes one poll observation set. One RecordQuotaWindows
+// call is one poll per account, which is what window_removed's "absent for 3
+// consecutive polls" counts. Rows are inserted with the existing dedup rules
+// and any window add/remove/length/label change becomes a plan_limit_event.
+func (s *Store) applyQuotaWindowBatch(batch []QuotaWindowSnapshot) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	groups := make(map[string][]QuotaWindowSnapshot, 1)
+	order := make([]string, 0, 1)
+	for _, snap := range batch {
+		k := quotaStateKey(snap.AccountID, snap.Provider)
+		if _, ok := groups[k]; !ok {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], snap)
+	}
+	for _, k := range order {
+		if err := s.applyQuotaWindowGroup(groups[k]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) applyQuotaWindowGroup(snaps []QuotaWindowSnapshot) error {
+	account, provider := snaps[0].AccountID, snaps[0].Provider
+	reportTS := snaps[0].TS
+	for _, snap := range snaps[1:] {
+		if snap.TS.After(reportTS) {
+			reportTS = snap.TS
+		}
+	}
+	// A report older than the newest stored observation is a replay, not a
+	// poll: it may insert a missing key through the per-row stale check but
+	// must not advance the watcher.
+	var accountLast sql.NullInt64
+	if err := s.db.QueryRow(
+		`SELECT MAX(ts) FROM quota_windows WHERE account_id = ? AND provider = ?`,
+		account, provider).Scan(&accountLast); err != nil {
+		return fmt.Errorf("usage: quota window state: %w", err)
+	}
+	observe := !(accountLast.Valid && reportTS.Unix() < accountLast.Int64)
+	if strings.HasPrefix(account, "\x00") {
+		// FlushNow's sentinel: persist and delete, never emit events.
+		observe = false
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	present := make(map[string]bool, len(snaps))
+	for _, snap := range snaps {
+		present[snap.Key] = true
+		if observe {
+			if err := s.observeQuotaWindow(tx, snap); err != nil {
+				return err
+			}
+		}
+		if err := s.insertQuotaWindowTx(tx, snap); err != nil {
+			return err
+		}
+	}
+	if observe {
+		if err := s.observeMissingWindows(tx, account, provider, present); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// observeQuotaWindow compares one present window with the watcher state and
+// records a length or label change. A brand-new key is window_added.
+func (s *Store) observeQuotaWindow(tx *sql.Tx, snap QuotaWindowSnapshot) error {
+	group := s.quotaWindowState[quotaStateKey(snap.AccountID, snap.Provider)]
+	if group == nil {
+		group = make(map[string]quotaWindowMeta)
+		s.quotaWindowState[quotaStateKey(snap.AccountID, snap.Provider)] = group
+	}
+	prev, ok := group[snap.Key]
+	if !ok {
+		if err := s.insertPlanLimitEvent(tx, snap, "window_added", "", snap.Label); err != nil {
+			return err
+		}
+	} else {
+		if prev.Seconds > 0 && snap.WindowSeconds > 0 && prev.Seconds != snap.WindowSeconds {
+			if err := s.insertPlanLimitEvent(tx, snap, "window_length_changed",
+				fmt.Sprintf("%d", prev.Seconds), fmt.Sprintf("%d", snap.WindowSeconds)); err != nil {
+				return err
+			}
+		}
+		if prev.Label != "" && snap.Label != "" && prev.Label != snap.Label {
+			if err := s.insertPlanLimitEvent(tx, snap, "label_changed", prev.Label, snap.Label); err != nil {
+				return err
+			}
+		}
+	}
+	group[snap.Key] = quotaWindowMeta{
+		Label:   snap.Label,
+		Seconds: snap.WindowSeconds,
+		LastTS:  snap.TS.Unix(),
+		Missing: 0,
+	}
+	return nil
+}
+
+// observeMissingWindows ages every known window that this poll did not
+// report. Three consecutive misses is a removal; a failed poll never reaches
+// here because a stale/not-connected report persists no snapshots at all.
+func (s *Store) observeMissingWindows(tx *sql.Tx, account, provider string, present map[string]bool) error {
+	group := s.quotaWindowState[quotaStateKey(account, provider)]
+	for key, meta := range group {
+		if present[key] {
+			continue
+		}
+		meta.Missing++
+		if meta.Missing >= 3 {
+			snap := QuotaWindowSnapshot{
+				TS:        time.Unix(meta.LastTS, 0),
+				AccountID: account,
+				Provider:  provider,
+				Key:       key,
+			}
+			if err := s.insertPlanLimitEvent(tx, snap, "window_removed", meta.Label, ""); err != nil {
+				return err
+			}
+			delete(group, key)
+			continue
+		}
+		group[key] = meta
+	}
+	return nil
+}
+
+// insertPlanLimitEvent appends one plan_limit_events row inside the caller's
+// transaction.
+func (s *Store) insertPlanLimitEvent(tx *sql.Tx, snap QuotaWindowSnapshot, kind, oldValue, newValue string) error {
+	_, err := tx.Exec(
+		`INSERT INTO plan_limit_events
+		 (ts, account_id, provider, window_key, kind, old_value, new_value)
+		 VALUES (?,?,?,?,?,?,?)`,
+		snap.TS.Unix(), snap.AccountID, snap.Provider, snap.Key, kind, oldValue, newValue)
+	if err != nil {
+		return fmt.Errorf("usage: plan limit event: %w", err)
+	}
+	return nil
+}
+
+// insertQuotaWindowTx appends one polled window row, deduplicated per
 // (account, window): unchanged values within quotaWindowDedupWindow are
 // skipped, and a row older than what is already stored never regresses the
-// series. Runs on the writer goroutine.
-func (s *Store) insertQuotaWindow(snap QuotaWindowSnapshot) error {
+// series. Label changes count as changes so the watcher's event has a row to
+// point at.
+func (s *Store) insertQuotaWindowTx(tx *sql.Tx, snap QuotaWindowSnapshot) error {
 	var (
 		lastTs    int64
 		lastPct   float64
 		lastSecs  int64
+		lastLabel string
 		lastReset sql.NullInt64
 	)
-	err := s.db.QueryRow(
-		`SELECT ts, percent_used, window_seconds, resets_at
+	err := tx.QueryRow(
+		`SELECT ts, percent_used, window_seconds, window_label, resets_at
 		 FROM quota_windows WHERE account_id = ? AND window_key = ?
 		 ORDER BY ts DESC, rowid DESC LIMIT 1`,
 		snap.AccountID, snap.Key,
-	).Scan(&lastTs, &lastPct, &lastSecs, &lastReset)
+	).Scan(&lastTs, &lastPct, &lastSecs, &lastLabel, &lastReset)
 	switch {
 	case err == nil:
 		if snap.TS.Unix() < lastTs {
@@ -190,7 +405,8 @@ func (s *Store) insertQuotaWindow(snap QuotaWindowSnapshot) error {
 		resetSame := (!lastReset.Valid && snap.ResetsAt == nil) ||
 			(lastReset.Valid && snap.ResetsAt != nil && lastReset.Int64 == snap.ResetsAt.Unix())
 		unchanged := eqWithin(lastPct, snap.PercentUsed) &&
-			lastSecs == snap.WindowSeconds && resetSame
+			lastSecs == snap.WindowSeconds && resetSame &&
+			lastLabel == snap.Label
 		fresh := snap.TS.Sub(time.Unix(lastTs, 0)) <= quotaWindowDedupWindow
 		if unchanged && fresh {
 			return nil
@@ -204,7 +420,7 @@ func (s *Store) insertQuotaWindow(snap QuotaWindowSnapshot) error {
 	if snap.ResetsAt != nil {
 		resetArg = snap.ResetsAt.Unix()
 	}
-	_, err = s.db.Exec(
+	_, err = tx.Exec(
 		`INSERT INTO quota_windows
 		 (ts, account_id, provider, window_key, window_label, percent_used, window_seconds, resets_at)
 		 VALUES (?,?,?,?,?,?,?,?)`,
@@ -503,6 +719,30 @@ func (s *Store) pruneQuotaWindows(ctx context.Context) (int64, error) {
 		n, err := res.RowsAffected()
 		if err != nil {
 			return total, fmt.Errorf("usage: quota window prune: %w", err)
+		}
+		total += n
+		if n < sweepChunk || ctx.Err() != nil {
+			return total, nil
+		}
+	}
+}
+
+// prunePlanLimitEvents keeps the plan-limit audit trail on the same 30-day
+// quota retention.
+func (s *Store) prunePlanLimitEvents(ctx context.Context) (int64, error) {
+	cutoff := s.now().Add(-quotaRetention).Unix()
+	var total int64
+	for {
+		res, err := s.db.ExecContext(ctx,
+			`DELETE FROM plan_limit_events WHERE rowid IN (
+			   SELECT rowid FROM plan_limit_events WHERE ts < ? LIMIT ?)`,
+			cutoff, sweepChunk)
+		if err != nil {
+			return total, fmt.Errorf("usage: plan limit event prune: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("usage: plan limit event prune: %w", err)
 		}
 		total += n
 		if n < sweepChunk || ctx.Err() != nil {
