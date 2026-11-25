@@ -4,8 +4,10 @@ import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
 import { AppMark, Glyph, type IconName } from "./components/ui";
 import { FROST24, FROST40 } from "./charts/theme";
+import type { RangeId } from "./lib/ranges";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
+import InsightsView from "./views/InsightsView";
 import OpsView from "./views/OpsView";
 import TowerView from "./views/TowerView";
 
@@ -16,28 +18,33 @@ import TowerView from "./views/TowerView";
  */
 type Gate = "loading" | "ok" | "gateway" | "firstrun" | "password" | "offline";
 
-type Shell = "usage" | "ops" | "tower";
+type Shell = "usage" | "insights" | "ops" | "tower";
 
-/** Sidebar + tab bar share one vocabulary: id, icon, one word. Live keeps
- *  last place as the passive feed. */
+/** Sidebar + tab bar share one vocabulary: id, icon, one word. Insights is
+ *  Usage's deeper read, so it sits beside it; Live keeps last place as the
+ *  passive feed. */
 const NAV_MAIN: [Shell, IconName, string][] = [
   ["usage", "trend", "Usage"],
+  ["insights", "gauge", "Insights"],
   ["ops", "gear", "Settings"],
   ["tower", "live", "Live"],
 ];
 
 /**
- * `#/` is Usage; `#/live` and `#/settings` are the other two views.
- * The old hashes (#/ops, #/tower, #/usage/<tab>) land on their nearest view.
+ * `#/` is Usage; `#/insights`, `#/settings` and `#/live` are the other three
+ * views. The old hashes (#/ops, #/tower, #/usage/<tab>) land on their nearest
+ * view.
  */
 function parseHash(): Shell {
   const head = window.location.hash.replace(/^#\/?/, "").split("/")[0];
+  if (head === "insights") return "insights";
   if (head === "ops" || head === "settings") return "ops";
   if (head === "tower" || head === "live") return "tower";
   return "usage";
 }
 
 function hashFor(shell: Shell): string {
+  if (shell === "insights") return "#/insights";
   if (shell === "ops") return "#/settings";
   if (shell === "tower") return "#/live";
   return "#/";
@@ -63,8 +70,11 @@ export default function App() {
   const [stale, setStale] = useState(false);
   const initial = parseHash();
   const [shell, setShell] = useState<Shell>(initial);
+  // One range for the two analytics views: Usage and Insights read the same
+  // window, so switching between them never changes the story under it.
+  const [range, setRange] = useState<RangeId>("30d");
 
-  // A tab switch starts the new view at the top: all three views stay
+  // A tab switch starts the new view at the top: all four views stay
   // mounted, so without this the old view's scroll offset carries over.
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -204,11 +214,15 @@ export default function App() {
               </button>
             </div>
           )}
-          {/* all three views stay mounted — a tab switch never refetches or
-              re-skeletons what is already on the client */}
+          {/* all four views stay mounted — a tab switch back never refetches
+              or re-skeletons what is already on the client. Insights is the
+              one store scan that waits for its first showing. */}
           <main className="flex-1 min-h-0">
             <div className={shell === "usage" ? "" : "hidden"}>
-              <UsageView />
+              <UsageView range={range} setRange={setRange} />
+            </div>
+            <div className={shell === "insights" ? "" : "hidden"}>
+              <InsightsView active={shell === "insights"} range={range} setRange={setRange} />
             </div>
             <div className={shell === "ops" ? "" : "hidden"}>
               <OpsView />

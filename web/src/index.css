@@ -660,6 +660,141 @@
     color: var(--color-orange);
   }
 
+  /* ---- plan windows: the same meter rows, plus the cycle line under one ---- */
+  .plan-since {
+    padding: 3px 0 9px;
+    font-size: var(--text-caption);
+    font-variant-numeric: tabular-nums;
+    color: var(--color-label2);
+  }
+  /* the first row of a list nested in a padded card still opens on the
+     inset hairline every other row does */
+  .hairtop {
+    position: relative;
+  }
+  .hairtop::before {
+    content: "";
+    position: absolute;
+    left: 16px;
+    right: 0;
+    top: 0;
+    height: 1px;
+    background: var(--color-sep);
+  }
+
+  /* ---- streaming gap bars: one scale per card, solid to p50, light to p95.
+     The track is the scale's top (the widest p95, snapped nice). ---- */
+  .gapbar {
+    position: relative;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--color-fill2);
+    overflow: hidden;
+  }
+  .gapbar > i {
+    position: absolute;
+    inset: 0;
+    border-radius: 3px;
+    transform-origin: left;
+    transition: transform var(--motion-slow) var(--motion-ease);
+  }
+  /* the light layer is the same color at a lower opacity — over the bare
+     track that reads as a tint, on every engine, with no color-mix fallback
+     that could paint it solid */
+  .gapbar > .p95 {
+    background: var(--bar);
+    opacity: 0.34;
+  }
+  .gapbar > .p50 {
+    background: var(--bar);
+  }
+  /* the legend's two swatches: the same solid / light pairing */
+  .swatch {
+    width: 12px;
+    height: 6px;
+    border-radius: 3px;
+    background: rgb(255 255 255 / 0.92);
+    flex: none;
+  }
+  .swatch.light {
+    background: rgb(255 255 255 / 0.32);
+  }
+
+  /* ---- model identity: dot, registration mark, full id. The line is its
+     own container, so it lays out on the room it actually has rather than
+     on the viewport's. Wide enough for both (>=200px: the mark plus an id
+     column past 100px) shows both. Narrower, the mark steps aside and the
+     id — the part that cannot be shortened — takes the line. Only where not
+     even an id fits (<110px) does the mark, the id's distinctive part,
+     carry the row alone. The thresholds are measured, not guessed: with the
+     mark kept below 200px, a long id's column fell to 88px on a 320px row
+     and read as a stub. ---- */
+  .model-title {
+    container-type: inline-size;
+  }
+  @container (width < 200px) {
+    .model-title-mark {
+      display: none;
+    }
+  }
+  @container (width < 110px) {
+    .model-title-mark {
+      display: inline;
+    }
+    .model-title-id {
+      display: none;
+    }
+  }
+
+  /* ---- plan-limit change timeline: the time, a kind dot on a hairline rail,
+     the change. The rail lives in the dot's own column, so it follows the
+     dots however wide the stamps are, and stops at the first and last. ---- */
+  .timeline {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .timeline > li {
+    display: grid;
+    grid-template-columns: max-content 14px minmax(0, 1fr);
+    column-gap: 10px;
+    align-items: start;
+    padding: 10px 16px;
+  }
+  .tl-rail {
+    position: relative;
+    align-self: stretch;
+    justify-self: center;
+    width: 8px;
+  }
+  .tl-rail::before {
+    content: "";
+    position: absolute;
+    left: 3.5px;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--color-sep);
+  }
+  /* the rail starts at the first dot and ends at the last (6px = the dot's
+     top inside the row; 14px = that plus the dot) */
+  .timeline > li:first-child .tl-rail::before {
+    top: 6px;
+  }
+  .timeline > li:last-child .tl-rail::before {
+    bottom: calc(100% - 14px);
+  }
+  .tl-dot {
+    position: absolute;
+    top: 6px;
+    left: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    /* the card's own color rings the dot, so it sits on the rail */
+    box-shadow: 0 0 0 3px var(--color-card);
+  }
+
   /* ---- frosted chrome ---- */
   .sidebar {
     background: rgb(16 16 18 / 0.72);

@@ -152,14 +152,14 @@ const KIND_BUCKET: Record<string, string> = {
 
 const VIEW = "rise mx-auto w-full max-w-[880px] px-4 md:px-8 pt-[max(10px,env(safe-area-inset-top,0px))] md:pt-5 pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-14";
 
-export default function UsageView() {
+export default function UsageView({ range, setRange }: { range: RangeId; setRange: (r: RangeId) => void }) {
   // the clock ticks: a panel left open must not report yesterday's window
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 60_000);
     return () => clearInterval(t);
   }, []);
-  const [range, setRange] = useState<RangeId>("30d");
+  // the range is the shell's: Usage and Insights read the same window
   const win = useMemo(() => resolveWindow(range, now), [range, now]);
 
   const [data, setData] = useState<Loaded | null>(null);
