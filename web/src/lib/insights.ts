@@ -161,8 +161,10 @@ export interface WindowGroup {
 
 /** Windows grouped per account and provider, in card order.
  *  `accountRank` orders the accounts (the panel's own list first, unknown
- *  ones after); `windowRank` orders an account's windows (the provider's
- *  own order); provider and key break ties, so the result is stable. */
+ *  ones after); the account id then keeps each one's windows together, since
+ *  every unknown account shares a rank; `windowRank` orders an account's
+ *  windows (the provider's own order); provider and key break ties, so the
+ *  result is stable. */
 export function groupWindows(
   windows: PlanLimitWindow[],
   accountRank: (accountId: string) => number = () => 0,
@@ -171,6 +173,7 @@ export function groupWindows(
   const sorted = [...windows].sort(
     (a, b) =>
       accountRank(a.account_id) - accountRank(b.account_id) ||
+      (a.account_id ?? "").localeCompare(b.account_id ?? "") ||
       (a.provider ?? "").localeCompare(b.provider ?? "") ||
       windowRank(a) - windowRank(b) ||
       (a.window_key ?? "").localeCompare(b.window_key ?? ""),

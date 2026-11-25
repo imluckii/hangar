@@ -17,13 +17,14 @@ import json
 import pathlib
 import re
 import sys
+from datetime import datetime, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from playwright.async_api import async_playwright, expect  # noqa: E402
 
 from browser_smoke import CHROME, OUT  # noqa: E402
-from mock_panel import MockPanel  # noqa: E402
+from mock_panel import MockPanel, plan_limits_fixture  # noqa: E402
 
 PASSWORD = "any-password-the-mock-accepts"
 ORANGE = "rgb(255, 159, 10)"
@@ -229,6 +230,7 @@ async def main():
                       f"the seventh model is not folded away: {state}")
                 await tap(page, toggle)
                 await expect(toggle).to_have_text("Show fewer")
+                await settle(page)  # measure the opened fold at rest, not mid-transition
                 state = await fold_state()
                 check(not state["inert"] and state["shown"] > 40, f"the fold did not open onto its row: {state}")
                 await tap(page, toggle)
@@ -283,6 +285,13 @@ async def main():
                 body = await card.inner_text()
                 check("cycle since" in body and "289 observations" in body, "windows do not show since when and on how many observations")
                 check(body.index("Rolling") < body.index("Weekly") < body.index("Monthly"), "windows are not in the provider's order")
+                # one card per account. An account outside the configured list
+                # shares its rank with every other one, so only its id keeps
+                # its windows together.
+                accounts = {w["account_id"] for w in plan_limits_fixture(datetime.now(timezone.utc))["windows"]}
+                cards = plans.locator(".quota-card")
+                check(await cards.count() == len(accounts),
+                      f"{await cards.count()} cards for {len(accounts)} accounts: an account's windows were split apart")
             await step("plan limits show each window with when its cycle began and how many observations back it, in the provider's order",
                        plan_windows)
 
@@ -321,6 +330,7 @@ async def main():
                 check(state["inert"] and state["shown"] <= 45, f"22 cycles are not folded away: {state}")
                 await tap(page, fold_toggle)
                 await expect(fold_toggle).to_have_text("Show fewer")
+                await settle(page)  # the tail eases open over 280ms; measure it at rest
                 state = await tail_state()
                 check(not state["inert"] and state["shown"] > 800, f"the fold did not open onto its cycles: {state}")
                 await tap(page, weekly)

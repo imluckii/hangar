@@ -207,6 +207,21 @@ def plan_limits_fixture(now: datetime) -> dict:
         {"account_id": "zai-coding", "provider": "zai", "window_key": "weekly", "window_label": "Weekly",
          "window_seconds": 604800, "percent_used": 12.7, "resets_at": iso(now + 96 * H),
          "since_ts": iso(now - 9 * H), "observations": 412},
+        # two accounts that are no longer configured: the same provider, the
+        # same window key, listed so that the second cuts between the first
+        # one's two windows. Each must still file under one card of its own.
+        # Every unknown account shares a rank, so only its id keeps its
+        # windows together; a live engine with no configured accounts showed
+        # one account split across three cards.
+        {"account_id": "zai-old", "provider": "zai", "window_key": "5h", "window_label": "5-hour window",
+         "window_seconds": 18000, "percent_used": 61.0, "resets_at": iso(now + 2 * H),
+         "since_ts": iso(now - 30 * H), "observations": 40},
+        {"account_id": "zai-gone", "provider": "zai", "window_key": "5h", "window_label": "5-hour window",
+         "window_seconds": 18000, "percent_used": 88.0, "resets_at": iso(now + H),
+         "since_ts": iso(now - 50 * H), "observations": 44},
+        {"account_id": "zai-old", "provider": "zai", "window_key": "weekly", "window_label": "Weekly",
+         "window_seconds": 604800, "percent_used": 37.0, "resets_at": iso(now + 2 * H),
+         "since_ts": iso(now - 6 * H), "observations": 40},
         # a window the provider reports without a reset instant
         {"account_id": "zai-spare", "provider": "zai", "window_key": "5h", "window_label": "5-hour window",
          "window_seconds": 18000, "percent_used": 22.5, "since_ts": iso(now - 50 * MIN), "observations": 5},

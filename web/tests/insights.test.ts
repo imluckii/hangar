@@ -200,6 +200,24 @@ test("an account files under one group per provider, and unknown accounts keep t
   assert.deepEqual(groups[1].windows.map((w) => w.window_key), ["x", "z"]);
 });
 
+test("two accounts the panel does not know each file under one card, however their windows interleave", () => {
+  // every unknown account shares a rank, so nothing but the id keeps them apart
+  const windows = [win("zai-b", "5h"), win("zai-a", "weekly"), win("zai-b", "weekly"), win("zai-a", "5h")];
+  const groups = groupWindows(windows);
+  assert.deepEqual(groups.map((g) => g.account_id), ["zai-a", "zai-b"]);
+  assert.deepEqual(groups.map((g) => g.windows.map((w) => w.window_key)), [["5h", "weekly"], ["5h", "weekly"]]);
+  // with the server's own order (by account, provider, key) the result is the same
+  const server = [win("zai-a", "5h"), win("zai-a", "weekly"), win("zai-b", "5h"), win("zai-b", "weekly")];
+  assert.deepEqual(groupWindows(server), groupWindows(windows));
+});
+
+test("a known account keeps its rank ahead of unknown ones, each unknown one still whole", () => {
+  const windows = [win("gone-b", "5h"), win("known", "weekly"), win("gone-a", "weekly"), win("gone-b", "weekly"), win("gone-a", "5h")];
+  const groups = groupWindows(windows, (id) => (id === "known" ? 0 : 9));
+  assert.deepEqual(groups.map((g) => g.account_id), ["known", "gone-a", "gone-b"]);
+  assert.deepEqual(groups[2].windows.map((w) => w.window_key), ["5h", "weekly"]);
+});
+
 const cyc = (account: string, key: string, start: string, peak: number, provider = "zai"): PlanLimitCycle => ({
   account_id: account, provider, window_key: key, start_ts: start, end_ts: "2026-11-25T00:00:00Z",
   peak_percent: peak, requests: 10, input_tokens: 100, output_tokens: 10,
