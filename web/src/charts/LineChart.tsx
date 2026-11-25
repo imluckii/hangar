@@ -22,6 +22,11 @@ interface Props {
   ariaLabel?: string;
 }
 
+/** A measured bucket value. Anything else (null, NaN) is "no data": the
+ *  line breaks there and the tooltip carries no row for it. */
+const hasValue = (v: number | null | undefined): v is number =>
+  typeof v === "number" && Number.isFinite(v);
+
 /** Multi-line speed chart — Apple Health vocabulary: 2px rounded strokes,
  *  a soft gradient under each line, a frosted scrub tooltip. */
 export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: Props) {
@@ -62,7 +67,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
       let run: Point[] = [];
       for (let i = 0; i < groups.length; i++) {
         const v = l.values[i];
-        if (v == null || !Number.isFinite(v)) {
+        if (!hasValue(v)) {
           if (run.length) {
             runs.push(run);
             run = [];
@@ -185,6 +190,17 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
 
   const solo = lines.length === 1;
 
+  // The tooltip's rows: the lines that measured something in the hovered
+  // bucket, in their standing order. A model unused that day has no row —
+  // never a placeholder — and a bucket nothing measured says so once.
+  const scrubbed: { line: Line; value: number }[] = [];
+  if (active != null) {
+    for (const line of lines) {
+      const v = line.values[active];
+      if (hasValue(v)) scrubbed.push({ line, value: v });
+    }
+  }
+
   return (
     <div
       ref={wrapRef}
@@ -265,7 +281,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
               />
               {lines.map((l) => {
                 const v = l.values[active];
-                if (v == null || !Number.isFinite(v)) return null;
+                if (!hasValue(v)) return null;
                 return (
                   <circle
                     key={l.key}
@@ -314,12 +330,11 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
         <div
           className="tip absolute top-0"
           role="status"
-          aria-label={`Scrubbing ${groups[active].label}: ${lines
-            .map((l) => {
-              const v = l.values[active];
-              return `${l.label} ${v == null || !Number.isFinite(v) ? "unavailable" : valueFmt(v)}`;
-            })
-            .join(", ")}`}
+          aria-label={`Scrubbing ${groups[active].label}: ${
+            scrubbed.length > 0
+              ? scrubbed.map(({ line, value }) => `${line.label} ${valueFmt(value)}`).join(", ")
+              : "no data"
+          }`}
           style={{
             left: tip.left,
             transform: tip.transform,
@@ -328,22 +343,22 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
           }}
         >
           <div className="text-caption text-label2 mb-1">{groups[active].label}</div>
-          {lines.map((l) => {
-            const v = l.values[active];
-            return (
-              <div key={l.key} className="flex items-baseline justify-between gap-5 leading-5">
-                <span className="flex items-center gap-1.5 text-footnote text-label2 min-w-0">
-                  <i className="dot !w-2 !h-2" style={{ background: seriesColor(l.color) }} />
-                  <span className="truncate">{l.label}</span>
-                </span>
-                <span
-                  className={`tnum font-semibold text-label shrink-0 ${solo ? "text-[17px]" : "text-[15px]"}`}
-                >
-                  {v == null || !Number.isFinite(v) ? "N/A" : valueFmt(v)}
-                </span>
-              </div>
-            );
-          })}
+          {scrubbed.length === 0 && (
+            <div className="text-footnote text-label2 leading-5">No data</div>
+          )}
+          {scrubbed.map(({ line, value }) => (
+            <div key={line.key} className="flex items-baseline justify-between gap-5 leading-5">
+              <span className="flex items-center gap-1.5 text-footnote text-label2 min-w-0">
+                <i className="dot !w-2 !h-2" style={{ background: seriesColor(line.color) }} />
+                <span className="truncate">{line.label}</span>
+              </span>
+              <span
+                className={`tnum font-semibold text-label shrink-0 ${solo ? "text-[17px]" : "text-[15px]"}`}
+              >
+                {valueFmt(value)}
+              </span>
+            </div>
+          ))}
         </div>
       )}
 
@@ -369,7 +384,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
               {lines.map((l) => {
                 const v = l.values[gi];
                 return (
-                  <td key={l.key}>{v == null || !Number.isFinite(v) ? "N/A" : valueFmt(v)}</td>
+                  <td key={l.key}>{hasValue(v) ? valueFmt(v) : "no data"}</td>
                 );
               })}
             </tr>

@@ -27,6 +27,11 @@ run `python3 web/tests/browser_smoke.py` from the repo root. It uses a temporary
 key and restores model visibility; output goes to `/tmp/hangar-ui-smoke` (or
 `HANGAR_TEST_OUTPUT`). Use an isolated dev config and data copy.
 
+`tests/hover_tooltip.py` checks the chart scrub tooltips against mocked usage
+rows: a model or provider unused on a day has no row for that day, and a day
+nothing measured reads "No data". Same isolated instance and variables; run
+`python3 web/tests/hover_tooltip.py` from the repo root.
+
 First run: the engine has no admin password. The panel boots into
 **set-the-password** mode (loopback only until that's done), then the normal
 login. See `internal/server/bootstrap.go` and `internal/server/admin.go`.
