@@ -36,7 +36,8 @@ type ToolInsight struct {
 	Tools    []ToolCount `json:"tools"`
 }
 
-// ToolCount is one tool name and how many requests used it.
+// ToolCount is one tool name with its real call total and the number of
+// requests that used it.
 type ToolCount struct {
 	Name     string `json:"name"`
 	Calls    int64  `json:"calls"`
@@ -82,10 +83,10 @@ func (s *Store) streamInsights(ctx context.Context, cond string, args []any) ([]
 	out := make([]StreamInsight, 0, 16)
 	for rows.Next() {
 		var (
-			m                              StreamInsight
-			gLo50, gHi50, gFrac50          sql.NullFloat64
-			gLo95, gHi95, gFrac95          sql.NullFloat64
-			tLo50, tHi50, tFrac50          sql.NullFloat64
+			m                     StreamInsight
+			gLo50, gHi50, gFrac50 sql.NullFloat64
+			gLo95, gHi95, gFrac95 sql.NullFloat64
+			tLo50, tHi50, tFrac50 sql.NullFloat64
 		)
 		if err := rows.Scan(&m.Provider, &m.Model, &m.Streams,
 			&gLo50, &gHi50, &gFrac50, &gLo95, &gHi95, &gFrac95,
@@ -112,9 +113,11 @@ func (s *Store) streamInsights(ctx context.Context, cond string, args []any) ([]
 	return out, nil
 }
 
-// toolInsights counts tool calls per model and expands the deduped name lists
-// with json_each. tools_json holds names only, so the per-name figure is the
-// number of requests that used the tool, not a call count.
+// toolInsights counts tool calls per model and expands tools_json with
+// json_each. Names and per-name call counts are stored per request, so the
+// per-name figures are real call totals and the number of requests that used
+// the tool. The names-only array shape from an early v6 build counts as one
+// call per request. Arguments and content are never stored.
 func (s *Store) toolInsights(ctx context.Context, cond string, args []any) ([]ToolInsight, error) {
 	rows, err := s.reader().QueryContext(ctx, `
 		SELECT provider, model, COUNT(*), COALESCE(SUM(tool_calls), 0)
@@ -144,11 +147,20 @@ func (s *Store) toolInsights(ctx context.Context, cond string, args []any) ([]To
 	}
 
 	nameRows, err := s.reader().QueryContext(ctx, `
-		SELECT r.provider, r.model, j.value, COUNT(*)
-		FROM requests r, json_each(r.tools_json) j
-		WHERE `+cond+` AND r.tool_calls > 0 AND json_valid(r.tools_json)
-		GROUP BY r.provider, r.model, j.value
-		ORDER BY r.provider, r.model, COUNT(*) DESC, j.value`, args...)
+		WITH names AS (
+		  SELECT r.provider AS provider, r.model AS model,
+		         CASE WHEN j.type = 'text' THEN j.value
+		              ELSE json_extract(j.value, '$.name') END AS name,
+		         CASE WHEN j.type = 'text' THEN 1
+		              ELSE COALESCE(CAST(json_extract(j.value, '$.calls') AS INTEGER), 1) END AS calls
+		  FROM requests r, json_each(r.tools_json) j
+		  WHERE `+cond+` AND r.tool_calls > 0 AND json_valid(r.tools_json)
+		)
+		SELECT provider, model, name, SUM(calls), COUNT(*)
+		FROM names
+		WHERE name IS NOT NULL AND name != ''
+		GROUP BY provider, model, name
+		ORDER BY provider, model, SUM(calls) DESC, name`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("usage: insights tool names: %w", err)
 	}
@@ -156,16 +168,16 @@ func (s *Store) toolInsights(ctx context.Context, cond string, args []any) ([]To
 	for nameRows.Next() {
 		var (
 			provider, model, name string
-			count                 int64
+			calls, requests       int64
 		)
-		if err := nameRows.Scan(&provider, &model, &name, &count); err != nil {
+		if err := nameRows.Scan(&provider, &model, &name, &calls, &requests); err != nil {
 			return nil, fmt.Errorf("usage: insights tool names: %w", err)
 		}
 		i, ok := index[modelKey(provider, model)]
 		if !ok || len(out[i].Tools) >= toolNameRowCap {
 			continue
 		}
-		out[i].Tools = append(out[i].Tools, ToolCount{Name: name, Calls: count, Requests: count})
+		out[i].Tools = append(out[i].Tools, ToolCount{Name: name, Calls: calls, Requests: requests})
 	}
 	if err := nameRows.Err(); err != nil {
 		return nil, fmt.Errorf("usage: insights tool names: %w", err)

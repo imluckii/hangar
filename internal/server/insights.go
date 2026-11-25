@@ -25,7 +25,17 @@ import (
 //	                    span_seconds}],
 //	    session_count, sessions_truncated,
 //	    environments: [{key_name, environment, sessions, requests, ...}],
-//	    clients:      [{client, requests, versions: [{version, ...}]}] }
+//	    clients:      [{client, requests, versions: [{version, ...}]}],
+//	    streams:      [{provider, model, streams, stall_requests, stalls,
+//	                    gap_p50_ms, gap_p95_ms, tps_p50}],
+//	    tools:        [{provider, model, requests, calls,
+//	                    tools: [{name, calls, requests}]}],
+//	    plan_limits:  {windows, cycles, events} }
+//
+// Streams and tools are scoped to the requested window. plan_limits always
+// covers the quota retention horizon (30d) so a timeline can show several
+// resets; it reports observed percent-used, window duration and reset
+// instants, and never claims an inferred absolute plan allowance.
 //
 // The same admin guard as every other /api/admin route (session cookie or
 // the gateway trust header) protects it; it is a read-only aggregate and

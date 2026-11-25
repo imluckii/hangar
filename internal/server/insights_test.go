@@ -249,11 +249,11 @@ func TestAdminInsightsTrackingDepth(t *testing.T) {
 		{Time: base, AccountID: "a", Provider: "codex", Model: "m1", Session: "s1",
 			Status: 200, Stream: true, LatencyMS: 100, TTFTMS: 20, InputTok: 10, OutputTok: 40,
 			GapP50MS: 400, GapMaxMS: 2500, Stalls: 1, TPSP50: 30,
-			ToolCalls: 3, Tools: []usage.ToolUse{{Name: "read", Calls: 2}, {Name: "grep", Calls: 1}}},
+			ToolCalls: 6, Tools: []usage.ToolUse{{Name: "read", Calls: 5}, {Name: "grep", Calls: 1}}},
 		{Time: base.Add(time.Minute), AccountID: "a", Provider: "codex", Model: "m1", Session: "s1",
 			Status: 200, Stream: true, LatencyMS: 100, TTFTMS: 20, InputTok: 10, OutputTok: 40,
 			GapP50MS: 600, GapMaxMS: 600, TPSP50: 50,
-			ToolCalls: 1, Tools: []usage.ToolUse{{Name: "read", Calls: 1}}},
+			ToolCalls: 2, Tools: []usage.ToolUse{{Name: "read", Calls: 2}}},
 		{Time: base.Add(2 * time.Minute), AccountID: "a", Provider: "codex", Model: "m2", Session: "s2",
 			Status: 200, LatencyMS: 200, InputTok: 5, OutputTok: 5,
 			ToolCalls: 1, Tools: []usage.ToolUse{{Name: "shell", Calls: 1}}},
@@ -290,24 +290,30 @@ func TestAdminInsightsTrackingDepth(t *testing.T) {
 		t.Errorf("stream percentiles = %v/%v/%v, want 500/590/40", st.GapP50MS, st.GapP95MS, st.TPSP50)
 	}
 
+	type toolCell struct {
+		calls, requests int64
+	}
 	tools := make(map[string]struct {
 		requests, calls int64
-		names           map[string]int64
+		names           map[string]toolCell
 	}, len(out.Tools))
 	for _, row := range out.Tools {
-		names := make(map[string]int64, len(row.Tools))
+		names := make(map[string]toolCell, len(row.Tools))
 		for _, tl := range row.Tools {
-			names[tl.Name] = tl.Requests
+			names[tl.Name] = toolCell{calls: tl.Calls, requests: tl.Requests}
 		}
 		tools[row.Model] = struct {
 			requests, calls int64
-			names           map[string]int64
+			names           map[string]toolCell
 		}{row.Requests, row.Calls, names}
 	}
-	if m1 := tools["m1"]; m1.requests != 2 || m1.calls != 4 || m1.names["read"] != 2 || m1.names["grep"] != 1 {
+	// read: 5 calls in one request plus 2 in another; grep once. The real
+	// call counts must not collapse to the number of requests.
+	if m1 := tools["m1"]; m1.requests != 2 || m1.calls != 8 ||
+		m1.names["read"] != (toolCell{7, 2}) || m1.names["grep"] != (toolCell{1, 1}) {
 		t.Errorf("m1 tools = %+v", m1)
 	}
-	if m2 := tools["m2"]; m2.requests != 1 || m2.calls != 1 || m2.names["shell"] != 1 {
+	if m2 := tools["m2"]; m2.requests != 1 || m2.calls != 1 || m2.names["shell"] != (toolCell{1, 1}) {
 		t.Errorf("m2 tools = %+v", m2)
 	}
 

@@ -906,16 +906,35 @@ const trimStreamSamplesSQL = `
 	    SELECT DISTINCT request_id FROM stream_samples
 	    ORDER BY request_id DESC LIMIT 500))`
 
-// toolsJSON renders the deduped tool names for requests.tools_json. Names
-// only, capped at ToolNameCap; arguments and content never reach the store.
+// toolsJSON renders the per-request tool summary for requests.tools_json:
+// deduped names with their call counts, capped at ToolNameCap. Arguments and
+// any other content never reach the store.
 func toolsJSON(uses []ToolUse) string {
-	if len(uses) == 0 {
+	out := make([]ToolUse, 0, len(uses))
+	index := make(map[string]int, len(uses))
+	for _, use := range uses {
+		name := cleanToolName(use.Name)
+		if name == "" {
+			continue
+		}
+		calls := use.Calls
+		if calls < 1 {
+			calls = 1
+		}
+		if i, ok := index[name]; ok {
+			out[i].Calls += calls
+			continue
+		}
+		if len(out) >= ToolNameCap {
+			continue
+		}
+		index[name] = len(out)
+		out = append(out, ToolUse{Name: name, Calls: calls})
+	}
+	if len(out) == 0 {
 		return "[]"
 	}
-	if len(uses) > ToolNameCap {
-		uses = uses[:ToolNameCap]
-	}
-	b, err := json.Marshal(ToolNames(uses))
+	b, err := json.Marshal(out)
 	if err != nil {
 		return "[]"
 	}
@@ -1014,17 +1033,37 @@ func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 	e.Time = time.UnixMilli(millis).UTC()
 	e.Stream = stream != 0
 	e.TotalTok = e.InputTok + e.OutputTok
-	if names := decodeToolNames(tools); len(names) > 0 {
-		e.Tools = names
+	if uses := decodeTools(tools); len(uses) > 0 {
+		e.Tools = uses
 	}
 	return e, nil
 }
 
-// decodeToolNames reads requests.tools_json back into ToolUse rows (call
-// counts are not stored per request; the per-session rollup owns them).
-func decodeToolNames(raw string) []ToolUse {
+// decodeTools reads requests.tools_json back into ToolUse rows, call counts
+// included. It also accepts the names-only array shape an early v6 build of
+// this branch wrote: those rows count as one call per request, which is all
+// that shape can prove.
+func decodeTools(raw string) []ToolUse {
 	if raw == "" || raw == "[]" {
 		return nil
+	}
+	var uses []ToolUse
+	if err := json.Unmarshal([]byte(raw), &uses); err == nil {
+		out := make([]ToolUse, 0, len(uses))
+		for _, use := range uses {
+			name := cleanToolName(use.Name)
+			if name == "" {
+				continue
+			}
+			calls := use.Calls
+			if calls < 1 {
+				calls = 1
+			}
+			out = append(out, ToolUse{Name: name, Calls: calls})
+		}
+		if len(out) > 0 {
+			return out
+		}
 	}
 	var names []string
 	if err := json.Unmarshal([]byte(raw), &names); err != nil {
@@ -1032,7 +1071,11 @@ func decodeToolNames(raw string) []ToolUse {
 	}
 	out := make([]ToolUse, 0, len(names))
 	for _, name := range names {
-		out = append(out, ToolUse{Name: name})
+		name = cleanToolName(name)
+		if name == "" {
+			continue
+		}
+		out = append(out, ToolUse{Name: name, Calls: 1})
 	}
 	return out
 }

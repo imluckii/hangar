@@ -29,6 +29,12 @@ const (
 	planEventLimit = 50
 )
 
+// PlanHistoryRange is how far back the plan-limit timeline reads: the quota
+// snapshot retention, not the forecast's 48h slope window. Cycles and events
+// are pruned on this same horizon, so the timeline can show several resets
+// without ever referencing rows that are already gone.
+func PlanHistoryRange() time.Duration { return quotaRetention }
+
 // ForecastWindow is one account's projection for one quota window.
 type ForecastWindow struct {
 	AccountID     string     `json:"account_id"`
@@ -42,16 +48,28 @@ type ForecastWindow struct {
 	// the current cycle (post-reset samples only).
 	SlopePerHour float64 `json:"slope_per_hour"`
 	// HoursToFull is (100-used)/slope when the window is draining toward the
-	// cap; absent when the slope is flat or negative.
+	// cap, measured from the latest observation (LastSeenTS). Absent when the
+	// slope is flat or negative, or when the window resets before the
+	// projected depletion (see ResetsBeforeFull).
 	HoursToFull     *float64   `json:"hours_to_full,omitempty"`
 	ProjectedFullAt *time.Time `json:"projected_full_at,omitempty"`
-	Confidence      string     `json:"confidence"` // high|low
-	Samples         int        `json:"samples"`
-	Since           time.Time  `json:"since_ts"`
+	// ResetsBeforeFull reports that the projection would land after
+	// resets_at: the cycle ends before it depletes, so no depletion time is
+	// reported.
+	ResetsBeforeFull bool      `json:"resets_before_full,omitempty"`
+	Confidence       string    `json:"confidence"` // high|low
+	Samples          int       `json:"samples"`
+	Since            time.Time `json:"since_ts"`
+	// LastSeenTS is the newest observation backing this projection, so a
+	// stale snapshot is visible to the caller.
+	LastSeenTS time.Time `json:"last_seen_ts"`
 }
 
-// PlanLimitWindow is the current state of one quota window: the latest poll,
-// when the current cycle was first observed, and how many samples back it.
+// PlanLimitWindow is the current state of one quota window as the pollers
+// observed it: the latest percentage, the reset instant and window duration
+// the provider reported, when the current cycle was first seen, and how many
+// samples back it. No absolute allowance is inferred: an upstream that only
+// publishes percent used and a window length is reported as exactly that.
 type PlanLimitWindow struct {
 	AccountID     string     `json:"account_id"`
 	Provider      string     `json:"provider"`
@@ -65,7 +83,10 @@ type PlanLimitWindow struct {
 }
 
 // PlanLimitCycle is one completed reset-to-reset span of a window, with the
-// traffic that landed inside it and the highest percent reached.
+// traffic that landed inside it and the highest percentage observed. It is a
+// statement about observed usage only; where the provider exposes a
+// percentage and a window duration rather than a numeric allowance, no
+// absolute cap is claimed.
 type PlanLimitCycle struct {
 	AccountID    string    `json:"account_id"`
 	Provider     string    `json:"provider"`
@@ -89,7 +110,10 @@ type PlanLimitEvent struct {
 	NewValue  string    `json:"new_value,omitempty"`
 }
 
-// PlanLimits is the plan-limit section of the insights reply.
+// PlanLimits is the plan-limit section of the insights reply. Windows and
+// cycles read the quota retention horizon (30d) so several resets can show;
+// they carry percent-used and window-duration evidence only, never an
+// inferred numeric allowance.
 type PlanLimits struct {
 	Windows []PlanLimitWindow `json:"windows"`
 	Cycles  []PlanLimitCycle  `json:"cycles"`
@@ -246,7 +270,10 @@ func linearSlopePerHour(rows []quotaHistoryRow) float64 {
 
 // Forecast projects every quota window's time-to-full from the current
 // cycle's burn rate. Reset jumps are excluded by fitting only the samples
-// since the most recent reset.
+// since the most recent reset, and a projection that lands after the known
+// reset instant is reported as resets_before_full instead of a depletion
+// time. Each row carries its newest observation timestamp so stale snapshots
+// stay visible.
 func (s *Store) Forecast(ctx context.Context, now, since time.Time) ([]ForecastWindow, error) {
 	if since.IsZero() {
 		since = now.Add(-ForecastHistory)
@@ -279,6 +306,7 @@ func (s *Store) Forecast(ctx context.Context, now, since time.Time) ([]ForecastW
 			Confidence:    "low",
 			Samples:       len(cycle),
 			Since:         cycle[0].TS,
+			LastSeenTS:    latest.TS,
 		}
 		if len(cycle) >= ForecastHighConfidence {
 			f.Confidence = "high"
@@ -286,13 +314,19 @@ func (s *Store) Forecast(ctx context.Context, now, since time.Time) ([]ForecastW
 		if f.PercentUsed >= 100 {
 			zero := 0.0
 			f.HoursToFull = &zero
-			at := now
+			at := latest.TS
 			f.ProjectedFullAt = &at
 		} else if slope > 0 {
 			hours := round2((100 - f.PercentUsed) / slope)
-			at := now.Add(time.Duration(hours * float64(time.Hour)))
-			f.HoursToFull = &hours
-			f.ProjectedFullAt = &at
+			at := latest.TS.Add(time.Duration(hours * float64(time.Hour)))
+			// A projection past the known reset instant is not depletion of
+			// this cycle: report the expiry evidence instead of a bogus time.
+			if f.ResetsAt != nil && at.After(*f.ResetsAt) {
+				f.ResetsBeforeFull = true
+			} else {
+				f.HoursToFull = &hours
+				f.ProjectedFullAt = &at
+			}
 		}
 		out = append(out, f)
 	}
@@ -308,16 +342,20 @@ func (s *Store) Forecast(ctx context.Context, now, since time.Time) ([]ForecastW
 	return out, nil
 }
 
-// PlanLimitHistory builds the insights plan_limits section from the same
-// recent history: current windows, completed reset-to-reset cycles with their
-// traffic, and the latest audit events.
+// PlanLimitHistory builds the insights plan_limits section over the quota
+// retention horizon (PlanHistoryRange), not the forecast's 48h slope window:
+// the timeline should show several resets when the stored history has them.
+// It reports observed evidence only: percent used, window duration and reset
+// instants exactly as the providers expose them. When an upstream publishes
+// only a percentage and a window length, no absolute numeric cap is inferred
+// or claimed.
 func (s *Store) PlanLimitHistory(ctx context.Context, now time.Time) (PlanLimits, error) {
 	out := PlanLimits{
 		Windows: []PlanLimitWindow{},
 		Cycles:  []PlanLimitCycle{},
 		Events:  []PlanLimitEvent{},
 	}
-	series, err := s.quotaWindowHistory(ctx, now.Add(-ForecastHistory), "")
+	series, err := s.quotaWindowHistory(ctx, now.Add(-PlanHistoryRange()), "")
 	if err != nil {
 		return PlanLimits{}, err
 	}
@@ -387,8 +425,8 @@ func (s *Store) PlanLimitHistory(ctx context.Context, now time.Time) (PlanLimits
 	defer rows.Close()
 	for rows.Next() {
 		var (
-			ts  int64
-			ev  PlanLimitEvent
+			ts int64
+			ev PlanLimitEvent
 		)
 		if err := rows.Scan(&ts, &ev.AccountID, &ev.Provider, &ev.WindowKey,
 			&ev.Kind, &ev.OldValue, &ev.NewValue); err != nil {

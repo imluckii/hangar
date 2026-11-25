@@ -14,13 +14,15 @@ import (
 //	  { from, to, forecast: [{account_id, provider, window_key, window_label,
 //	                          window_seconds, percent_used, resets_at,
 //	                          slope_per_hour, hours_to_full,
-//	                          projected_full_at, confidence, samples,
-//	                          since_ts}] }
+//	                          projected_full_at, resets_before_full,
+//	                          confidence, samples, since_ts, last_seen_ts}] }
 //
 // The fit uses the last 48 hours of polled quota windows per account,
 // provider and window, restarting at the most recent reset so a reset jump is
-// never read as a burn spike. It is a read-only projection over stored
-// samples and never probes an upstream provider.
+// never read as a burn spike. A projection that would land after the known
+// reset instant is reported as resets_before_full with no depletion time.
+// last_seen_ts exposes a stale snapshot. It is a read-only projection over
+// stored samples and never probes an upstream provider.
 func (s *Server) handleAdminForecast(w http.ResponseWriter, r *http.Request) {
 	if s.usageQ == nil {
 		writeError(w, http.StatusServiceUnavailable, "usage store not configured", "server_error")

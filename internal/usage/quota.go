@@ -294,7 +294,7 @@ func (s *Store) applyQuotaWindowGroup(snaps []QuotaWindowSnapshot) error {
 		}
 	}
 	if observe {
-		if err := s.observeMissingWindows(tx, account, provider, present); err != nil {
+		if err := s.observeMissingWindows(tx, account, provider, present, reportTS); err != nil {
 			return err
 		}
 	}
@@ -337,9 +337,11 @@ func (s *Store) observeQuotaWindow(tx *sql.Tx, snap QuotaWindowSnapshot) error {
 }
 
 // observeMissingWindows ages every known window that this poll did not
-// report. Three consecutive misses is a removal; a failed poll never reaches
-// here because a stale/not-connected report persists no snapshots at all.
-func (s *Store) observeMissingWindows(tx *sql.Tx, account, provider string, present map[string]bool) error {
+// report. Three consecutive misses is a removal; the event is stamped at the
+// poll that observed the third miss (reportTS), not at the window's last
+// successful sample. A failed poll never reaches here because a
+// stale/not-connected report persists no snapshots at all.
+func (s *Store) observeMissingWindows(tx *sql.Tx, account, provider string, present map[string]bool, reportTS time.Time) error {
 	group := s.quotaWindowState[quotaStateKey(account, provider)]
 	for key, meta := range group {
 		if present[key] {
@@ -348,7 +350,7 @@ func (s *Store) observeMissingWindows(tx *sql.Tx, account, provider string, pres
 		meta.Missing++
 		if meta.Missing >= 3 {
 			snap := QuotaWindowSnapshot{
-				TS:        time.Unix(meta.LastTS, 0),
+				TS:        reportTS,
 				AccountID: account,
 				Provider:  provider,
 				Key:       key,

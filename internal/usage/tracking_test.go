@@ -32,8 +32,8 @@ func TestSessionToolsUpsert(t *testing.T) {
 	}
 	defer rows.Close()
 	type got struct {
-		tool          string
-		calls         int
+		tool            string
+		calls           int
 		firstMS, lastMS int64
 	}
 	var out []got
@@ -167,29 +167,36 @@ func TestPlanLimitEventKinds(t *testing.T) {
 		s.FlushNow()
 	}
 
-	rows, err := s.db.Query(`SELECT window_key, kind, old_value, new_value
+	rows, err := s.db.Query(`SELECT ts, window_key, kind, old_value, new_value
 		FROM plan_limit_events ORDER BY id`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	type ev struct {
+		ts                    time.Time
 		key, kind, oldV, newV string
 	}
 	var got []ev
 	for rows.Next() {
-		var e ev
-		if err := rows.Scan(&e.key, &e.kind, &e.oldV, &e.newV); err != nil {
+		var (
+			e  ev
+			ts int64
+		)
+		if err := rows.Scan(&ts, &e.key, &e.kind, &e.oldV, &e.newV); err != nil {
 			t.Fatal(err)
 		}
+		e.ts = time.Unix(ts, 0).UTC()
 		got = append(got, e)
 	}
 	want := []ev{
-		{"weekly", "window_added", "", "Weekly"},
-		{"weekly", "label_changed", "Weekly", "Weekly Plus"},
-		{"weekly", "window_length_changed", "604800", "86400"},
-		{"daily", "window_added", "", "Daily"},
-		{"weekly", "window_removed", "Weekly Plus", ""},
+		{base, "weekly", "window_added", "", "Weekly"},
+		{base.Add(time.Minute), "weekly", "label_changed", "Weekly", "Weekly Plus"},
+		{base.Add(2 * time.Minute), "weekly", "window_length_changed", "604800", "86400"},
+		{base.Add(3 * time.Minute), "daily", "window_added", "", "Daily"},
+		// Stamped when the third consecutive miss was observed, not at the
+		// previous window sample.
+		{base.Add(5 * time.Minute), "weekly", "window_removed", "Weekly Plus", ""},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("events = %+v, want %+v", got, want)
@@ -286,6 +293,23 @@ func TestMigrateV5ToV6(t *testing.T) {
 	if err := s.Ping(context.Background()); err != nil {
 		t.Fatalf("integrity after migration: %v", err)
 	}
+
+	// The migrated schema persists per-name call counts, not just names, and
+	// aggregates them as real calls.
+	s.Record(Event{Time: base.Add(time.Minute), AccountID: "a", Provider: "codex",
+		Model: "m1", Status: 200, ToolCalls: 9,
+		Tools: []ToolUse{{Name: "read", Calls: 8}, {Name: "grep", Calls: 1}}})
+	s.FlushNow()
+	ins, err := s.Insights(context.Background(), InsightsQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ins.Tools) != 1 || len(ins.Tools[0].Tools) != 2 {
+		t.Fatalf("tools after migration = %+v", ins.Tools)
+	}
+	if read := ins.Tools[0].Tools[0]; read.Name != "read" || read.Calls != 8 || read.Requests != 1 {
+		t.Errorf("read after migration = %+v, want 8 calls in 1 request", read)
+	}
 }
 
 // columnType returns a column's declared type, failing the test when absent.
@@ -314,4 +338,91 @@ func columnType(t *testing.T, s *Store, table, column string) string {
 	}
 	t.Fatalf("column %s.%s missing", table, column)
 	return ""
+}
+
+// Per-name call counts are persisted in tools_json as {name,calls} objects
+// and aggregated as real call totals, with the number of requests kept
+// separate.
+func TestToolCallsPersistedAndAggregated(t *testing.T) {
+	s := openStore(t, Options{})
+	base := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+	s.Record(Event{
+		Time: base, AccountID: "a", Provider: "codex", Model: "m1", Session: "s1",
+		Status: 200, ToolCalls: 9,
+		Tools: []ToolUse{{Name: "read", Calls: 8}, {Name: "grep", Calls: 1}},
+	})
+	s.Record(Event{
+		Time: base.Add(time.Minute), AccountID: "a", Provider: "codex", Model: "m1",
+		Session: "s1", Status: 200, ToolCalls: 2,
+		Tools: []ToolUse{{Name: "read", Calls: 2}},
+	})
+	s.FlushNow()
+
+	var raw string
+	if err := s.db.QueryRow(`SELECT tools_json FROM requests ORDER BY id LIMIT 1`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"name":"read","calls":8},{"name":"grep","calls":1}]`; raw != want {
+		t.Errorf("tools_json = %s, want %s", raw, want)
+	}
+	recent, err := s.Recent(context.Background(), 5)
+	if err != nil || len(recent) != 2 {
+		t.Fatalf("recent = %+v err=%v", recent, err)
+	}
+	var decoded []ToolUse
+	for _, ev := range recent {
+		if ev.ToolCalls == 9 {
+			decoded = ev.Tools
+		}
+	}
+	if len(decoded) != 2 || decoded[0].Name != "read" || decoded[0].Calls != 8 ||
+		decoded[1].Name != "grep" || decoded[1].Calls != 1 {
+		t.Errorf("decoded tools = %+v", decoded)
+	}
+
+	ins, err := s.Insights(context.Background(), InsightsQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ins.Tools) != 1 {
+		t.Fatalf("tool insights = %+v, want one model", ins.Tools)
+	}
+	row := ins.Tools[0]
+	if row.Requests != 2 || row.Calls != 11 {
+		t.Errorf("model totals = requests %d calls %d, want 2/11", row.Requests, row.Calls)
+	}
+	if len(row.Tools) != 2 {
+		t.Fatalf("tool names = %+v", row.Tools)
+	}
+	if row.Tools[0].Name != "read" || row.Tools[0].Calls != 10 || row.Tools[0].Requests != 2 {
+		t.Errorf("read = %+v, want 10 calls in 2 requests", row.Tools[0])
+	}
+	if row.Tools[1].Name != "grep" || row.Tools[1].Calls != 1 || row.Tools[1].Requests != 1 {
+		t.Errorf("grep = %+v, want 1 call in 1 request", row.Tools[1])
+	}
+}
+
+// The names-only tools_json shape written by an early v6 build still reads
+// back: each name counts as one call per request, the only thing it proves.
+func TestToolCallsLegacyNamesShape(t *testing.T) {
+	s := openStore(t, Options{})
+	base := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+	if _, err := s.db.Exec(`INSERT INTO requests
+		(ts, account, provider, model, status, tool_calls, tools_json)
+		VALUES (?,?,?,?,?,?,?)`,
+		base.UnixMilli(), "a", "codex", "m1", 200, 2, `["read","grep"]`); err != nil {
+		t.Fatal(err)
+	}
+	ins, err := s.Insights(context.Background(), InsightsQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ins.Tools) != 1 || len(ins.Tools[0].Tools) != 2 {
+		t.Fatalf("tool insights = %+v", ins.Tools)
+	}
+	for _, tc := range ins.Tools[0].Tools {
+		if tc.Calls != 1 || tc.Requests != 1 {
+			t.Errorf("%s = %+v, want 1 call in 1 request", tc.Name, tc)
+		}
+	}
 }
