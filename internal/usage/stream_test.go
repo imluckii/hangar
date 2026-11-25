@@ -24,8 +24,8 @@ func TestStreamQualityGapsStallsAndThroughput(t *testing.T) {
 	if res.Stalls != 1 {
 		t.Errorf("stalls = %d, want 1", res.Stalls)
 	}
-	if res.TPSP50 != 20 {
-		t.Errorf("tps p50 = %v, want 20", res.TPSP50)
+	if res.TPSP50 != 9.76 {
+		t.Errorf("tps p50 = %v, want 9.76 (40 tokens over the 4.1s observed span)", res.TPSP50)
 	}
 	samples := q.Samples()
 	want := []StreamSample{{0, 10}, {600, 30}, {1100, 40}, {4100, 50}}

@@ -59,7 +59,13 @@ type StreamQuality struct {
 	samples      []StreamSample
 
 	gaps []int64
-	tps  []float64
+
+	// Throughput is measured over the whole observed span, not per chunk:
+	// per-chunk rates explode when the upstream delivers a burst between two
+	// observations, which hijacked the old median on short streams.
+	hasRate      bool
+	firstTokenMS int64
+	firstTokens  int64
 }
 
 // Observe records that the stream has produced tokens cumulative output
@@ -80,11 +86,14 @@ func (q *StreamQuality) Observe(elapsed time.Duration, tokens int64) {
 		}
 		q.gaps = append(q.gaps, gap)
 		if gap > 0 {
-			rate := float64(tokens-q.lastTokens) / (float64(gap) / 1000)
-			q.tps = append(q.tps, rate)
+			q.hasRate = true
 		}
 	} else if tokens <= 0 {
 		return
+	}
+	if !q.hasToken {
+		q.firstTokenMS = ms
+		q.firstTokens = tokens
 	}
 	q.hasToken = true
 	q.lastTokenMS = ms
@@ -157,10 +166,11 @@ func (q *StreamQuality) Result() StreamResult {
 			}
 		}
 	}
-	if len(q.tps) > 0 {
-		sorted := append([]float64(nil), q.tps...)
-		sort.Float64s(sorted)
-		res.TPSP50 = round2(sorted[len(sorted)/2])
+	if q.hasRate {
+		spanMS := q.lastTokenMS - q.firstTokenMS
+		if spanMS > 0 {
+			res.TPSP50 = round2(float64(q.lastTokens-q.firstTokens) / (float64(spanMS) / 1000))
+		}
 	}
 	return res
 }
