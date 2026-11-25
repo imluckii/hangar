@@ -11,8 +11,13 @@ npm ci
 npm run dev      # http://localhost:5173, proxies /api + /v1 to :8099
 npm run build    # type-checks (tsc -b) then bundles to dist/
 npm run lint     # oxlint
-npm test         # API mapping and failure regressions (Node 22+)
+npm test         # the pure lib shaping: fold, series, format, insights, forecast (Node 22+)
 ```
+
+`npm test` loads `src/lib/*` straight through Node's type stripping, which
+resolves imports literally, so those files import a sibling with the
+extension spelled out (`./format.ts`). The bundler does not need it; the
+test runner does.
 
 Run a separate engine with a copied config bound to `127.0.0.1:8099` and an
 isolated data directory. Both dev and preview proxy there, keeping panel
@@ -31,6 +36,18 @@ key and restores model visibility; output goes to `/tmp/hangar-ui-smoke` (or
 rows: a model or provider unused on a day has no row for that day, and a day
 nothing measured reads "No data". Same isolated instance and variables; run
 `python3 web/tests/hover_tooltip.py` from the repo root.
+`tests/tracking_depth_smoke.py` covers the Insights view (streaming quality,
+tool usage, plan limits) and the quota forecast under Usage. It needs no
+engine, config or password: `tests/mock_panel.py` serves the built `web/dist`
+on `127.0.0.1:8198` and answers `/api/admin/*` from fixtures, which also
+makes it reach states a live store rarely shows at once — every forecast
+verdict, a stale reading, a removed account, the 20-tool cap, both spellings
+of a change kind, a failed first read and a failed refresh. Build first,
+then run `python3 web/tests/tracking_depth_smoke.py` from the repo root.
+
+`browser_smoke.py`, `usability_regressions.py` and `panel_layout.py` were
+written for the pre-rebuild routes (`/accounts`, `/catalog`, a "Dashboard"
+heading) and stop at their first expectation on today's panel.
 
 First run: the engine has no admin password. The panel boots into
 **set-the-password** mode (loopback only until that's done), then the normal
@@ -52,6 +69,8 @@ field-for-field:
 | `accounts.*` (list/pause/resume/remove) | `GET/POST/DELETE /api/admin/accounts…` |
 | `accounts.loginStart` / `loginPoll` / `loginCancel` | `POST /api/admin/accounts/login/{start,poll,cancel}` |
 | `usage(range)` | `GET /api/admin/usage?window=&bucket=&group_by=` (joined client-side) |
+| `insights(range)` | `GET /api/admin/insights?window=24h\|7d\|30d\|all` — streaming quality, tool calls, plan-limit history; read on Insights' first showing, a range change, focus, and every five minutes on screen |
+| `forecast()` | `GET /api/admin/forecast` — each polled window's burn projection, under the Usage quota rows |
 | `events.recent` / `events.stream` | `GET /api/admin/events/recent` · SSE `/api/admin/events/stream` |
 | `routing.get` / `save` | `GET` / `PUT /api/admin/routing` |
 | `keys.*` | `GET`/`POST`/`PATCH`/`DELETE /api/admin/keys…` |
