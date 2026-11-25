@@ -12,6 +12,8 @@ import type {
   DeviceLoginPoll,
   DeviceLoginStart,
   Environment,
+  ForecastReply,
+  InsightsReply,
   ModelsReply,
   PasswordReply,
   QuotaHistory,
@@ -25,7 +27,7 @@ import type {
   UsageReply,
   VisibilityUpdate,
 } from "./types";
-import type { Bucket } from "../lib/ranges";
+import type { Bucket, RangeId } from "../lib/ranges";
 
 export class ApiError extends Error {
   status: number;
@@ -370,6 +372,20 @@ export const api = {
 
   quotaHistory: (window: "6h" | "24h" | "7d" | "30d" | string) =>
     get<QuotaHistory>(`/api/admin/quota-history?window=${encodeURIComponent(window)}`),
+
+  /** The analytics read model: per-model speed, streaming quality, tool
+   *  calls and the plan-limit history, all scoped to one window (plan
+   *  limits always cover the retention horizon). One store scan — the
+   *  usage budget, not the default. The same admin guard as every other
+   *  /api/admin route protects it. */
+  insights: (window: RangeId) =>
+    get<InsightsReply>(`/api/admin/insights?window=${encodeURIComponent(window)}`, USAGE_TIMEOUT_MS),
+
+  /** Quota burn projection for every polled window; `account` narrows it. */
+  forecast: (account?: string) =>
+    get<ForecastReply>(
+      account ? `/api/admin/forecast?account=${encodeURIComponent(account)}` : "/api/admin/forecast",
+    ),
 
   eventsRecent: (limit = 60) =>
     get<{ events: RequestEvent[] }>(`/api/admin/events/recent?limit=${limit}`).then((r) => r.events),

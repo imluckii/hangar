@@ -250,6 +250,207 @@ export interface QuotaHistory {
   truncated?: boolean;
 }
 
+/* ---------- insights read model: GET /api/admin/insights?window=24h|7d|30d|all ---------- */
+
+/** One model's performance story in the window. Latency and TTFT
+ *  percentiles come from successful requests only; the context fields stay
+ *  absent when the catalog has no size for the model. */
+export interface ModelInsight {
+  provider: string;
+  model: string;
+  requests: number;
+  errors: number;
+  input_tokens: number;
+  output_tokens: number;
+  latency_p50_ms: number;
+  latency_p95_ms: number;
+  ttft_p50_ms: number;
+  ttft_p95_ms: number;
+  output_tokens_per_sec: number;
+  context_window?: number;
+  context_fill_pct?: number;
+  context_fill_max_pct?: number;
+}
+
+export interface SessionInsight {
+  session: string;
+  key_name?: string;
+  environment?: string;
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  first_ts: string;
+  last_ts: string;
+  span_seconds: number;
+}
+
+export interface EnvironmentInsight {
+  key_name?: string;
+  environment?: string;
+  sessions: number;
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  first_ts: string;
+  last_ts: string;
+  span_seconds: number;
+}
+
+export interface ClientVersionInsight {
+  version?: string;
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface ClientInsight {
+  client: string;
+  requests: number;
+  versions: ClientVersionInsight[];
+}
+
+/** One model's streaming quality in the window. Only streamed requests
+ *  with a measurable gap count (`streams`): a single-token reply has no gap
+ *  and no throughput. A stall is a gap over two seconds. */
+export interface StreamInsight {
+  provider: string;
+  model: string;
+  streams: number;
+  /** Streams that stalled at least once. */
+  stall_requests: number;
+  stalls: number;
+  gap_p50_ms: number;
+  gap_p95_ms: number;
+  tps_p50: number;
+}
+
+/** One tool name under a model: real call total, and how many requests used it. */
+export interface ToolCount {
+  name: string;
+  calls: number;
+  requests: number;
+}
+
+/** One model's tool calls in the window. `tools` holds at most 20 names;
+ *  `calls` still covers every call. */
+export interface ToolInsight {
+  provider: string;
+  model: string;
+  /** Requests that called at least one tool. */
+  requests: number;
+  calls: number;
+  tools: ToolCount[];
+}
+
+/** A quota window as the pollers last saw it: observed percent used, the
+ *  reset instant and length the provider reported, when the current cycle
+ *  was first seen, and how many samples back it. No absolute allowance is
+ *  inferred — an upstream that publishes only a percentage reports exactly
+ *  that. */
+export interface PlanLimitWindow {
+  account_id: string;
+  provider: string;
+  window_key: string;
+  window_label: string;
+  window_seconds?: number;
+  percent_used: number;
+  resets_at?: string;
+  since_ts: string;
+  observations: number;
+}
+
+/** One completed reset-to-reset span of a window, with the traffic that
+ *  landed inside it and the highest percent used seen. */
+export interface PlanLimitCycle {
+  account_id: string;
+  provider: string;
+  window_key: string;
+  start_ts: string;
+  end_ts: string;
+  peak_percent: number;
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+/** One add / remove / length / label change the pollers observed. The
+ *  engine writes the kinds `window_added`, `window_removed`,
+ *  `window_length_changed` and `label_changed`; `lib/insights.ts` also
+ *  accepts the bare spellings. */
+export interface PlanLimitEvent {
+  ts: string;
+  account_id: string;
+  provider: string;
+  window_key: string;
+  kind: string;
+  old_value?: string;
+  new_value?: string;
+}
+
+/** Always the quota retention horizon (30 days), whatever the window. */
+export interface PlanLimits {
+  windows: PlanLimitWindow[];
+  /** Newest cycle first. */
+  cycles: PlanLimitCycle[];
+  /** Newest first; the engine keeps the latest 50. */
+  events: PlanLimitEvent[];
+}
+
+export interface InsightsReply {
+  window: string;
+  /** RFC3339; empty on `window=all`. */
+  from: string;
+  to: string;
+  /** unix ms of the oldest retained request, 0 = empty store */
+  data_start: number;
+  models: ModelInsight[];
+  sessions: SessionInsight[];
+  session_count: number;
+  sessions_truncated?: boolean;
+  environments: EnvironmentInsight[];
+  clients: ClientInsight[];
+  streams: StreamInsight[];
+  tools: ToolInsight[];
+  plan_limits: PlanLimits;
+}
+
+/* ---------- quota forecast: GET /api/admin/forecast[?account=<id>] ---------- */
+
+/** One account's projection for one polled quota window, fitted over the
+ *  last 48 hours and restarted at the most recent reset. */
+export interface ForecastWindow {
+  account_id: string;
+  provider: string;
+  window_key: string;
+  window_label: string;
+  window_seconds?: number;
+  percent_used: number;
+  resets_at?: string;
+  /** Rise in percent-used per hour over the current cycle. */
+  slope_per_hour: number;
+  /** Absent when the slope is flat, or when the window resets first
+   *  (`resets_before_full`). Zero once the window is at its cap. */
+  hours_to_full?: number;
+  projected_full_at?: string;
+  /** The projection lands after resets_at: this cycle ends before it
+   *  drains, so no depletion time is reported. */
+  resets_before_full?: boolean;
+  confidence: "high" | "low";
+  /** Samples backing the fit. */
+  samples: number;
+  since_ts: string;
+  /** Newest observation behind the projection — a stale snapshot shows. */
+  last_seen_ts: string;
+}
+
+export interface ForecastReply {
+  from: string;
+  to: string;
+  forecast: ForecastWindow[];
+}
+
 export interface Summary {
   requests_per_minute: number;
   active_sessions: number;

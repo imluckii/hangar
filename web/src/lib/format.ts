@@ -33,7 +33,24 @@ export function fmtPct(part: number, whole: number, digits = 1): string {
   return ((part / whole) * 100).toFixed(digits).replace(/\.0$/, "") + "%";
 }
 
+/** A measured rate — burn per hour, tokens per second — with only the
+ *  decimals that carry information: 128.4 → "128", 41.739 → "41.7",
+ *  3.216 → "3.22". Anything under 0.01 reads as such, never as "0". */
+export function fmtRate(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  const abs = Math.abs(n);
+  if (abs === 0) return "0";
+  if (abs < 0.01) return "<0.01";
+  if (abs >= 100) return String(Math.round(n));
+  if (abs >= 10) return String(Math.round(n * 10) / 10);
+  return String(Math.round(n * 100) / 100);
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+const p2 = (n: number) => String(n).padStart(2, "0");
+const hhmm = (d: Date) => `${p2(d.getHours())}:${p2(d.getMinutes())}`;
 
 /** The browser's timezone label — "IST", "CET", "GMT+5:30" — for meta lines. */
 export function tzLabel(): string {
@@ -62,6 +79,30 @@ export function localMidnight(d: Date): Date {
 /** "Nov 22" in the browser's timezone. */
 export function fmtDay(d: Date): string {
   return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+}
+
+/** "Nov 22 20:55" local — a day stamp that keeps the hour: when a quota
+ *  cycle began, or when a plan change landed. */
+export function fmtDayTime(d: Date): string {
+  return `${fmtDay(d)} ${hhmm(d)}`;
+}
+
+/** A future instant in the shortest form that still reads: "20:55" today,
+ *  "Thu 20:55" this week, "Nov 30" beyond. A past instant keeps its day
+ *  ("Nov 24 20:55") so it can never pass for one still ahead. */
+export function fmtWhen(d: Date, now: Date): string {
+  if (localDayKey(d) === localDayKey(now)) return d.getTime() < now.getTime() ? fmtDayTime(d) : hhmm(d);
+  const days = Math.round((localMidnight(d).getTime() - localMidnight(now).getTime()) / 86400_000);
+  if (days > 0 && days < 7) return `${WEEKDAYS[d.getDay()]} ${hhmm(d)}`;
+  return fmtDay(d);
+}
+
+/** One span between two instants, in the shortest honest form: the times
+ *  alone inside a day, days alone from 48h out, both in between. */
+export function fmtSpan(from: Date, to: Date): string {
+  if (localDayKey(from) === localDayKey(to)) return `${fmtDay(from)} · ${hhmm(from)} → ${hhmm(to)}`;
+  if (to.getTime() - from.getTime() >= 48 * 3600_000) return `${fmtDay(from)} → ${fmtDay(to)}`;
+  return `${fmtDayTime(from)} → ${fmtDayTime(to)}`;
 }
 
 /** "20:55:54" local wall clock — the live feed's stamp. */
