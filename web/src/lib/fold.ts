@@ -1,11 +1,16 @@
 /**
- * Pure board folding shared by the Usage boards and their tests.
+ * Pure board folding shared by the Usage boards, the Insights lists and
+ * their tests.
  *
  * A board's first view keeps its heavy rows — everything over a token floor
  * in the selected range — and folds the rest behind a fade. The floor is a
  * display rule over rows already fetched for the range, so changing the
  * range re-evaluates it against that range.
  */
+// The .ts extension is deliberate: tests load this file straight through
+// Node's type stripping, which resolves imports literally where the bundler
+// fills the extension in. Same in forecast.ts and insights.ts.
+import { fmtInt } from "./format.ts";
 
 /** Selected-range tokens a row must be over to stay on a board's first view. */
 export const BOARD_FOLD_TOKENS = {
@@ -45,4 +50,13 @@ export function foldBoard<T>(rows: readonly T[], opts: FoldOptions<T>): { shown:
   const hidden: T[] = [];
   rows.forEach((row, i) => (up.has(i) ? shown : hidden).push(row));
   return { shown, hidden };
+}
+
+/** A board's fold (the `Fold` component's `board` idiom) keeps less than a
+ *  ledger's: the next row's title line, dissolving under the fade. */
+export const BOARD_PEEK_PX = 32;
+
+/** A fold's collapsed label: "Show 14 more models", never "1 more models". */
+export function showMore(count: number, noun: string): string {
+  return `Show ${fmtInt(count)} more ${noun}${count === 1 ? "" : "s"}`;
 }

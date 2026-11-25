@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { FROST30, FROST40 } from "../charts/theme";
+import { quotaLamp } from "../lib/palette";
 
 /*
    SF-symbol-ish glyph set — one 24-grid vocabulary, rounded caps,
@@ -89,9 +90,12 @@ export function Figure({
  *  under. Two idioms share one row: wide (single line) and narrow (iOS
  *  two-line row) — the .list-cq container picks by content width. With
  *  onPin, the row becomes an iOS checkmark row that pins the model into the
- *  latency chart. */
+ *  latency chart. `className` is appended to the row (an indent for rows
+ *  nested under a group header); `barColor` colors the share bar on its
+ *  own, for a meter that is not a provider. */
 export function RankRow({
   color,
+  barColor,
   title,
   meta,
   value,
@@ -101,8 +105,10 @@ export function RankRow({
   pinned,
   onPin,
   pinLabel,
+  className = "",
 }: {
   color?: string;
+  barColor?: string;
   title: ReactNode;
   meta?: ReactNode;
   value?: ReactNode;
@@ -112,6 +118,7 @@ export function RankRow({
   pinned?: boolean;
   onPin?: (on: boolean) => void;
   pinLabel?: string;
+  className?: string;
 }) {
   const check = onPin ? (
     <span
@@ -123,7 +130,7 @@ export function RankRow({
   ) : null;
   const shareBar = bar && (
     <div className="sharebar mt-2">
-      <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: color ?? "var(--color-label2)" }} />
+      <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: barColor ?? color ?? "var(--color-label2)" }} />
     </div>
   );
   const body = (
@@ -176,14 +183,114 @@ export function RankRow({
         role="switch"
         aria-checked={Boolean(pinned)}
         aria-label={`${pinned ? "Unpin" : "Pin"} ${pinLabel ?? ""} in the latency chart`}
-        className="row rank-row !block w-full text-left"
+        className={`row rank-row !block w-full text-left ${className}`}
         onClick={() => onPin(!pinned)}
       >
         {body}
       </button>
     );
   }
-  return <div className="row rank-row !block">{body}</div>;
+  return <div className={`row rank-row !block ${className}`}>{body}</div>;
+}
+
+/* ---------- fold ---------- */
+
+/**
+ * A list's tail behind a blur fade, expanded in place: the Errors ledger's
+ * collapse, shared with the Usage boards and the Insights lists. The height
+ * animates; the numbers themselves never tween. Collapsed, the tail is
+ * inert, so its rows (the Models board's are pin switches) never take focus
+ * while clipped away. `board` is the one-row peek (lib/fold's
+ * BOARD_PEEK_PX) a ranked list opens on.
+ */
+export function Fold({
+  open,
+  collapsedPx,
+  moreLabel,
+  lessLabel,
+  onToggle,
+  board,
+  children,
+}: {
+  open: boolean;
+  /** Height the tail keeps while collapsed, under the fade. */
+  collapsedPx: number;
+  moreLabel: string;
+  lessLabel: string;
+  /** Omitted where the tail is never long enough to fold. */
+  onToggle?: () => void;
+  /** A one-row peek under a top-to-bottom fade, opened on a row's hairline. */
+  board?: boolean;
+  children: ReactNode;
+}) {
+  const innerRef = useRef<HTMLDivElement>(null);
+  /** The tail's natural height — what `open` animates to. */
+  const [fullH, setFullH] = useState(0);
+
+  // Read from the tail's own size, never on click: a refresh can add rows
+  // and a resize can switch the row idiom while the fold is open. The
+  // observer's first notice is the initial measurement.
+  useEffect(() => {
+    const el = innerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setFullH(Math.ceil(el.getBoundingClientRect().height)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  return (
+    <>
+      <div
+        className={`expandable${open ? "" : " clamped"}${board ? " board-fold" : ""}`}
+        inert={!open}
+        style={{ maxHeight: open ? fullH || undefined : collapsedPx }}
+      >
+        <div ref={innerRef}>{children}</div>
+        {/* the blur fade over the tail's bottom edge (see .fold-fade) */}
+        <span className="fold-fade" aria-hidden />
+      </div>
+      {onToggle && (
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open}
+          className="link-btn !min-h-[44px] border-t border-sep"
+        >
+          {open ? lessLabel : moreLabel}
+        </button>
+      )}
+    </>
+  );
+}
+
+/* ---------- quota meter ---------- */
+
+/** One quota window line — label, bar, percent, and when it resets. The
+ *  Usage quota cards and the Plan limits windows share it, so both read as
+ *  the same meter. `pct` is clamped to the meter's 0–100. */
+export function QuotaWindowRow({
+  label,
+  pct,
+  reset,
+}: {
+  label: string;
+  /** Percent of the window used. */
+  pct: number;
+  /** The reset countdown ("2d 3h"), or empty when the provider reports none. */
+  reset: string;
+}) {
+  const fill = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
+  const lamp = quotaLamp(fill);
+  return (
+    <div className="quota-row">
+      <span className="quota-row-label" title={label}>{label}</span>
+      <span className="pctbar" title={`${Math.round(fill)}% of the ${label} used`}>
+        <i style={{ transform: `scaleX(${fill / 100})`, background: lamp }} />
+      </span>
+      <span className="quota-pct" style={{ color: lamp }}>{Math.round(fill)}%</span>
+      <span className="quota-row-reset tnum">{reset}</span>
+    </div>
+  );
 }
 
 export function Empty({ note, action }: { note: string; action?: ReactNode }) {
@@ -213,6 +320,34 @@ export function statusColor(state: string): string {
     default:
       return "var(--color-label2)";
   }
+}
+
+/* ---------- stat strip ---------- */
+
+/** A quiet strip of figures under one label — Apple Health vocabulary: a
+ *  whisper caption over a row of bold, tabular numbers. */
+export function StatStrip({
+  label,
+  cells,
+}: {
+  label: ReactNode;
+  cells: { label: string; value: ReactNode; tone?: string }[];
+}) {
+  return (
+    <div className="card">
+      <div className="row !min-h-0 !py-2.5 text-caption text-label2">{label}</div>
+      <div className="grid grid-cols-4 gap-2 px-4 pb-3.5">
+        {cells.map((c) => (
+          <div key={c.label} className="min-w-0">
+            <div className="text-[20px] font-bold text-label tnum leading-none truncate" style={c.tone ? { color: c.tone } : undefined}>
+              {c.value}
+            </div>
+            <div className="text-caption text-label2 mt-1.5 truncate">{c.label}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 /* ---------- controls ---------- */

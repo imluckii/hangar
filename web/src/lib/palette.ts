@@ -31,6 +31,15 @@ export function providerOrder(id: string): number {
   return i === -1 ? PROVIDERS.length - 1 : i;
 }
 
+/** The fill color of a quota meter, by how much of it is used: green under
+ *  half, orange from half, red from 90% — the same lamps on every quota
+ *  surface. Named by token, so the meters follow the theme. */
+export function quotaLamp(percentUsed: number): string {
+  if (percentUsed >= 90) return "var(--color-red)";
+  if (percentUsed >= 50) return "var(--color-orange)";
+  return "var(--color-green)";
+}
+
 /**
  * The registration mark: the model id compressed to the distinctive part.
  *   gpt-6.1-sol          -> 6.1 SOL
