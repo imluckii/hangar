@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, providerLabel, tailCode } from "../lib/palette";
+import { ProviderIcon } from "../components/ui";
 import { displayKeyName } from "../lib/identity";
 import { Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton } from "../components/ui";
 
@@ -304,7 +305,9 @@ export default function TowerView() {
               aria-pressed={providerFilter === p}
               onClick={() => setProviderFilter(providerFilter === p ? null : p)}
             >
-              <i className="dot !w-2 !h-2" style={{ background: providerColor(p) }} />
+              <span className="flex items-center">
+                <ProviderIcon provider={p} size={12} color={providerColor(p)} />
+              </span>
               {providerLabel(p)}
             </button>
           ))}
@@ -475,7 +478,9 @@ function TowerRow({ e }: { e: RequestEvent }) {
           )}
         </span>
         <span role="cell" className="min0 flex items-center gap-1.5 text-label2" title={provider}>
-          <i className="dot" style={{ background: providerColor(e.provider) }} />
+          <span className="flex items-center">
+            <ProviderIcon provider={e.provider} size={12} color={providerColor(e.provider)} />
+          </span>
           <span className="truncate">{provider}</span>
         </span>
         <span role="cell" className="min0 truncate text-label2">{displayKeyName(e.key_name)}</span>
@@ -494,7 +499,9 @@ function TowerRow({ e }: { e: RequestEvent }) {
       <div className="feed-compact w-full min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-caption text-label2 tnum shrink-0">{rowClock(e)}</span>
-          <i className="dot !w-2 !h-2" style={{ background: providerColor(e.provider) }} />
+          <span className="flex items-center">
+            <ProviderIcon provider={e.provider} size={12} color={providerColor(e.provider)} />
+          </span>
           <span className="tailcode shrink-0" style={{ color: providerColor(e.provider) }}>{tailCode(e.model)}</span>
           <span className="text-caption text-label2 truncate min-w-0">{e.model}</span>
           <span

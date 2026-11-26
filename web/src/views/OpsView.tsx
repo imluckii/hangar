@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings, UsageWindow } from "../api/types";
 import { fmtCompact, fmtInt, fmtStamp, shortDuration } from "../lib/format";
 import { providerColor, providerLabel } from "../lib/palette";
+import { ProviderIcon } from "../components/ui";
 import { displayAccountName, displayAccountScope, displayEnvironmentName, displayKeyName } from "../lib/identity";
 import { ConfirmSheet, Empty, Glyph, MenuButton, SearchField, Sheet, Skeleton, Switch, statusColor } from "../components/ui";
 import { FROST24 } from "../charts/theme";
@@ -1191,7 +1192,9 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
               return (
                 <div key={prov}>
                   <div className="flex items-center gap-2 px-1 mb-1">
-                    <i className="dot !w-2 !h-2" style={{ background: providerColor(prov) }} />
+                    <span className="flex items-center">
+                      <ProviderIcon provider={prov} size={12} color={providerColor(prov)} />
+                    </span>
                     <span className="text-footnote text-label2">{providerLabel(prov)}</span>
                   </div>
                   <div className="card">

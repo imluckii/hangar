@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { ApiError, api } from "../api/client";
-import type { Account } from "../api/types";
+import type { Account, ForecastWindow } from "../api/types";
 import { RANGES, type RangeId } from "../lib/ranges";
 import { normalizeInsights, type TrackingDepth } from "../lib/insights";
-import { Empty, MenuButton } from "../components/ui";
+import { Empty, Glyph, MenuButton } from "../components/ui";
 import { StreamSection } from "./insights/StreamSection";
 import { ToolsSection } from "./insights/ToolsSection";
 import { PlansSection } from "./insights/PlansSection";
@@ -28,6 +28,8 @@ interface Loaded {
   data: TrackingDepth;
   /** The configured accounts, for display names; null when that read failed. */
   accounts: Account[] | null;
+  /** The quota forecast (its own endpoint); null when that read failed. */
+  forecast: ForecastWindow[] | null;
 }
 
 export default function InsightsView({
@@ -54,13 +56,18 @@ export default function InsightsView({
   useEffect(() => {
     if (!active) return;
     let dead = false;
-    // A failed account read is only missing names: windows fall back to the
-    // provider's name, so it never takes the sections down with it.
+    // A failed account read is only missing names, and a failed forecast is
+    // only missing the projection lines: windows fall back to the provider's
+    // name either way, so neither takes the sections down with it.
     const load = () => {
-      Promise.all([api.insights(range), api.accounts().then((r) => r.accounts).catch(() => null)])
-        .then(([reply, accounts]) => {
+      Promise.all([
+        api.insights(range),
+        api.accounts().then((r) => r.accounts).catch(() => null),
+        api.forecast().then((r) => r.forecast ?? null).catch(() => null),
+      ])
+        .then(([reply, accounts, forecast]) => {
           if (dead) return;
-          setLoaded({ range, data: normalizeInsights(reply), accounts });
+          setLoaded({ range, data: normalizeInsights(reply), accounts, forecast });
           setError(null);
         })
         .catch((err) => {
@@ -116,7 +123,7 @@ export default function InsightsView({
               </button>
             </div>
           )}
-          <Body data={current.data} accounts={current.accounts} now={now.getTime()} />
+          <Body data={current.data} accounts={current.accounts} forecast={current.forecast} now={now.getTime()} />
         </>
       ) : error ? (
         <div className="card">
@@ -154,31 +161,50 @@ export default function InsightsView({
   );
 }
 
-function Body({ data, accounts, now }: { data: TrackingDepth; accounts: Account[] | null; now: number }) {
+function Body({ data, accounts, forecast, now }: { data: TrackingDepth; accounts: Account[] | null; forecast: ForecastWindow[] | null; now: number }) {
   return (
     <>
-      {/* 1 · streaming quality — the gap chart leads the page */}
+      {/* 1 · streaming quality — the gap chart leads the page. One line up
+          front says how to read it; the section itself stays figures. */}
       <section className="card-in">
-        <h2 className="sec-h">Streaming quality</h2>
+        <h2 className="sec-h flex items-center gap-2">
+          <span className="flex items-center text-label2" aria-hidden><Glyph name="live" size={15} /></span>
+          Streaming quality
+        </h2>
+        <p className="text-caption text-label2 px-4 mb-2 -mt-1">
+          how steadily each model streamed: p50 is the typical gap between tokens, p95 the worst stretch
+        </p>
         <StreamSection streams={data.streams} />
       </section>
 
       {/* 2 · tool usage — totals, the leaderboard, the per-model breakdown */}
       <section className="mt-6 card-in" style={{ animationDelay: "40ms" }}>
-        <h2 className="sec-h">Tool usage</h2>
+        <h2 className="sec-h flex items-center gap-2">
+          <span className="flex items-center text-label2" aria-hidden><Glyph name="wrench" size={15} /></span>
+          Tool usage
+        </h2>
+        <p className="text-caption text-label2 px-4 mb-2 -mt-1">
+          tools the models called: calls count every use, requests only the turns that used one
+        </p>
         <ToolsSection tools={data.tools} />
       </section>
 
-      {/* 3 · plan limits — always the retention horizon, whatever the range */}
+      {/* 3 · plan limits — the quota depth: current windows, their forecast,
+          completed cycles and the change history. Always the retention
+          horizon, whatever the range. */}
       <section className="mt-6 card-in" style={{ animationDelay: "80ms" }}>
         <div className="flex items-center justify-between gap-3 mb-2">
-          <h2 className="sec-h !mb-0">Plan limits</h2>
+          <h2 className="sec-h !mb-0 flex items-center gap-2">
+            <span className="flex items-center text-label2" aria-hidden><Glyph name="gauge" size={15} /></span>
+            Plan limits
+          </h2>
           <span className="text-caption text-label2 tnum">last 30 days</span>
         </div>
         <p className="text-caption text-label2 px-4 mb-2">
-          percent used as each provider reports it — none publishes an absolute allowance
+          quota as each provider reports it — percent used, never an absolute allowance; usage checks run
+          every 5 minutes, Codex reports on its next request
         </p>
-        <PlansSection plan={data.plan_limits} accounts={accounts} now={now} />
+        <PlansSection plan={data.plan_limits} accounts={accounts} forecast={forecast} now={now} />
       </section>
     </>
   );

@@ -3,14 +3,12 @@ import { ApiError, api } from "../api/client";
 import { BOARD_FOLD_TOKENS, BOARD_PEEK_PX, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
 import { RANGES, resolveWindow, sumRows, type RangeId, type Window } from "../lib/ranges";
-import type { Account, AggRow as WireRow, ApiKey, ForecastReply, ForecastWindow, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
+import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
-import { Empty, Figure, Fold, MenuButton, QuotaWindowRow, RankRow, Segmented, StatStrip, Switch } from "../components/ui";
-import { ForecastLine } from "../components/ForecastLine";
-import { forecastAccounts, matchForecast } from "../lib/forecast";
+import { Empty, Figure, Fold, MenuButton, ProviderIcon, QuotaWindowRow, RankRow, Segmented, StatStrip, Switch } from "../components/ui";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
 
@@ -78,15 +76,12 @@ interface QuotaWindowView {
 interface QuotaAccountView {
   id: string;
   name: string;
+  /** The pool provider — its mark heads the card. */
+  provider: string;
   plan: string;
   windows: QuotaWindowView[];
   stale: boolean;
   error?: string;
-  /** A window the forecast still projects, for an account that is no
-   *  longer configured: its rows leave the fit 48 hours after removal. */
-  removed?: boolean;
-  /** The account's forecast rows, attached once the forecast reply lands. */
-  forecast?: ForecastWindow[];
 }
 
 /** Prefer the absolute reset reported by a polled usage endpoint; fall back
@@ -199,7 +194,7 @@ export default function UsageView({ range, setRange }: { range: RangeId; setRang
   const [summary, setSummary] = useState<SummaryX | null>(null);
   /** The previous equal span, only when the store holds all of it. "All" has
    *  nothing upstream to compare against — no caption is shown there. */
-  const [prev, setPrev] = useState<{ tokens: number; latency: number; period: string } | null>(null);
+  const [prev, setPrev] = useState<{ tokens: number; speed: number | null; period: string } | null>(null);
   const periodRef = useRef("");
 
   useEffect(() => {
@@ -212,23 +207,6 @@ export default function UsageView({ range, setRange }: { range: RangeId; setRang
     api.models().then(setModels).catch(() => setModels([]));
     return () => { dead = true; window.clearInterval(timer); };
   }, []);
-
-  // the quota forecast: each polled window's burn, for the lines under the
-  // quota rows. Windows are polled every five minutes, so a minute keeps
-  // "seen ago" honest between polls; a failed read keeps the last good
-  // lines and the section says so.
-  const [forecast, setForecast] = useState<ForecastReply | null>(null);
-  const [forecastFailed, setForecastFailed] = useState(false);
-  useEffect(() => {
-    let dead = false;
-    const loadForecast = () =>
-      api.forecast()
-        .then((r) => { if (!dead) { setForecast(r); setForecastFailed(false); } })
-        .catch(() => { if (!dead) setForecastFailed(true); });
-    void loadForecast();
-    const timer = window.setInterval(loadForecast, 60_000);
-    return () => { dead = true; window.clearInterval(timer); };
-  }, [nonce]);
 
   const reload = () => setNonce((n) => n + 1);
 
@@ -319,7 +297,7 @@ export default function UsageView({ range, setRange }: { range: RangeId; setRang
         if (t.requests === 0) return;
         setPrev({
           tokens: t.in + t.out,
-          latency: t.latencySum / t.requests,
+          speed: t.latencySum > 0 ? t.out / (t.latencySum / 1000) : null,
           period: PERIOD_NAME[range],
         });
       })
@@ -420,10 +398,6 @@ export default function UsageView({ range, setRange }: { range: RangeId; setRang
             models={models}
             summary={summary}
             prev={prev}
-            now={now.getTime()}
-            forecast={forecast?.forecast ?? null}
-            forecastFailed={forecastFailed}
-            reload={reload}
           />
         </>
       )}
@@ -453,10 +427,6 @@ function Body({
   models,
   summary,
   prev,
-  now,
-  forecast,
-  forecastFailed,
-  reload,
 }: {
   win: Window;
   range: RangeId;
@@ -476,15 +446,7 @@ function Body({
   keys: ApiKey[] | null;
   models: ModelInfo[] | null;
   summary: SummaryX | null;
-  prev: { tokens: number; latency: number; period: string } | null;
-  /** The page clock, epoch ms — the forecast lines age against it. */
-  now: number;
-  /** Every polled window's projection; null until the first reply. */
-  forecast: ForecastWindow[] | null;
-  /** The last forecast read failed: the quota rows stay, the section says so. */
-  forecastFailed: boolean;
-  /** Re-runs the page's reads; the forecast card's Retry. */
-  reload: () => void;
+  prev: { tokens: number; speed: number | null; period: string } | null;
 }) {
   // phones: shorter plots, and the legend rides above the chart
   const [narrow, setNarrow] = useState(() =>
@@ -511,8 +473,10 @@ function Body({
   const totals = sumRows(provRows.map(toAgg));
   const tokenTotal = totals.in + totals.out;
   const freshTokens = Math.max(0, tokenTotal - totals.cached);
-  const latencyAvg = totals.requests ? totals.latencySum / totals.requests : 0;
   const ttftAvg = totals.ttftCount > 0 ? totals.ttftSum / totals.ttftCount : null;
+  // output tokens per second of generation across the whole range — the same
+  // measured figure the Speed section charts per model
+  const speedAvg = totals.latencySum > 0 ? totals.out / (totals.latencySum / 1000) : null;
 
   /* --- model catalog: model-family first (duplicate ids across catalogs
       resolve to the family that owns the model), catalog as backup --- */
@@ -633,6 +597,7 @@ function Body({
       <RankRow
         key={r.group || "unknown"}
         color={providerColor(prov)}
+        icon={prov}
         title={
           <span className="flex items-baseline gap-2 min-w-0">
             <span className="tailcode shrink-0" style={{ color: providerColor(prov) }}>
@@ -655,6 +620,7 @@ function Body({
     <RankRow
       key={r.group || "other"}
       color={providerColor(r.group)}
+      icon={r.group}
       title={providerLabel(r.group)}
       value={fmtCompact(tok(r))}
       share={providerSum ? tok(r) / providerSum : 0}
@@ -664,10 +630,12 @@ function Body({
   );
   const accountRow = (r: Row) => {
     const acct = accountById.get(r.group);
+    const prov = providerForAccount(r.group, acct);
     return (
       <RankRow
         key={r.group || "unknown"}
-        color={providerColor(providerForAccount(r.group, acct))}
+        color={providerColor(prov)}
+        icon={prov === "cursor" ? "other" : prov}
         title={displayAccountName(acct?.label, acct?.provider ?? providerForAccount(r.group, acct))}
         meta={`${fmtInt(r.requests)} req`}
         value={fmtCompact(tok(r))}
@@ -699,6 +667,7 @@ function Body({
     return {
       id: a.id,
       name: displayAccountName(a.label, a.provider),
+      provider: a.provider,
       plan: a.plan ?? providerLabel(a.provider),
       windows: windows.map(windowViews),
       stale: Boolean(a.quota?.stale),
@@ -714,6 +683,7 @@ function Body({
     quotaReported.push({
       id: "cursor",
       name: displayAccountName(cursorReport.label, "cursor"),
+      provider: "cursor",
       plan: "Cursor",
       windows: cursorReport.windows.map(windowViews),
       stale: Boolean(cursorReport.stale),
@@ -721,39 +691,6 @@ function Body({
     });
   }
   const cursorDisconnected = cursorReport ? !cursorReport.connected && cursorReport.windows.length === 0 : false;
-
-  /* --- forecast: each account's projection rows ride its card. A polled
-       window no configured account claims — an account removed inside the
-       48h fit — still gets a card, marked removed, so nothing the engine
-       projects is dropped. Only once the account list itself is in hand:
-       while it is unreadable, "not in the list" would claim nothing. --- */
-  const forecastRows = forecast ?? [];
-  for (const q of quotaReported) q.forecast = forecastRows.filter((f) => f.account_id === q.id);
-  const configured = new Set(quotaReported.map((q) => q.id));
-  if (accounts !== null) {
-    for (const id of forecastAccounts(forecastRows)) {
-      if (configured.has(id)) continue;
-      const rows = forecastRows.filter((f) => f.account_id === id);
-      quotaReported.push({
-        id,
-        name: displayAccountName(undefined, rows[0].provider),
-        plan: providerLabel(rows[0].provider),
-        windows: rows.map((f) =>
-          windowViews({
-            key: f.window_key,
-            label: f.window_label,
-            percent_used: f.percent_used,
-            window_seconds: f.window_seconds,
-            resets_at: f.resets_at,
-          }),
-        ),
-        stale: false,
-        removed: true,
-        forecast: rows,
-      });
-    }
-  }
-  const hasForecast = quotaReported.some((q) => matchForecast(q.windows, q.forecast).size > 0);
 
   /* --- failures by kind: cancel folds into client, quota reads as the 429
       rate limit it is; zeros and duplicates never render --- */
@@ -807,6 +744,7 @@ function Body({
           pick,
           (g) => tailCode(g) || g,
           (g) => providerColor(providerForModel(g)),
+          (g) => providerForModel(g),
         )
       : stackSet(
           data.provider,
@@ -859,6 +797,7 @@ function Body({
         key,
         label: tailCode(key) || "Unknown",
         color: providerColor(providerForModel(key)),
+        icon: providerForModel(key),
         values,
       };
     }).sort(
@@ -898,11 +837,11 @@ function Body({
                 }
               />
               <Figure
-                label="Response time"
-                value={fmtMs(latencyAvg)}
+                label="Speed"
+                value={speedAvg == null ? "—" : `${fmtCompact(speedAvg)}/s`}
                 sub={
-                  <span className="hero-sub flex flex-col items-start gap-[3px]" title="average end-to-end response time per request; TTFT = time to first token, may include non-streaming samples">
-                    <DeltaCaption cur={latencyAvg} before={prev?.latency} period={prev?.period ?? ""} />
+                  <span className="hero-sub flex flex-col items-start gap-[3px]" title="output tokens per second of generation across the range; TTFT = time to the first token">
+                    <DeltaCaption cur={speedAvg ?? 0} before={prev?.speed ?? undefined} period={prev?.period ?? ""} />
                     <span className="whitespace-nowrap" title="time to first token">{ttftAvg == null ? "—" : `TTFT ${fmtMs(ttftAvg)}`}</span>
                   </span>
                 }
@@ -969,7 +908,9 @@ function Body({
               <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 min-w-0">
                 {chartStacks.map((st) => (
                   <span key={st.key} className="flex items-center gap-1.5 text-caption text-label2">
-                    <i className="dot !w-2 !h-2" style={{ background: st.color }} />
+                    <span className="flex items-center">
+                      <ProviderIcon provider={st.icon ?? "other"} size={12} color={st.color} />
+                    </span>
                     {st.label}
                   </span>
                 ))}
@@ -1031,9 +972,8 @@ function Body({
         </section>
       )}
 
-      {/* 4 · quota — one card per account, one line per real usage window,
-          and under each polled window the forecast: what its burn projects.
-          Accounts without snapshots get one quiet line. */}
+      {/* 4 · quota — one card per account, one line per real usage window.
+          The depth (forecast, cycles, change history) lives in Insights. */}
       <section className="mt-6 card-in" style={{ animationDelay: "120ms" }}>
         <h2 className="sec-h">Quota</h2>
         {accountsError && (
@@ -1044,41 +984,21 @@ function Body({
         {quotaReported.length === 0 && !cursorDisconnected ? (
           <div className="card"><p className="row text-footnote text-label2">No quota reported</p></div>
         ) : (
-          <>
-            <div className="quota-grid">
-              {quotaReported.map((q) => (
-                <QuotaCard key={q.id} account={q} now={now} />
-              ))}
-              {cursorDisconnected && (
-                <div className="card quota-card">
-                  <div className="quota-card-head">
-                    <span className="quota-card-title">
-                      <span className="quota-card-name">Cursor</span>
-                    </span>
-                  </div>
-                  <p className="text-footnote text-label2">not connected — no usage reporter</p>
+          <div className="quota-grid">
+            {quotaReported.map((q) => (
+              <QuotaCard key={q.id} account={q} />
+            ))}
+            {cursorDisconnected && (
+              <div className="card quota-card">
+                <div className="quota-card-head">
+                  <span className="quota-card-title">
+                    <span className="quota-card-name">Cursor</span>
+                  </span>
                 </div>
-              )}
-            </div>
-            {hasForecast && (
-              <p className="text-caption text-label2 px-4 mt-2.5">
-                forecast lines are estimates: each window’s burn over its current cycle, from the last 48 hours
-              </p>
-            )}
-            <p className="text-caption text-label2 px-4 mt-2.5">
-              background usage checks every 5 minutes; Codex updates on its next request
-            </p>
-            {forecastFailed && (
-              <div className="card mt-3" role="status">
-                <p className="row !min-h-0 !py-2.5 text-footnote" style={{ color: "var(--color-orange)" }}>
-                  forecast unavailable — the quota readings above are unaffected
-                </p>
-                <button type="button" className="link-btn !min-h-[44px] border-t border-sep" onClick={reload}>
-                  Retry
-                </button>
+                <p className="text-footnote text-label2">not connected — no usage reporter</p>
               </div>
             )}
-          </>
+          </div>
         )}
       </section>
 
@@ -1096,6 +1016,7 @@ function Body({
                 <RankRow
                   key={`nodata-${g}`}
                   color={providerColor(providerForModel(g))}
+                  icon={providerForModel(g)}
                   title={
                     <span className="flex items-baseline gap-2 min-w-0">
                       <span className="tailcode shrink-0" style={{ color: providerColor(providerForModel(g)) }}>
@@ -1323,39 +1244,27 @@ function ttftCountOf(r: Row): number {
 /** One account's quota as its own card: a title row, then one line per real
  *  usage window — label, bar, percent, and when it resets. The reset column
  *  is captioned once per card instead of repeating "resets in" on every
- *  row, which is what made the old shared strip read as a ledger. Under a
- *  polled window sits its forecast line; windows the engine cannot project
- *  (Codex's header snapshots are never polled) simply have none. */
-function QuotaCard({ account, now }: { account: QuotaAccountView; now: number }) {
+ *  row, which is what made the old shared strip read as a ledger. The
+ *  provider's mark heads the card; the forecast lines live in Insights. */
+function QuotaCard({ account }: { account: QuotaAccountView }) {
   const hasReset = account.windows.some((w) => w.reset);
-  const forecastBy = matchForecast(account.windows, account.forecast);
   return (
     <div className="card quota-card">
       <div className="quota-card-head">
         <span className="quota-card-title">
+          <ProviderIcon provider={account.provider === "cursor" ? "other" : account.provider} size={13} />
           <span className="quota-card-name" title={account.name}>{account.name}</span>
           {account.stale && (
             <span className="quota-stale" title={account.error || "the last usage check failed"}>
               stale
             </span>
           )}
-          {account.removed && (
-            <span className="quota-stale" title="no longer a configured account — its projection leaves the list after 48 hours">
-              removed
-            </span>
-          )}
         </span>
         {hasReset && <span className="quota-reset-hint">resets in</span>}
       </div>
-      {account.windows.map((w) => {
-        const fc = forecastBy.get(w.key);
-        return (
-          <div key={w.key}>
-            <QuotaWindowRow label={w.label} pct={w.pct} reset={w.reset} />
-            {fc && <ForecastLine forecast={fc} now={now} />}
-          </div>
-        );
-      })}
+      {account.windows.map((w) => (
+        <QuotaWindowRow key={w.key} label={w.label} pct={w.pct} reset={w.reset} />
+      ))}
     </div>
   );
 }
@@ -1440,7 +1349,8 @@ function bucketGroups(win: Window): { key: string; label: string }[] {
 }
 
 /** One series per group over an explicit key axis (empty buckets stay 0).
- *  labelOf/colorOf let the same builder stack by provider or by model. */
+ *  labelOf/colorOf/iconOf let the same builder stack by provider or by
+ *  model — the mark rides with the series. */
 function stackSet(
   rows: Row[],
   keys: string[],
@@ -1448,6 +1358,7 @@ function stackSet(
   pick: (r: Row) => number,
   labelOf: (group: string) => string = providerLabel,
   colorOf: (group: string) => string = providerColor,
+  iconOf: (group: string) => string = (g) => g,
 ): Stack[] {
   const byGroup = new Map<string, Map<string, number>>();
   for (const r of rows) {
@@ -1470,6 +1381,7 @@ function stackSet(
       key: group,
       label: labelOf(group),
       color: colorOf(group),
+      icon: iconOf(group),
       values: keys.map((k) => m.get(k) ?? 0),
     }));
 }

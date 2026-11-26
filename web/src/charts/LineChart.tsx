@@ -5,11 +5,14 @@ import { runPath, type Point } from "./smooth";
 import { CHART_MARGIN, AXIS_FONT_SIZE, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, FROST24, gidSlug, axisLeft } from "./theme";
 import { GRID_LINES } from "./theme";
 import { useMeasure } from "./useMeasure";
+import { ProviderIcon } from "../components/ui";
 
 export interface Line {
   key: string;
   label: string;
   color: string;
+  /** Provider id — the tooltip row names the series with its mark. */
+  icon?: string;
   /** null = no data at that x (gap in the line) */
   values: (number | null)[];
 }
@@ -349,7 +352,13 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
           {scrubbed.map(({ line, value }) => (
             <div key={line.key} className="flex items-baseline justify-between gap-5 leading-5">
               <span className="flex items-center gap-1.5 text-footnote text-label2 min-w-0">
-                <i className="dot !w-2 !h-2" style={{ background: seriesColor(line.color) }} />
+                {line.icon ? (
+                  <span className="flex items-center">
+                    <ProviderIcon provider={line.icon} size={12} color={seriesColor(line.color)} />
+                  </span>
+                ) : (
+                  <i className="dot !w-2 !h-2" style={{ background: seriesColor(line.color) }} />
+                )}
                 <span className="truncate">{line.label}</span>
               </span>
               <span

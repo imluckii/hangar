@@ -225,6 +225,16 @@ def plan_limits_fixture(now: datetime) -> dict:
         # a window the provider reports without a reset instant
         {"account_id": "zai-spare", "provider": "zai", "window_key": "5h", "window_label": "5-hour window",
          "window_seconds": 18000, "percent_used": 22.5, "since_ts": iso(now - 50 * MIN), "observations": 5},
+        # a full window on a three-hour-old reading: the forecast must say
+        # "full now" on it, in the stale color
+        {"account_id": "grok-main", "provider": "grok", "window_key": "weekly", "window_label": "Weekly",
+         "window_seconds": 604800, "percent_used": 100.0, "resets_at": iso(now + 31 * H),
+         "since_ts": iso(now - 9 * H), "observations": 2},
+        # a header-snapshot window: the engine never projects it, and the
+        # card must not grow a forecast line
+        {"account_id": "codex-main", "provider": "codex", "window_key": "5h", "window_label": "5-hour window",
+         "window_seconds": 18000, "percent_used": 64.0, "resets_at": iso(now + 2 * H),
+         "since_ts": iso(now - 2 * H), "observations": 1},
     ]
     cyc = (cycles("opencode-go-primary", "opencode-go", "rolling", 30, 5)
            + cycles("opencode-go-primary", "opencode-go", "weekly", 4, 168)

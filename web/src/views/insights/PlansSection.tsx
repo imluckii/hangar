@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
-import type { Account, PlanLimitCycle, PlanLimitEvent, PlanLimitWindow, PlanLimits } from "../../api/types";
+import type { Account, ForecastWindow, PlanLimitCycle, PlanLimitEvent, PlanLimitWindow, PlanLimits } from "../../api/types";
 import { displayAccountName } from "../../lib/identity";
+import { matchForecast } from "../../lib/forecast";
 import {
   cycleKey,
   describePlanEvent,
@@ -14,7 +15,8 @@ import {
 import { showMore } from "../../lib/fold";
 import { quotaLamp } from "../../lib/palette";
 import { fmtCompact, fmtDayTime, fmtInt, fmtSpan, fmtStamp, resetSpan } from "../../lib/format";
-import { Empty, Fold, Glyph, QuotaWindowRow, RankRow } from "../../components/ui";
+import { Empty, Fold, Glyph, ProviderIcon, QuotaWindowRow, RankRow } from "../../components/ui";
+import { ForecastLine } from "../../components/ForecastLine";
 
 /** Cycles on the first view of an opened window, changes on the first view
  *  of the timeline; the rest folds. */
@@ -45,12 +47,16 @@ const KIND_COLOR: Record<PlanEventKind, string> = {
 export function PlansSection({
   plan,
   accounts,
+  forecast,
   now,
 }: {
   plan: PlanLimits;
   /** The configured accounts: their display names, their card order, and
    *  the provider's own window order. Null when that read failed. */
   accounts: Account[] | null;
+  /** The engine's quota forecast; the projection line rides each window
+   *  it can see. Null when that read failed — windows still render. */
+  forecast: ForecastWindow[] | null;
   /** The page clock, epoch ms — the reset countdowns age against it. */
   now: number;
 }) {
@@ -111,16 +117,25 @@ export function PlansSection({
           {groups.map((g) => {
             const name = accountName(g.account_id, g.provider);
             const hasReset = g.windows.some((w) => Number.isFinite(tsMs(w.resets_at)));
+            // this account's projections, keyed to its windows
+            const frows = (forecast ?? []).filter((f) => f.account_id === g.account_id);
             return (
               <div key={`${g.account_id}\x00${g.provider}`} className="card quota-card">
                 <div className="quota-card-head">
                   <span className="quota-card-title">
+                    <ProviderIcon provider={g.provider} size={13} />
                     <span className="quota-card-name" title={name}>{name}</span>
                   </span>
                   {hasReset && <span className="quota-reset-hint">resets in</span>}
                 </div>
                 {g.windows.map((w) => (
-                  <PlanWindow key={w.window_key} window={w} cycles={cycles.get(cycleKey(w))} now={now} />
+                  <PlanWindow
+                    key={w.window_key}
+                    window={w}
+                    cycles={cycles.get(cycleKey(w))}
+                    forecast={matchForecast([{ key: w.window_key, label: w.window_label }], frows).get(w.window_key)}
+                    now={now}
+                  />
                 ))}
               </div>
             );
@@ -129,6 +144,11 @@ export function PlansSection({
       )}
 
       {/* the audit trail: what the pollers saw change, newest first */}
+      {(forecast ?? []).length > 0 && (
+        <p className="text-caption text-label2 px-4 mt-2.5">
+          forecast lines are estimates: each window’s burn over its current cycle, from the last 48 hours
+        </p>
+      )}
       <div className="card mt-3">
         <div className="row !min-h-[44px] !py-2.5">
           <span className="text-footnote font-semibold text-label">Changes</span>
@@ -165,10 +185,21 @@ export function PlansSection({
 }
 
 /** One window as it stands — the same meter the Usage quota cards draw —
- *  with when its cycle began and how many samples back it. Its completed
- *  cycles open in place: a 5-hour window holds well over a hundred in 30
- *  days, so they are never dumped on the page. */
-function PlanWindow({ window: w, cycles, now }: { window: PlanLimitWindow; cycles?: CycleGroup; now: number }) {
+ *  with when its cycle began and how many samples back it, and (when the
+ *  engine can see it) the forecast of where this cycle's burn lands. Its
+ *  completed cycles open in place: a 5-hour window holds well over a
+ *  hundred in 30 days, so they are never dumped on the page. */
+function PlanWindow({
+  window: w,
+  cycles,
+  forecast,
+  now,
+}: {
+  window: PlanLimitWindow;
+  cycles?: CycleGroup;
+  forecast?: ForecastWindow;
+  now: number;
+}) {
   const [open, setOpen] = useState(false);
   const [foldOpen, setFoldOpen] = useState(false);
   const id = useId();
@@ -203,6 +234,7 @@ function PlanWindow({ window: w, cycles, now }: { window: PlanLimitWindow; cycle
   return (
     <div>
       <QuotaWindowRow label={w.window_label || w.window_key} pct={toCount(w.percent_used)} reset={reset} />
+      {forecast && <ForecastLine forecast={forecast} now={now} />}
       <p className="plan-since">
         cycle since {Number.isFinite(since) ? fmtDayTime(new Date(since)) : "—"} · {fmtInt(toCount(w.observations))} observations
       </p>

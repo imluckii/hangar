@@ -5,11 +5,14 @@ import { areaPath, smoothPath } from "./smooth";
 import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, FROST24, gidSlug, axisLeft } from "./theme";
 import { GRID_LINES } from "./theme";
 import { useMeasure } from "./useMeasure";
+import { ProviderIcon } from "../components/ui";
 
 export interface Stack {
   key: string;
   label: string;
   color: string;
+  /** Provider id — the tooltip row names the series with its mark. */
+  icon?: string;
   values: (number | null)[];
 }
 
@@ -402,10 +405,10 @@ export function StackChart({
           {mode === "compare" ? (
             <>
               {s0 && (
-                <TipRow color={seriesColor(s0.color)} label={s0.label} value={s0.values[active] ?? null} fmt={valueFmt} />
+                <TipRow color={seriesColor(s0.color)} icon={s0.icon} label={s0.label} value={s0.values[active] ?? null} fmt={valueFmt} />
               )}
               {s1 && (
-                <TipRow color={seriesColor(s1.color)} label={s1.label} value={s1.values[active] ?? null} fmt={valueFmt} />
+                <TipRow color={seriesColor(s1.color)} icon={s1.icon} label={s1.label} value={s1.values[active] ?? null} fmt={valueFmt} />
               )}
             </>
           ) : (
@@ -414,7 +417,7 @@ export function StackChart({
               .filter((s) => s.v > 0)
               .sort((a, b) => b.v - a.v)
               .map(({ st, v }) => (
-                <TipRow key={st.key} color={seriesColor(st.color)} label={st.label} value={v} fmt={valueFmt} />
+                <TipRow key={st.key} color={seriesColor(st.color)} icon={st.icon} label={st.label} value={v} fmt={valueFmt} />
               ))
           )}
         </div>
@@ -460,11 +463,13 @@ function tableCols(mode: string, s0: Stack | undefined, s1: Stack | undefined, s
 
 function TipRow({
   color,
+  icon,
   label,
   value,
   fmt,
 }: {
   color: string;
+  icon?: string;
   label: string;
   value: number | null;
   fmt: (n: number) => string;
@@ -472,7 +477,13 @@ function TipRow({
   return (
     <div className="flex items-center justify-between gap-5 leading-5">
       <span className="flex items-center gap-1.5 text-footnote text-label2 min-w-0">
-        <i className="dot !w-2 !h-2" style={{ background: color }} />
+        {icon ? (
+          <span className="flex items-center">
+            <ProviderIcon provider={icon} size={12} color={color} />
+          </span>
+        ) : (
+          <i className="dot !w-2 !h-2" style={{ background: color }} />
+        )}
         <span className="truncate">{label}</span>
       </span>
       <span className="tnum font-semibold text-[15px] text-label shrink-0">

@@ -1,7 +1,8 @@
 import { providerColor, tailCode } from "../../lib/palette";
+import { ProviderIcon } from "../../components/ui";
 
 /**
- * A model's identity line: the provider dot, the registration mark, and the
+ * A model's identity line: the provider mark, the registration mark, and the
  * full id next to it. The line measures its own width (index.css,
  * `.model-title`) and gives up the mark before the id: with room for both it
  * shows both; on a row too narrow for that it shows the id alone, since the
@@ -21,7 +22,9 @@ export function ModelTitle({
   const color = providerColor(provider);
   return (
     <span className={`model-title flex items-baseline gap-2 min-w-0${grow ? " flex-1" : ""}`}>
-      <i className="dot !self-center" style={{ background: color }} />
+      <span className="!self-center flex items-center">
+        <ProviderIcon provider={provider} size={12} color={color} />
+      </span>
       <span className="model-title-mark tailcode shrink-0" style={{ color }}>
         {tailCode(model)}
       </span>

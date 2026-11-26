@@ -68,10 +68,10 @@ def section(page, title):
     return page.locator("main section").filter(has=page.get_by_role("heading", name=title, exact=True))
 
 
-def quota_card(page, name):
-    """An account's card in the Usage Quota section. Plan limits draws the
-    same account in the same card style, so the section scopes the lookup."""
-    return section(page, "Quota").locator(".quota-card").filter(has_text=name)
+def plan_card(page, name):
+    """An account's card in the Insights Plan limits section — where the
+    quota depth lives now: current windows, their forecast lines, cycles."""
+    return section(page, "Plan limits").locator(".quota-card").filter(has_text=name)
 
 
 async def eventually(predicate, timeout=8.0):
@@ -161,47 +161,18 @@ async def main():
             page = await phone.new_page()
             page.on("pageerror", lambda e: errors.append(str(e)))
 
-            # ---------- Usage: the forecast on the quota area ----------
+            # ---------- Usage: the quota area stays slim ----------
             await page.goto(url)
             await page.get_by_label("Admin password", exact=True).fill(PASSWORD)
             await page.get_by_role("button", name="Sign in", exact=True).click()
             await expect(page.locator("h1:visible")).to_have_text("Usage")
-            await expect(quota_card(page, "OpenCode Plus")).to_be_visible()
+            await expect(section(page, "Quota").locator(".quota-card").filter(has_text="OpenCode Plus")).to_be_visible()
             await settle(page)
             check(panel.hit_count("GET", "/api/admin/insights") == 0, "insights was read while Usage was on screen")
-            record("sign-in lands on Usage, and Insights is not read before it is first shown")
-
-            async def forecast_verdicts():
-                for card, rate, line in [("OpenCode Plus", "3.21%/h", "full ≈"), ("OpenCode Plus", "0.84%/h", "low confidence · 3 samples"),
-                                         ("Coding plan", "12.4%/h", "full ≈"), ("Grok Heavy", "128%/h", "full now")]:
-                    body = await quota_card(page, card).inner_text()
-                    check(rate in body and line in body, f"{card}: missing {rate!r} or {line!r} in {body!r}")
-                opencode = await quota_card(page, "OpenCode Plus").inner_text()
-                check("resets before full" in opencode, "the resets-before-full state is missing")
-                check("estimate" in opencode and "high confidence" in opencode, "projections are not marked as estimates with their confidence")
-                check("seen 2m ago" in opencode, "last seen is missing")
-                plan = await quota_card(page, "Coding plan").inner_text()
-                check("not rising · no projection" in plan, "a flat slope must say so instead of inventing a time")
-                check("12.4%/h" in plan and "full ≈" in plan and "/h" not in plan.split("Weekly")[1], "a flat window grew a burn rate")
-                codex = await quota_card(page, "Codex Plus").inner_text()
-                check("/h" not in codex and "estimate" not in codex, "a header-only account must not grow a forecast")
-                caption = await section(page, "Quota").inner_text()
-                check("estimates" in caption, "the section does not say its forecast lines are estimates")
-            await step("every forecast verdict renders on its quota card: burn rate, projected time, resets before full, full now, "
-                       "not rising, confidence, last seen, estimate; none on a header-only account", forecast_verdicts)
-
-            async def forecast_tones():
-                green = await quota_card(page, "OpenCode Plus").get_by_text("resets before full", exact=True).evaluate("e => getComputedStyle(e).color")
-                check(green == GREEN, f"resets before full reads {green}, want the green semantic")
-                red = await quota_card(page, "Grok Heavy").get_by_text("full now", exact=True).evaluate("e => getComputedStyle(e).color")
-                check(red == RED, f"full now reads {red}, want the red semantic")
-                stale = quota_card(page, "Grok Heavy").get_by_text("seen 3h ago", exact=True)
-                check(await stale.evaluate("e => getComputedStyle(e).color") == ORANGE, "a three-hour-old reading is not flagged")
-                check(await quota_card(page, "Zai").get_by_text("removed", exact=True).count() == 1, "a removed account is not marked")
-                check("zai-old" not in await page.locator("main").inner_text(), "an internal account id reached the page")
-                check(await quota_card(page, "Zai").get_by_text("4.4%/h", exact=True).count() == 1, "the removed account's window lost its line")
-            await step("forecast states carry their semantic color; a stale reading is flagged; a removed account is marked and never named by its id",
-                       forecast_tones)
+            quota_text = await section(page, "Quota").inner_text()
+            check("estimate" not in quota_text and "/h" not in quota_text, "the Usage quota area grew forecast lines")
+            check("full ≈" not in quota_text, "the Usage quota area shows projections")
+            record("sign-in lands on Usage: slim quota cards, no forecast lines, and Insights is not read before it is first shown")
 
             # ---------- Insights: first viewport, sections, range ----------
             async def first_showing():
@@ -210,6 +181,41 @@ async def main():
                 for title in ("Streaming quality", "Tool usage", "Plan limits"):
                     await expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
             await step("Insights opens on the dock and reads the shared range on its first showing", first_showing)
+
+            async def forecast_verdicts():
+                for card, rate, line in [("OpenCode Plus", "3.21%/h", "full ≈"), ("OpenCode Plus", "0.84%/h", "low confidence · 3 samples"),
+                                         ("Coding plan", "12.4%/h", "full ≈"), ("Grok Heavy", "128%/h", "full now")]:
+                    body = await plan_card(page, card).inner_text()
+                    check(rate in body and line in body, f"{card}: missing {rate!r} or {line!r} in {body!r}")
+                opencode = await plan_card(page, "OpenCode Plus").inner_text()
+                check("resets before full" in opencode, "the resets-before-full state is missing")
+                check("estimate" in opencode and "high confidence" in opencode, "projections are not marked as estimates with their confidence")
+                check("seen 2m ago" in opencode, "last seen is missing")
+                plan = await plan_card(page, "Coding plan").inner_text()
+                check("not rising · no projection" in plan, "a flat slope must say so instead of inventing a time")
+                check("12.4%/h" in plan and "full ≈" in plan and "/h" not in plan.split("Weekly")[1], "a flat window grew a burn rate")
+                codex = await plan_card(page, "Codex Plus").inner_text()
+                check("/h" not in codex and "estimate" not in codex, "a header-only account must not grow a forecast")
+                caption = await section(page, "Plan limits").inner_text()
+                check("forecast lines are estimates" in caption, "the section does not say its forecast lines are estimates")
+            await step("every forecast verdict renders on its Plan limits card: burn rate, projected time, resets before full, full now, "
+                       "not rising, confidence, last seen, estimate; none on a header-only account", forecast_verdicts)
+
+            async def forecast_tones():
+                green = await plan_card(page, "OpenCode Plus").get_by_text("resets before full", exact=True).evaluate("e => getComputedStyle(e).color")
+                check(green == GREEN, f"resets before full reads {green}, want the green semantic")
+                red = await plan_card(page, "Grok Heavy").get_by_text("full now", exact=True).evaluate("e => getComputedStyle(e).color")
+                check(red == RED, f"full now reads {red}, want the red semantic")
+                stale = plan_card(page, "Grok Heavy").get_by_text("seen 3h ago", exact=True)
+                check(await stale.evaluate("e => getComputedStyle(e).color") == ORANGE, "a three-hour-old reading is not flagged")
+                # two no-longer-configured accounts both file under the
+                # provider's name; neither may expose its internal id, and
+                # the one the engine still projects keeps its line
+                check("zai-old" not in await page.locator("main").inner_text(), "an internal account id reached the page")
+                projected = plan_card(page, "Zai").filter(has_text="4.4%/h")
+                check(await projected.count() == 1, "the removed account's window lost its line")
+            await step("forecast states carry their semantic color; a stale reading is flagged; a removed account keeps its line and is never named by its id",
+                       forecast_tones)
 
             async def gap_chart_first():
                 card = page.get_by_text("Gap between tokens", exact=True).locator("xpath=ancestor::div[contains(@class,'card')][1]")
@@ -393,7 +399,7 @@ async def main():
                         if view == "insights":
                             await expect(page.get_by_text("Gap between tokens", exact=True)).to_be_visible()
                         else:
-                            await expect(quota_card(page, "OpenCode Plus")).to_be_visible()
+                            await expect(section(page, "Quota").locator(".quota-card").filter(has_text="OpenCode Plus")).to_be_visible()
                         over = await overflow(page)
                         check(over <= 0, f"{view} overflows by {over}px at {width}px")
                         if width < 768:
@@ -520,17 +526,21 @@ async def main():
             await step("a range that fails to load shows the error, not the previous range's numbers under the new title", range_read_fails)
 
             async def forecast_fails():
-                await open_view(page, "Usage")
+                # the forecast is an Insights read now: a failed one must
+                # leave the windows standing, with no lines and no error card
                 panel.fail("GET", "/api/admin/forecast")
                 await page.evaluate("window.dispatchEvent(new Event('focus'))")
-                quota = section(page, "Quota")
-                await expect(quota.get_by_text("forecast unavailable", exact=False)).to_be_visible()
-                check(await quota.locator(".quota-row").count() >= 8, "the quota rows did not survive a failed forecast")
+                check(await eventually(lambda: panel.hit_count("GET", "/api/admin/forecast") >= 2), "the failed forecast was not re-read on focus")
+                plans = section(page, "Plan limits")
+                await expect(plans.locator(".quota-card").filter(has_text="OpenCode Plus")).to_be_visible()
+                check(await plans.locator(".quota-row").count() >= 8, "the plan windows did not survive a failed forecast")
+                text = await plans.inner_text()
+                check("forecast unavailable" not in text, "a failed forecast became an error card")
+                check("3.21%/h" not in text and "full ≈" not in text, "a failed forecast left stale projection lines behind")
                 panel.remove("GET", "/api/admin/forecast")
-                await tap(page, quota.get_by_role("button", name="Retry", exact=True))
-                await expect(quota.get_by_text("forecast unavailable", exact=False)).not_to_be_visible()
-                await expect(quota.get_by_text("full ≈", exact=False).first).to_be_visible()
-            await step("a failed forecast leaves the quota readings untouched, says so, and its retry brings the lines back", forecast_fails)
+                await page.evaluate("window.dispatchEvent(new Event('focus'))")
+                await expect(plans.get_by_text("full ≈", exact=False).first).to_be_visible()
+            await step("a failed forecast leaves the plan windows untouched with no error card, and the lines return on the next read", forecast_fails)
 
             async def empty_states():
                 panel.override("GET", "/api/admin/insights", insights_reply())
@@ -546,7 +556,7 @@ async def main():
                 check(await overflow(page) <= 0, "the empty page overflows")
                 await page.screenshot(path=str(OUT / "tracking-insights-empty-390.png"), full_page=True)
                 await open_view(page, "Usage")
-                # the forecast re-reads on focus, like the rest of the page
+                # the shared reads re-run on focus, like every view's
                 await page.evaluate("window.dispatchEvent(new Event('focus'))")
                 quota = section(page, "Quota")
                 await expect(quota.get_by_text("removed", exact=True)).not_to_be_visible()
