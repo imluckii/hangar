@@ -21,7 +21,7 @@ const (
 // providerNames is the closed set of providers a config value may name
 // (account providers, routing.model_providers pins, models.hidden
 // qualifiers). A new provider lands here and in the pool registry together.
-var providerNames = map[string]bool{"codex": true, "claude": true, "grok": true, "opencode-go": true, "zai": true}
+var providerNames = map[string]bool{"codex": true, "claude": true, "grok": true, "opencode-go": true, "zai": true, "tinygrad": true}
 
 // IsKnownProvider reports whether name is a provider hangar can route to.
 func IsKnownProvider(name string) bool { return providerNames[name] }
@@ -145,6 +145,7 @@ type Providers struct {
 	Grok       GrokSettings       `yaml:"grok"`
 	OpencodeGo OpencodeGoSettings `yaml:"opencode-go"`
 	Zai        ZaiSettings        `yaml:"zai"`
+	Tinygrad   TinygradSettings   `yaml:"tinygrad"`
 	Cursor     CursorSettings     `yaml:"cursor"`
 }
 
@@ -165,6 +166,15 @@ type CursorSettings struct {
 type ZaiSettings struct {
 	// BaseURL overrides the plan API base
 	// (default https://api.z.ai/api/coding/paas/v4).
+	BaseURL string `yaml:"base_url"`
+}
+
+// TinygradSettings tunes the tiny corp LLM gateway integration
+// (llm.tinygrad.win, an OpenAI-compatible chat API with a static
+// account token).
+type TinygradSettings struct {
+	// BaseURL overrides the gateway API base
+	// (default https://llm.tinygrad.win/v1).
 	BaseURL string `yaml:"base_url"`
 }
 

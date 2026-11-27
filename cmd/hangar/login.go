@@ -15,6 +15,7 @@ import (
 	"github.com/imluckii/hangar/internal/provider/codex"
 	"github.com/imluckii/hangar/internal/provider/grok"
 	"github.com/imluckii/hangar/internal/provider/opencodego"
+	"github.com/imluckii/hangar/internal/provider/tinygrad"
 	"github.com/imluckii/hangar/internal/provider/zai"
 )
 
@@ -27,11 +28,11 @@ func cmdLogin(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: hangar login <provider>  (providers: codex, claude, grok, opencode-go, zai)")
+		return fmt.Errorf("usage: hangar login <provider>  (providers: codex, claude, grok, opencode-go, zai, tinygrad)")
 	}
 	provName := strings.ToLower(fs.Arg(0))
-	if provName != "codex" && provName != "claude" && provName != "grok" && provName != "opencode-go" && provName != "zai" {
-		return fmt.Errorf("unknown provider %q (available: codex, claude, grok, opencode-go, zai)", provName)
+	if provName != "codex" && provName != "claude" && provName != "grok" && provName != "opencode-go" && provName != "zai" && provName != "tinygrad" {
+		return fmt.Errorf("unknown provider %q (available: codex, claude, grok, opencode-go, zai, tinygrad)", provName)
 	}
 
 	cfgMgr, err := config.NewManager(*configPath, nil)
@@ -70,6 +71,15 @@ func cmdLogin(args []string) error {
 		fmt.Println("hangar login (zai) — coding plan API key")
 		fmt.Println()
 		client := zai.New(current.Providers.Zai, current.DataDir)
+		if strings.TrimSpace(*apiKey) != "" {
+			res, err = client.LoginWithKey(ctx, &termLoginUI{}, *apiKey, provider.LoginOptions{Label: *label})
+		} else {
+			res, err = client.Login(ctx, &termLoginUI{}, provider.LoginOptions{Label: *label})
+		}
+	case "tinygrad":
+		fmt.Println("hangar login (tinygrad) — tiny corp LLM API key")
+		fmt.Println()
+		client := tinygrad.New(current.Providers.Tinygrad, current.DataDir)
 		if strings.TrimSpace(*apiKey) != "" {
 			res, err = client.LoginWithKey(ctx, &termLoginUI{}, *apiKey, provider.LoginOptions{Label: *label})
 		} else {

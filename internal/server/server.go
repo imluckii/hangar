@@ -56,6 +56,9 @@ type Options struct {
 	// non-nil error is a catalog-fetch failure: treat the model as not
 	// owned. Nil means the plan claims nothing.
 	ZaiServesModel func(ctx context.Context, model string) (bool, error)
+	// TinygradServesModel reports whether the tiny corp LLM gateway's
+	// native catalog lists a model id (tinygrad chat ownership).
+	TinygradServesModel func(ctx context.Context, model string) (bool, error)
 	// Keys owns consumer-key state (rate limits, last_used). Nil builds a
 	// default store over Config.
 	Keys *auth.KeyStore
@@ -81,22 +84,23 @@ type Options struct {
 
 // Server is the Hangar HTTP handler plus lifecycle helpers.
 type Server struct {
-	cfg         *config.Manager
-	pool        *pool.Pool
-	providers   map[string]provider.Provider
-	codexServes func(model string) bool
-	grokServes  func(ctx context.Context, model string) (bool, error)
-	goServes    func(ctx context.Context, model string) (bool, error)
-	zaiServes   func(ctx context.Context, model string) (bool, error)
-	keys        *auth.KeyStore
-	sessions    *auth.SessionStore
-	usageQ      usage.Query
-	quota       usage.QuotaStore
-	envs        usage.EnvStore
-	version     string
-	logger      *slog.Logger
-	usage       usage.Sink
-	modelSync   interface {
+	cfg            *config.Manager
+	pool           *pool.Pool
+	providers      map[string]provider.Provider
+	codexServes    func(model string) bool
+	grokServes     func(ctx context.Context, model string) (bool, error)
+	goServes       func(ctx context.Context, model string) (bool, error)
+	zaiServes      func(ctx context.Context, model string) (bool, error)
+	tinygradServes func(ctx context.Context, model string) (bool, error)
+	keys           *auth.KeyStore
+	sessions       *auth.SessionStore
+	usageQ         usage.Query
+	quota          usage.QuotaStore
+	envs           usage.EnvStore
+	version        string
+	logger         *slog.Logger
+	usage          usage.Sink
+	modelSync      interface {
 		SyncModels(facts []usage.ModelFact, now time.Time)
 	}
 	handler   http.Handler
@@ -150,29 +154,30 @@ func New(opts Options) *Server {
 		opts.AdminSessions = auth.NewSessionStore(24 * time.Hour)
 	}
 	s := &Server{
-		cfg:           opts.Config,
-		pool:          opts.Pool,
-		providers:     opts.Providers,
-		codexServes:   opts.CodexServesModel,
-		grokServes:    opts.GrokServesModel,
-		goServes:      opts.OpencodeGoServesModel,
-		zaiServes:     opts.ZaiServesModel,
-		keys:          opts.Keys,
-		sessions:      opts.AdminSessions,
-		usageQ:        opts.UsageQuery,
-		quota:         opts.QuotaStore,
-		envs:          opts.EnvStore,
-		version:       opts.Version,
-		logger:        opts.Logger,
-		usage:         opts.Usage,
-		modelSync:     opts.ModelSync,
-		startedAt:     time.Now(),
-		limits:        make(map[string]*provider.RateLimitSnapshot),
-		quotaReports:  make(map[string]*quotaReport),
-		quotaAttempts: make(map[string]time.Time),
-		logins:        make(map[string]*loginSession),
-		loginLimit:    auth.NewLoginLimiter(),
-		sseDone:       make(chan struct{}),
+		cfg:            opts.Config,
+		pool:           opts.Pool,
+		providers:      opts.Providers,
+		codexServes:    opts.CodexServesModel,
+		grokServes:     opts.GrokServesModel,
+		goServes:       opts.OpencodeGoServesModel,
+		zaiServes:      opts.ZaiServesModel,
+		tinygradServes: opts.TinygradServesModel,
+		keys:           opts.Keys,
+		sessions:       opts.AdminSessions,
+		usageQ:         opts.UsageQuery,
+		quota:          opts.QuotaStore,
+		envs:           opts.EnvStore,
+		version:        opts.Version,
+		logger:         opts.Logger,
+		usage:          opts.Usage,
+		modelSync:      opts.ModelSync,
+		startedAt:      time.Now(),
+		limits:         make(map[string]*provider.RateLimitSnapshot),
+		quotaReports:   make(map[string]*quotaReport),
+		quotaAttempts:  make(map[string]time.Time),
+		logins:         make(map[string]*loginSession),
+		loginLimit:     auth.NewLoginLimiter(),
+		sseDone:        make(chan struct{}),
 	}
 	// One store subscription feeds every feed connection (sequence ids +
 	// Last-Event-ID replay live in the hub).
@@ -455,7 +460,7 @@ type mergedModel struct {
 // modelsMergeRank is the collision precedence for the merged listing:
 // codex wins over claude, claude over grok, grok over opencode-go, then
 // zai, anything else last.
-var modelsMergeRank = map[string]int{"codex": 0, "claude": 1, "grok": 2, "opencode-go": 3, "zai": 4}
+var modelsMergeRank = map[string]int{"codex": 0, "claude": 1, "grok": 2, "opencode-go": 3, "zai": 4, "tinygrad": 5}
 
 func modelsRank(provider string) int {
 	if r, ok := modelsMergeRank[provider]; ok {
@@ -817,7 +822,7 @@ func (s *Server) completionScope(r *http.Request, face provider.Face, model stri
 	}
 	switch face {
 	case provider.FaceResponses:
-		if pref := s.preferredChatProvider(r.Context(), model); pref == "grok" || pref == "opencode-go" || pref == "zai" {
+		if pref := s.preferredChatProvider(r.Context(), model); pref == "grok" || pref == "opencode-go" || pref == "zai" || pref == "tinygrad" {
 			return s.providerScope(pref, keyScope, "no account available")
 		}
 		return s.providerScope("codex", keyScope,
@@ -839,7 +844,7 @@ func (s *Server) scopedCompletionScope(r *http.Request, face provider.Face, mode
 	var owners []string
 	vis := s.modelVisibility()
 	for _, listing := range s.fetchProviderModels(r.Context(), keyScope) {
-		if listing.err != nil || vis.rowHidden(listing.provider, model) || (face == provider.FaceResponses && listing.provider != "codex" && listing.provider != "grok" && listing.provider != "opencode-go" && listing.provider != "zai") {
+		if listing.err != nil || vis.rowHidden(listing.provider, model) || (face == provider.FaceResponses && listing.provider != "codex" && listing.provider != "grok" && listing.provider != "opencode-go" && listing.provider != "zai" && listing.provider != "tinygrad") {
 			continue
 		}
 		for _, m := range listing.models {
@@ -855,7 +860,7 @@ func (s *Server) scopedCompletionScope(r *http.Request, face provider.Face, mode
 	// Keep chat ownership precedence among allowed, visible providers.
 	// A configured route can narrow this further, but never widen scope.
 	pref := owners[0]
-	for _, name := range []string{"codex", "claude", "grok", "opencode-go", "zai"} {
+	for _, name := range []string{"codex", "claude", "grok", "opencode-go", "zai", "tinygrad"} {
 		if slices.Contains(owners, name) {
 			pref = name
 			break
@@ -924,8 +929,9 @@ func (s *Server) providerScope(name string, keyScope []string, noAccountMsg stri
 // to one provider: the routing.model_providers override wins; otherwise
 // codex keeps its own catalog, native Grok claims the proxy catalog while a
 // Grok account is configured, the zai coding plan claims its native glm
-// catalog while a zai account exists, and the opencode-go gateway takes
-// whatever is left. Catalog lookups ride the providers' in-process caches —
+// catalog while a zai account exists, the tiny corp gateway claims its
+// native catalog while a tinygrad account exists, and the opencode-go
+// gateway takes whatever is left. Catalog lookups ride the providers' in-process caches —
 // no per-request upstream round-trip after the first — and a catalog-fetch
 // failure counts as "not owned" so a proxy blip keeps today's routing.
 func (s *Server) preferredChatProvider(ctx context.Context, model string) string {
@@ -965,6 +971,16 @@ func (s *Server) preferredChatProvider(ctx context.Context, model string) string
 	if s.zaiServes != nil && s.providerHasAccounts("zai") && !vis.rowHidden("zai", model) {
 		if owned, err := s.zaiServes(ctx, model); err == nil && owned {
 			return "zai"
+		}
+	}
+
+	// The tiny corp LLM gateway claims whatever its native catalog lists
+	// (its GLM/Qwen ids), so its models route to tinygrad instead of
+	// falling through to the model-blind pool. Only while a tinygrad
+	// account actually exists.
+	if s.tinygradServes != nil && s.providerHasAccounts("tinygrad") && !vis.rowHidden("tinygrad", model) {
+		if owned, err := s.tinygradServes(ctx, model); err == nil && owned {
+			return "tinygrad"
 		}
 	}
 

@@ -19,6 +19,7 @@ import (
 	"github.com/imluckii/hangar/internal/provider/codex"
 	"github.com/imluckii/hangar/internal/provider/grok"
 	"github.com/imluckii/hangar/internal/provider/opencodego"
+	"github.com/imluckii/hangar/internal/provider/tinygrad"
 	"github.com/imluckii/hangar/internal/provider/zai"
 	"github.com/imluckii/hangar/internal/server"
 	"github.com/imluckii/hangar/internal/usage"
@@ -86,12 +87,14 @@ func cmdServe(args []string) error {
 	grokProvider := grok.New(current.Providers.Grok, current.DataDir)
 	goProvider := opencodego.New(current.Providers.OpencodeGo, current.DataDir)
 	zaiProvider := zai.New(current.Providers.Zai, current.DataDir)
+	tinygradProvider := tinygrad.New(current.Providers.Tinygrad, current.DataDir)
 	providers := map[string]provider.Provider{
-		codexProvider.Name():  codexProvider,
-		claudeProvider.Name(): claudeProvider,
-		grokProvider.Name():   grokProvider,
-		goProvider.Name():     goProvider,
-		zaiProvider.Name():    zaiProvider,
+		codexProvider.Name():    codexProvider,
+		claudeProvider.Name():   claudeProvider,
+		grokProvider.Name():     grokProvider,
+		goProvider.Name():       goProvider,
+		zaiProvider.Name():      zaiProvider,
+		tinygradProvider.Name(): tinygradProvider,
 	}
 
 	p := pool.New(cfgMgr, providers, logger)
@@ -139,6 +142,18 @@ func cmdServe(args []string) error {
 				if a.Provider == zaiProvider.Name() {
 					acct := provider.Account{ID: a.ID, Provider: a.Provider, Label: a.Label, AuthFile: a.AuthFile}
 					return zaiProvider.ServesModel(ctx, acct, model)
+				}
+			}
+			return false, nil
+		},
+		TinygradServesModel: func(ctx context.Context, model string) (bool, error) {
+			// Read the LIVE config, not the boot snapshot: the account is
+			// usually hot-loaded after startup (config watcher), and a
+			// frozen snapshot would keep ownership dark until a restart.
+			for _, a := range cfgMgr.Current().EnabledAccounts() {
+				if a.Provider == tinygradProvider.Name() {
+					acct := provider.Account{ID: a.ID, Provider: a.Provider, Label: a.Label, AuthFile: a.AuthFile}
+					return tinygradProvider.ServesModel(ctx, acct, model)
 				}
 			}
 			return false, nil

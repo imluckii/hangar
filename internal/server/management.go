@@ -89,7 +89,7 @@ func readAuthMeta(path string) authFileMeta {
 func (s *Server) handleManagementAuthFiles(w http.ResponseWriter, r *http.Request) {
 	files := make([]mgmtAuthFile, 0)
 	for _, st := range s.pool.Statuses() {
-		if st.Provider != "codex" && st.Provider != "claude" && st.Provider != "grok" && st.Provider != "opencode-go" && st.Provider != "zai" {
+		if st.Provider != "codex" && st.Provider != "claude" && st.Provider != "grok" && st.Provider != "opencode-go" && st.Provider != "zai" && st.Provider != "tinygrad" {
 			continue
 		}
 		if scope := auth.KeyScope(r); len(scope) > 0 && !slices.Contains(scope, st.ID) {
@@ -134,7 +134,7 @@ var mgmtAllowedCalls = map[string]string{
 	"https://chatgpt.com/backend-api/wham/rate-limit-reset-credits":         http.MethodGet,
 	"https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume": http.MethodPost,
 	"https://api.anthropic.com/api/oauth/usage":                             http.MethodGet,
-	"https://api.z.ai/api/coding/paas/v4/models":                             http.MethodGet,
+	"https://api.z.ai/api/coding/paas/v4/models":                            http.MethodGet,
 }
 
 func mgmtProviderForURL(url string) string {
