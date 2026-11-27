@@ -593,7 +593,8 @@ async def main():
                 await page.set_viewport_size({"width": 1440, "height": 900})
                 await goto_view(page, url, "/#/insights", "Insights")
                 names = await page.locator("aside nav button").all_inner_texts()
-                check([n.strip() for n in names] == ["Usage", "Insights", "Settings", "Live"], f"sidebar reads {names}")
+                # each row is "01\nUsage": the bay number prefixes the label
+                check([n.strip().split("\n")[-1] for n in names] == ["Usage", "Insights", "Settings", "Live"], f"sidebar reads {names}")
             await step("Settings and Live still open from the four-view navigation; the desktop sidebar lists the four views", other_views)
 
             await phone.close()

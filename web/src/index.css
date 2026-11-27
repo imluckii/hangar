@@ -1744,16 +1744,41 @@
     margin-top: 20px;
   }
   .nav-row {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 36px;
+    height: 38px;
     padding: 0 10px;
     border-radius: var(--radius-ctrl);
     font-size: 14px;
     line-height: 20px;
     color: var(--color-ink-2);
     transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+  }
+  /* the bay lamp: unlit on every row, lit only where you are */
+  .nav-row::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 9px;
+    bottom: 9px;
+    width: 2px;
+    border-radius: 1px;
+    background: transparent;
+    transition: background-color var(--motion-fast) var(--ease-out);
+  }
+  .nav-row.on::before {
+    background: var(--color-accent);
+  }
+  .nav-bay {
+    flex: none;
+    width: 20px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    transition: color var(--motion-fast) var(--ease-out);
   }
   .nav-row > svg {
     color: var(--color-ink-3);
@@ -1776,22 +1801,54 @@
   .nav-row.on > svg {
     color: var(--color-ink);
   }
+  .nav-row.on .nav-bay {
+    color: var(--color-accent);
+  }
+  /* the stencil down the rail's foot: the panel's signature, not a label */
+  .rail-foot {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 0 4px;
+  }
+  .rail-tick {
+    width: 12px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--color-accent);
+  }
+  .rail-word {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 16px;
+    letter-spacing: 0.32em;
+    text-transform: uppercase;
+    color: var(--color-ink-3);
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+  }
 
-  /* Phones: the dock owns the bottom edge and its safe area. */
+  /* Phones: the dock floats off the bottom edge, a pill with its own
+     hairline and shadow. The active bay lights its lamp over the icon. */
   .tabbar {
     position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    left: 10px;
+    right: 10px;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
     z-index: 40;
     display: flex;
     align-items: stretch;
-    height: calc(56px + env(safe-area-inset-bottom, 0px));
-    padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
-    background: rgb(16 15 13 / 0.96);
-    border-top: 1px solid var(--color-line);
+    height: 60px;
+    border-radius: 20px;
+    background: rgb(29 27 24 / 0.97);
+    border: 1px solid var(--color-line-2);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
+    overflow: hidden;
   }
   .dock-item {
+    position: relative;
     flex: 1 1 0;
     min-width: 0;
     display: flex;
@@ -1807,6 +1864,17 @@
   .dock-item.on {
     color: var(--color-ink);
     font-weight: 500;
+  }
+  .dock-item.on::before {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 50%;
+    width: 4px;
+    height: 4px;
+    margin-left: -2px;
+    border-radius: 999px;
+    background: var(--color-accent);
   }
   .dock-item:active {
     color: var(--color-ink);

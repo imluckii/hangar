@@ -236,8 +236,9 @@ export default function App() {
   );
 }
 
-/** Desktop: the sidebar. Mark, wordmark, four rows. The active row is a
- *  surface step, nothing lights up. */
+/** Desktop: the sidebar. Mark, four numbered bays, and the stencil wordmark
+ *  down the rail's foot. The active bay carries the lamp: the one amber dot
+ *  of the panel's language, lit where you are standing. */
 function Sidebar({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
   return (
     <aside className="sidebar hidden md:flex" aria-label="Views">
@@ -246,16 +247,23 @@ function Sidebar({ view, setView }: { view: Shell; setView: (v: Shell) => void }
         <span className="brand-name">Hangar</span>
       </div>
       <nav className="side-nav" aria-label="Views">
-        {NAV_MAIN.map(([id, icon, label]) => {
+        {NAV_MAIN.map(([id, icon, label], i) => {
           const on = view === id;
           return (
             <button key={id} className={`nav-row${on ? " on" : ""}`} aria-pressed={on} onClick={() => setView(id)}>
+              <span className="nav-bay" aria-hidden>
+                {String(i + 1).padStart(2, "0")}
+              </span>
               <Glyph name={icon} />
               {label}
             </button>
           );
         })}
       </nav>
+      <div className="rail-foot" aria-hidden>
+        <span className="rail-tick" />
+        <span className="rail-word">Hangar</span>
+      </div>
     </aside>
   );
 }
