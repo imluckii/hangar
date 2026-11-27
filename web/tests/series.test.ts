@@ -15,8 +15,8 @@ interface Row {
 }
 
 const tokens = (r: Row) => r.input_tokens + r.output_tokens;
-const eligible = (rows: Row[], pinned: string[] = []) =>
-  eligibleModelGroups(rows, { groupOf: (r) => r.group, tokensOf: tokens, pinned });
+const eligible = (rows: Row[]) =>
+  eligibleModelGroups(rows, { groupOf: (r) => r.group, tokensOf: tokens });
 
 test("model chart threshold: under, at, and over 1M tokens", () => {
   assert.equal(MODEL_CHART_TOKEN_THRESHOLD, 1_000_000);
@@ -47,16 +47,6 @@ test("model chart threshold re-evaluates when the selected range changes", () =>
   const day: Row[] = [{ group: "glm-5.3", input_tokens: 400_000, output_tokens: 50_000 }];
   assert.equal(eligible(week).has("glm-5.3"), true);
   assert.equal(eligible(day).has("glm-5.3"), false);
-});
-
-test("a pin overrides the model chart threshold", () => {
-  const rows: Row[] = [
-    { group: "gpt-6.2-sol", input_tokens: 90_000, output_tokens: 10_000 },
-    { group: "tiny", input_tokens: 5_000, output_tokens: 0 },
-  ];
-  const got = eligible(rows, ["gpt-6.2-sol"]);
-  assert.equal(got.has("gpt-6.2-sol"), true);
-  assert.equal(got.has("tiny"), false);
 });
 
 test("cumulative values are monotonically nondecreasing with sparse buckets", () => {

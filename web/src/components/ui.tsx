@@ -148,10 +148,9 @@ export function Figure({
 /** Ranked row for the boards: mark and name on the left, the figures on the
  *  right, a share bar under. Two idioms share one row: wide (a single line)
  *  and narrow (two lines) — the `.list-cq` container picks by content width.
- *  With onPin, the row becomes a check row that pins the model into the
- *  latency chart. `className` is appended to the row (an indent for rows
- *  nested under a group header); `barColor` colors the share bar on its
- *  own, for a meter that is not a provider. */
+ *  `className` is appended to the row (an indent for rows nested under a
+ *  group header); `barColor` colors the share bar on its own, for a meter
+ *  that is not a provider. */
 export function RankRow({
   color,
   barColor,
@@ -162,9 +161,6 @@ export function RankRow({
   share,
   bar,
   pct,
-  pinned,
-  onPin,
-  pinLabel,
   className = "",
 }: {
   color?: string;
@@ -177,16 +173,8 @@ export function RankRow({
   share: number;
   bar: boolean;
   pct?: number;
-  pinned?: boolean;
-  onPin?: (on: boolean) => void;
-  pinLabel?: string;
   className?: string;
 }) {
-  const check = onPin ? (
-    <span className="rk-check" aria-hidden>
-      <Glyph name="check" size={12} strokeWidth={2.2} />
-    </span>
-  ) : null;
   const shareBar = bar && (
     <div className="sharebar">
       <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: barColor ?? color ?? "var(--color-ink-3)" }} />
@@ -202,7 +190,6 @@ export function RankRow({
     <>
       <div className="rk-wide">
         <div className="rk-line">
-          {check}
           {mark}
           <span className="rk-title">{title}</span>
           {meta && <span className="rk-meta tnum">{meta}</span>}
@@ -218,7 +205,6 @@ export function RankRow({
       <div className="rk-narrow">
         {/* two lines: line 1 the identity and the figure, line 2 the rest */}
         <div className="rk-line">
-          {check}
           {mark}
           <span className="rk-title">{title}</span>
           {value != null && <span className="rk-value tnum">{value}</span>}
@@ -235,20 +221,6 @@ export function RankRow({
       </div>
     </>
   );
-  if (onPin) {
-    return (
-      <button
-        type="button"
-        role="switch"
-        aria-checked={Boolean(pinned)}
-        aria-label={`${pinned ? "Unpin" : "Pin"} ${pinLabel ?? ""} in the latency chart`}
-        className={`row row-btn rank-row ${className}`}
-        onClick={() => onPin(!pinned)}
-      >
-        {body}
-      </button>
-    );
-  }
   return <div className={`row rank-row ${className}`}>{body}</div>;
 }
 

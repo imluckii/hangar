@@ -569,13 +569,22 @@
   .overview {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 24px;
-    padding: 20px;
+    gap: 12px;
+    padding: 16px 20px;
   }
   .overview-hero {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 24px;
+    gap: 16px;
+  }
+  /* between phone and desk the two figures hug their content: two equal
+     1fr columns spread them across a card twice their width and the card
+     reads as three sparse bands in a tall box */
+  @container view (width >= 560px) and (width < 880px) {
+    .overview-hero {
+      grid-template-columns: repeat(2, max-content);
+      gap: 16px 48px;
+    }
   }
   @container view (width >= 880px) {
     .overview {
@@ -584,7 +593,7 @@
     }
     .overview-today {
       border-left: 1px solid var(--color-line);
-      padding-left: 24px;
+      padding-left: 20px;
     }
   }
 
@@ -1259,6 +1268,16 @@
     border-radius: inherit;
     transform-origin: left;
     transition: transform var(--motion-slow) var(--ease-out);
+  }
+  /* the scrub tooltip: a solid float surface — chart fills run under it
+     while it follows the pointer, and transparent glass reads as noise */
+  .tip {
+    background: var(--color-float);
+    border: 1px solid var(--color-line-2);
+    border-radius: 10px;
+    padding: 8px 12px;
+    pointer-events: none;
+    z-index: 10;
   }
   .sharebar {
     height: 4px;

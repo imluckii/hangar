@@ -13,18 +13,16 @@ export const MODEL_CHART_TOKEN_THRESHOLD = 1_000_000;
 export interface ThresholdOptions<T> {
   groupOf: (row: T) => string;
   tokensOf: (row: T) => number;
-  pinned: string[];
   threshold?: number;
 }
 
 /**
- * Groups at or above the token threshold in the supplied rows, plus every
- * pinned group. `rows` are the selected range's rows; callers pass the same
- * deduped grouping the chart stacks by.
+ * Groups at or above the token threshold in the supplied rows. `rows` are
+ * the selected range's rows; callers pass the same deduped grouping the
+ * chart stacks by.
  */
 export function eligibleModelGroups<T>(rows: T[], opts: ThresholdOptions<T>): Set<string> {
   const threshold = opts.threshold ?? MODEL_CHART_TOKEN_THRESHOLD;
-  const pinned = new Set(opts.pinned);
   const sums = new Map<string, number>();
   for (const row of rows) {
     const group = opts.groupOf(row);
@@ -34,7 +32,7 @@ export function eligibleModelGroups<T>(rows: T[], opts: ThresholdOptions<T>): Se
   }
   const out = new Set<string>();
   for (const [group, tokens] of sums) {
-    if (tokens >= threshold || pinned.has(group)) out.add(group);
+    if (tokens >= threshold) out.add(group);
   }
   return out;
 }
