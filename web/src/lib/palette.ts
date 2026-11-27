@@ -1,15 +1,16 @@
 /**
  * Provider identities and the tail-number code a model id renders as.
- * The four pool providers each own one hue; everything else is slate.
+ * The pool providers each own one hue; everything else is slate.
  */
 
-export type ProviderId = "codex" | "opencode-go" | "zai" | "grok" | "other";
+export type ProviderId = "codex" | "opencode-go" | "zai" | "grok" | "tinygrad" | "other";
 
 export const PROVIDERS: { id: ProviderId; label: string; color: string }[] = [
   { id: "codex", label: "Codex", color: "#3fcf8e" },
   { id: "opencode-go", label: "OpenCode", color: "#5b9cf6" },
   { id: "zai", label: "Zai", color: "#a78bfa" },
   { id: "grok", label: "Grok", color: "#e8875a" },
+  { id: "tinygrad", label: "Tinygrad", color: "#7d94a6" },
   // truly unknown providers only — light slate, 6.3:1 on the panel ink
   { id: "other", label: "Other", color: "#7d94a6" },
 ];

@@ -92,6 +92,7 @@ type Server struct {
 	goServes       func(ctx context.Context, model string) (bool, error)
 	zaiServes      func(ctx context.Context, model string) (bool, error)
 	tinygradServes func(ctx context.Context, model string) (bool, error)
+	modelsCache    modelsCatalogCache
 	keys           *auth.KeyStore
 	sessions       *auth.SessionStore
 	usageQ         usage.Query
@@ -387,16 +388,15 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("client_version") != "" || strings.Contains(strings.ToLower(r.Header.Get("Originator")), "codex") {
 		// Codex dialect, codex accounts only — the other providers cannot
 		// execute that wire and must never leak into this listing.
-		scope, scopeErr := s.providerScope("codex", auth.KeyScope(r),
-			"no codex account configured; run `hangar login codex` first")
-		if scopeErr != "" {
+		if _, scopeErr := s.providerScope("codex", auth.KeyScope(r),
+			"no codex account configured; run `hangar login codex` first"); scopeErr != "" {
 			writeError(w, http.StatusServiceUnavailable, scopeErr, "server_error")
 			return
 		}
-		res, err := pool.Do(s.pool, r.Context(), "", "", scope,
-			func(ctx context.Context, prov provider.Provider, acct provider.Account) ([]provider.Model, error) {
-				return prov.Models(ctx, acct)
-			})
+		// through the shared catalog cache: an upstream that answers empty
+		// (it gates its catalog by client_version) or times out serves the
+		// last-good list instead of emptying the client's picker
+		models, err := s.codexCatalog(r.Context(), auth.KeyScope(r))
 		if err != nil {
 			s.writeUpstreamError(w, r, err)
 			return
@@ -405,8 +405,8 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		// the codex CLI's list the same way they vanish from the merged
 		// listing (the branch shape itself is untouched).
 		hidden := s.modelVisibility()
-		list := make([]json.RawMessage, 0, len(res.Value))
-		for _, m := range res.Value {
+		list := make([]json.RawMessage, 0, len(models))
+		for _, m := range models {
 			if hidden.rowHidden("codex", m.ID) {
 				continue
 			}
@@ -598,6 +598,10 @@ func (s *Server) fetchProviderModels(ctx context.Context, keyScope []string) []p
 		wg.Add(1)
 		go func(i int, name string, scope []string) {
 			defer wg.Done()
+			if models, ok := s.modelsCache.get(name, time.Now()); ok {
+				listings[i] = providerListing{provider: name, models: models}
+				return
+			}
 			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			res, err := pool.Do(s.pool, cctx, "", "", scope,
@@ -605,9 +609,26 @@ func (s *Server) fetchProviderModels(ctx context.Context, keyScope []string) []p
 					return prov.Models(ctx, acct)
 				})
 			if err != nil {
+				// a failed refresh serves the last-good catalog: an
+				// upstream read timing out must not empty a picker
+				if last := s.modelsCache.lastGood(name); len(last) > 0 {
+					listings[i] = providerListing{provider: name, models: last}
+					return
+				}
 				listings[i] = providerListing{provider: name, err: err}
 				return
 			}
+			if len(res.Value) == 0 {
+				// an upstream that answers empty (the codex backend gates
+				// its catalog by client_version) must not empty it either
+				if last := s.modelsCache.lastGood(name); len(last) > 0 {
+					listings[i] = providerListing{provider: name, models: last}
+					return
+				}
+				listings[i] = providerListing{provider: name, models: res.Value}
+				return
+			}
+			s.modelsCache.put(name, res.Value, time.Now())
 			listings[i] = providerListing{provider: name, models: res.Value}
 		}(i, name, scope)
 	}

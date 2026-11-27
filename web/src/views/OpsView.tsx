@@ -400,6 +400,7 @@ const LOGIN_PROVIDERS: { value: string; label: string; mode: "device" | "key"; n
   { value: "grok", label: "Grok", mode: "device", note: "browser login" },
   { value: "zai", label: "Zai", mode: "key", note: "paste key" },
   { value: "opencode-go", label: "OpenCode", mode: "key", note: "paste key" },
+  { value: "tinygrad", label: "Tinygrad", mode: "key", note: "paste key" },
 ];
 
 function AddAccount({ onDone }: { onDone: () => void }) {
