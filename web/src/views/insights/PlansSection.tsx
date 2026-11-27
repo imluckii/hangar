@@ -236,7 +236,8 @@ function PlanWindow({
       <QuotaWindowRow label={w.window_label || w.window_key} pct={toCount(w.percent_used)} reset={reset} />
       {forecast && <ForecastLine forecast={forecast} now={now} />}
       <p className="plan-since">
-        cycle since {Number.isFinite(since) ? fmtDayTime(new Date(since)) : "—"} · {fmtInt(toCount(w.observations))} observations
+        cycle began {Number.isFinite(since) ? fmtDayTime(new Date(since)) : "—"} · {fmtInt(toCount(w.observations))}{" "}
+        {toCount(w.observations) === 1 ? "check" : "checks"}
       </p>
       {rows.length === 0 ? (
         <p className="plan-since !pt-0">no completed cycle yet</p>

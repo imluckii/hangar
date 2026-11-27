@@ -219,7 +219,8 @@
     width: 63px;
     height: 45px;
     padding: 0;
-    margin-right: -12px; /* the extra hit area must not push the row layout */
+    margin-right: -6px; /* keep the track ON the row's content edge; the
+                           spare hit width stays split around it */
     background: none;
   }
   .ioswitch .track {

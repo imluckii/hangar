@@ -153,7 +153,10 @@ func ptr[T any](v T) *T { return &v }
 // recordLimits keeps the freshest usage-window snapshot per account and
 // appends it to the quota history (deduped there: unchanged snapshots
 // inside a minute are skipped). History survives restarts; the in-memory
-// map still starts clean so cards say "not loaded yet" honestly.
+// map still starts clean so cards say "not loaded yet" honestly. The
+// capture also feeds the per-window series the pollers write, so a
+// header-captured account (Codex) shows up in Plan limits with its cycles
+// and forecast even though it reports mid-cycle and never through a poller.
 func (s *Server) recordLimits(accountID string, snap *provider.RateLimitSnapshot) {
 	if accountID == "" || snap == nil {
 		return
@@ -163,7 +166,19 @@ func (s *Server) recordLimits(accountID string, snap *provider.RateLimitSnapshot
 	s.limMu.Unlock()
 	if s.quota != nil {
 		s.quota.RecordQuota(quotaSnapshotFrom(accountID, snap, time.Now()))
+		if snaps := windowSnapsFromCapture(accountID, s.providerForAccount(accountID), snap, time.Now()); len(snaps) > 0 {
+			s.quota.RecordQuotaWindows(snaps)
+		}
 	}
+}
+
+// providerForAccount reads the configured provider for an account id;
+// empty when the id is not configured (it cannot be attributed then).
+func (s *Server) providerForAccount(accountID string) string {
+	if a, ok := s.cfg.Current().AccountByID(accountID); ok {
+		return a.Provider
+	}
+	return ""
 }
 
 // limitsFor returns the latest captured snapshot for an account, or nil

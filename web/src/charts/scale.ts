@@ -9,13 +9,42 @@ export function niceCeil(v: number): number {
   return 10 * base;
 }
 
-/** Scale top for a value set: tallest finite value + 5% headroom, snapped nice. */
-export function axisMax(values: Iterable<number>): number {
+/** Tick steps that read clean off an axis: 1/1.5/2/2.5/3/4/4.5/5/6/8 × 10^k. */
+const CLEAN_STEPS = [1, 1.5, 2, 2.5, 3, 4, 4.5, 5, 6, 8, 10];
+
+function isCleanStep(v: number): boolean {
+  if (!Number.isFinite(v) || v <= 0) return false;
+  const base = Math.pow(10, Math.floor(Math.log10(v)));
+  return CLEAN_STEPS.some((m) => Math.abs(v / base - m) < 1e-9);
+}
+
+/** The smallest chart top that clears v AND divides by `lines` into tick
+ *  steps that read clean. A nice top like 2B over three gridlines ticks at
+ *  1.33B and 667M — numbers nobody should have to read off an axis — so a
+ *  2B scale becomes 3B and the ticks land on whole units. The default
+ *  `lines` mirrors the charts' GRID_LINES (theme). */
+export function axisTop(v: number, lines = 3): number {
+  if (!Number.isFinite(v) || v <= 0) return 1;
+  const exp = Math.floor(Math.log10(v));
+  for (let e = exp; e <= exp + 1; e++) {
+    const base = Math.pow(10, e);
+    for (const m of CLEAN_STEPS) {
+      const top = m * base;
+      if (top < v) continue;
+      if (isCleanStep(top / lines)) return top;
+    }
+  }
+  return niceCeil(v);
+}
+
+/** Scale top for a value set: tallest finite value + 5% headroom, snapped
+ *  so the gridline labels stay clean (see axisTop). */
+export function axisMax(values: Iterable<number>, lines = 3): number {
   let max = 0;
   for (const v of values) {
     if (Number.isFinite(v) && v > max) max = v;
   }
-  return niceCeil(max * 1.05);
+  return axisTop(max * 1.05, lines);
 }
 
 /** Gridlines above the baseline — shared so both charts read identically. */

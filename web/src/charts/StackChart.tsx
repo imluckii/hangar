@@ -1,6 +1,6 @@
 import { useId, useEffect, useMemo, useState } from "react";
 import { XLabels, YGrid } from "./axis";
-import { axisMax, clampHover, niceCeil } from "./scale";
+import { axisMax, axisTop, clampHover } from "./scale";
 import { areaPath, smoothPath } from "./smooth";
 import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, FROST24, gidSlug, axisLeft } from "./theme";
 import { GRID_LINES } from "./theme";
@@ -79,8 +79,8 @@ export function StackChart({
   const yMax = useMemo(
     () =>
       mode === "compare"
-        ? axisMax(stacks.flatMap((st) => st.values).filter((v): v is number => v != null))
-        : niceCeil(Math.max(...totals, 0) * 1.05),
+        ? axisMax(stacks.flatMap((st) => st.values).filter((v): v is number => v != null), GRID_LINES)
+        : axisTop(Math.max(...totals, 0) * 1.05, GRID_LINES),
     [mode, stacks, totals],
   );
 

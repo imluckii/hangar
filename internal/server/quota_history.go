@@ -77,6 +77,40 @@ func quotaSnapshotFrom(accountID string, snap *provider.RateLimitSnapshot, now t
 	return q
 }
 
+// windowSnapsFromCapture converts one header-captured snapshot (Codex and
+// every other request-time reporter) into per-window history rows — the
+// same series the pollers write. Codex reports mid-cycle: its first
+// observation anchors the cycle, so its windows show in Plan limits even
+// when tracking never saw them start from zero. An unconfigured account
+// carries no provider and is skipped: it cannot be attributed.
+func windowSnapsFromCapture(accountID, providerID string, snap *provider.RateLimitSnapshot, now time.Time) []usage.QuotaWindowSnapshot {
+	if snap == nil || providerID == "" {
+		return nil
+	}
+	wins := windowsFromSnapshot(snap)
+	if len(wins) == 0 {
+		return nil
+	}
+	ts := snap.CapturedAt
+	if ts.IsZero() {
+		ts = now
+	}
+	out := make([]usage.QuotaWindowSnapshot, 0, len(wins))
+	for _, w := range wins {
+		out = append(out, usage.QuotaWindowSnapshot{
+			TS:            ts,
+			AccountID:     accountID,
+			Provider:      providerID,
+			Key:           w.Key,
+			Label:         w.Label,
+			PercentUsed:   w.PercentUsed,
+			WindowSeconds: int64(w.WindowSeconds),
+			ResetsAt:      w.ResetsAt,
+		})
+	}
+	return out
+}
+
 // quotaSamplerInterval is how often the sampler re-records the fleet's
 // last-known snapshots: long enough to be free, short enough that a chart
 // point always exists through idle stretches.
@@ -99,6 +133,12 @@ func (s *Server) SampleQuotaSnapshots(ctx context.Context, every time.Duration) 
 		case <-t.C:
 			for id, snap := range s.allLimits() {
 				s.quota.RecordQuota(quotaSnapshotFrom(id, snap, time.Now()))
+				// header-captured windows ride the same cadence as the
+				// polled ones, so idle stretches and restarts do not
+				// punch holes in the Plan limits history either
+				if snaps := windowSnapsFromCapture(id, s.providerForAccount(id), snap, time.Now()); len(snaps) > 0 {
+					s.quota.RecordQuotaWindows(snaps)
+				}
 			}
 			// Polled providers (OpenCode Go, Z.AI, Grok, Cursor) keep their
 			// windows in memory only between checks; re-record them on the

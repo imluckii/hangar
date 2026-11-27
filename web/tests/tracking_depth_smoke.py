@@ -289,7 +289,7 @@ async def main():
                 check("last 30 days" in text, "the section does not say it covers the last 30 days")
                 card = plans.locator(".quota-card").filter(has_text="OpenCode Plus")
                 body = await card.inner_text()
-                check("cycle since" in body and "289 observations" in body, "windows do not show since when and on how many observations")
+                check("cycle began" in body and "289 checks" in body, "windows do not show since when and on how many checks")
                 check(body.index("Rolling") < body.index("Weekly") < body.index("Monthly"), "windows are not in the provider's order")
                 # one card per account. An account outside the configured list
                 # shares its rank with every other one, so only its id keeps
@@ -298,7 +298,7 @@ async def main():
                 cards = plans.locator(".quota-card")
                 check(await cards.count() == len(accounts),
                       f"{await cards.count()} cards for {len(accounts)} accounts: an account's windows were split apart")
-            await step("plan limits show each window with when its cycle began and how many observations back it, in the provider's order",
+            await step("plan limits show each window with when its cycle began and how many checks back it, in the provider's order",
                        plan_windows)
 
             async def cycle_history():
