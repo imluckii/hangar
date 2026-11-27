@@ -937,7 +937,9 @@
   }
   .menu-card {
     position: fixed;
-    z-index: 80;
+    /* above a sheet's backdrop (90) and panel (91) — a menu can open from
+       inside a sheet (the add-account flow) — and below the toast host (100). */
+    z-index: 92;
     min-width: 200px;
     max-width: min(92vw, 340px);
     padding: 4px;
