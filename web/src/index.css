@@ -1859,8 +1859,10 @@
   /* loading                                                             */
   /* ------------------------------------------------------------------ */
   .skeleton {
-    background: var(--color-card);
-    border: 1px solid var(--color-line);
+    /* one step above whatever it sits on, card or page: the card's own
+       colour here vanished into the card, and a view that was still
+       loading looked like a view with nothing in it */
+    background: var(--color-fill-2);
     border-radius: var(--radius-card);
     animation: skeleton 1.6s var(--ease-out) infinite alternate;
   }
