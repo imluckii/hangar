@@ -1,4 +1,1 @@
-dist is the Vite build output (index.html + hashed assets/), produced by
-`make build-web` (npm ci + npm run build). The .placeholder file keeps
-`go:embed all:dist` in web/embed.go satisfiable on a fresh checkout before
-the first web build; the real build output is gitignored and lands here.
+placeholder: web/dist is a build artifact.
