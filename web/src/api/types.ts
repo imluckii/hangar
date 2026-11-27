@@ -144,7 +144,6 @@ export interface Routing {
   session_affinity: boolean;
   affinity_ttl: string;
   failover: { max_attempts: number; cooldown: string; transient_statuses: number[] };
-  model_providers: Record<string, string>;
 }
 
 export interface Bind {

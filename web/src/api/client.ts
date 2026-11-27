@@ -353,7 +353,6 @@ export const api = {
       strategy: r.strategy,
       session_affinity: r.session_affinity,
       affinity_ttl: r.affinity_ttl,
-      model_providers: r.model_providers,
       failover: r.failover,
     }),
 

@@ -31,3 +31,5 @@ bin/
 .zen-key
 .opencode-*
 .local/
+__pycache__/
+*.pyc

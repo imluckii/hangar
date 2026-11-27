@@ -479,23 +479,19 @@ func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedM
 	listings := s.fetchProviderModels(ctx, keyScope)
 	vis := s.modelVisibility()
 
-	// A configured route owns both execution and the colliding catalog row.
-	pins := s.cfg.Current().Routing.ModelProviders
-	pinned := make(map[string]string)
-	for _, listing := range listings {
-		if listing.err != nil {
-			continue
-		}
-		for _, m := range listing.models {
-			if pins[m.ID] == listing.provider && !vis.rowHidden(listing.provider, m.ID) {
-				pinned[m.ID] = listing.provider
-			}
-		}
+	// Catalog ownership follows chat ownership: a colliding id belongs to
+	// the provider preferredChatProvider would execute it on, so the
+	// listing and routing can never disagree. Ids nobody claims keep the
+	// static modelsMergeRank tiebreak below.
+	type contrib struct {
+		provider string
+		rank     int
+		raw      json.RawMessage
 	}
+	byID := map[string][]contrib{}
+	var order []string // first-seen id order keeps the output stable
 	var firstErr error
 	succeeded := false
-	seen := map[string]bool{}
-	out := make([]mergedModel, 0, 64)
 	for _, l := range listings {
 		if l.err != nil {
 			if firstErr == nil {
@@ -504,12 +500,43 @@ func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedM
 			continue
 		}
 		succeeded = true
+		rank := modelsRank(l.provider)
 		for _, m := range l.models {
-			if m.ID == "" || seen[m.ID] || vis.rowHidden(l.provider, m.ID) || (pinned[m.ID] != "" && pinned[m.ID] != l.provider) {
+			if m.ID == "" || vis.rowHidden(l.provider, m.ID) {
 				continue
 			}
-			seen[m.ID] = true
-			out = append(out, mergedModel{ID: m.ID, Provider: l.provider, Raw: m.Raw})
+			if _, seen := byID[m.ID]; !seen {
+				order = append(order, m.ID)
+			}
+			byID[m.ID] = append(byID[m.ID], contrib{l.provider, rank, m.Raw})
+		}
+	}
+	out := make([]mergedModel, 0, len(byID))
+	for _, id := range order {
+		cs := byID[id]
+		owner := ""
+		if pref := s.preferredChatProvider(ctx, id); pref != "" {
+			for _, c := range cs {
+				if c.provider == pref {
+					owner = pref
+					break
+				}
+			}
+		}
+		if owner == "" {
+			best := cs[0]
+			for _, c := range cs[1:] {
+				if c.rank < best.rank {
+					best = c
+				}
+			}
+			owner = best.provider
+		}
+		for _, c := range cs {
+			if c.provider == owner {
+				out = append(out, mergedModel{ID: id, Provider: owner, Raw: c.raw})
+				break
+			}
 		}
 	}
 	if len(out) == 0 && !succeeded {
@@ -851,7 +878,7 @@ func (s *Server) completionScope(r *http.Request, face provider.Face, model stri
 	case provider.FaceChatCompletions:
 		if pref := s.preferredChatProvider(r.Context(), model); pref != "" {
 			return s.providerScope(pref, keyScope, fmt.Sprintf(
-				"no %s account is available for model %q; add one (`hangar login %s`) or adjust routing.model_providers",
+				"no %s account is available for model %q; add one (`hangar login %s`)",
 				pref, model, pref))
 		}
 	}
@@ -879,19 +906,12 @@ func (s *Server) scopedCompletionScope(r *http.Request, face provider.Face, mode
 		return nil, fmt.Sprintf("model %q is not available within this API key's account scope", model)
 	}
 	// Keep chat ownership precedence among allowed, visible providers.
-	// A configured route can narrow this further, but never widen scope.
 	pref := owners[0]
 	for _, name := range []string{"codex", "claude", "grok", "opencode-go", "zai", "tinygrad"} {
 		if slices.Contains(owners, name) {
 			pref = name
 			break
 		}
-	}
-	if override := s.cfg.Current().Routing.ModelProviders[model]; override != "" {
-		if !slices.Contains(owners, override) {
-			return nil, fmt.Sprintf("model %q is not available within this API key's account scope", model)
-		}
-		pref = override
 	}
 	return s.providerScope(pref, keyScope, "no account available within this API key's account scope")
 }
@@ -947,26 +967,17 @@ func (s *Server) providerScope(name string, keyScope []string, noAccountMsg stri
 }
 
 // preferredChatProvider decides whether a chat/completions model scopes
-// to one provider: the routing.model_providers override wins; otherwise
-// codex keeps its own catalog, native Grok claims the proxy catalog while a
-// Grok account is configured, the zai coding plan claims its native glm
-// catalog while a zai account exists, the tiny corp gateway claims its
-// native catalog while a tinygrad account exists, and the opencode-go
-// gateway takes whatever is left. Catalog lookups ride the providers' in-process caches —
-// no per-request upstream round-trip after the first — and a catalog-fetch
-// failure counts as "not owned" so a proxy blip keeps today's routing.
+// to one provider: codex keeps its own catalog, native Grok claims the
+// proxy catalog while a Grok account is configured, the zai coding plan
+// claims its native glm catalog while a zai account exists, the tiny corp
+// gateway claims its native catalog while a tinygrad account exists, and
+// the opencode-go gateway takes whatever is left. Catalog lookups ride the
+// providers' in-process caches — no per-request upstream round-trip after
+// the first — and a catalog-fetch failure counts as "not owned" so a
+// proxy blip keeps today's routing.
 func (s *Server) preferredChatProvider(ctx context.Context, model string) string {
 	if model == "" {
 		return ""
-	}
-	if pref, ok := s.cfg.Current().Routing.ModelProviders[model]; ok && pref != "" {
-		if _, registered := s.providers[pref]; registered {
-			return pref
-		}
-		// Unreachable through config validation; guard anyway so a stale
-		// override can never blank-scope traffic.
-		s.logger.Warn("routing.model_providers names an unregistered provider; ignoring",
-			"model", model, "provider", pref)
 	}
 
 	vis := s.modelVisibility()

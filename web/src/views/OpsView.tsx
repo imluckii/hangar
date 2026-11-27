@@ -1308,8 +1308,6 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
     );
   }
 
-  const pins = Object.entries(routing.model_providers ?? {});
-
   return (
     <>
       <SectionHead
@@ -1380,22 +1378,6 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
             className={`field w-24 mono text-right ${isDuration(cooldown) ? "" : "field--bad"}`}
           />
         </div>
-        {pins.length > 0 && (
-          <div className="row row--top">
-            <span className="row-sub flex-1">Pinned routes</span>
-            <span className="pinned-routes stack--tight flex flex-col items-end min-w-0">
-              {pins.map(([m, p]) => (
-                <span key={m} className="text-footnote min-w-0 flex items-baseline gap-2 justify-end">
-                  <span className="mono text-ink truncate" title={m}>
-                    {m}
-                  </span>
-                  <span className="text-ink-3 shrink-0" aria-hidden>→</span>
-                  <span className="text-ink-2 shrink-0">{providerLabel(p)}</span>
-                </span>
-              ))}
-            </span>
-          </div>
-        )}
       </div>
     </>
   );

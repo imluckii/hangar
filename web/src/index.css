@@ -2090,9 +2090,6 @@
   .setting > input {
     width: 96px;
   }
-  .pinned-routes {
-    align-items: flex-start !important;
-  }
   .sheet-head {
     padding: 4px 4px 4px 4px;
   }

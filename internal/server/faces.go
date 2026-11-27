@@ -161,11 +161,7 @@ func (s *Server) messagesScope(r *http.Request, model string) ([]string, string)
 	// inside the key's scope before falling back to cross-dialect execution.
 	if model != "" {
 		listings := s.fetchProviderModels(r.Context(), auth.KeyScope(r))
-		pin := s.cfg.Current().Routing.ModelProviders[model]
 		for _, name := range []string{"claude", "grok", "opencode-go", "codex"} {
-			if pin != "" && name != pin {
-				continue
-			}
 			for _, listing := range listings {
 				if listing.provider != name || listing.err != nil {
 					continue

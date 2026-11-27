@@ -88,7 +88,6 @@ func TestCaptureProviderParity(t *testing.T) {
 			local := cfg.Clone()
 			local.Accounts = []config.Account{a}
 			local.Models = nil // operator hiding is policy, not a vendor discrepancy
-			local.Routing.ModelProviders = nil
 			local.Routing.Failover.MaxAttempts = 1
 			local.APIKeys = []config.APIKey{{Name: "audit", KeyHash: auth.HashKey("parity-audit"), Accounts: []string{a.ID}}}
 			localPath := filepath.Join(t.TempDir(), "audit.yaml")

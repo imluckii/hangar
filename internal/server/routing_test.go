@@ -26,8 +26,7 @@ import (
 // M17 routing: the pool is model-blind, so the server scopes /v1 face
 // requests by provider. glm-5.3 (opencode-go only) must route to the
 // opencode-go gateway; gpt-6.1-sol (served by BOTH codex and the
-// gateway) must stay on codex; unknown models stay unscoped; a
-// routing.model_providers override wins over the catalog inference.
+// gateway) must stay on codex; unknown models stay unscoped.
 
 const goChatSSE = "data: " + `{"id":"c1","object":"chat.completion.chunk","model":"glm-5.3","choices":[{"index":0,"delta":{"role":"assistant","content":"Hola."},"finish_reason":null}]}` + "\n\n" +
 	"data: " + `{"id":"c1","object":"chat.completion.chunk","model":"glm-5.3","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":1}}}` + "\n\n" +
@@ -254,26 +253,6 @@ func TestUnknownModelKeepsUnscopedBehavior(t *testing.T) {
 	// Unscoped fill-first: first account in label order (codex).
 	if upstream != "codex" {
 		t.Fatalf("recorded provider = %q, want codex (unscoped)", upstream)
-	}
-}
-
-func TestModelProvidersOverrideWins(t *testing.T) {
-	h := newRoutingHarness(t, func(c *config.Config) {
-		c.Routing.ModelProviders = map[string]string{"glm-5.3": "codex"}
-	})
-	code, _, upstream := h.post(t, "/v1/chat/completions",
-		`{"model":"glm-5.3","stream":true,"messages":[{"role":"user","content":"hola"}]}`)
-	if code != 200 {
-		t.Fatal("request failed")
-	}
-	if upstream != "codex" {
-		t.Fatalf("recorded provider = %q, want codex (config override)", upstream)
-	}
-	h.goAPI.mu.Lock()
-	attempts := h.goAPI.attempts
-	h.goAPI.mu.Unlock()
-	if attempts != 0 {
-		t.Errorf("gateway attempts = %d, want 0", attempts)
 	}
 }
 

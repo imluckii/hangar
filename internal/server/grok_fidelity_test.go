@@ -65,7 +65,7 @@ func newGrokFidelityHarness(t *testing.T) *grokFidelityHarness {
 			return
 		}
 		h.nativeCalls.Add(1)
-		if r.URL.Path != "/chat/completions" && r.URL.Path != "/responses" {
+		if r.URL.Path != "/chat/completions" && r.URL.Path != "/responses" && r.URL.Path != "/messages" {
 			t.Errorf("unexpected native path %s", r.URL.Path)
 		}
 		if h.failInference.Load() {

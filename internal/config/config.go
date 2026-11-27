@@ -100,11 +100,6 @@ type Routing struct {
 	SessionAffinity bool     `yaml:"session_affinity"`
 	AffinityTTL     Duration `yaml:"affinity_ttl"`
 	Failover        Failover `yaml:"failover"`
-	// ModelProviders pins a model id to one provider ("codex", "claude",
-	// "grok", "opencode-go"). It wins over catalog-based inference when a
-	// model is served by more than one provider, so ambiguity stays
-	// controllable from config.yaml.
-	ModelProviders map[string]string `yaml:"model_providers"`
 }
 
 // Failover controls retry and cooldown behaviour on upstream errors.
@@ -388,14 +383,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Routing.Failover.Cooldown.D() < 0 {
 		return fmt.Errorf("routing.failover.cooldown: must not be negative")
-	}
-	for model, prov := range c.Routing.ModelProviders {
-		if model == "" {
-			return fmt.Errorf("routing.model_providers: model id must not be empty")
-		}
-		if !IsKnownProvider(prov) {
-			return fmt.Errorf("routing.model_providers[%s]: unknown provider %q (want codex, claude, grok or opencode-go)", model, prov)
-		}
 	}
 	for i, id := range c.Providers.OpencodeGo.ZenModels {
 		if strings.TrimSpace(id) == "" {
