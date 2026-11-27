@@ -1967,6 +1967,26 @@
   }
 }
 
+/* Scroll-driven entrance where the browser has it: sections fade in as
+   they enter the viewport while scrolling instead of animating while the
+   fold still hides them. Falls back to the mount stagger above. */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .card-in {
+      animation: card-in auto linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 72%;
+      animation-delay: 0s;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
 @keyframes fade-in {
   from {
     opacity: 0;

@@ -404,6 +404,28 @@ const LOGIN_PROVIDERS: { value: string; label: string; mode: "device" | "key"; n
 ];
 
 function AddAccount({ onDone }: { onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOpen(true)}>
+        <Glyph name="plus" size={14} />
+        Add account
+      </button>
+      {open && (
+        <Sheet title="Add account" onClose={() => setOpen(false)}>
+          <AddAccountForm
+            onDone={() => {
+              setOpen(false);
+              onDone();
+            }}
+          />
+        </Sheet>
+      )}
+    </>
+  );
+}
+
+function AddAccountForm({ onDone }: { onDone: () => void }) {
   const toast = useToast();
   const [provider, setProvider] = useState("codex");
   const [phase, setPhase] = useState<"idle" | "starting" | "waiting">("idle");
@@ -547,9 +569,8 @@ function AddAccount({ onDone }: { onDone: () => void }) {
   const waiting = phase !== "idle";
 
   return (
-    <div className="row row--top" style={{ display: "block" }}>
+    <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2 min-w-0">
-        <span className="text-footnote text-ink-2 mr-1">Add account</span>
         <MenuButton
           ariaLabel="Provider"
           items={LOGIN_PROVIDERS.map(({ value, label, note }) => ({ value, label, note }))}

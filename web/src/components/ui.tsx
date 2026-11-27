@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 
@@ -719,7 +719,7 @@ export function Sheet({
       if (sheets[sheets.length - 1] !== panelRef.current) return;
       e.stopPropagation();
       if (escapeKeyRef.current) escapeKeyRef.current();
-      else onCloseRef.current();
+      else requestClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -763,6 +763,39 @@ export function Sheet({
     };
   }, []);
 
+  // Every user-initiated close (backdrop, X, Escape, drag) runs the exit
+  // animation first, then unmounts. A caller calling the raw onClose after
+  // its own async action closes instantly — that close is a consequence,
+  // not a gesture.
+  const closingRef = useRef(false);
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    const panel = panelRef.current;
+    const host = panel?.parentElement;
+    const backdrop = host?.querySelector<HTMLElement>(".sheet-backdrop") ?? null;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!panel || reduce || typeof host?.animate !== "function") {
+      onCloseRef.current();
+      return;
+    }
+    const desktop = window.matchMedia("(min-width: 768px)").matches;
+    const dur = desktop ? 150 : 240;
+    const out = desktop
+      ? [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(0.97) translateY(8px)" }]
+      : [{ transform: "translateY(0)" }, { transform: "translateY(100%)" }];
+    const anim = panel.animate(out, { duration: dur, easing: "cubic-bezier(0.5, 0, 0.75, 0.6)", fill: "forwards" });
+    backdrop?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: dur, easing: "linear" });
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      onCloseRef.current();
+    };
+    anim.addEventListener("finish", finish, { once: true });
+    setTimeout(finish, dur + 150);
+  }, []);
+
   // phone drag-to-dismiss from the grip: the grabber and the header row
   // around it, never its buttons (their click would be lost to the capture)
   const dragRef = useRef<{ y0: number; dy: number } | null>(null);
@@ -782,21 +815,29 @@ export function Sheet({
     const d = dragRef.current;
     dragRef.current = null;
     if (panelRef.current) panelRef.current.style.transform = "";
-    if (d && d.dy > 110) onClose();
+    if (d && d.dy > 110) requestClose();
   };
 
   // Entrance via Web Animations, cancelled a tick after it should end. A CSS
   // animation (fill both) once froze at its first keyframe on some compositor
   // paths; WAAPI plus an explicit cancel can never leave the panel
-  // off-position or invisible.
+  // off-position or invisible. The panel rises with a touch of scale on
+  // desktop and slides the full way on phones; reduced motion skips it.
   useEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const desktop = window.matchMedia("(min-width: 768px)").matches;
     const anim = desktop
-      ? panel.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: EASE })
-      : panel.animate([{ transform: "translateY(60%)" }, { transform: "translateY(0)" }], { duration: 320, easing: EASE });
-    const fail = setTimeout(() => anim.cancel(), 700);
+      ? panel.animate(
+          [{ opacity: 0, transform: "scale(0.97) translateY(10px)" }, { opacity: 1, transform: "none" }],
+          { duration: 240, easing: EASE },
+        )
+      : panel.animate([{ transform: "translateY(60%)" }, { transform: "translateY(0)" }], {
+          duration: 360,
+          easing: EASE,
+        });
+    const fail = setTimeout(() => anim.cancel(), 900);
     return () => {
       clearTimeout(fail);
       if (anim.playState !== "finished") anim.cancel();
@@ -805,7 +846,7 @@ export function Sheet({
 
   return createPortal(
     <div role="dialog" aria-modal="true" aria-label={label ?? title}>
-      <div className="sheet-backdrop" onClick={onClose} aria-hidden />
+      <div className="sheet-backdrop" onClick={requestClose} aria-hidden />
       <div ref={panelRef} className={`sheet-panel${wide ? " wide" : ""}`} tabIndex={-1}>
         <div
           className="sheet-grip"
@@ -817,7 +858,7 @@ export function Sheet({
           <div className="grabber" aria-hidden />
           <div className="sheet-head">
             {closeLabel !== "" && (
-              <button type="button" className="sheet-x" onClick={onClose}>
+              <button type="button" className="sheet-x" onClick={requestClose}>
                 {closeLabel}
               </button>
             )}

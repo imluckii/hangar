@@ -45,7 +45,10 @@ WIDTHS = [(320, 568), (390, 844), (768, 1024), (1440, 900)]
 # the same point never moves it. So the harness settles the page first, and
 # what a real tap does mid-animation is asserted separately, with raw input.
 
-NO_ANIMATION = "() => document.getAnimations().every(a => a.playState !== 'running')"
+NO_ANIMATION = (
+    "() => document.getAnimations().every(a => a.playState !== 'running'"
+    " || (a.timeline && a.timeline !== document.timeline))"
+)
 TWO_FRAMES = "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
 
 

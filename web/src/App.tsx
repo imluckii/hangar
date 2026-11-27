@@ -79,6 +79,24 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "instant" });
   }, [shell]);
 
+  // The incoming view rises in. Views stay mounted, so this animates the
+  // host the shell just revealed — a soft arrival, not a remount flash.
+  // The first mount already has the sections' own stagger; skip it there.
+  const firstShell = useRef(true);
+  useEffect(() => {
+    if (firstShell.current) {
+      firstShell.current = false;
+      return;
+    }
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const el = document.querySelector<HTMLElement>(".view-host:not(.hidden)");
+    if (!el || typeof el.animate !== "function") return;
+    el.animate([{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "none" }], {
+      duration: 260,
+      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+    });
+  }, [shell]);
+
   // Listeners outlive renders; the gate must be readable without re-binding.
   const gateRef = useRef<Gate>("loading");
   const lastCheck = useRef(0);
@@ -216,16 +234,16 @@ export default function App() {
               or re-skeletons what is already on the client. Insights is the
               one store scan that waits for its first showing. */}
           <main className="flex-1 min-h-0">
-            <div className={shell === "usage" ? "" : "hidden"}>
+            <div className={`view-host${shell === "usage" ? "" : " hidden"}`}>
               <UsageView range={range} setRange={setRange} />
             </div>
-            <div className={shell === "insights" ? "" : "hidden"}>
+            <div className={`view-host${shell === "insights" ? "" : " hidden"}`}>
               <InsightsView active={shell === "insights"} range={range} setRange={setRange} />
             </div>
-            <div className={shell === "ops" ? "" : "hidden"}>
+            <div className={`view-host${shell === "ops" ? "" : " hidden"}`}>
               <OpsView />
             </div>
-            <div className={shell === "tower" ? "" : "hidden"}>
+            <div className={`view-host${shell === "tower" ? "" : " hidden"}`}>
               <TowerView />
             </div>
           </main>
