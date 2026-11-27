@@ -2,7 +2,7 @@ import type { ForecastWindow } from "../api/types";
 import { fmtInt } from "../lib/format";
 import { forecastView } from "../lib/forecast";
 
-const TONE = { green: "var(--color-green)", red: "var(--color-red)" } as const;
+const TONE = { green: "var(--color-ok)", red: "var(--color-bad)" } as const;
 
 /**
  * The forecast under one quota window row: two quiet lines. The first
@@ -22,7 +22,7 @@ export function ForecastLine({ forecast, now }: { forecast: ForecastWindow; now:
         {v.rate && <span>{v.rate}</span>}
         {v.rate && <span aria-hidden>·</span>}
         <span
-          className={v.tone || v.state === "draining" ? "text-label font-medium" : undefined}
+          className={v.tone || v.state === "draining" ? "text-ink font-medium" : undefined}
           style={v.tone ? { color: TONE[v.tone] } : undefined}
         >
           {v.headline}

@@ -1,38 +1,34 @@
 /** Plot margins — shared so StackChart and LineChart share one axis frame. */
-export const CHART_MARGIN = { left: 46, right: 8, top: 14, bottom: 26 } as const;
+export const CHART_MARGIN = { left: 48, right: 8, top: 16, bottom: 28 } as const;
 
-/** Axis text: 12px SF Pro, secondary label color. */
+/** Axis text: 12px Plex Mono, muted ink. */
 export const AXIS_FONT_SIZE = 12;
+/** Plex Mono's advance at 12px, for sizing gutters and label spacing. */
+export const AXIS_CHAR_W = 7.2;
+export const AXIS_FONT = "var(--font-mono)";
 
-/** Apple Health grids: at most 3 faint hairlines above the baseline. */
+/** At most 3 faint hairlines above the baseline; no vertical grid. */
 export const GRID_LINES = 3;
 
-/** The scrub highlight — the one accent, on the crosshair. */
-export const SCRUB_COLOR = "#0a84ff";
+/** The scrub crosshair: the ink of the ramp, faint. */
+export const SCRUB_COLOR = "rgb(241 236 227 / 0.5)";
 
 /** Dots sit on the card surface; their ring matches it. */
-export const DOT_RING = "#1c1c1e";
+export const DOT_RING = "var(--color-card)";
 
-/** Hairline grid stroke over the card. */
-export const GRID_STROKE = "rgb(255 255 255 / 0.09)";
-export const BASELINE_STROKE = "rgb(255 255 255 / 0.2)";
+/** Hairline grid stroke over the card; the baseline is the one brighter line. */
+export const GRID_STROKE = "rgb(241 236 227 / 0.07)";
+export const BASELINE_STROKE = "rgb(241 236 227 / 0.16)";
 
-/** Previous-period series as passed by UsageView (#3c5262 = 2.24:1 on bg1)
- *  read as a ghost next to the current series (16.12:1). Lifted to a steel
- *  that clears the 3:1 graphics floor; the view keeps passing the old value. */
+/** Previous-period series as passed by UsageView (#3c5262 = 2.24:1 on the
+ *  card) read as a ghost next to the current series. Lifted to a slate that
+ *  clears the 3:1 graphics floor; the view keeps passing the old value. */
 const LEGACY_GHOST = "#3c5262";
 export const PREV_SERIES_COLOR = "#7d94a6";
 
 export function seriesColor(color: string): string {
   return color.trim().toLowerCase() === LEGACY_GHOST ? PREV_SERIES_COLOR : color;
 }
-
-/** The frost on every elevated surface. Inline on purpose: the CSS pipeline
- *  downlevels `backdrop-filter` to the -webkit- alias for its oldest target
- *  and drops the standard property; inline styles survive it. */
-export const FROST24 = { WebkitBackdropFilter: "blur(24px)", backdropFilter: "blur(24px)" } as const;
-export const FROST30 = { WebkitBackdropFilter: "blur(30px)", backdropFilter: "blur(30px)" } as const;
-export const FROST40 = { WebkitBackdropFilter: "blur(40px)", backdropFilter: "blur(40px)" } as const;
 
 /** Gradient/pattern id slug: aria labels carry spaces ("tokens for Last 30
  *  days") and a space inside url(#…) is an invalid reference — the fill
@@ -64,16 +60,21 @@ export function axisLabel(v: number): string {
   return Number.isInteger(r) ? String(r) : r.toFixed(1);
 }
 
-/** Left gutter that always fits the widest axis label (SF Pro ≈ 6.4px/char
- *  at 12px) — ticks like "16.7k" must never start left of the svg edge. */
+/** Left gutter that always fits the widest axis label — ticks like "16.7k"
+ *  must never start left of the svg edge. */
 export function axisLeft(yMax: number, lines: number): number {
   const ticks = Array.from({ length: lines + 1 }, (_, i) => (yMax * i) / lines);
   const widest = Math.max(...ticks.map((t) => axisLabel(t).length), 1);
-  return Math.max(CHART_MARGIN.left, 12 + widest * 6.4);
+  return Math.max(CHART_MARGIN.left, 12 + widest * AXIS_CHAR_W);
+}
+
+/** A mono label's width on the chart, at the axis font. */
+export function monoWidth(text: string): number {
+  return text.length * AXIS_CHAR_W;
 }
 
 /** Tooltip anchor: right of the crosshair, else left, else centred — always
- *  inside the chart, so a frosted card cannot hang off a phone. */
+ *  inside the chart, so a floating card cannot hang off a phone. */
 export function tipPlacement(cx: number | null, width: number) {
   const w = Math.min(260, Math.max(140, width - 24));
   if (cx == null || width <= 0) return { left: 0, transform: "translateX(12px)", width: w };

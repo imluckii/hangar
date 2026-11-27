@@ -31,14 +31,31 @@ export function providerOrder(id: string): number {
   return i === -1 ? PROVIDERS.length - 1 : i;
 }
 
-/** The fill color of a quota meter, by how much of it is used: green under
- *  half, orange from half, red from 90% — the same lamps on every quota
- *  surface. Named by token, so the meters follow the theme. */
-export function quotaLamp(percentUsed: number): string {
-  if (percentUsed >= 90) return "var(--color-red)";
-  if (percentUsed >= 50) return "var(--color-orange)";
-  return "var(--color-green)";
+/** How full a window is, in the meter's three levels: fine under half, worth
+ *  a look from half, critical from 90 percent — the same lamp on every quota
+ *  surface. */
+export type Lamp = "ok" | "warn" | "bad";
+
+export function quotaLamp(percentUsed: number): Lamp {
+  if (percentUsed >= 90) return "bad";
+  if (percentUsed >= 50) return "warn";
+  return "ok";
 }
+
+/** A meter's fill by level: neutral while there is nothing to watch, amber
+ *  and red when there is. Named by token, so the meters follow the theme. */
+export const lampBar: Record<Lamp, string> = {
+  ok: "rgb(241 236 227 / 0.55)",
+  warn: "var(--color-warn)",
+  bad: "var(--color-bad)",
+};
+
+/** The same level as the figure beside the meter. */
+export const lampInk: Record<Lamp, string> = {
+  ok: "var(--color-ink)",
+  warn: "var(--color-warn)",
+  bad: "var(--color-bad)",
+};
 
 /**
  * The registration mark: the model id compressed to the distinctive part.

@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { FROST30, FROST40 } from "../charts/theme";
-import { providerColor, quotaLamp } from "../lib/palette";
+import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 
 /*
-   SF-symbol-ish glyph set — one 24-grid vocabulary, rounded caps,
-   inherited color. Icons whisper; the figures carry the screen.
+   One glyph vocabulary on a 24 grid, rounded caps, inherited color. Every
+   icon is 16px at a 1.5 stroke and takes its row's text color; icons whisper
+   and the figures carry the screen.
 */
 const ICONS = {
   trend: "M3 20h18 M3 20V4 M6 15l4.5-5 3.5 3 5-6.5",
@@ -19,29 +19,45 @@ const ICONS = {
   play: "M8 5.5v13l10.5-6.5Z",
   close: "M6.5 6.5l11 11 M17.5 6.5l-11 11",
   plus: "M12 5.5v13 M5.5 12h13",
-  key: "M15.5 3.5a5.5 5.5 0 1 0-4.9 8L9.4 12.7H6.6V9.9L3.5 6.8 6.8 3.5l3.1 3.1a5.5 5.5 0 0 1 5.6-3.1Z M16.5 8m-.9 0a.9.9 0 1 0 1.8 0a.9.9 0 1 0-1.8 0",
+  key: "M15.5 3.5a5.5 5.5 0 1 0-4.9 8L9.4 12.7H6.6V9.9L3.5 6.8 6.8 3.5l3.1 3.1a5.5 5.5 0 0 1 5.6-3.1Z M16.5 8m-.9 0a.9.9 0 1 0 1.8 0a.9.9 0 1 0 -1.8 0",
   layers: "M12 3 3 8l9 5 9-5-9-5Z M3 13l9 5 9-5 M3 17.5l9 5 9-5",
   users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75",
   gauge: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z M12 2a10 10 0 1 0 10 10 M12 12l3.5-4",
   shield: "M12 3l7 2.8v6.1c0 4.4-3 7.6-7 9.1-4-1.5-7-4.7-7-9.1V5.8Z",
   server: "M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z M3.3 7 12 12l8.7-5 M12 22V12",
-  route: "M5 19m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0 M19 5m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0 M6.8 19H13a4 4 0 0 0 0-8H9a4 4 0 0 1 0-8h4.2",
-  clock: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18 M12 7.5V12l3 2",
+  route: "M5 19m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0 M19 5m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0 M6.8 19H13a4 4 0 0 0 0-8H9a4 4 0 0 1 0-8h4.2",
+  clock: "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18 M12 7.5V12l3 2",
   retry: "M3.5 12a8.5 8.5 0 1 0 2.5-6 M6 3v4h4",
   alert: "M12 4 2.8 20h18.4Z M12 10v4 M12 17.2v.3",
   wrench: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z",
   tower: "M5 21h14 M8 21V6l4-4 4 4v15 M11 10h2 M11 14h2",
   lock: "M7 11V8a5 5 0 0 1 10 0v3 M5.5 11h13v10h-13Z M12 15v2",
   copy: "M9 9h10v12H9Z M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
+  pin: "M9 4h6 M12 4v6 M8 10h8l-1 4v3l2 3H7l2-3v-3Z",
 } as const;
 
 export type IconName = keyof typeof ICONS;
 
-export function Glyph({ name, size = 16, strokeWidth = 1.8 }: { name: IconName; size?: number; strokeWidth?: number }) {
+export function Glyph({ name, size = 16, strokeWidth = 1.5 }: { name: IconName; size?: number; strokeWidth?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
       strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
       <path d={ICONS[name]} />
+    </svg>
+  );
+}
+
+/**
+ * The product's own mark, redrawn from the favicon: a hangar with its door
+ * slats, the lower one in the brand amber. Flat, two inks, no tile.
+ */
+export function BrandMark({ size = 22 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
+      <path d="M3 10.2 12 4l9 6.2V20H3Z" />
+      <path d="M7 13h10" />
+      <path d="M7 16.5h10" stroke="var(--color-accent)" />
     </svg>
   );
 }
@@ -53,7 +69,7 @@ export function Glyph({ name, size = 16, strokeWidth = 1.8 }: { name: IconName; 
  * family at a glance and the hue still ties the row to the chart series.
  * Brand marks for the providers that ship one (OpenAI's knot for Codex,
  * the X mark for Grok, Z.ai's letter), a terminal prompt for OpenCode, a
- * sparkle for anything unknown. Reads at 12px.
+ * sparkle for anything unknown. Reads at 14px.
  */
 const PROVIDER_MARKS: Record<string, string> = {
   codex:
@@ -65,7 +81,7 @@ const PROVIDER_MARKS: Record<string, string> = {
 
 export function ProviderIcon({
   provider,
-  size = 13,
+  size = 14,
   color,
 }: {
   provider?: string;
@@ -93,50 +109,46 @@ export function ProviderIcon({
   );
 }
 
-/** The app mark — a small accent tile, the only branded pixel on the page. */
-export function AppMark({ size = 28 }: { size?: number }) {
-  return (
-    <span
-      aria-hidden
-      className="flex items-center justify-center text-white"
-      style={{ width: size, height: size, borderRadius: size * 0.29, background: "var(--color-accent)" }}
-    >
-      <Glyph name="tower" size={size * 0.62} strokeWidth={2} />
-    </span>
-  );
+/* ---------- type helpers ---------- */
+
+/**
+ * The signature: a model's tail code, the id compressed to its distinctive
+ * part (gpt-6.1-sol -> 6.1 SOL). It is what a chart series or a ledger row
+ * calls a model by when the full id does not fit; quiet mono, never a pill.
+ */
+export function TailCode({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return <code className={`tail ${className}`}>{children}</code>;
 }
 
 /* ---------- grouped list primitives ---------- */
 
-/** One KPI figure block — Apple Health vocabulary: whisper label, bold figure. */
+/** One figure: a quiet label, the number, and a line saying what it compares to. */
 export function Figure({
   label,
   value,
   sub,
   big = true,
+  className = "",
 }: {
   label: ReactNode;
   value: ReactNode;
   sub?: ReactNode;
   big?: boolean;
+  className?: string;
 }) {
   return (
-    <div className="min-w-0 flex-1">
-      <div className="text-footnote text-label2 truncate">{label}</div>
-      <div
-        className={`tnum font-semibold leading-none text-label mt-1.5 truncate ${big ? "text-[28px] md:text-[30px]" : "text-[20px]"}`}
-      >
-        {value}
-      </div>
-      {sub != null && <div className="text-footnote text-label2 mt-2 leading-snug">{sub}</div>}
+    <div className={`stat ${className}`}>
+      <div className="stat-label">{label}</div>
+      <div className={`stat-figure tnum ${big ? "stat-figure--hero" : ""}`}>{value}</div>
+      {sub != null && <div className="stat-sub">{sub}</div>}
     </div>
   );
 }
 
-/** Ranked row for the boards: dot/tail + name left, figure right, share bar
- *  under. Two idioms share one row: wide (single line) and narrow (iOS
- *  two-line row) — the .list-cq container picks by content width. With
- *  onPin, the row becomes an iOS checkmark row that pins the model into the
+/** Ranked row for the boards: mark and name on the left, the figures on the
+ *  right, a share bar under. Two idioms share one row: wide (a single line)
+ *  and narrow (two lines) — the `.list-cq` container picks by content width.
+ *  With onPin, the row becomes a check row that pins the model into the
  *  latency chart. `className` is appended to the row (an indent for rows
  *  nested under a group header); `barColor` colors the share bar on its
  *  own, for a meter that is not a provider. */
@@ -171,58 +183,50 @@ export function RankRow({
   className?: string;
 }) {
   const check = onPin ? (
-    <span
-      className={`flex-none flex items-center self-center ${pinned ? "text-accent" : "text-label3"}`}
-      aria-hidden
-    >
-      <Glyph name="check" size={15} strokeWidth={2.4} />
+    <span className="rk-check" aria-hidden>
+      <Glyph name="check" size={12} strokeWidth={2.2} />
     </span>
   ) : null;
   const shareBar = bar && (
-    <div className="sharebar mt-2">
-      <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: barColor ?? color ?? "var(--color-label2)" }} />
+    <div className="sharebar">
+      <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: barColor ?? color ?? "var(--color-ink-3)" }} />
     </div>
   );
-  const mark = icon ? (
-    <ProviderIcon provider={icon} size={13} />
-  ) : color ? (
-    <i className="dot !self-center" style={{ background: color }} />
-  ) : null;
+  const mark =
+    icon || color ? (
+      <span className="self-center flex items-center">
+        {icon ? <ProviderIcon provider={icon} /> : <i className="dot" style={{ background: color }} />}
+      </span>
+    ) : null;
   const body = (
     <>
       <div className="rk-wide">
-        <div className="flex items-baseline justify-between gap-3">
-          <span className="flex items-baseline gap-2.5 min-w-0">
-            {check}
-            {mark && <span className="!self-center flex items-center">{mark}</span>}
-            <span className="min-w-0 flex-1 rk-title">{title}</span>
-            {meta && <span className="text-caption text-label2 shrink-0 tnum">{meta}</span>}
-          </span>
-          <span className="flex items-baseline gap-2.5 shrink-0">
-            {pct != null && (
-              <span className="text-caption text-label2 tnum">
-                {pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%
-              </span>
-            )}
-            {value != null && <span className="text-footnote text-label font-semibold tnum">{value}</span>}
-          </span>
+        <div className="rk-line">
+          {check}
+          {mark}
+          <span className="rk-title">{title}</span>
+          {meta && <span className="rk-meta tnum">{meta}</span>}
+          {pct != null && (
+            <span className="rk-pct tnum">
+              {pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%
+            </span>
+          )}
+          {value != null && <span className="rk-value tnum">{value}</span>}
         </div>
         {shareBar}
       </div>
       <div className="rk-narrow">
-        {/* iOS row: line 1 the identity, line 2 the numbers */}
-        <div className="flex items-baseline justify-between gap-3">
-          <span className="flex items-baseline gap-2.5 min-w-0 flex-1">
-            {check}
-            {mark && <span className="!self-center flex items-center">{mark}</span>}
-            <span className="min-w-0 flex-1 rk-title">{title}</span>
-          </span>
-          {value != null && <span className="text-footnote text-label font-semibold tnum shrink-0">{value}</span>}
+        {/* two lines: line 1 the identity and the figure, line 2 the rest */}
+        <div className="rk-line">
+          {check}
+          {mark}
+          <span className="rk-title">{title}</span>
+          {value != null && <span className="rk-value tnum">{value}</span>}
         </div>
-        <div className="flex items-baseline gap-2.5 mt-1">
-          {meta && <span className="text-caption text-label2 tnum">{meta}</span>}
+        <div className="rk-line mt-1">
+          {meta && <span className="rk-meta tnum">{meta}</span>}
           {pct != null && (
-            <span className="text-caption text-label2 tnum">
+            <span className="rk-pct tnum">
               {pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%
             </span>
           )}
@@ -238,20 +242,20 @@ export function RankRow({
         role="switch"
         aria-checked={Boolean(pinned)}
         aria-label={`${pinned ? "Unpin" : "Pin"} ${pinLabel ?? ""} in the latency chart`}
-        className={`row rank-row !block w-full text-left ${className}`}
+        className={`row row-btn rank-row ${className}`}
         onClick={() => onPin(!pinned)}
       >
         {body}
       </button>
     );
   }
-  return <div className={`row rank-row !block ${className}`}>{body}</div>;
+  return <div className={`row rank-row ${className}`}>{body}</div>;
 }
 
 /* ---------- fold ---------- */
 
 /**
- * A list's tail behind a blur fade, expanded in place: the Errors ledger's
+ * A list's tail behind a fade, expanded in place: the Errors ledger's
  * collapse, shared with the Usage boards and the Insights lists. The height
  * animates; the numbers themselves never tween. Collapsed, the tail is
  * inert, so its rows (the Models board's are pin switches) never take focus
@@ -301,16 +305,11 @@ export function Fold({
         style={{ maxHeight: open ? fullH || undefined : collapsedPx }}
       >
         <div ref={innerRef}>{children}</div>
-        {/* the blur fade over the tail's bottom edge (see .fold-fade) */}
+        {/* the fade over the tail's bottom edge (see .fold-fade) */}
         <span className="fold-fade" aria-hidden />
       </div>
       {onToggle && (
-        <button
-          type="button"
-          onClick={onToggle}
-          aria-expanded={open}
-          className="link-btn !min-h-[44px] border-t border-sep"
-        >
+        <button type="button" onClick={onToggle} aria-expanded={open} className="link-btn">
           {open ? lessLabel : moreLabel}
         </button>
       )}
@@ -340,18 +339,18 @@ export function QuotaWindowRow({
     <div className="quota-row">
       <span className="quota-row-label" title={label}>{label}</span>
       <span className="pctbar" title={`${Math.round(fill)}% of the ${label} used`}>
-        <i style={{ transform: `scaleX(${fill / 100})`, background: lamp }} />
+        <i style={{ transform: `scaleX(${fill / 100})`, background: lampBar[lamp] }} />
       </span>
-      <span className="quota-pct" style={{ color: lamp }}>{Math.round(fill)}%</span>
-      <span className="quota-row-reset tnum">{reset}</span>
+      <span className="quota-pct" style={{ color: lampInk[lamp] }}>{Math.round(fill)}%</span>
+      <span className="quota-row-reset">{reset}</span>
     </div>
   );
 }
 
-export function Empty({ note, action }: { note: string; action?: ReactNode }) {
+export function Empty({ note, action }: { note: ReactNode; action?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-3 py-12 px-4 text-center">
-      <p className="text-footnote text-label2 leading-relaxed max-w-[280px]">{note}</p>
+    <div className="empty">
+      <p>{note}</p>
       {action}
     </div>
   );
@@ -361,46 +360,53 @@ export function Skeleton({ h = 250 }: { h?: number }) {
   return <div className="skeleton w-full" style={{ height: h }} />;
 }
 
-/** Status word with its iOS semantic color. */
+/** Status word with its meaning: on / attention / failure. */
 export function statusColor(state: string): string {
   switch (state) {
     case "active":
-      return "var(--color-green)";
+      return "var(--color-ok)";
     case "paused":
-      return "var(--color-orange)";
+      return "var(--color-warn)";
     case "cooldown":
-      return "var(--color-teal)";
+      return "var(--color-ink-2)";
     case "error":
-      return "var(--color-red)";
+      return "var(--color-bad)";
     default:
-      return "var(--color-label2)";
+      return "var(--color-ink-3)";
   }
 }
 
 /* ---------- stat strip ---------- */
 
-/** A quiet strip of figures under one label — Apple Health vocabulary: a
- *  whisper caption over a row of bold, tabular numbers. */
+/** A labelled strip of figures: a quiet caption over a row of numbers. */
 export function StatStrip({
   label,
   cells,
+  bare = false,
 }: {
   label: ReactNode;
   cells: { label: string; value: ReactNode; tone?: string }[];
+  /** No card of its own: the strip sits inside another card. */
+  bare?: boolean;
 }) {
-  return (
-    <div className="card">
-      <div className="row !min-h-0 !py-2.5 text-caption text-label2">{label}</div>
-      <div className="grid grid-cols-4 gap-2 px-4 pb-3.5">
+  const strip = (
+    <>
+      <div className="stat-strip-label">{label}</div>
+      <div className="stat-grid p-0! gap-y-2">
         {cells.map((c) => (
-          <div key={c.label} className="min-w-0">
-            <div className="text-[20px] font-bold text-label tnum leading-none truncate" style={c.tone ? { color: c.tone } : undefined}>
-              {c.value}
-            </div>
-            <div className="text-caption text-label2 mt-1.5 truncate">{c.label}</div>
+          <div key={c.label} className="stat">
+            <div className="stat-figure" style={c.tone ? { color: c.tone } : undefined}>{c.value}</div>
+            <div className="stat-label mt-0!">{c.label}</div>
           </div>
         ))}
       </div>
+    </>
+  );
+  return bare ? (
+    <div className="stat-strip stat-strip--bare">{strip}</div>
+  ) : (
+    <div className="card">
+      <div className="stat-strip">{strip}</div>
     </div>
   );
 }
@@ -458,7 +464,7 @@ export function Switch({
       aria-checked={checked}
       aria-label={label}
       disabled={disabled}
-      className="ioswitch"
+      className="switch"
       onClick={() => onChange(!checked)}
     >
       <span className="track" aria-hidden>
@@ -468,7 +474,7 @@ export function Switch({
   );
 }
 
-/* ---------- iOS context menu ---------- */
+/* ---------- menu ---------- */
 
 export interface MenuItem {
   value: string;
@@ -481,9 +487,9 @@ export interface MenuItem {
 }
 
 /**
- * The pull-down menu: a quiet trigger, an elevated frosted card with a
- * checkmark on the selected row. The card is position:fixed off the
- * trigger's rect, so cards with overflow:hidden never clip it.
+ * The pull-down menu: a quiet trigger, a floating card with a checkmark on
+ * the selected row. The card is position:fixed off the trigger's rect, so
+ * cards with overflow:hidden never clip it.
  */
 export function MenuButton({
   items,
@@ -519,7 +525,7 @@ export function MenuButton({
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const w = Math.max(210, width ?? 0, r.width);
-    const estH = items.length * 42 + 16;
+    const estH = items.length * 40 + 16;
     let left = align === "right" ? r.right - w : r.left;
     left = Math.min(Math.max(8, left), vw - w - 8);
     let top = r.bottom + 6;
@@ -598,27 +604,27 @@ export function MenuButton({
   return (
     <>
       <div ref={rootRef} className={className}>
-      <button
-        ref={btnRef}
-        type="button"
-        className="menu-btn"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={ariaLabel}
-        disabled={disabled}
-        onClick={() => setOpen((v) => !v)}
-        onKeyDown={(e) => {
-          if (e.key === "ArrowDown" && open) {
-            e.preventDefault();
-            rove(1);
-          }
-        }}
-      >
-        <span className="truncate">{faceLabel ?? current?.label ?? value}</span>
-        <span className="text-label2 flex" aria-hidden>
-          <Glyph name="chevron" size={13} strokeWidth={2.2} />
-        </span>
-      </button>
+        <button
+          ref={btnRef}
+          type="button"
+          className="menu-btn"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={ariaLabel}
+          disabled={disabled}
+          onClick={() => setOpen((v) => !v)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown" && open) {
+              e.preventDefault();
+              rove(1);
+            }
+          }}
+        >
+          <span className="truncate">{faceLabel ?? current?.label ?? value}</span>
+          <span className="text-ink-3 flex" aria-hidden>
+            <Glyph name="chevron" />
+          </span>
+        </button>
       </div>
       {open && pos && createPortal(
         <div
@@ -626,7 +632,7 @@ export function MenuButton({
           className="menu-card"
           role="menu"
           aria-label={ariaLabel}
-          style={{ left: pos.left, top: pos.top, ...FROST30 }}
+          style={{ left: pos.left, top: pos.top }}
           onKeyDown={(e) => {
             if (e.key === "ArrowDown") {
               e.preventDefault();
@@ -653,12 +659,12 @@ export function MenuButton({
               }}
             >
               <span className="mi-check">
-                <Glyph name="check" size={14} strokeWidth={2.4} />
+                <Glyph name="check" />
               </span>
-              {it.icon && <Glyph name={it.icon} size={15} />}
+              {it.icon && <Glyph name={it.icon} />}
               <span className="min-w-0 truncate">{it.label}</span>
               {it.note && <span className="mi-note shrink-0">{it.note}</span>}
-              {it.sepAfter && <span className="menu-sep absolute left-2.5 right-2.5 -bottom-[6px]" aria-hidden />}
+              {it.sepAfter && <span className="menu-sep absolute left-2 right-2 -bottom-[5px]" aria-hidden />}
             </button>
           ))}
         </div>,
@@ -668,7 +674,7 @@ export function MenuButton({
   );
 }
 
-/* ---------- sheet: bottom sheet on phone, centered popover on desktop ---------- */
+/* ---------- sheet: bottom sheet on phone, dialog on desktop ---------- */
 
 let activeSheetLocks = 0;
 let savedScrollStyles: { overflow: string; overscrollBehavior: string } | null = null;
@@ -691,6 +697,9 @@ function lockPageScroll() {
   };
 }
 
+/** The one curve, for the Web Animations the sheet runs. */
+const EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+
 export function Sheet({
   title,
   sub,
@@ -712,7 +721,7 @@ export function Sheet({
   label?: string;
   /** Left text button (defaults to "Cancel"); pass "" to hide. */
   closeLabel?: string;
-  /** Right text button — the sheet's primary verb, 17px accent. */
+  /** Right text button — the sheet's primary verb. */
   action?: { label: string; onClick: () => void; disabled?: boolean; tone?: "accent" | "red" };
   /** Intercept Escape (e.g. to confirm discarding a draft). */
   onEscapeKey?: () => void;
@@ -801,22 +810,18 @@ export function Sheet({
     if (d && d.dy > 110) onClose();
   };
 
-  // Entrance via Web Animations, cancelled a tick after it should end. The
-  // old CSS animation (fill both) froze at its first keyframe on some
-  // compositor paths — the panel sat stuck at translateY(60%) over the page
-  // (reported from a phone). WAAPI plus an explicit cancel can never leave
-  // the panel off-position or invisible.
+  // Entrance via Web Animations, cancelled a tick after it should end. A CSS
+  // animation (fill both) once froze at its first keyframe on some compositor
+  // paths; WAAPI plus an explicit cancel can never leave the panel
+  // off-position or invisible.
   useEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
     const desktop = window.matchMedia("(min-width: 768px)").matches;
     const anim = desktop
-      ? panel.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease-out" })
-      : panel.animate([{ transform: "translateY(60%)" }, { transform: "translateY(0)" }], {
-          duration: 280,
-          easing: "cubic-bezier(0.32, 0.72, 0, 1)",
-        });
-    const fail = setTimeout(() => anim.cancel(), 600);
+      ? panel.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: EASE })
+      : panel.animate([{ transform: "translateY(60%)" }, { transform: "translateY(0)" }], { duration: 320, easing: EASE });
+    const fail = setTimeout(() => anim.cancel(), 700);
     return () => {
       clearTimeout(fail);
       if (anim.playState !== "finished") anim.cancel();
@@ -826,9 +831,9 @@ export function Sheet({
   return createPortal(
     <div role="dialog" aria-modal="true" aria-label={label ?? title}>
       <div className="sheet-backdrop" onClick={onClose} aria-hidden />
-      <div ref={panelRef} className={`sheet-panel${wide ? " wide" : ""}`} tabIndex={-1} style={FROST40}>
+      <div ref={panelRef} className={`sheet-panel${wide ? " wide" : ""}`} tabIndex={-1}>
         <div
-          className="grabber cursor-grab"
+          className="grabber"
           onPointerDown={onGrabPointerDown}
           onPointerMove={onGrabPointerMove}
           onPointerUp={onGrabPointerUp}
@@ -842,8 +847,8 @@ export function Sheet({
             </button>
           )}
           <div className="flex-1 min-w-0 text-center">
-            <p className="text-[17px] font-semibold text-label leading-tight truncate">{title}</p>
-            {sub != null && <p className="text-caption text-label2 mt-0.5 truncate">{sub}</p>}
+            <p className="sheet-title">{title}</p>
+            {sub != null && <p className="sheet-sub">{sub}</p>}
           </div>
           {action ? (
             <button
@@ -855,22 +860,19 @@ export function Sheet({
               {action.label}
             </button>
           ) : (
-            <span className="w-[64px] flex-none" aria-hidden />
+            <span style={{ width: 52 }} className="flex-none" aria-hidden />
           )}
         </div>
-        <div className="flex-1 min-h-0 overflow-y-auto sheet-body-scroll px-4 pb-4 md:px-5">{children}</div>
-        {footer && (
-          <div className="border-t border-sep px-4 py-3 md:px-5 flex flex-col gap-2 md:flex-row md:justify-end md:reverse">
-            {footer}
-          </div>
-        )}
+        <div className="sheet-body">{children}</div>
+        {footer && <div className="sheet-foot">{footer}</div>}
       </div>
     </div>,
     document.body,
   );
 }
 
-/** The quiet-destructive confirm: stacked buttons, red only in here. */
+/** A confirm: the question, what it means, and the one destructive button
+ *  this whole panel allows to be red. */
 export function ConfirmSheet({
   title,
   message,
@@ -898,12 +900,12 @@ export function ConfirmSheet({
       closeLabel=""
       footer={
         <>
-          <button type="button" className="btn btn-secondary btn-full md:!w-44" onClick={onClose} disabled={busy}>
+          <button type="button" className="btn btn-secondary btn-full" onClick={onClose} disabled={busy}>
             Cancel
           </button>
           <button
             type="button"
-            className={`btn btn-full md:!w-44 ${destructive ? "btn-confirm-danger" : "btn-primary"}`}
+            className={`btn btn-full ${destructive ? "btn-confirm-danger" : "btn-primary"}`}
             onClick={onConfirm}
             disabled={busy}
           >
@@ -912,12 +914,12 @@ export function ConfirmSheet({
         </>
       }
     >
-      <p className="text-footnote text-label2 leading-relaxed py-1">{message}</p>
+      <p className="text-footnote text-ink-2 leading-5 py-2">{message}</p>
     </Sheet>
   );
 }
 
-/** iOS search field: gray fill, magnifier, clear when typing. */
+/** Search field: a quiet track, the magnifier, a clear button while typing. */
 export function SearchField({
   value,
   onChange,
@@ -932,26 +934,19 @@ export function SearchField({
   className?: string;
 }) {
   return (
-    <div className={`relative flex items-center min-w-0 ${className}`}>
-      <span className="absolute left-2.5 text-label2 flex" aria-hidden>
-        <Glyph name="search" size={14} strokeWidth={2.2} />
-      </span>
+    <div className={`search ${className}`}>
+      <Glyph name="search" />
       <input
         type="search"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         aria-label={ariaLabel}
-        className="field !pl-8 w-full !rounded-[10px]"
+        className="field w-full"
       />
       {value !== "" && (
-        <button
-          type="button"
-          aria-label="Clear search"
-          onClick={() => onChange("")}
-          className="absolute right-1.5 w-7 h-7 flex items-center justify-center rounded-full text-label2 hover:text-label"
-        >
-          <Glyph name="close" size={12} strokeWidth={2.4} />
+        <button type="button" aria-label="Clear search" onClick={() => onChange("")} className="search-clear">
+          <Glyph name="close" size={12} strokeWidth={2} />
         </button>
       )}
     </div>

@@ -1,12 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings, UsageWindow } from "../api/types";
-import { fmtCompact, fmtInt, fmtStamp, shortDuration } from "../lib/format";
-import { providerColor, providerLabel } from "../lib/palette";
-import { ProviderIcon } from "../components/ui";
 import { displayAccountName, displayAccountScope, displayEnvironmentName, displayKeyName } from "../lib/identity";
-import { ConfirmSheet, Empty, Glyph, MenuButton, SearchField, Sheet, Skeleton, Switch, statusColor } from "../components/ui";
-import { FROST24 } from "../charts/theme";
+import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings, UsageWindow } from "../api/types";
+import { fmtCompact, fmtInt, fmtStamp, resetSpan, shortDuration } from "../lib/format";
+import { providerColor, providerLabel } from "../lib/palette";
+import { ConfirmSheet, Empty, Glyph, MenuButton, ProviderIcon, QuotaWindowRow, SearchField, Sheet, Skeleton, Switch, statusColor } from "../components/ui";
 import { useToast } from "../components/Toast";
 
 /**
@@ -76,41 +74,40 @@ export default function OpsView() {
 
   // No navigation header: the page is the sections, in reading order.
   return (
-    <div className="rise mx-auto w-full max-w-[880px] px-4 md:px-8 pt-[max(10px,env(safe-area-inset-top,0px))] md:pt-5 pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-14">
-      <h1 className="large-title mb-4">Settings</h1>
-      <div className="min-w-0 space-y-6">
-        <div id="sec-accounts" className="card-in">
-          <AccountsSection res={accounts} reload={loadAccounts} />
-        </div>
-        <div id="sec-keys" className="card-in" style={{ animationDelay: "40ms" }}>
-          <KeysSection res={keys} reload={loadKeys} accounts={accounts} />
-        </div>
-        <div id="sec-models" className="card-in" style={{ animationDelay: "80ms" }}>
-          <ModelsSection res={models} />
-        </div>
-        <div id="sec-routing" className="card-in" style={{ animationDelay: "120ms" }}>
-          <RoutingSection res={routing} />
-        </div>
-        <div id="sec-access" className="card-in" style={{ animationDelay: "160ms" }}>
-          <AccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
-        </div>
-        <div id="sec-config" className="card-in" style={{ animationDelay: "200ms" }}>
-          <ConfigSection res={settings} onSaved={() => void loadRouting()} />
-        </div>
-        <div id="sec-environments" className="card-in" style={{ animationDelay: "240ms" }}>
-          <EnvironmentsSection
-            res={envs}
-            onRemoved={() => {
-              void loadEnvs();
-              void loadKeys(); // the machine's consumer key went with it
-            }}
-          />
-        </div>
-        <div className="pt-2">
-          <button className="btn btn-secondary btn-full" disabled={signingOut} onClick={() => void signOut()}>
-            {signingOut ? "Signing out…" : "Sign out"}
-          </button>
-        </div>
+    <div className="view view--narrow">
+      <h1 className="page-title mb-6">Settings</h1>
+
+      <section className="card-in">
+        <AccountsSection res={accounts} reload={loadAccounts} />
+      </section>
+      <section className="sec card-in" style={{ animationDelay: "40ms" }}>
+        <KeysSection res={keys} reload={loadKeys} accounts={accounts} />
+      </section>
+      <section className="sec card-in" style={{ animationDelay: "80ms" }}>
+        <ModelsSection res={models} />
+      </section>
+      <section className="sec card-in" style={{ animationDelay: "80ms" }}>
+        <RoutingSection res={routing} />
+      </section>
+      <section className="sec card-in" style={{ animationDelay: "120ms" }}>
+        <AccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
+      </section>
+      <section className="sec card-in" style={{ animationDelay: "120ms" }}>
+        <ConfigSection res={settings} onSaved={() => void loadRouting()} />
+      </section>
+      <section className="sec card-in" style={{ animationDelay: "160ms" }}>
+        <EnvironmentsSection
+          res={envs}
+          onRemoved={() => {
+            void loadEnvs();
+            void loadKeys(); // the machine's consumer key went with it
+          }}
+        />
+      </section>
+      <div className="mt-8">
+        <button className="btn btn-secondary btn-full" disabled={signingOut} onClick={() => void signOut()}>
+          {signingOut ? "Signing out…" : "Sign out"}
+        </button>
       </div>
     </div>
   );
@@ -175,6 +172,30 @@ function count(n: number, one: string, many = `${one}s`): string {
   return `${fmtInt(n)} ${n === 1 ? one : many}`;
 }
 
+/** A section whose read failed: the engine's own words and a way back. */
+function ErrorStrip({ text, onRetry, busy }: { text: string; onRetry: () => void; busy: boolean }) {
+  return (
+    <div className="banner banner--bad" role="status">
+      <Glyph name="alert" />
+      <span className="flex-1 min-w-0">{text}</span>
+      <button className="btn btn-secondary btn-sm" onClick={onRetry} disabled={busy}>
+        {busy ? "Retrying…" : "Retry"}
+      </button>
+    </div>
+  );
+}
+
+/** A section header with its one action on the right. */
+function SectionHead({ title, action, sub }: { title: string; action?: ReactNode; sub?: ReactNode }) {
+  return (
+    <div className="sec-head">
+      <h2 className="sec-title">{title}</h2>
+      {sub && <span className="sec-note">{sub}</span>}
+      {action}
+    </div>
+  );
+}
+
 /* ---------- accounts ---------- */
 
 function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: () => void }) {
@@ -197,13 +218,15 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
   };
 
   return (
-    <section>
-      <h2 className="sec-h">Accounts</h2>
+    <>
+      <SectionHead title="Accounts" />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
-        !res.error && <Skeleton h={140} />
+        !res.error && <Skeleton h={160} />
       ) : res.data.length === 0 ? (
-        <div className="card"><Empty note="No accounts yet — sign in below to add one" /></div>
+        <div className="card">
+          <Empty note="No accounts yet. Add one below" />
+        </div>
       ) : (
         <div className="card">
           {res.data.map((a) => {
@@ -213,22 +236,22 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
               <button
                 key={a.id}
                 type="button"
-                className="row w-full text-left"
+                className="row row-btn"
                 onClick={() => setDetail(a)}
                 aria-label={`Account ${name}`}
               >
                 <span className="w-4 flex-none flex">
                   <i className="dot" style={{ background: statusColor(a.state) }} title={a.state} />
                 </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-callout text-label truncate" title={name}>{name}</span>
-                  <span className="block text-caption text-label2 truncate mt-0.5 tnum">
+                <span className="row-main">
+                  <span className="row-title">{name}</span>
+                  <span className="row-sub tnum">
                     {providerLabel(a.provider)}
                     {a.plan ? ` · ${a.plan}` : ""} · {fmtInt(a.requests_24h ?? 0)} req · {tok24} tok
                   </span>
                 </span>
-                <span className="text-label2 flex flex-none" aria-hidden>
-                  <Glyph name="chevron" size={14} strokeWidth={2.2} />
+                <span className="chev flex flex-none" aria-hidden>
+                  <Glyph name="chevron" />
                 </span>
               </button>
             );
@@ -240,14 +263,14 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
       {detail && (
         <Sheet
           title={displayAccountName(detail.label, detail.provider)}
-          sub={detail.state}
+          sub={stateWord(detail.state)}
           onClose={() => setDetail(null)}
           label={`Account ${displayAccountName(detail.label, detail.provider)}`}
           footer={
             <>
               <button
                 type="button"
-                className="btn btn-secondary btn-full md:!w-44"
+                className="btn btn-secondary btn-full"
                 disabled={busyId !== null}
                 onClick={() =>
                   act(detail.id, detail.state === "paused" ? "Resumed" : "Paused", () =>
@@ -259,7 +282,7 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
               </button>
               <button
                 type="button"
-                className="btn btn-quiet-danger btn-full md:!w-44"
+                className="btn btn-quiet-danger btn-full"
                 disabled={busyId !== null}
                 onClick={() => setConfirm(detail)}
               >
@@ -268,40 +291,35 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
             </>
           }
         >
-          <div className="card mt-1">
-            <div className="row !py-3">
-              <span className="text-callout text-label2">Provider</span>
-              <span className="ml-auto text-footnote text-label">{providerLabel(detail.provider)}</span>
+          <div className="list">
+            <div className="row">
+              <span className="row-sub flex-1">Provider</span>
+              <span className="text-footnote text-ink">{providerLabel(detail.provider)}</span>
             </div>
             {detail.plan && (
-              <div className="row !py-3">
-                <span className="text-callout text-label2">Plan</span>
-                <span className="ml-auto text-footnote text-label">{detail.plan}</span>
+              <div className="row">
+                <span className="row-sub flex-1">Plan</span>
+                <span className="text-footnote text-ink">{detail.plan}</span>
               </div>
             )}
-            <div className="row !py-3">
-              <span className="text-callout text-label2">Requests · 24h</span>
-              <span className="ml-auto text-footnote text-label tnum">{fmtInt(detail.requests_24h ?? 0)}</span>
+            <div className="row">
+              <span className="row-sub flex-1">Requests, 24h</span>
+              <span className="text-footnote text-ink tnum">{fmtInt(detail.requests_24h ?? 0)}</span>
             </div>
-            <div className="row !py-3">
-              <span className="text-callout text-label2">Tokens · 24h</span>
-              <span className="ml-auto text-footnote text-label tnum">
-                {fmtCompact((detail.tokens_in_24h ?? 0) + (detail.tokens_out_24h ?? 0))}
-              </span>
+            <div className="row">
+              <span className="row-sub flex-1">Tokens, 24h</span>
+              <span className="text-footnote text-ink tnum">{fmtCompact((detail.tokens_in_24h ?? 0) + (detail.tokens_out_24h ?? 0))}</span>
             </div>
-            {Boolean(detail.limits?.windows?.length || detail.limits?.primary || detail.limits?.secondary) && (
-              <div className="row !block !py-3.5">
-                <span className="block text-callout text-label2 mb-2.5">Quota</span>
-                <div className="flex flex-wrap gap-x-5 gap-y-2">
-                  {detail.limits?.windows?.length
-                    ? detail.limits.windows.map((w) => <UsageWindowBar key={w.key} window={w} />)
-                    : (
-                      <>
-                        {detail.limits?.primary && <WindowBar limit={detail.limits.primary} />}
-                        {detail.limits?.secondary && <WindowBar limit={detail.limits.secondary} />}
-                      </>
-                    )}
-                  {detail.quota?.stale && <span className="text-caption" style={{ color: "var(--color-orange)" }}>stale</span>}
+            {accountWindows(detail).length > 0 && (
+              <div className="row row--top">
+                <span className="row-sub w-24 flex-none">Quota</span>
+                <div className="flex-1 min-w-0 py-1">
+                  {accountWindows(detail).map((w) => (
+                    <QuotaWindowRow key={w.key} label={w.label} pct={w.percent_used} reset={windowReset(w)} />
+                  ))}
+                  {detail.quota?.stale && (
+                    <p className="text-caption text-warn mt-1">Stale: {detail.quota.error || "the last usage check failed"}</p>
+                  )}
                 </div>
               </div>
             )}
@@ -323,56 +341,56 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
           }}
         />
       )}
-    </section>
+    </>
   );
 }
 
-/** One quota window as a progress bar — same shape as the Usage gauges. */
-function WindowBar({ limit }: { limit: NonNullable<Account["limits"]>["primary"] }) {
-  if (!limit) return null;
-  const pct = Math.max(0, Math.min(100, limit.percent_used));
-  const lamp = pct >= 90 ? "var(--color-red)" : pct >= 50 ? "var(--color-orange)" : "var(--color-green)";
-  return (
-    <span
-      className="flex items-center gap-2 text-caption text-label2"
-      title={`${shortDuration(limit.window_seconds)} window · resets ${shortDuration(limit.resets_in_seconds)}`}
-    >
-      <span className="w-7 tnum">{shortDuration(limit.window_seconds)}</span>
-      <span className="pctbar !h-[3px] w-16">
-        <i style={{ transform: `scaleX(${pct / 100})`, background: lamp }} />
-      </span>
-      <span className="tnum" style={{ color: lamp }}>{Math.round(pct)}%</span>
-    </span>
-  );
+/** An account's state as a word beside its name. */
+function stateWord(state: string): string {
+  return state.charAt(0).toUpperCase() + state.slice(1);
 }
 
-/** One normalized usage window as a progress bar — the multi-window shape
- *  used by polled reporters (OpenCode Go reports three). */
-function UsageWindowBar({ window: w }: { window: UsageWindow }) {
-  const pct = Math.max(0, Math.min(100, w.percent_used));
-  const lamp = pct >= 90 ? "var(--color-red)" : pct >= 50 ? "var(--color-orange)" : "var(--color-green)";
-  const reset = w.resets_at
-    ? shortDuration(Math.max(0, (Date.parse(w.resets_at) - Date.now()) / 1000))
-    : w.resets_in_seconds != null
-      ? shortDuration(w.resets_in_seconds)
-      : null;
-  return (
-    <span
-      className="flex items-center gap-2 text-caption text-label2"
-      title={`${w.label}${reset ? ` · resets ${reset}` : ""}`}
-    >
-      <span className="w-16 tnum">{w.label}</span>
-      <span className="pctbar !h-[3px] w-16">
-        <i style={{ transform: `scaleX(${pct / 100})`, background: lamp }} />
-      </span>
-      <span className="tnum" style={{ color: lamp }}>{Math.round(pct)}%</span>
-    </span>
-  );
+/** Every quota window an account reports, in the normalized shape: the
+ *  polled list (OpenCode Go reports three), else Codex's header pair. */
+function accountWindows(a: Account): UsageWindow[] {
+  if (a.limits?.windows?.length) return a.limits.windows;
+  const out: UsageWindow[] = [];
+  if (a.limits?.primary) {
+    out.push({
+      key: "primary",
+      label: shortDuration(a.limits.primary.window_seconds),
+      percent_used: a.limits.primary.percent_used,
+      window_seconds: a.limits.primary.window_seconds,
+      resets_in_seconds: a.limits.primary.resets_in_seconds,
+    });
+  }
+  if (a.limits?.secondary) {
+    out.push({
+      key: "secondary",
+      label: shortDuration(a.limits.secondary.window_seconds),
+      percent_used: a.limits.secondary.percent_used,
+      window_seconds: a.limits.secondary.window_seconds,
+      resets_in_seconds: a.limits.secondary.resets_in_seconds,
+    });
+  }
+  return out;
+}
+
+/** How long until a window resets, as a short span; empty when unknown. */
+function windowReset(w: UsageWindow): string {
+  if (w.resets_at) {
+    const at = Date.parse(w.resets_at);
+    if (Number.isFinite(at)) return resetSpan((at - Date.now()) / 1000);
+  }
+  if (typeof w.resets_in_seconds === "number" && Number.isFinite(w.resets_in_seconds)) {
+    return resetSpan(w.resets_in_seconds);
+  }
+  return "";
 }
 
 /** Login modes per provider: codex/grok walk the browser device flow; zai
- *  and opencode-go take a pasted API key, validated by the engine's
- *  POST /api/admin/accounts/key. */
+ * and opencode-go take a pasted API key, validated by the engine's
+ * POST /api/admin/accounts/key. */
 const LOGIN_PROVIDERS: { value: string; label: string; mode: "device" | "key"; note: string }[] = [
   { value: "codex", label: "Codex", mode: "device", note: "browser login" },
   { value: "grok", label: "Grok", mode: "device", note: "browser login" },
@@ -464,7 +482,7 @@ function AddAccount({ onDone }: { onDone: () => void }) {
         return;
       }
       if (p.status === "expired") {
-        finish(p.error || p.message || "The sign-in did not finish — start again.");
+        finish(p.error || p.message || "The sign-in did not finish. Start again");
         return;
       }
       setProgress(p.message ?? "");
@@ -489,7 +507,7 @@ function AddAccount({ onDone }: { onDone: () => void }) {
       const window = d.expires_at ? Date.parse(d.expires_at) - Date.now() : 0;
       if (window > 0) {
         deadlineRef.current = setTimeout(
-          () => finish("The sign-in window closed — start again."),
+          () => finish("The sign-in window closed. Start again"),
           Math.min(window + 2000, 15 * 60_000),
         );
       }
@@ -521,10 +539,12 @@ function AddAccount({ onDone }: { onDone: () => void }) {
     }
   };
 
+  const waiting = phase !== "idle";
+
   return (
-    <div className="row !block md:!flex md:items-center !py-3.5">
+    <div className="row row--top" style={{ display: "block" }}>
       <div className="flex flex-wrap items-center gap-2 min-w-0">
-        <span className="text-footnote text-label2">Add account</span>
+        <span className="text-footnote text-ink-2 mr-1">Add account</span>
         <MenuButton
           ariaLabel="Provider"
           items={LOGIN_PROVIDERS.map(({ value, label, note }) => ({ value, label, note }))}
@@ -534,34 +554,32 @@ function AddAccount({ onDone }: { onDone: () => void }) {
             setFailure("");
             setKey("");
           }}
-          disabled={phase !== "idle"}
+          disabled={waiting}
         />
         {mode === "device" ? (
-          <>
-            {phase === "idle" ? (
-              <button className="btn btn-primary btn-sm" onClick={() => void start()}>
-                Sign in
-              </button>
-            ) : (
-              <button className="btn btn-secondary btn-sm" onClick={() => void cancel()}>
-                Cancel
-              </button>
-            )}
-          </>
+          phase === "idle" ? (
+            <button className="btn btn-primary btn-sm" onClick={() => void start()}>
+              Sign in
+            </button>
+          ) : (
+            <button className="btn btn-secondary btn-sm" onClick={() => void cancel()}>
+              Cancel
+            </button>
+          )
         ) : (
           <>
             <input
               type="password"
               value={key}
               onChange={(e) => setKey(e.target.value)}
-              placeholder="paste the API key"
+              placeholder="API key"
               autoComplete="off"
               spellCheck={false}
               disabled={keyBusy}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !keyBusy) void connectKey();
               }}
-              className="field w-56"
+              className="field w-56 max-w-full"
               aria-label="API key"
             />
             <button className="btn btn-primary btn-sm" onClick={() => void connectKey()} disabled={keyBusy}>
@@ -571,25 +589,25 @@ function AddAccount({ onDone }: { onDone: () => void }) {
         )}
       </div>
       {(prompt && (prompt.url !== "" || prompt.code !== "")) || progress || failure ? (
-        <div className="flex flex-col gap-1 mt-2 md:ml-6 md:mt-0 min-w-0">
+        <div className="flex flex-col gap-1 mt-2">
           {prompt && (prompt.url !== "" || prompt.code !== "") && (
-            <span className="text-caption text-label2">
+            <span className="text-footnote text-ink-2">
               {prompt.url && (
                 <a
                   href={prompt.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="text-accent font-medium hover:underline underline-offset-2"
+                  className="text-ink underline underline-offset-4 decoration-line-2 hover:decoration-ink-3"
                 >
-                  open {prompt.url.replace(/^https?:\/\//, "")}
+                  Open {prompt.url.replace(/^https?:\/\//, "")}
                 </a>
               )}
-              {prompt.code && <> · code {prompt.code}</>}
+              {prompt.code && <> · code <span className="mono text-ink">{prompt.code}</span></>}
             </span>
           )}
-          {progress && <span className="text-caption text-label2 truncate">{progress}</span>}
+          {progress && <span className="text-footnote text-ink-3 truncate">{progress}</span>}
           {failure && (
-            <span className="text-caption" style={{ color: "var(--color-red)" }}>
+            <span className="text-footnote text-bad-ink" role="alert">
               {failure}
             </span>
           )}
@@ -664,7 +682,7 @@ function KeysSection(
       return;
     }
     if (res.data?.some((k) => k.name === wanted)) {
-      toast("err", `A key named ${wanted} already exists — pick another name`);
+      toast("err", `A key named ${wanted} already exists. Pick another name`);
       return;
     }
     if (minted && !force) {
@@ -683,7 +701,7 @@ function KeysSection(
       reload();
     } catch (e) {
       const raw = errText(e, "Could not create the key");
-      toast("err", /duplicate name/i.test(raw) ? `A key named ${wanted} already exists — pick another name` : raw);
+      toast("err", /duplicate name/i.test(raw) ? `A key named ${wanted} already exists. Pick another name` : raw);
     } finally {
       setBusy(false);
     }
@@ -695,7 +713,7 @@ function KeysSection(
       await navigator.clipboard.writeText(minted.raw);
       setCopied(true);
     } catch {
-      toast("err", "Clipboard blocked — select the key and copy it by hand");
+      toast("err", "Clipboard blocked. Select the key and copy it by hand");
     }
   };
 
@@ -714,29 +732,33 @@ function KeysSection(
   };
 
   return (
-    <section>
-      <div className="flex items-center justify-between gap-3 mb-2">
-        <h2 className="sec-h !mb-0">API keys</h2>
-        <button className="btn btn-secondary btn-sm" onClick={() => setCreating((v) => !v)} disabled={busy}>
-          <Glyph name="plus" size={13} strokeWidth={2.4} />
-          {creating ? "Cancel" : "Create key"}
-        </button>
-      </div>
+    <>
+      <SectionHead
+        title="API keys"
+        action={
+          <button className="btn btn-secondary btn-sm" onClick={() => setCreating((v) => !v)} disabled={busy}>
+            <Glyph name={creating ? "close" : "plus"} />
+            {creating ? "Cancel" : "Create key"}
+          </button>
+        }
+      />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
-        !res.error && <Skeleton h={120} />
+        !res.error && <Skeleton h={140} />
       ) : res.data.length === 0 ? (
-        <div className="card"><Empty note="No API keys yet — a machine needs one before it can send requests" /></div>
+        <div className="card">
+          <Empty note="No API keys yet. A machine needs one before it can send requests" />
+        </div>
       ) : (
         <div className="card">
           {creating && (
-            <div className="row !block md:!flex md:items-center gap-y-2">
+            <div className="row">
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="box-or-client"
+                placeholder="Key name, like box-or-client"
                 disabled={busy}
-                className="field w-48"
+                className="field w-64 max-w-full"
                 aria-label="Key name"
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !busy) void create();
@@ -751,21 +773,23 @@ function KeysSection(
             <button
               key={k.name}
               type="button"
-              className="row w-full text-left"
+              className="row row-btn"
               onClick={() => setDetail(k)}
               aria-label={`API key ${displayKeyName(k.name)}`}
             >
               <span className="w-4 flex-none flex">
-                <i className="dot" style={{ background: k.disabled ? "var(--color-label2)" : "var(--color-green)" }} />
+                <i className="dot" style={{ background: k.disabled ? "var(--color-ink-3)" : "var(--color-ok)" }} />
               </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-callout text-label truncate" title={displayKeyName(k.name)}>{displayKeyName(k.name)}</span>
-                <span className="block text-caption text-label2 truncate mt-0.5 tnum">
-                  {k.disabled ? "disabled" : "enabled"} · used {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}
+              <span className="row-main">
+                <span className="row-title">{displayKeyName(k.name)}</span>
+                <span className="row-sub">
+                  {k.disabled ? "Disabled" : "Enabled"}
+                  {" · used "}
+                  {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}
                 </span>
               </span>
-              <span className="text-label2 flex flex-none" aria-hidden>
-                <Glyph name="chevron" size={14} strokeWidth={2.2} />
+              <span className="chev flex flex-none" aria-hidden>
+                <Glyph name="chevron" />
               </span>
             </button>
           ))}
@@ -775,14 +799,14 @@ function KeysSection(
       {detail && (
         <Sheet
           title={displayKeyName(detail.name)}
-          sub={detail.disabled ? "disabled" : "enabled"}
+          sub={detail.disabled ? "Disabled" : "Enabled"}
           onClose={() => setDetail(null)}
           label={`API key ${displayKeyName(detail.name)}`}
           footer={
             <>
               <button
                 type="button"
-                className="btn btn-secondary btn-full md:!w-44"
+                className="btn btn-secondary btn-full"
                 disabled={busyKey !== null}
                 onClick={() =>
                   act(detail.name, detail.disabled ? "Enabled" : "Disabled", () => api.setKeyDisabled(detail.name, !detail.disabled))
@@ -792,7 +816,7 @@ function KeysSection(
               </button>
               <button
                 type="button"
-                className="btn btn-quiet-danger btn-full md:!w-44"
+                className="btn btn-quiet-danger btn-full"
                 disabled={busyKey !== null}
                 onClick={() => setConfirmRevoke(detail)}
               >
@@ -801,33 +825,31 @@ function KeysSection(
             </>
           }
         >
-          <div className="card mt-1">
-            <div className="row !py-3">
-              <span className="text-callout text-label2">Key</span>
-              <span className="ml-auto text-footnote text-label tnum truncate" title={`sha256:${detail.key_hash}`}>
+          <div className="list">
+            <div className="row">
+              <span className="row-sub flex-1">Key</span>
+              <span className="mono text-footnote text-ink truncate" title={`sha256:${detail.key_hash}`}>
                 {detail.key_hash ? `${detail.key_hash.slice(0, 10)}…${detail.key_hash.slice(-4)}` : "—"}
               </span>
             </div>
-            <div className="row !py-3">
-              <span className="text-callout text-label2">Scope</span>
-              <span className="ml-auto text-footnote text-label text-right min-w-0 truncate" title={scopeText(detail, accountLabel)}>
+            <div className="row">
+              <span className="row-sub flex-1">Scope</span>
+              <span className="text-footnote text-ink text-right min-w-0 truncate" title={scopeText(detail, accountLabel)}>
                 {scopeText(detail, accountLabel)}
               </span>
             </div>
-            <div className="row !py-3">
-              <span className="text-callout text-label2">Requests · 7d</span>
-              <span className="ml-auto text-footnote text-label tnum">{fmtInt(reqCounts.get(detail.name) ?? 0)}</span>
+            <div className="row">
+              <span className="row-sub flex-1">Requests, 7d</span>
+              <span className="text-footnote text-ink tnum">{fmtInt(reqCounts.get(detail.name) ?? 0)}</span>
             </div>
-            <div className="row !py-3">
-              <span className="text-callout text-label2">Last used</span>
-              <span className="ml-auto text-footnote text-label tnum">
-                {detail.last_used ? fmtStamp(new Date(detail.last_used)) : "never"}
-              </span>
+            <div className="row">
+              <span className="row-sub flex-1">Last used</span>
+              <span className="text-footnote text-ink tnum">{detail.last_used ? fmtStamp(new Date(detail.last_used)) : "Never"}</span>
             </div>
             {detail.created && (
-              <div className="row !py-3">
-                <span className="text-callout text-label2">Created</span>
-                <span className="ml-auto text-footnote text-label tnum">{fmtStamp(new Date(detail.created))}</span>
+              <div className="row">
+                <span className="row-sub flex-1">Created</span>
+                <span className="text-footnote text-ink tnum">{fmtStamp(new Date(detail.created))}</span>
               </div>
             )}
           </div>
@@ -839,7 +861,7 @@ function KeysSection(
           title="Create another key?"
           message={
             minted
-              ? `Key ${displayKeyName(minted.name)} is still on screen — creating another replaces it.`
+              ? `Key ${displayKeyName(minted.name)} is still on screen; creating another replaces it.`
               : "Creating another key replaces the one on screen."
           }
           confirmLabel="Create anyway"
@@ -856,15 +878,13 @@ function KeysSection(
       {minted && (
         <Sheet
           title="Copy your API key"
-          sub="Shown once — clears in two minutes"
+          sub="Shown once. It clears in two minutes"
           onClose={dismissKey}
           closeLabel="Done"
           label="Copy your API key"
           action={{ label: copied ? "Copied" : "Copy key", onClick: () => void copy() }}
         >
-          <code className="block text-footnote text-green break-all select-all rounded-[10px] px-3.5 py-3" style={{ background: "var(--color-fill)" }}>
-            {minted.raw}
-          </code>
+          <code className="code">{minted.raw}</code>
         </Sheet>
       )}
 
@@ -878,8 +898,16 @@ function KeysSection(
           onConfirm={() => void act(confirmRevoke.name, "Key revoked", () => api.revokeKey(confirmRevoke.name))}
         />
       )}
-    </section>
+    </>
   );
+}
+
+/** A key's scope in words — "all clients" or "only these accounts" — naming
+ *  accounts by label. An id only shows for an account that is no longer
+ *  configured; a label that looks like an email is a login, not a name. */
+function scopeText(k: ApiKey, labelOf?: (id: string) => string | undefined): string {
+  if (!k.accounts || k.accounts.length === 0) return "all clients";
+  return `only ${k.accounts.map((id) => displayAccountScope(id, labelOf?.(id))).join(", ")}`;
 }
 
 /* ---------- environments ---------- */
@@ -894,7 +922,7 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
     setBusyId(env.id);
     try {
       const reply = (await api.deleteEnvironment(env.id)) as { key_revoked?: boolean } | undefined;
-      toast("ok", reply?.key_revoked ? "Environment removed · its consumer key was revoked" : "Environment removed");
+      toast("ok", reply?.key_revoked ? "Environment removed, its consumer key was revoked" : "Environment removed");
       onRemoved();
     } catch (e) {
       toast("err", errText(e, "Could not remove the environment"));
@@ -905,34 +933,36 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
   };
 
   return (
-    <section>
-      <h2 className="sec-h">Environments</h2>
+    <>
+      <SectionHead title="Environments" />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
-        !res.error && <Skeleton h={80} />
+        !res.error && <Skeleton h={100} />
       ) : res.data.length === 0 ? (
-        <div className="card"><Empty note="No environments yet — run the connect one-liner on a machine" /></div>
+        <div className="card">
+          <Empty note="No environments yet. Run the connect one-liner on a machine" />
+        </div>
       ) : (
         <div className="card">
           {res.data.map((e) => (
             <button
               key={e.id}
               type="button"
-              className="row w-full text-left"
+              className="row row-btn"
               onClick={() => setDetail(e)}
               aria-label={`Environment ${displayEnvironmentName(e.name)}`}
             >
               <span className="w-4 flex-none flex">
-                <i className="dot" style={{ background: e.key_disabled ? "var(--color-label2)" : "var(--color-green)" }} />
+                <i className="dot" style={{ background: e.key_disabled ? "var(--color-ink-3)" : "var(--color-ok)" }} />
               </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-callout text-label truncate">{displayEnvironmentName(e.name)}</span>
-                <span className="block text-caption text-label2 truncate mt-0.5 tnum">
+              <span className="row-main">
+                <span className="row-title">{displayEnvironmentName(e.name)}</span>
+                <span className="row-sub tnum">
                   {e.platform} · v{e.client_version} · {fmtInt(e.requests)} req
                 </span>
               </span>
-              <span className="text-label2 flex flex-none" aria-hidden>
-                <Glyph name="chevron" size={14} strokeWidth={2.2} />
+              <span className="chev flex flex-none" aria-hidden>
+                <Glyph name="chevron" />
               </span>
             </button>
           ))}
@@ -942,13 +972,13 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
       {detail && (
         <Sheet
           title={displayEnvironmentName(detail.name)}
-          sub={detail.key_disabled ? "consumer key disabled" : "reporting"}
+          sub={detail.key_disabled ? "Consumer key disabled" : "Reporting"}
           onClose={() => setDetail(null)}
           label={`Environment ${displayEnvironmentName(detail.name)}`}
           footer={
             <button
               type="button"
-              className="btn btn-quiet-danger btn-full md:!w-44"
+              className="btn btn-quiet-danger btn-full"
               disabled={busyId !== null}
               onClick={() => setConfirm(detail)}
             >
@@ -956,24 +986,22 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
             </button>
           }
         >
-          <div className="card mt-1">
-            <div className="row !py-3">
-              <span className="text-callout text-label2">Client key</span>
-              <span className="ml-auto text-footnote text-label truncate">{displayKeyName(detail.key_name)}</span>
+          <div className="list">
+            <div className="row">
+              <span className="row-sub flex-1">Client key</span>
+              <span className="text-footnote text-ink truncate">{displayKeyName(detail.key_name)}</span>
             </div>
-            <div className="row !py-3">
-              <span className="text-callout text-label2">Platform</span>
-              <span className="ml-auto text-footnote text-label">{detail.platform} · v{detail.client_version}</span>
+            <div className="row">
+              <span className="row-sub flex-1">Platform</span>
+              <span className="text-footnote text-ink">{detail.platform} · v{detail.client_version}</span>
             </div>
-            <div className="row !py-3">
-              <span className="text-callout text-label2">Requests</span>
-              <span className="ml-auto text-footnote text-label tnum">{fmtInt(detail.requests)}</span>
+            <div className="row">
+              <span className="row-sub flex-1">Requests</span>
+              <span className="text-footnote text-ink tnum">{fmtInt(detail.requests)}</span>
             </div>
-            <div className="row !py-3">
-              <span className="text-callout text-label2">Last seen</span>
-              <span className="ml-auto text-footnote text-label tnum">
-                {detail.last_seen_at ? fmtStamp(new Date(detail.last_seen_at)) : "never"}
-              </span>
+            <div className="row">
+              <span className="row-sub flex-1">Last seen</span>
+              <span className="text-footnote text-ink tnum">{detail.last_seen_at ? fmtStamp(new Date(detail.last_seen_at)) : "Never"}</span>
             </div>
           </div>
         </Sheet>
@@ -982,14 +1010,14 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
       {confirm && (
         <ConfirmSheet
           title={`Remove ${displayEnvironmentName(confirm.name)}?`}
-          message="Its consumer key is revoked — the machine stops reporting."
+          message="Its consumer key is revoked and the machine stops reporting."
           confirmLabel={busyId === confirm.id ? "Removing…" : "Remove"}
           busy={busyId === confirm.id}
           onClose={() => setConfirm(null)}
           onConfirm={() => void remove(confirm)}
         />
       )}
-    </section>
+    </>
   );
 }
 
@@ -1090,28 +1118,30 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
   // there is a draft to discard).
 
   return (
-    <section>
-      <div className="flex items-center justify-between gap-3 mb-2">
-        <h2 className="sec-h !mb-0">Models</h2>
-        <button
-          className="btn btn-secondary btn-sm"
-          onClick={() => {
-            setSaveError(null);
-            setConfirmDiscard(false);
-            setDrawer(true);
-          }}
-          disabled={saving}
-        >
-          Edit visibility
-        </button>
-      </div>
+    <>
+      <SectionHead
+        title="Models"
+        action={
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              setSaveError(null);
+              setConfirmDiscard(false);
+              setDrawer(true);
+            }}
+            disabled={saving}
+          >
+            Edit visibility
+          </button>
+        }
+      />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
-        !res.error && <Skeleton h={80} />
+        !res.error && <Skeleton h={100} />
       ) : catalog.length === 0 ? (
         <div className="card">
           <Empty
-            note="No models listed — the provider catalogs returned nothing"
+            note="No models listed. The provider catalogs returned nothing"
             action={
               <button className="btn btn-secondary btn-sm" onClick={() => void res.load()}>
                 Retry
@@ -1121,33 +1151,35 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
         </div>
       ) : (
         <div className="card">
-          <div className="row !py-3">
-            <span className="text-callout text-label">
+          <div className="row">
+            <span className="row-title flex-1">
               {visibleCount} of {fmtInt(catalog.length)} enabled
             </span>
           </div>
-          <div className="row !block !py-3">
-            <p className="text-caption text-label2 leading-relaxed">
-              {fmtInt(catalog.length - visibleCount)} models hidden. Hidden models return errors if requested.
-              {unknownHidden.length > 0 && ` ${fmtInt(unknownHidden.length)} enabled ids are not in any catalog.`}
-            </p>
-            {unknownHidden.length > 0 && (
-              <div className="mt-3 space-y-2">
-                {unknownHidden.map((id) => (
-                  <div key={id} className="flex items-center justify-between gap-2 text-footnote">
-                    <span className="text-label2 truncate min-w-0">{id}</span>
-                    <button className="btn btn-secondary btn-sm shrink-0" onClick={() => void unhide(id)} disabled={saving}>
-                      Show
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+          <div className="row row--top">
+            <span className="row-main">
+              <span className="row-sub block whitespace-normal">
+                {fmtInt(catalog.length - visibleCount)} models hidden. Hidden models return errors if requested
+                {unknownHidden.length > 0 && `. ${fmtInt(unknownHidden.length)} enabled ids are not in any catalog`}
+              </span>
+              {unknownHidden.length > 0 && (
+                <span className="block mt-3">
+                  {unknownHidden.map((id) => (
+                    <span key={id} className="flex items-center justify-between gap-4 py-1">
+                      <span className="mono text-footnote text-ink-2 truncate min-w-0">{id}</span>
+                      <button className="btn btn-secondary btn-sm shrink-0" onClick={() => void unhide(id)} disabled={saving}>
+                        Show
+                      </button>
+                    </span>
+                  ))}
+                </span>
+              )}
+            </span>
           </div>
         </div>
       )}
 
-      {/* visibility sheet — search + provider chips + switches */}
+      {/* visibility sheet — search, provider chips, one switch per model */}
       {drawer && (
         <Sheet
           wide
@@ -1162,50 +1194,41 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
             disabled: saving || draft.size === 0,
           }}
         >
-          <div className="sticky top-0 -mx-4 md:-mx-5 px-4 md:px-5 pt-2 pb-3 z-10 space-y-2.5" style={{ background: "rgb(28 28 30 / 0.98)", ...FROST24 }}>
+          <div className="sheet-sticky">
             <SearchField value={query} onChange={setQuery} placeholder="Search models" ariaLabel="Search models" />
             <div className="flex flex-wrap gap-2">
               <button className={`chip${tab === "all" ? " on" : ""}`} aria-pressed={tab === "all"} onClick={() => setTab("all")}>
                 All
               </button>
               {providers.map((p) => (
-                <button
-                  key={p}
-                  className={`chip${tab === p ? " on" : ""}`}
-                  aria-pressed={tab === p}
-                  onClick={() => setTab(p)}
-                >
+                <button key={p} className={`chip${tab === p ? " on" : ""}`} aria-pressed={tab === p} onClick={() => setTab(p)}>
                   {providerLabel(p)}
                 </button>
               ))}
             </div>
             {saveError && (
-              <p className="text-footnote" style={{ color: "var(--color-red)" }}>
+              <p className="text-footnote text-bad-ink" role="alert">
                 {saveError}
               </p>
             )}
           </div>
-          <div className="space-y-4">
+          <div className="stack">
             {shownProviders.map((prov) => {
               const list = (byProvider.get(prov) ?? []).filter(matches);
               if (list.length === 0) return null;
               return (
                 <div key={prov}>
-                  <div className="flex items-center gap-2 px-1 mb-1">
-                    <span className="flex items-center">
-                      <ProviderIcon provider={prov} size={12} color={providerColor(prov)} />
-                    </span>
-                    <span className="text-footnote text-label2">{providerLabel(prov)}</span>
+                  <div className="flex items-center gap-2 h-8 px-4 text-footnote text-ink-3">
+                    <ProviderIcon provider={prov} size={12} color={providerColor(prov)} />
+                    {providerLabel(prov)}
                   </div>
-                  <div className="card">
+                  <div>
                     {list.map((m) => (
                       <label key={qualified(m)} className="row cursor-pointer">
-                        <span className="text-footnote text-label truncate min-w-0 flex-1">{qualified(m)}</span>
-                        <Switch
-                          label={`Enable ${qualified(m)}`}
-                          checked={visibleOf(m)}
-                          onChange={() => toggle(qualified(m), visibleOf(m))}
-                        />
+                        <span className="row-main">
+                          <span className="mono text-footnote text-ink truncate">{qualified(m)}</span>
+                        </span>
+                        <Switch label={`Enable ${qualified(m)}`} checked={visibleOf(m)} onChange={() => toggle(qualified(m), visibleOf(m))} />
                       </label>
                     ))}
                   </div>
@@ -1230,19 +1253,11 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
           }}
         />
       )}
-    </section>
+    </>
   );
 }
 
 const qualified = (m: ModelInfo) => `${m.provider}/${m.id}`;
-
-/** A key's scope in words — "all clients" or "only these accounts" — naming
- *  accounts by label. An id only shows for an account that is no longer
- *  configured; a label that looks like an email is a login, not a name. */
-function scopeText(k: ApiKey, labelOf?: (id: string) => string | undefined): string {
-  if (!k.accounts || k.accounts.length === 0) return "all clients";
-  return `only ${k.accounts.map((id) => displayAccountScope(id, labelOf?.(id))).join(", ")}`;
-}
 
 /* ---------- routing ---------- */
 
@@ -1261,7 +1276,7 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
   const save = async () => {
     if (!routing) return;
     if (!isDuration(cooldown)) {
-      setSaveError("Skip duration should look like 5m, 90s or 1h — not a bare number.");
+      setSaveError("Skip duration should look like 5m, 90s or 1h, not a bare number");
       return;
     }
     setSaving(true);
@@ -1280,119 +1295,120 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
 
   if (!routing) {
     return (
-      <section>
-        <h2 className="sec-h">Routing</h2>
+      <>
+        <SectionHead title="Routing" />
         {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
-        {!res.error && <Skeleton h={60} />}
-      </section>
+        {!res.error && <Skeleton h={80} />}
+      </>
     );
   }
 
   const pins = Object.entries(routing.model_providers ?? {});
 
   return (
-    <section>
-      <div className="flex items-center justify-between gap-3 mb-2">
-        <h2 className="sec-h !mb-0">Routing</h2>
-        <button className="btn btn-primary btn-sm" onClick={() => void save()} disabled={saving}>
-          {saving ? "Saving…" : "Save"}
-        </button>
-      </div>
+    <>
+      <SectionHead
+        title="Routing"
+        action={
+          <button className="btn btn-secondary btn-sm" onClick={() => void save()} disabled={saving}>
+            {saving ? "Saving…" : "Save"}
+          </button>
+        }
+      />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       <div className="card">
         {saveError && (
-          <p className="row !min-h-0 !py-2.5 text-footnote" style={{ color: "var(--color-red)" }}>
+          <p className="row text-footnote text-bad-ink" role="alert">
             {saveError}
           </p>
         )}
-        <div className="row !block !py-3">
-          <div className="flex items-center gap-3">
-            <span className="text-callout text-label">Strategy</span>
-            <span className="ml-auto">
-              <MenuButton
-                ariaLabel="Strategy"
-                align="right"
-                items={[
-                  { value: "fill-first", label: "Use one account until it's full" },
-                  { value: "round-robin", label: "Spread requests across accounts" },
-                ]}
-                value={routing.strategy}
-                onChange={(v) => res.set({ ...routing, strategy: v })}
-              />
-            </span>
-          </div>
-          <p className="mt-1 text-caption text-label2">
-            Fill-first drains one account before using the next; round-robin spreads every request.
-          </p>
+        <div className="row row--top">
+          <SettingLabel title="Strategy" sub="Fill-first drains one account before using the next. Round-robin spreads every request" />
+          <MenuButton
+            ariaLabel="Strategy"
+            align="right"
+            items={[
+              { value: "fill-first", label: "Use one account until it's full" },
+              { value: "round-robin", label: "Spread requests across accounts" },
+            ]}
+            value={routing.strategy}
+            onChange={(v) => res.set({ ...routing, strategy: v })}
+          />
         </div>
-        <div className="row !block !py-3">
-          <div className="flex items-center gap-3">
-            <span className="text-callout text-label flex-1 min-w-0">Keep sessions on one account</span>
-            <Switch
-              label="Keep sessions on one account"
-              checked={routing.session_affinity}
-              onChange={(v) => res.set({ ...routing, session_affinity: v })}
-            />
-          </div>
-          <p className="mt-1 text-caption text-label2">
-            The same session stays on one account, so a conversation never jumps mid-thread.
-          </p>
+        <div className="row row--top">
+          <SettingLabel title="Keep sessions on one account" sub="The same session stays on one account, so a conversation never jumps mid-thread" />
+          <Switch
+            label="Keep sessions on one account"
+            checked={routing.session_affinity}
+            onChange={(v) => res.set({ ...routing, session_affinity: v })}
+          />
         </div>
-        <div className="row !block !py-3">
-          <div className="flex items-center gap-3">
-            <span className="text-callout text-label flex-1 min-w-0">Failover attempts</span>
-            <NumField
-              value={routing.failover.max_attempts}
-              min={1}
-              onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
-            />
-          </div>
-          <p className="mt-1 text-caption text-label2">
-            How many tries one request gets before its error is returned.
-          </p>
+        <div className="row row--top">
+          <SettingLabel title="Failover attempts" sub="How many tries one request gets before its error is returned" />
+          <NumField
+            value={routing.failover.max_attempts}
+            min={1}
+            onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
+          />
         </div>
-        <div className="row !block !py-3">
-          <div className="flex items-center gap-3">
-            <label className="text-callout text-label flex-1 min-w-0" htmlFor="fo-cooldown">
-              Cooldown
-            </label>
-            <input
-              id="fo-cooldown"
-              value={cooldownEdit ?? shortCooldown(routing?.failover.cooldown ?? "")}
-              onFocus={() => setCooldownEdit(routing?.failover.cooldown ?? "")}
-              onBlur={() => setCooldownEdit(null)}
-              onChange={(e) => {
-                const text = e.target.value;
-                setCooldownEdit(text);
-                if (routing && isDuration(text)) res.set({ ...routing, failover: { ...routing.failover, cooldown: text } });
-              }}
-              placeholder="5m"
-              className="field w-24 tnum text-right"
-              style={isDuration(cooldown) ? undefined : { boxShadow: "0 0 0 1.5px rgb(255 69 58 / 0.55)" }}
-            />
-          </div>
-          <p className="mt-1 text-caption text-label2">
-            {isDuration(cooldown)
-              ? "How long a quota- or auth-failed account is skipped before it is tried again."
-              : "Use a duration like 5m, 90s or 1h."}
-          </p>
+        <div className="row row--top">
+          <SettingLabel
+            title="Cooldown"
+            htmlFor="fo-cooldown"
+            sub={
+              isDuration(cooldown)
+                ? "How long a quota- or auth-failed account is skipped before it is tried again"
+                : "Use a duration like 5m, 90s or 1h"
+            }
+          />
+          <input
+            id="fo-cooldown"
+            value={cooldownEdit ?? shortCooldown(routing?.failover.cooldown ?? "")}
+            onFocus={() => setCooldownEdit(routing?.failover.cooldown ?? "")}
+            onBlur={() => setCooldownEdit(null)}
+            onChange={(e) => {
+              const text = e.target.value;
+              setCooldownEdit(text);
+              if (routing && isDuration(text)) res.set({ ...routing, failover: { ...routing.failover, cooldown: text } });
+            }}
+            placeholder="5m"
+            className={`field w-24 mono text-right ${isDuration(cooldown) ? "" : "field--bad"}`}
+          />
         </div>
         {pins.length > 0 && (
-          <div className="row !block !py-3">
-            <span className="block text-footnote text-label2 mb-2">Pinned routes</span>
-            <div className="space-y-1.5">
+          <div className="row row--top">
+            <span className="row-sub flex-1">Pinned routes</span>
+            <span className="stack--tight flex flex-col items-end min-w-0">
               {pins.map(([m, p]) => (
-                <div key={m} className="flex items-baseline gap-2 text-footnote min-w-0">
-                  <span className="text-label truncate min-w-0">{m}</span>
-                  <span className="text-label2 shrink-0">→</span>
-                  <span className="text-label2 shrink-0">{providerLabel(p)}</span>
-                </div>
+                <span key={m} className="text-footnote min-w-0 flex items-baseline gap-2 justify-end">
+                  <span className="mono text-ink truncate" title={m}>
+                    {m}
+                  </span>
+                  <span className="text-ink-3 shrink-0" aria-hidden>→</span>
+                  <span className="text-ink-2 shrink-0">{providerLabel(p)}</span>
+                </span>
               ))}
-            </div>
+            </span>
           </div>
         )}
       </div>
-    </section>
+    </>
+  );
+}
+
+/** A setting's name and what it does, beside its control. */
+function SettingLabel({ title, sub, htmlFor }: { title: string; sub: string; htmlFor?: string }) {
+  return (
+    <span className="row-main">
+      {htmlFor ? (
+        <label className="row-title" htmlFor={htmlFor}>
+          {title}
+        </label>
+      ) : (
+        <span className="row-title">{title}</span>
+      )}
+      <span className="row-sub block whitespace-normal">{sub}</span>
+    </span>
   );
 }
 
@@ -1448,7 +1464,7 @@ function NumField({
         if (Number.isFinite(n) && n >= min) onChange(Math.floor(n));
       }}
       onBlur={() => setEdit(null)} // snap back to the value that will be saved
-      className="field w-20 tnum text-right"
+      className="field w-20 mono text-right"
     />
   );
 }
@@ -1467,32 +1483,32 @@ function AccessSection({
   const settings = res.data;
 
   return (
-    <section>
-      <h2 className="sec-h">Access</h2>
+    <>
+      <SectionHead title="Access" />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {settings === null ? (
-        !res.error && <Skeleton h={60} />
+        !res.error && <Skeleton h={80} />
       ) : (
         <div className="card">
           {[
-            ["Gateway trust", settings.auth.auth_mode === "gateway" ? "gateway trust" : "password"],
+            ["Gateway trust", settings.auth.auth_mode === "gateway" ? "Gateway trust" : "Password"],
             ["Address", `${settings.bind.host}:${settings.bind.port}`],
             ...(version !== "" ? [["Version", version] as [string, string]] : []),
             ...(uptime !== null ? [["Uptime", fmtUptime(uptime)] as [string, string]] : []),
           ].map(([label, value]) => (
-            <div key={label} className="row !py-3">
-              <span className="text-callout text-label2">{label}</span>
-              <span className="ml-auto text-footnote text-label tnum truncate" title={value}>{value}</span>
+            <div key={label} className="row">
+              <span className="row-sub flex-1">{label}</span>
+              <span className="text-footnote text-ink tnum truncate" title={value}>
+                {value}
+              </span>
             </div>
           ))}
           {settings.first_run && (
-            <p className="row !min-h-0 !py-2.5 text-footnote" style={{ color: "var(--color-orange)" }}>
-              no config.yaml yet — defaults are in use
-            </p>
+            <p className="list-foot list-foot--line text-warn">No config.yaml yet, defaults are in use</p>
           )}
         </div>
       )}
-    </section>
+    </>
   );
 }
 
@@ -1512,7 +1528,7 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
 
   const save = async () => {
     if (!text.trim()) {
-      setError("The config is empty — nothing was saved.");
+      setError("The config is empty, nothing was saved");
       return;
     }
     setSaving(true);
@@ -1525,12 +1541,12 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
       const reasons = reply.restart_reasons ?? [];
       if (reply.restart_required) {
         setNotice({
-          text: `Saved. Restart hangar to apply ${reasons.length > 0 ? reasons.join(", ") : "the new settings"}.`,
+          text: `Saved. Restart hangar to apply ${reasons.length > 0 ? reasons.join(", ") : "the new settings"}`,
           restart: true,
         });
-        toast("ok", "Config saved — restart to apply");
+        toast("ok", "Config saved, restart to apply");
       } else {
-        setNotice({ text: "Saved. The new config is live.", restart: false });
+        setNotice({ text: "Saved. The new config is live", restart: false });
         toast("ok", "Config saved");
       }
       onSaved();
@@ -1542,60 +1558,52 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
   };
 
   return (
-    <section>
-      <div className="flex items-center justify-between gap-3 mb-2">
-        <h2 className="sec-h !mb-0">Config file</h2>
-        <button className="btn btn-primary btn-sm" onClick={() => void save()} disabled={saving || res.data === null}>
-          {saving ? "Saving…" : "Save"}
-        </button>
-      </div>
+    <>
+      <SectionHead
+        title="Config file"
+        action={
+          <button className="btn btn-secondary btn-sm" onClick={() => void save()} disabled={saving || res.data === null}>
+            {saving ? "Saving…" : "Save"}
+          </button>
+        }
+      />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
-        !res.error && <Skeleton h={140} />
+        !res.error && <Skeleton h={160} />
       ) : (
         <>
           <div className="card">
-            <div className="row !block !py-3">
-              <textarea
-                aria-label="config.yaml"
-                spellCheck={false}
-                value={text}
-                onChange={(e) => {
-                  setDraft(e.target.value);
-                  setNotice(null);
-                }}
-                className="field w-full"
-                style={{
-                  minHeight: 320,
-                  resize: "vertical",
-                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                  fontSize: 12,
-                  lineHeight: 1.55,
-                  whiteSpace: "pre",
-                  overflowX: "auto",
-                }}
-              />
-            </div>
+            <textarea
+              aria-label="config.yaml"
+              spellCheck={false}
+              value={text}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                setNotice(null);
+              }}
+              className="field w-full mono"
+              style={{ minHeight: 320, resize: "vertical", fontSize: 13, lineHeight: 1.6, whiteSpace: "pre", overflowX: "auto" }}
+            />
           </div>
-          <p className="mt-2 px-1 text-caption text-label2">
-            Everything the panel does not expose lives here. The gateway secret and key hashes stay masked; saving keeps the stored values.
+          <p className="text-caption text-ink-3 mt-3">
+            Everything the panel does not expose lives here. The gateway secret and key hashes stay masked; saving keeps the stored
+            values
           </p>
           {error && (
-            <p className="mt-2 px-1 text-footnote" style={{ color: "var(--color-red)" }}>
+            <p className="notice text-bad-ink mt-2" role="alert">
+              <Glyph name="alert" />
               {error}
             </p>
           )}
           {notice && (
-            <p
-              className="mt-2 px-1 text-footnote"
-              style={{ color: notice.restart ? "var(--color-orange)" : "var(--color-green)" }}
-            >
+            <p className={`notice mt-2 ${notice.restart ? "text-warn" : "text-ok"}`} role="status">
+              <Glyph name={notice.restart ? "alert" : "check"} />
               {notice.text}
             </p>
           )}
         </>
       )}
-    </section>
+    </>
   );
 }
 
@@ -1606,19 +1614,4 @@ function fmtUptime(seconds: number): string {
   if (days > 0) return `${days}d ${hours}h`;
   if (hours > 0) return `${hours}h ${minutes}m`;
   return `${Math.max(minutes, 1)}m`;
-}
-
-/* ---------- primitives ---------- */
-
-function ErrorStrip({ text, onRetry, busy }: { text: string; onRetry: () => void; busy: boolean }) {
-  return (
-    <div className="flex flex-wrap items-center gap-3 py-2.5">
-      <span className="text-footnote" style={{ color: "var(--color-red)" }}>
-        {text}
-      </span>
-      <button className="btn btn-secondary btn-sm" onClick={onRetry} disabled={busy}>
-        {busy ? "Retrying…" : "Retry"}
-      </button>
-    </div>
-  );
 }

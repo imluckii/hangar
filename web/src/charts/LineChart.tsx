@@ -2,7 +2,7 @@ import { useId, useEffect, useMemo, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, clampHover } from "./scale";
 import { runPath, type Point } from "./smooth";
-import { CHART_MARGIN, AXIS_FONT_SIZE, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, FROST24, gidSlug, axisLeft } from "./theme";
+import { CHART_MARGIN, AXIS_FONT, AXIS_FONT_SIZE, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, axisLeft, monoWidth } from "./theme";
 import { GRID_LINES } from "./theme";
 import { useMeasure } from "./useMeasure";
 import { ProviderIcon } from "../components/ui";
@@ -30,9 +30,16 @@ interface Props {
 const hasValue = (v: number | null | undefined): v is number =>
   typeof v === "number" && Number.isFinite(v);
 
-/** Multi-line speed chart — Apple Health vocabulary: 2px rounded strokes,
- *  a soft gradient under each line, a frosted scrub tooltip. */
-export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: Props) {
+/** 16px between two names in the label column, at 12px mono. */
+const LABEL_STEP = 16;
+
+/**
+ * Multi-line chart: one 2px line per series, and no legend to match by eye —
+ *  each line names itself in a column just past the plot's right edge, at
+ *  the height where it ends. A series with nothing in the range still names
+ *  itself there, dimmed, so a pinned model never silently vanishes.
+ */
+export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
   const hintId = useId();
 
@@ -52,8 +59,13 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
     [lines],
   );
 
-  // the gutter grows to fit the widest compact tick — labels never clip left
-  const m = { ...CHART_MARGIN, left: axisLeft(yMax, GRID_LINES) };
+  // A series with nothing in the range names itself "… · no data" where the
+  // column has room for those words; on a narrow chart the dimmed name alone
+  // says it (its tooltip spells it out).
+  const empty = new Set(lines.filter((l) => !l.values.some(hasValue)).map((l) => l.key));
+  const saysNoData = empty.size > 0 && width >= 600;
+  const labelW = Math.max(48, ...lines.map((l) => monoWidth(l.label + (saysNoData && empty.has(l.key) ? " · no data" : ""))));
+  const m = { ...CHART_MARGIN, left: axisLeft(yMax, GRID_LINES), right: Math.min(176, Math.round(labelW) + 20) };
   const plotW = Math.max(0, width - m.left - m.right);
   const plotH = Math.max(1, height - m.top - m.bottom);
   const band = groups.length ? plotW / groups.length : plotW;
@@ -84,36 +96,15 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
     });
   }, [lines, groups.length, band, yMax, plotH, m.left, m.top]);
 
-  // gradient fills under each line (entrance renders once, no per-frame churn)
-  const grads = useMemo(() => {
-    const base = m.top + plotH;
-    return series.map((s) => ({
-      key: s.key,
-      color: s.color,
-      d: s.runs
-        .filter((r) => r.length > 1)
-        .map((r) => {
-          const down = `${r[r.length - 1].x},${base}`;
-          const back = r[0].x;
-          return `${runPath(r)} L${down} L${back},${base} Z`;
-        })
-        .join(" "),
-    }));
-  }, [series, plotH, m.top]);
-
-  // direct labels: each line names itself just inside the plot's right edge
-  // (anchored end so long names grow leftward). Collision-resolved top to
-  // bottom and clamped vertically inside the svg. The plot box stays
-  // pixel-identical to the Usage chart above. A series with no data in the
-  // range still names itself, dimmed, at the top — pinned models never
-  // silently vanish.
+  // the name column: each line's name sits at the height where the line ends,
+  // nudged apart where two end together and clamped inside the plot
   const endLabels = useMemo(() => {
     const pts = series
       .filter((s) => s.runs.length > 0)
       .map((s) => {
         const run = s.runs[s.runs.length - 1];
         const label = lines.find((l) => l.key === s.key)?.label ?? s.key;
-        return { key: s.key, color: s.color, label, x: run[run.length - 1].x, y: run[run.length - 1].y, dim: false };
+        return { key: s.key, color: s.color, label, y: run[run.length - 1].y, dim: false };
       })
       .sort((a, b) => a.y - b.y);
     const noData = series
@@ -121,24 +112,20 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
       .map((s, i) => ({
         key: s.key,
         color: s.color,
-        label: `${lines.find((l) => l.key === s.key)?.label ?? s.key} · no data`,
-        x: 0,
-        y: m.top + 6 + i * 14,
+        label: lines.find((l) => l.key === s.key)?.label ?? s.key,
+        y: m.top + i * LABEL_STEP,
         dim: true,
       }));
-    const min = m.top + 6 + noData.length * 14;
-    const max = m.top + plotH - 4;
-    const right = width - m.right - 2;
-    for (const p of noData) p.x = right;
+    const min = m.top + noData.length * LABEL_STEP;
+    const max = m.top + plotH - 2;
     let prev = -Infinity;
     for (const p of pts) {
       const yy = Math.max(min, Math.min(max, p.y));
-      p.y = Math.max(yy, prev + 14);
+      p.y = Math.max(yy, prev + LABEL_STEP);
       prev = p.y;
-      p.x = Math.min(p.x, right);
     }
-    return [...pts, ...noData];
-  }, [series, lines, m.top, plotH, width, m.right]);
+    return [...noData, ...pts];
+  }, [series, lines, m.top, plotH]);
 
   // stale hover after a data change (31 → 30 buckets) would point off-canvas,
   // so the index is tagged with the bucket signature and discarded on change
@@ -191,8 +178,6 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
     setHover(next);
   };
 
-  const solo = lines.length === 1;
-
   // The tooltip's rows: the lines that measured something in the hovered
   // bucket, in their standing order. A model unused that day has no row —
   // never a placeholder — and a bucket nothing measured says so once.
@@ -203,6 +188,8 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
       if (hasValue(v)) scrubbed.push({ line, value: v });
     }
   }
+
+  const labelX = width - m.right + 12;
 
   return (
     <div
@@ -218,89 +205,59 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
     >
       {width > 0 && (
         <svg width={width} height={height} aria-hidden="true" focusable="false">
-          <defs>
-            {grads.map((g) => (
-              <linearGradient key={g.key} id={gidSlug("lg", ariaLabel, g.key)} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={g.color} stopOpacity="0.22" />
-                <stop offset="100%" stopColor={g.color} stopOpacity="0" />
-              </linearGradient>
-            ))}
-          </defs>
           <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} />
 
-          {grads.map((g) => (
-            <path
-              key={`fill-${g.key}`}
-              d={g.d}
-              fill={`url(#${gidSlug("lg", ariaLabel, g.key)})`}
-              className="chart-line"
-            />
-          ))}
-
           {series.map((l) => (
-            <g key={`${ariaLabel}-${l.key}`} className="chart-line">
+            <g key={`${ariaLabel}-${l.key}`}>
               {l.runs.map((run, ri) => (
                 <path
                   key={ri}
                   d={runPath(run)}
                   fill="none"
                   stroke={l.color}
-                  strokeWidth={2.25}
+                  strokeWidth={2}
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  opacity={active != null ? 0.4 : 1}
-                  style={{ transition: "opacity .15s" }}
+                  opacity={active != null ? 0.35 : 1}
+                  style={{ transition: "opacity var(--motion-fast) var(--ease-out)" }}
                 />
               ))}
             </g>
           ))}
 
-          {/* the lines name themselves at their ends, inside the plot */}
+          {/* each line names itself in the column past the plot */}
           {endLabels.map((p) => (
             <text
               key={p.key}
-              x={p.x}
-              y={p.y + 3.5}
-              textAnchor="end"
+              x={labelX}
+              y={p.y + 4}
+              textAnchor="start"
               fontSize={AXIS_FONT_SIZE}
-              fontWeight={600}
+              fontFamily={AXIS_FONT}
+              fontWeight={500}
               fill={p.color}
-              opacity={active == null ? (p.dim ? 0.45 : 0.95) : p.dim ? 0.3 : 0.55}
-              style={{ transition: "opacity .15s" }}
+              opacity={active == null ? (p.dim ? 0.5 : 1) : p.dim ? 0.35 : 0.7}
+              style={{ transition: "opacity var(--motion-fast) var(--ease-out)" }}
             >
-              {p.label}
+              {p.dim && saysNoData ? `${p.label} · no data` : p.label}
+              {p.dim && !saysNoData && <title>{`${p.label}: no data in this range`}</title>}
             </text>
           ))}
 
           {active != null && (
             <>
-              <line
-                x1={xAt(active)}
-                x2={xAt(active)}
-                y1={m.top}
-                y2={m.top + plotH}
-                stroke={SCRUB_COLOR}
-                strokeWidth={1.5}
-              />
+              <line x1={xAt(active)} x2={xAt(active)} y1={m.top} y2={m.top + plotH} stroke={SCRUB_COLOR} strokeWidth={1.5} />
               {lines.map((l) => {
                 const v = l.values[active];
                 if (!hasValue(v)) return null;
                 return (
-                  <circle
-                    key={l.key}
-                    cx={xAt(active)}
-                    cy={y(v)}
-                    r={4.5}
-                    fill={seriesColor(l.color)}
-                    stroke={DOT_RING}
-                    strokeWidth={2}
-                  />
+                  <circle key={l.key} cx={xAt(active)} cy={y(v)} r={4} fill={seriesColor(l.color)} stroke={DOT_RING} strokeWidth={2} />
                 );
               })}
             </>
           )}
 
-          <XLabels groups={groups} band={band} left={m.left} y={height - 7} width={width} />
+          <XLabels groups={groups} band={band} left={m.left} y={height - 8} width={width - m.right} />
 
           <rect
             x={m.left}
@@ -338,34 +295,21 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
               ? scrubbed.map(({ line, value }) => `${line.label} ${valueFmt(value)}`).join(", ")
               : "no data"
           }`}
-          style={{
-            left: tip.left,
-            transform: tip.transform,
-            maxWidth: tip.width,
-            ...FROST24,
-          }}
+          style={{ left: tip.left, transform: tip.transform, maxWidth: tip.width }}
         >
-          <div className="text-caption text-label2 mb-1">{groups[active].label}</div>
-          {scrubbed.length === 0 && (
-            <div className="text-footnote text-label2 leading-5">No data</div>
-          )}
+          <div className="text-caption text-ink-3 mb-1">{groups[active].label}</div>
+          {scrubbed.length === 0 && <div className="text-footnote text-ink-2 leading-5">No data</div>}
           {scrubbed.map(({ line, value }) => (
-            <div key={line.key} className="flex items-baseline justify-between gap-5 leading-5">
-              <span className="flex items-center gap-1.5 text-footnote text-label2 min-w-0">
+            <div key={line.key} className="flex items-center justify-between gap-5 leading-5">
+              <span className="flex items-center gap-2 text-footnote text-ink-2 min-w-0">
                 {line.icon ? (
-                  <span className="flex items-center">
-                    <ProviderIcon provider={line.icon} size={12} color={seriesColor(line.color)} />
-                  </span>
+                  <ProviderIcon provider={line.icon} size={12} color={seriesColor(line.color)} />
                 ) : (
-                  <i className="dot !w-2 !h-2" style={{ background: seriesColor(line.color) }} />
+                  <i className="dot" style={{ width: 8, height: 8, background: seriesColor(line.color) }} />
                 )}
                 <span className="truncate">{line.label}</span>
               </span>
-              <span
-                className={`tnum font-semibold text-label shrink-0 ${solo ? "text-[17px]" : "text-[15px]"}`}
-              >
-                {valueFmt(value)}
-              </span>
+              <span className="tnum font-medium text-ink text-footnote shrink-0">{valueFmt(value)}</span>
             </div>
           ))}
         </div>
@@ -392,9 +336,7 @@ export function LineChart({ groups, lines, height = 150, valueFmt, ariaLabel }: 
               <th scope="row">{g.label}</th>
               {lines.map((l) => {
                 const v = l.values[gi];
-                return (
-                  <td key={l.key}>{hasValue(v) ? valueFmt(v) : "no data"}</td>
-                );
+                return <td key={l.key}>{hasValue(v) ? valueFmt(v) : "no data"}</td>;
               })}
             </tr>
           ))}

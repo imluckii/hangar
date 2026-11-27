@@ -13,7 +13,7 @@ const SHOWN = 6;
 
 /**
  * Streaming quality: the gap chart leads (it is the section's primary
- * chart, and the first card on the page), then what the gaps added up to,
+ * chart, and the first card on the page) beside what the gaps added up to,
  * then each model's speed and stalls. The bars are not a table: every model
  * shares one scale, so a longer bar is a rougher stream at a glance, and
  * the figures sit on the row so nothing has to be read off an axis.
@@ -33,7 +33,7 @@ export function StreamSection({ streams }: { streams: StreamInsight[] }) {
   if (streams.length === 0) {
     return (
       <div className="card">
-        <Empty note="No streamed replies with a gap to measure in this range — a one-token reply has none" />
+        <Empty note="No streamed replies with a gap to measure in this range. A one-token reply has none" />
       </div>
     );
   }
@@ -43,14 +43,14 @@ export function StreamSection({ streams }: { streams: StreamInsight[] }) {
     const p50 = Math.max(0, toCount(s.gap_p50_ms));
     const p95 = Math.max(p50, toCount(s.gap_p95_ms));
     return (
-      <div key={`${s.provider}/${s.model}`} className="row rank-row !block !py-2.5">
-        <div className="flex items-baseline justify-between gap-3">
-          <ModelTitle model={s.model} provider={s.provider} grow />
-          <span className="tnum text-footnote text-label shrink-0 whitespace-nowrap" title="median gap → 95th-percentile gap">
-            {fmtMs(p50)} <span className="text-label3" aria-hidden>→</span> {fmtMs(p95)}
+      <div key={`${s.provider}/${s.model}`} className="row rank-row">
+        <div className="rk-line">
+          <ModelTitle model={s.model} provider={s.provider} />
+          <span className="mono text-footnote text-ink shrink-0 whitespace-nowrap ml-auto" title="Median gap, then 95th-percentile gap">
+            {fmtMs(p50)} <span className="text-ink-3" aria-hidden>→</span> {fmtMs(p95)}
           </span>
         </div>
-        <div className="gapbar mt-2" style={{ "--bar": color } as CSSProperties} aria-hidden>
+        <div className="gapbar" style={{ "--bar": color } as CSSProperties} aria-hidden>
           <i className="p95" style={{ transform: `scaleX(${p95 / scale})` }} />
           <i className="p50" style={{ transform: `scaleX(${p50 / scale})` }} />
         </div>
@@ -67,7 +67,7 @@ export function StreamSection({ streams }: { streams: StreamInsight[] }) {
       title={<ModelTitle model={s.model} provider={s.provider} />}
       value={`${fmtRate(s.tps_p50)} tok/s`}
       meta={
-        <span style={s.stall_requests > 0 ? { color: "var(--color-orange)" } : undefined}>
+        <span className={s.stall_requests > 0 ? "text-warn" : undefined}>
           {fmtInt(toCount(s.streams))} streams ·{" "}
           {s.stall_requests > 0
             ? `${fmtInt(toCount(s.stall_requests))} stalled · ${fmtInt(toCount(s.stalls))} stalls`
@@ -80,58 +80,57 @@ export function StreamSection({ streams }: { streams: StreamInsight[] }) {
   );
 
   return (
-    <div className="space-y-3">
-      {/* the chart: each model's gap, p50 solid and p95 light, on one scale */}
-      <div className="card list-cq">
-        <div className="row !min-h-0 !py-2.5">
-          <span className="text-footnote font-semibold text-label">Gap between tokens</span>
-          <span className="ml-auto flex items-center gap-3 text-caption text-label2 tnum">
-            <span className="flex items-center gap-1.5"><i className="swatch" aria-hidden />p50</span>
-            <span className="flex items-center gap-1.5"><i className="swatch light" aria-hidden />p95</span>
-          </span>
+    <div className="stack">
+      {/* the chart, beside what the gaps added up to over the whole range */}
+      <div className="duo duo--flush">
+        <div className="card list-cq span-8">
+          <div className="list-head">
+            <span>Gap between tokens</span>
+            <span className="list-head-meta">
+              <span className="flex items-center gap-2"><i className="swatch" aria-hidden />p50</span>
+              <span className="flex items-center gap-2"><i className="swatch light" aria-hidden />p95</span>
+            </span>
+          </div>
+          {streams.slice(0, SHOWN).map(gapRow)}
+          {streams.length > SHOWN && (
+            <Fold
+              open={gapsOpen}
+              collapsedPx={BOARD_PEEK_PX}
+              board
+              moreLabel={showMore(streams.length - SHOWN, "model")}
+              lessLabel="Show fewer"
+              onToggle={() => setGapsOpen((v) => !v)}
+            >
+              {streams.slice(SHOWN).map(gapRow)}
+            </Fold>
+          )}
         </div>
-        {streams.slice(0, SHOWN).map(gapRow)}
-        {streams.length > SHOWN && (
-          <Fold
-            open={gapsOpen}
-            collapsedPx={BOARD_PEEK_PX}
-            board
-            moreLabel={showMore(streams.length - SHOWN, "model")}
-            lessLabel="Show fewer"
-            onToggle={() => setGapsOpen((v) => !v)}
-          >
-            {streams.slice(SHOWN).map(gapRow)}
-          </Fold>
-        )}
-      </div>
 
-      {/* what the gaps added up to over the whole range */}
-      <div className="card">
-        <div className="grid grid-cols-2 gap-4 p-4">
-          <Figure label="Streams measured" value={fmtInt(totals.streams)} sub="streamed replies with a gap" />
-          <Figure
-            label="Stalled"
-            value={<span style={stalled ? { color: "var(--color-orange)" } : undefined}>{fmtInt(totals.stalled)}</span>}
-            sub={stalled ? `${fmtPct(totals.stalled, totals.streams, 0)} of streams` : "none in this range"}
-          />
-          <Figure
-            label="Stalls"
-            value={fmtInt(totals.stalls)}
-            sub="a gap over 2s between tokens"
-          />
-          <Figure
-            label="Output speed"
-            value={speed ? (speed.min === speed.max ? fmtRate(speed.max) : `${fmtRate(speed.min)}–${fmtRate(speed.max)}`) : "—"}
-            sub="tok/s · each model’s median"
-          />
+        <div className="card span-4">
+          <div className="stat-grid">
+            <Figure big={false} label="Streams" value={fmtInt(totals.streams)} sub="Replies with a gap measured" />
+            <Figure
+              big={false}
+              label="Stalled"
+              value={<span className={stalled ? "text-warn" : undefined}>{fmtInt(totals.stalled)}</span>}
+              sub={stalled ? `${fmtPct(totals.stalled, totals.streams, 0)} of streams` : "None in this range"}
+            />
+            <Figure big={false} label="Stalls" value={fmtInt(totals.stalls)} sub="Gaps over 2s" />
+            <Figure
+              big={false}
+              label="Output speed"
+              value={speed ? (speed.min === speed.max ? fmtRate(speed.max) : `${fmtRate(speed.min)}–${fmtRate(speed.max)}`) : "—"}
+              sub="Tok/s, median per model"
+            />
+          </div>
         </div>
       </div>
 
       {/* speed and stalls, model by model: the fastest sets the bar */}
       <div className="card list-cq">
-        <div className="row !min-h-0 !py-2.5">
-          <span className="text-footnote font-semibold text-label">Output speed</span>
-          <span className="ml-auto text-caption text-label2 tnum">tok/s · median per model</span>
+        <div className="list-head">
+          <span>Output speed</span>
+          <span className="list-head-meta">Tok/s, median per model</span>
         </div>
         {bySpeed.slice(0, SHOWN).map(speedRow)}
         {bySpeed.length > SHOWN && (

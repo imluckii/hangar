@@ -27,9 +27,11 @@ from browser_smoke import CHROME, OUT  # noqa: E402
 from mock_panel import MockPanel, plan_limits_fixture  # noqa: E402
 
 PASSWORD = "any-password-the-mock-accepts"
-ORANGE = "rgb(255, 159, 10)"
-GREEN = "rgb(48, 209, 88)"
-RED = "rgb(255, 69, 58)"
+# the panel's semantic colors (index.css: --color-warn / ok / bad, ink-2)
+ORANGE = "rgb(233, 162, 59)"
+GREEN = "rgb(79, 191, 138)"
+RED = "rgb(234, 96, 86)"
+NEUTRAL = "rgb(170, 163, 152)"
 WIDTHS = [(320, 568), (390, 844), (768, 1024), (1440, 900)]
 
 
@@ -197,7 +199,7 @@ async def main():
                 codex = await plan_card(page, "Codex Plus").inner_text()
                 check("/h" not in codex and "estimate" not in codex, "a header-only account must not grow a forecast")
                 caption = await section(page, "Plan limits").inner_text()
-                check("forecast lines are estimates" in caption, "the section does not say its forecast lines are estimates")
+                check("Forecast lines are estimates" in caption, "the section does not say its forecast lines are estimates")
             await step("every forecast verdict renders on its Plan limits card: burn rate, projected time, resets before full, full now, "
                        "not rising, confidence, last seen, estimate; none on a header-only account", forecast_verdicts)
 
@@ -286,7 +288,7 @@ async def main():
             async def plan_windows():
                 plans = section(page, "Plan limits")
                 text = await plans.inner_text()
-                check("last 30 days" in text, "the section does not say it covers the last 30 days")
+                check("Last 30 days" in text, "the section does not say it covers the last 30 days")
                 card = plans.locator(".quota-card").filter(has_text="OpenCode Plus")
                 body = await card.inner_text()
                 check("cycle began" in body and "289 checks" in body, "windows do not show since when and on how many checks")
@@ -355,7 +357,7 @@ async def main():
                     check(piece in text, f"{piece!r} is missing from the timeline")
                 check("Zai · 5-hour window" in text, "a removed window lost its name")
                 colors = await card.locator(".tl-dot").evaluate_all("els => els.slice(0, 5).map(e => getComputedStyle(e).backgroundColor)")
-                check(colors[0] == GREEN and colors[1].startswith("rgba(235, 235, 245") and colors[2] == RED and colors[3] == ORANGE,
+                check(colors[0] == GREEN and colors[1] == NEUTRAL and colors[2] == RED and colors[3] == ORANGE,
                       f"change kinds do not carry their colors: {colors}")
                 await tap(page, card.get_by_role("button", name="Show 2 more changes", exact=True))
                 await expect(card.locator(".timeline > li")).to_have_count(8)

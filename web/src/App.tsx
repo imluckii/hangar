@@ -2,8 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
-import { AppMark, Glyph, type IconName } from "./components/ui";
-import { FROST24, FROST40 } from "./charts/theme";
+import { BrandMark, Glyph, type IconName } from "./components/ui";
 import type { RangeId } from "./lib/ranges";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
@@ -20,7 +19,7 @@ type Gate = "loading" | "ok" | "gateway" | "firstrun" | "password" | "offline";
 
 type Shell = "usage" | "insights" | "ops" | "tower";
 
-/** Sidebar + tab bar share one vocabulary: id, icon, one word. Insights is
+/** Sidebar + dock share one vocabulary: id, icon, one word. Insights is
  *  Usage's deeper read, so it sits beside it; Live keeps last place as the
  *  passive feed. */
 const NAV_MAIN: [Shell, IconName, string][] = [
@@ -170,27 +169,27 @@ export default function App() {
   const retry = () => check(true);
 
   if (gate === "loading") {
-    return <Splash note="connecting" />;
+    return <Splash note="Connecting to the engine" />;
   }
   if (gate === "offline") {
-    return <Splash note="can’t reach the engine — check the service and retry" retry={retry} />;
+    return <Splash note="Can’t reach the engine. Check the service, then retry" retry={retry} />;
   }
   if (gate === "firstrun") {
     return (
       <LoginView
         mode="set"
         onSuccess={onAuthed}
-        note="first run — set the admin password to finish setup"
+        note="First run: set the admin password to finish setup"
       />
     );
   }
   if (gate === "password") {
-    return <LoginView onSuccess={onAuthed} note="this instance uses password auth — sign in to continue" />;
+    return <LoginView onSuccess={onAuthed} note="This instance uses password auth. Sign in to continue" />;
   }
   if (gate === "gateway") {
     return (
       <Splash
-        note="not signed in through the gateway — open the panel via hangar.example.com"
+        note="Not signed in through the gateway. Open the panel at hangar.example.com"
         retry={retry}
       />
     );
@@ -202,14 +201,13 @@ export default function App() {
         <Sidebar view={shell} setView={setShell} />
         <div className="flex-1 min-w-0 min-h-screen flex flex-col">
           {stale && (
-            <div
-              role="status"
-              className="frostbar border-b border-sep px-4 md:px-8 py-2 text-footnote flex items-center gap-3"
-              style={{ color: "var(--color-orange)", ...FROST24 }}
-            >
-              <Glyph name="alert" size={14} strokeWidth={2} />
-              <span>can’t reach the engine — showing the last known state</span>
-              <button onClick={retry} className="ml-auto text-accent font-medium">
+            <div role="status" className="strip">
+              <Glyph name="alert" />
+              <span>Can’t reach the engine, showing the last known state</span>
+              <button
+                onClick={retry}
+                className="ml-auto flex-none font-medium text-ink underline underline-offset-4 decoration-line-2 hover:decoration-ink-3"
+              >
                 Retry
               </button>
             </div>
@@ -238,30 +236,21 @@ export default function App() {
   );
 }
 
-/** Desktop: the frosted sidebar — Apple's News/Music pattern. Icon + label
- *  rows, hairline right edge, the active row takes the accent tint. */
+/** Desktop: the sidebar. Mark, wordmark, four rows. The active row is a
+ *  surface step, nothing lights up. */
 function Sidebar({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
   return (
-    <aside
-      className="sidebar hidden md:flex sticky top-0 h-screen w-[232px] shrink-0 flex-col border-r border-sep px-3 pt-5 pb-4"
-      aria-label="Views"
-      style={FROST40}
-    >
-      <div className="flex items-center gap-2.5 px-2.5 mb-5">
-        <AppMark size={26} />
-        <span className="text-body font-semibold text-label">Hangar</span>
+    <aside className="sidebar hidden md:flex" aria-label="Views">
+      <div className="brand">
+        <BrandMark />
+        <span className="brand-name">Hangar</span>
       </div>
-      <nav className="flex flex-col gap-1" aria-label="Views">
+      <nav className="side-nav" aria-label="Views">
         {NAV_MAIN.map(([id, icon, label]) => {
           const on = view === id;
           return (
-            <button
-              key={id}
-              className={`nav-row${on ? " on" : ""}`}
-              aria-pressed={on}
-              onClick={() => setView(id)}
-            >
-              <Glyph name={icon} size={19} strokeWidth={on ? 2.1 : 1.8} />
+            <button key={id} className={`nav-row${on ? " on" : ""}`} aria-pressed={on} onClick={() => setView(id)}>
+              <Glyph name={icon} />
               {label}
             </button>
           );
@@ -271,9 +260,9 @@ function Sidebar({ view, setView }: { view: Shell; setView: (v: Shell) => void }
   );
 }
 
-/** Phones: a floating frosted dock — icon + 10px label, inset from the
- *  screen edges, with a quiet chevron column that hides it; a small round
- *  chip brings it back. The hidden choice persists across visits. */
+/** Phones: the dock along the bottom edge, four items and a quiet chevron
+ *  column that hides it; a small button brings it back. The hidden choice
+ *  persists across visits. */
 function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
   const [hidden, setHidden] = useState(() => {
     try {
@@ -291,37 +280,15 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
   }, [hidden]);
   if (hidden) {
     return (
-      <button
-        onClick={() => setHidden(false)}
-        aria-label="Show navigation"
-        className="tabbar md:hidden fixed z-40 flex items-center justify-center rounded-full border border-sep"
-        style={{
-          width: 42,
-          height: 42,
-          right: "calc(14px + env(safe-area-inset-right, 0px))",
-          bottom: "calc(14px + env(safe-area-inset-bottom, 0px))",
-          boxShadow: "0 6px 24px rgb(0 0 0 / 0.45)",
-          ...FROST24,
-        }}
-      >
-        <span className="flex" style={{ transform: "rotate(180deg)" }}>
-          <Glyph name="chevron" size={18} strokeWidth={2.2} />
+      <button onClick={() => setHidden(false)} aria-label="Show navigation" title="Show the navigation dock" className="dock-show md:hidden">
+        <span className="flex rotate-180">
+          <Glyph name="chevrons" />
         </span>
       </button>
     );
   }
   return (
-    <nav
-      className="tabbar md:hidden fixed z-40 flex items-stretch rounded-[26px] border border-sep"
-      style={{
-        left: "calc(12px + env(safe-area-inset-left, 0px))",
-        right: "calc(12px + env(safe-area-inset-right, 0px))",
-        bottom: "calc(10px + env(safe-area-inset-bottom, 0px))",
-        boxShadow: "0 10px 34px rgb(0 0 0 / 0.5)",
-        ...FROST24,
-      }}
-      aria-label="Views"
-    >
+    <nav className="tabbar md:hidden" aria-label="Views">
       {NAV_MAIN.map(([id, icon, label]) => {
         const on = view === id;
         return (
@@ -330,11 +297,10 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
             onClick={() => setView(id)}
             aria-pressed={on}
             aria-label={label}
-            className="flex-1 min-h-[52px] flex flex-col items-center justify-center gap-[3px]"
-            style={{ color: on ? "var(--color-accent)" : "var(--color-label2)" }}
+            className={`dock-item${on ? " on" : ""}`}
           >
-            <Glyph name={icon} size={22} strokeWidth={on ? 2.1 : 1.7} />
-            <span className="text-[10px] font-medium leading-none">{label.toLowerCase()}</span>
+            <Glyph name={icon} size={22} strokeWidth={1.75} />
+            <span>{label}</span>
           </button>
         );
       })}
@@ -342,26 +308,27 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
         onClick={() => setHidden(true)}
         aria-label="Hide navigation"
         title="Hide the navigation dock"
-        className="flex-none w-9 flex items-center justify-center border-l border-sep"
-        style={{ color: "var(--color-label2)" }}
+        className="dock-hide"
       >
-        <Glyph name="chevron" size={15} strokeWidth={2} />
+        <Glyph name="chevron" />
       </button>
     </nav>
   );
 }
 
+/** The gates before the panel: connecting, offline, or outside the gateway. */
 function Splash({ note, retry }: { note: string; retry?: () => void }) {
   return (
     <div className="min-h-dvh flex items-center justify-center px-6 py-10">
-      <div className="text-center">
-        <div className="flex items-center justify-center gap-2.5 mb-4">
-          <AppMark size={30} />
-          <span className="text-body font-semibold text-label">Hangar</span>
+      <div className="flex flex-col items-center text-center gap-4">
+        <div className="brand justify-center">
+          <BrandMark size={24} />
+          <span className="brand-name">Hangar</span>
         </div>
-        <p className="text-footnote text-label2 mb-4 max-w-[300px]">{note}</p>
+        <p className="text-footnote text-ink-2 leading-5 max-w-[320px]">{note}</p>
         {retry && (
-          <button onClick={retry} className="text-footnote font-medium text-accent">
+          <button onClick={retry} className="btn btn-secondary btn-sm mt-2">
+            <Glyph name="retry" />
             Retry
           </button>
         )}

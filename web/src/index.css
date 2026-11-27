@@ -1,55 +1,109 @@
 @import "tailwindcss";
 
 /*
-   Hangar panel — iOS-native / Cupertino, dark inset-grouped.
-   Stock Apple HIG dark vocabulary: a TRUE black page carrying rounded
-   #1C1C1E cards, hairline separators inset to the text, SF Pro type,
-   one accent (systemBlue dark #0A84FF). Not gray-on-gray, not bordered
-   chrome: the cards are the chrome.
+   Hangar panel — the night desk.
+
+   Direction: steady, exact, sodium-warm. A hangar and its tower after dark:
+   anodised panels, off-white markings, and one amber lamp that only lights
+   when something needs a look. The chrome is neutral so the data carries
+   the color; every hue on screen means something.
+
+   - One warm graphite ramp: canvas, page, card, raised, float. Three text
+     roles: ink, ink-2, ink-3.
+   - Amber (the favicon's bar) is the brand hue and means "attention": it is
+     never a button or a link. Primary actions are the ramp's own ink.
+   - Green is on / live / healthy, red is a failure.
+   - Provider hues live in charts and row marks only; they are series, never chrome.
+   - Type: Plex Sans for the interface, Plex Mono for ids, stamps and tail codes.
+   - Signature: the tail code. Every model has one (4.1 FLASH, 6.1 SOL) and it
+     is what the charts and the live ledger call a model by.
 */
+
+/* Plex Sans + Plex Mono, latin subset, self-hosted (SIL OFL, see assets/fonts/OFL.txt). */
+@font-face {
+  font-family: "Plex Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/assets/fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Plex Sans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/assets/fonts/ibm-plex-sans-latin-500-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/assets/fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Plex Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/assets/fonts/ibm-plex-mono-latin-500-normal.woff2") format("woff2");
+}
+
 @theme {
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
-    "Helvetica Neue", "Segoe UI", Roboto, Arial, sans-serif;
+  --font-sans: "Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 
-  /* surfaces */
-  --color-page: #000000;
-  --color-card: #1c1c1e; /* inset-grouped card */
-  --color-card2: #2c2c2e; /* elevated: menus, secondary buttons */
-  --color-card3: #3a3a3c;
-  --color-sep: rgb(255 255 255 / 0.12); /* hairline separators */
-  --color-hair: rgb(255 255 255 / 0.09); /* fainter: chart grid */
-  --color-fill: rgb(118 118 128 / 0.24); /* iOS system fill: fields, seg track */
-  --color-fill2: rgb(118 118 128 / 0.36);
+  /* the ramp: deepest to lightest */
+  --color-canvas: #100f0d; /* sidebar, dock, strips */
+  --color-page: #161412;
+  --color-card: #1d1b18;
+  --color-raised: #26231f; /* hover, selected segment, secondary button */
+  --color-float: #282420; /* menus, sheets, tooltips, toasts */
 
-  /* labels (iOS dark) */
-  --color-label: #ffffff;
-  --color-label2: rgb(235 235 245 / 0.6);
-  --color-label3: rgb(235 235 245 / 0.3);
+  /* hairlines: the ink of the ramp at two strengths */
+  --color-line: rgb(241 236 227 / 0.08);
+  --color-line-2: rgb(241 236 227 / 0.14);
+  /* quiet fills: field tracks, segmented tracks, chips */
+  --color-fill: rgb(241 236 227 / 0.06);
+  --color-fill-2: rgb(241 236 227 / 0.1);
 
-  /* one accent + iOS semantic colors */
-  --color-accent: #0a84ff;
-  --color-green: #30d158;
-  --color-red: #ff453a;
-  --color-orange: #ff9f0a;
-  --color-yellow: #ffd60a;
-  --color-purple: #bf5af2;
-  --color-teal: #64d2ff;
+  /* three text roles */
+  --color-ink: #f1ece3;
+  --color-ink-2: #aaa398;
+  --color-ink-3: #8e877b;
 
+  /* the brand hue, and what colors mean */
+  --color-accent: #e9a23b;
+  --color-ok: #4fbf8a;
+  --color-warn: #e9a23b;
+  --color-bad: #ea6056;
+  --color-bad-ink: #f0706a; /* red as text on a card or a raised surface */
+
+  /* the type scale */
   --text-caption: 0.75rem; /* 12 */
+  --text-caption--line-height: 1rem; /* 16 */
   --text-footnote: 0.8125rem; /* 13 */
-  --text-callout: 0.9375rem; /* 15 */
-  --text-body: 1.0625rem; /* 17 */
-  --text-title: 2.125rem; /* 34 — the large title */
+  --text-footnote--line-height: 1.25rem; /* 20 */
+  --text-body: 0.875rem; /* 14 */
+  --text-body--line-height: 1.25rem; /* 20 */
+  --text-lead: 0.9375rem; /* 15 */
+  --text-lead--line-height: 1.25rem; /* 20 */
+  --text-title: 1rem; /* 16 */
+  --text-title--line-height: 1.5rem; /* 24 */
+  --text-display: 1.25rem; /* 20 */
+  --text-display--line-height: 1.5rem; /* 24 */
 
-  --radius-card: 16px;
-  --radius-ctrl: 12px;
-  --radius-menu: 13px;
+  --radius-ctrl: 8px;
+  --radius-card: 12px;
+  --radius-panel: 16px;
+  --radius-menu: 10px;
+  --radius-tag: 6px;
 
+  /* one curve for everything */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --motion-fast: 140ms;
-  --motion-base: 240ms;
+  --motion-base: 200ms;
   --motion-slow: 420ms;
-  --motion-ease: cubic-bezier(0.25, 1, 0.35, 1);
-  --motion-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
 @utility tnum {
@@ -60,18 +114,19 @@
   html {
     color-scheme: dark;
     -webkit-text-size-adjust: 100%;
+    scrollbar-width: thin;
+    scrollbar-color: rgb(241 236 227 / 0.18) transparent;
   }
   body {
-    @apply bg-page text-label font-sans text-callout antialiased;
+    @apply bg-page text-ink font-sans text-body antialiased;
     -webkit-tap-highlight-color: transparent;
   }
   ::selection {
-    background: rgb(10 132 255 / 0.35);
+    background: rgb(241 236 227 / 0.22);
   }
   *:focus-visible {
-    outline: 2px solid var(--color-accent);
+    outline: 2px solid var(--color-ink);
     outline-offset: 2px;
-    border-radius: 6px;
   }
   button {
     cursor: pointer;
@@ -82,332 +137,801 @@
   button {
     font: inherit;
     color: inherit;
-    transition-property: color, background-color, border-color, box-shadow, opacity, transform;
-    transition-duration: var(--motion-fast);
-    transition-timing-function: var(--motion-standard);
-  }
-  button:active:not(:disabled) {
-    opacity: 0.6; /* the iOS press: a dim… */
-    transform: scale(0.98); /* …and a whisper of scale */
   }
   button:disabled {
     cursor: default;
-    opacity: 0.4;
+  }
+  input[type="search"]::-webkit-search-cancel-button,
+  input[type="search"]::-webkit-search-decoration {
+    -webkit-appearance: none;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  @media (max-width: 767px) {
+    input,
+    select,
+    textarea {
+      font-size: 16px; /* Safari never zooms a 16px field */
+    }
   }
 }
 
 @layer components {
-  /* ---- inset grouped list ---- */
-  .card {
-    background: var(--color-card);
-    border-radius: var(--radius-card);
-    overflow: hidden;
+  /* ------------------------------------------------------------------ */
+  /* page                                                                */
+  /* ------------------------------------------------------------------ */
+  /* One view is one container: its layouts read the width they actually
+     have (after the sidebar, inside their own max-width), not the viewport. */
+  .view {
+    container: view / inline-size;
+    width: 100%;
+    max-width: 1200px;
+    margin-inline: auto;
+    padding: 24px 32px 64px;
+  }
+  .view--narrow {
+    max-width: 920px;
+  }
+  .page-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 36px;
+    margin-bottom: 24px;
+  }
+  .page-title {
+    font-size: 28px;
+    line-height: 32px;
+    font-weight: 400;
+    letter-spacing: -0.01em;
+    color: var(--color-ink);
     min-width: 0;
   }
-  /* One grouped row. The separator is a hairline inset 16px from the left
-     edge, aligned with the text — never full-bleed. */
+  .head-tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 1 auto; /* may shrink and wrap; never widens the page */
+    min-width: 0;
+  }
+  .head-meta {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+  }
+
+  .sec {
+    margin-top: 40px;
+  }
+  .view > .sec:first-child,
+  .duo > .sec {
+    margin-top: 0;
+  }
+  .duo {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px 24px;
+    margin-top: 40px;
+  }
+  .duo > .sec + .sec {
+    margin-top: 0;
+  }
+  .duo--flush {
+    align-items: start;
+  }
+  .sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    min-height: 32px;
+    margin-bottom: 12px;
+  }
+  .sec-title {
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    min-width: 0;
+  }
+  .sec-note {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-3);
+    white-space: nowrap;
+  }
+  .sec-intro {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    max-width: 72ch;
+    margin: -4px 0 12px;
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .stack--tight {
+    gap: 8px;
+  }
+
+  @container view (width >= 1056px) {
+    .duo {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+    }
+    /* a narrow column stacks its meters; two across would squeeze the bars */
+    .span-5 .quota-grid--pair,
+    .span-4 .quota-grid--pair {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    /* four figures in a narrow column read as a 2x2 */
+    .span-4 .stat-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .duo--flush {
+      margin-top: 0;
+    }
+    /* beside a taller column, a chart fills the row instead of leaving a hole */
+    .sec--fill {
+      display: flex;
+      flex-direction: column;
+    }
+    .sec--fill > .body-pad {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+    }
+    .sec--fill .chart-fill {
+      flex: 1 1 auto;
+      height: auto;
+      min-height: 200px;
+    }
+    .span-4 {
+      grid-column: span 4;
+    }
+    .span-5 {
+      grid-column: span 5;
+    }
+    .span-7 {
+      grid-column: span 7;
+    }
+    .span-8 {
+      grid-column: span 8;
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* cards and rows                                                      */
+  /* ------------------------------------------------------------------ */
+  .card {
+    position: relative;
+    background: var(--color-card);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-card);
+    min-width: 0;
+  }
+  .body-pad {
+    padding: 20px;
+  }
+  .list-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 40px;
+    padding: 8px 16px;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+  .list-head-meta {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-weight: 400;
+    color: var(--color-ink-3);
+  }
+  .list-foot {
+    padding: 10px 16px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-3);
+  }
+  .list-foot--line,
+  .row + .list-foot {
+    border-top: 1px solid var(--color-line);
+  }
+
+  /* One list row. The separator is a hairline inset to the text, never full-bleed. */
   .row {
     position: relative;
     display: flex;
     align-items: center;
     gap: 12px;
-    min-height: 44px;
-    padding: 10px 16px;
+    min-height: 40px;
+    padding: 8px 16px;
+    min-width: 0;
   }
-  .row:not(:first-child)::before {
+  .row:not(:first-child)::before,
+  .hairtop::before {
     content: "";
     position: absolute;
     left: 16px;
     right: 0;
     top: 0;
     height: 1px;
-    background: var(--color-sep);
+    background: var(--color-line);
   }
-  .row.grow {
+  .row--top {
     align-items: flex-start;
   }
-  /* a row that follows a sub-header inside the same card */
-  .subhead {
-    padding: 10px 16px 6px;
-    font-size: var(--text-caption);
-    color: var(--color-label3);
-  }
-
-  /* ---- page title (tightened: the first card starts higher on phone) ---- */
-  .large-title {
-    font-size: 26px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    line-height: 1.1;
-  }
-  /* Section headers: 13px uppercase. Secondary-label color — the tertiary
-     0.3 alpha is reserved for decorative glyphs (it fails AA as text). */
-  .sec-h {
-    font-size: var(--text-footnote);
-    font-weight: 500;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--color-label2);
-    padding: 0 16px;
-    margin-bottom: 7px;
-  }
-  .meta-line {
-    font-size: var(--text-footnote);
-    color: var(--color-label2);
-  }
-
-  /* ---- buttons: one system. 44px standard, 34px compact inline only ---- */
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    height: 44px;
-    padding: 0 16px;
-    border-radius: var(--radius-ctrl);
-    font-size: var(--text-body);
-    font-weight: 600;
-    white-space: nowrap;
-    flex: none;
-  }
-  .btn-primary {
-    background: var(--color-accent);
-    color: #fff;
-  }
-  .btn-secondary {
-    background: var(--color-card2);
-    color: var(--color-label);
-  }
-  /* destructive by default is TEXT on gray — never a red button lying around */
-  .btn-quiet-danger {
-    /* card gray, not the elevated #2C2C2E — red text keeps ≥4.5:1 on it */
-    background: #1c1c1e;
-    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07);
-    color: var(--color-red);
-  }
-  /* red filled lives only inside a confirm sheet */
-  .btn-confirm-danger {
-    background: var(--color-red);
-    color: #fff;
-  }
-  .btn-sm {
-    height: 34px;
-    padding: 0 12px;
-    font-size: var(--text-callout);
-  }
-  .btn-full {
+  .row-btn {
     width: 100%;
+    text-align: left;
+    transition: background-color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .row-btn:hover {
+      background: var(--color-raised);
+    }
+    .row-btn:hover::before {
+      background: transparent;
+    }
+  }
+  .row-btn:active {
+    background: var(--color-fill-2);
+  }
+  .row-btn:focus-visible {
+    outline-offset: -2px;
+  }
+  .row-main {
+    display: block;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .row-title {
+    display: block;
+    font-size: 15px;
+    line-height: 20px;
+    color: var(--color-ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .row-sub {
+    display: block;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .row-end {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: none;
+    margin-left: auto;
+    font-size: 13px;
+    color: var(--color-ink-2);
+  }
+  .chev {
+    color: var(--color-ink-3);
   }
 
-  /* plain text action — list footers ("Show all 18 models"), retry links */
+  /* a row's whole width is a link: "Show 11 more models", "Retry" */
   .link-btn {
     display: flex;
     align-items: center;
     justify-content: center;
     width: 100%;
-    min-height: 44px;
-    color: var(--color-accent);
-    font-size: var(--text-footnote);
+    min-height: 40px;
+    padding: 8px 16px;
+    font-size: 13px;
+    line-height: 20px;
     font-weight: 500;
+    color: var(--color-ink-2);
+    border-top: 1px solid var(--color-line);
+    transition: color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .link-btn:hover {
+      color: var(--color-ink);
+      background: var(--color-fill);
+    }
   }
 
-  /* ---- iOS switch: 51×31 track inside a 63×45 hit area, thumb centered ---- */
-  .ioswitch {
-    display: flex;
+  /* ------------------------------------------------------------------ */
+  /* type helpers                                                        */
+  /* ------------------------------------------------------------------ */
+  .tail {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 400;
+    color: var(--color-ink-2);
+    white-space: nowrap;
+    flex: none;
+  }
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* stats                                                               */
+  /* ------------------------------------------------------------------ */
+  .stat {
+    min-width: 0;
+  }
+  .stat-label {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .stat-figure {
+    font-size: 20px;
+    line-height: 24px;
+    font-weight: 500;
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+    margin-top: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .stat-figure--hero {
+    font-size: 32px;
+    line-height: 36px;
+    font-weight: 400;
+    letter-spacing: -0.01em;
+  }
+  .stat-sub {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    margin-top: 4px;
+    min-width: 0;
+  }
+  /* a sub-line that cannot wrap (a phrase) is cut with an ellipsis instead
+     of pushing past its column */
+  .stat-sub > span,
+  .stat-sub > .whitespace-nowrap {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .stat-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    padding: 16px;
+    align-items: start;
+  }
+  /* a plot's box: about a third of the view while it stands alone */
+  .chart-fill {
+    height: clamp(200px, 28cqw, 320px);
+  }
+  @media (max-width: 767px) {
+    .chart-fill {
+      height: clamp(180px, 52cqw, 260px);
+    }
+  }
+  @container view (width >= 640px) {
+    .stat-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  /* a labelled strip of figures: "Today" over four numbers */
+  .stat-strip {
+    padding: 12px 16px 16px;
+  }
+  .stat-strip--bare {
+    padding: 0;
+  }
+  /* inside the overview card, today's four stay on one line */
+  .stat-strip--bare .stat-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  /* the overview: the range's two figures, then today's four */
+  .overview {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    padding: 20px;
+  }
+  .overview-hero {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px;
+  }
+  @container view (width >= 880px) {
+    .overview {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+      align-items: center;
+    }
+    .overview-today {
+      border-left: 1px solid var(--color-line);
+      padding-left: 24px;
+    }
+  }
+
+  /* the failures ledger: a kind, its count, its share of the worst kind */
+  .err-row {
+    display: grid;
+    grid-template-columns: minmax(96px, max-content) 64px minmax(48px, 1fr);
+    align-items: center;
+    column-gap: 16px;
+    min-height: 32px;
+  }
+  .err-label {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .err-count {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink);
+    text-align: right;
+  }
+  .stat-strip-label {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    margin-bottom: 4px;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* buttons                                                             */
+  /* ------------------------------------------------------------------ */
+  .btn {
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 63px;
-    height: 45px;
-    padding: 0;
-    margin-right: -6px; /* keep the track ON the row's content edge; the
-                           spare hit width stays split around it */
-    background: none;
-  }
-  .ioswitch .track {
-    position: relative;
+    gap: 8px;
+    height: 36px;
+    padding: 0 16px;
+    border-radius: var(--radius-ctrl);
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+    white-space: nowrap;
     flex: none;
-    width: 51px;
-    height: 31px;
-    border-radius: 999px;
-    background-color: var(--color-card3);
-    transition: background-color 220ms var(--motion-standard);
+    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out),
+      opacity var(--motion-fast) var(--ease-out), transform 100ms var(--ease-out);
   }
-  .ioswitch[aria-checked="true"] .track {
-    background-color: var(--color-green);
+  .btn:active:not(:disabled) {
+    transform: scale(0.98);
   }
-  .ioswitch .knob {
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 27px;
-    height: 27px;
-    border-radius: 999px;
-    background: #fff;
-    box-shadow: 0 2px 6px rgb(0 0 0 / 0.28);
-    transition: transform 220ms var(--motion-standard);
-  }
-  .ioswitch[aria-checked="true"] .knob {
-    transform: translateX(20px);
-  }
-  .ioswitch:disabled {
+  .btn:disabled {
     opacity: 0.4;
   }
+  /* the ramp's own ink is the primary action */
+  .btn-primary {
+    background: var(--color-ink);
+    color: var(--color-page);
+  }
+  @media (hover: hover) {
+    .btn-primary:hover:not(:disabled) {
+      background: #ffffff;
+    }
+    .btn-secondary:hover:not(:disabled),
+    .btn-quiet-danger:hover:not(:disabled) {
+      background: #2e2a25;
+    }
+  }
+  .btn-secondary {
+    background: var(--color-raised);
+    color: var(--color-ink);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  /* destructive is red text on gray in the open; red filled only inside a confirm */
+  .btn-quiet-danger {
+    background: var(--color-raised);
+    color: var(--color-bad-ink);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .btn-confirm-danger {
+    background: var(--color-bad);
+    color: #140f0e;
+  }
+  .btn-sm {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+  .btn-icon {
+    width: 36px;
+    padding: 0;
+  }
+  .btn-icon.btn-sm {
+    width: 32px;
+  }
+  .btn-full {
+    width: 100%;
+  }
 
-  /* ---- segmented control: dark track, #636366 selected segment ---- */
+  /* ------------------------------------------------------------------ */
+  /* segmented control                                                   */
+  /* ------------------------------------------------------------------ */
   .seg {
     display: inline-flex;
     align-items: stretch;
     gap: 2px;
     height: 32px;
     padding: 2px;
-    border-radius: 9px;
+    border-radius: var(--radius-ctrl);
     background: var(--color-fill);
+    flex: none;
   }
   .seg > button {
     padding: 0 12px;
-    border-radius: 7px;
-    font-size: var(--text-footnote);
-    font-weight: 500;
-    color: var(--color-label2);
+    border-radius: 6px; /* the track's radius less its padding */
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 400;
+    color: var(--color-ink-2);
     white-space: nowrap;
-    transition: color var(--motion-fast) var(--motion-standard),
-      background-color var(--motion-base) var(--motion-standard);
+    transition: color var(--motion-fast) var(--ease-out), background-color var(--motion-base) var(--ease-out);
   }
-  .seg > button:hover {
-    color: var(--color-label);
+  @media (hover: hover) {
+    .seg > button:hover {
+      color: var(--color-ink);
+    }
   }
   .seg > button[aria-pressed="true"] {
-    background: #636366;
-    color: #fff;
+    background: var(--color-raised);
+    color: var(--color-ink);
+    font-weight: 500;
+    box-shadow: inset 0 0 0 1px var(--color-line);
   }
-
-  /* The two chart selectors share one phone row: the groups split the row
-     evenly and their buttons stretch, so nothing reads as a squeezed clump
-     at either edge. Desktop keeps natural widths beside the section title. */
+  /* two selectors side by side: natural widths on a desk; on a narrow view
+     they share one full-width row and their buttons stretch */
   .seg-row {
     display: flex;
     justify-content: space-between;
     gap: 8px;
-    flex: 1 1 100%;
     min-width: 0;
   }
-  .seg-row > .seg {
-    display: flex;
-    flex: 1 1 0;
-    min-width: 0;
-  }
-  .seg-row > .seg > button {
-    flex: 1 1 0;
-    min-width: 0;
-    padding: 0 10px;
-    font-size: 12px;
-  }
-  @media (min-width: 768px) {
-    .seg-row {
-      flex: 0 0 auto;
-      gap: 8px;
+  @container view (width < 640px) {
+    .head-tools > .seg-row {
+      flex: 1 1 100%;
     }
     .seg-row > .seg {
-      flex: 0 0 auto;
+      display: flex;
+      flex: 1 1 0;
+      min-width: 0;
     }
     .seg-row > .seg > button {
-      flex: 0 1 auto;
-      padding: 0 12px;
-      font-size: var(--text-footnote);
+      flex: 1 1 0;
+      min-width: 0;
+      padding: 0 8px;
     }
   }
 
-  /* ---- pill chips (provider filters, provider tabs, section anchors) ---- */
+  /* ------------------------------------------------------------------ */
+  /* switch                                                              */
+  /* ------------------------------------------------------------------ */
+  /* 40x24 track inside a 44-wide hit area; the track sits on the row's
+     content edge and the spare hit width stays split around it. */
+  .switch {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 36px;
+    padding: 0;
+    margin-right: -2px;
+    background: none;
+    flex: none;
+  }
+  .switch .track {
+    position: relative;
+    flex: none;
+    width: 40px;
+    height: 24px;
+    border-radius: 12px;
+    background: #3d3833;
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    transition: background-color var(--motion-base) var(--ease-out);
+  }
+  .switch[aria-checked="true"] .track {
+    background: var(--color-ok);
+  }
+  .switch .knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
+    background: var(--color-ink);
+    transition: transform var(--motion-base) var(--ease-out);
+  }
+  .switch[aria-checked="true"] .knob {
+    transform: translateX(16px);
+  }
+  .switch:disabled {
+    opacity: 0.4;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* chips (filters, tabs)                                               */
+  /* ------------------------------------------------------------------ */
   .chip {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 32px;
-    padding: 0 14px;
-    border-radius: 999px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-tag);
     background: var(--color-fill);
-    color: var(--color-label2);
-    font-size: var(--text-footnote);
-    font-weight: 500;
+    color: var(--color-ink-2);
+    font-size: 13px;
+    line-height: 20px;
     white-space: nowrap;
     flex: none;
-    transition: background-color var(--motion-fast) var(--motion-standard),
-      color var(--motion-fast) var(--motion-standard);
+    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
   }
-  .chip:hover {
-    color: var(--color-label);
+  @media (hover: hover) {
+    .chip:hover {
+      color: var(--color-ink);
+    }
   }
-  /* selected = quiet gray + semibold; the accent stays on data and links */
   .chip.on {
-    background: var(--color-card3);
-    color: var(--color-label);
-    font-weight: 600;
+    background: var(--color-raised);
+    color: var(--color-ink);
+    box-shadow: inset 0 0 0 1px var(--color-line);
   }
 
-  /* ---- fields (iOS form fill) ---- */
+  /* ------------------------------------------------------------------ */
+  /* fields                                                              */
+  /* ------------------------------------------------------------------ */
   .field {
     background: var(--color-fill);
-    border-radius: 10px;
-    padding: 7px 12px;
-    font-size: var(--text-footnote);
-    color: var(--color-label);
-    min-height: 34px;
+    border-radius: var(--radius-ctrl);
+    padding: 0 12px;
+    height: 36px;
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--color-ink);
     min-width: 0;
+    box-shadow: inset 0 0 0 1px transparent;
+    transition: background-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
   }
   .field::placeholder {
-    color: var(--color-label2);
+    color: var(--color-ink-3);
+  }
+  .field:focus {
+    background: var(--color-fill-2);
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
+  }
+  .field:focus-visible {
+    outline-offset: 0;
+  }
+  textarea.field {
+    display: block;
+    height: auto;
+    padding: 12px;
+    line-height: 1.6;
+  }
+  .field--bad {
+    box-shadow: inset 0 0 0 1px var(--color-bad);
+  }
+  .search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .search > svg {
+    position: absolute;
+    left: 12px;
+    color: var(--color-ink-3);
+    pointer-events: none;
+  }
+  .search > input {
+    padding-left: 36px;
+    width: 100%;
+  }
+  .search-clear {
+    position: absolute;
+    right: 4px;
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    color: var(--color-ink-3);
+  }
+  @media (hover: hover) {
+    .search-clear:hover {
+      color: var(--color-ink);
+      background: var(--color-fill-2);
+    }
   }
 
-  /* ---- menu trigger (iOS pull-down) ---- */
+  /* ------------------------------------------------------------------ */
+  /* menu (pull-down)                                                    */
+  /* ------------------------------------------------------------------ */
   .menu-btn {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     height: 32px;
-    padding: 0 10px 0 12px;
-    border-radius: 9px;
+    padding: 0 8px 0 12px;
+    border-radius: var(--radius-ctrl);
     background: var(--color-fill);
-    font-size: var(--text-footnote);
+    font-size: 13px;
+    line-height: 20px;
     font-weight: 500;
-    color: var(--color-label);
+    color: var(--color-ink);
     white-space: nowrap;
     flex: none;
+    transition: background-color var(--motion-fast) var(--ease-out);
   }
-  .menu-btn:hover {
-    background: var(--color-fill2);
+  @media (hover: hover) {
+    .menu-btn:hover:not(:disabled) {
+      background: var(--color-fill-2);
+    }
   }
   .menu-btn:disabled {
     opacity: 0.4;
   }
-
-  /* the elevated menu card — fixed-positioned, frosted, 13px radius */
   .menu-card {
     position: fixed;
     z-index: 80;
-    min-width: 210px;
+    min-width: 200px;
     max-width: min(92vw, 340px);
-    padding: 6px;
+    padding: 4px;
     border-radius: var(--radius-menu);
-    background: rgb(44 44 46 / 0.82);
-    box-shadow: 0 16px 48px rgb(0 0 0 / 0.55), 0 0 0 0.5px rgb(255 255 255 / 0.08);
-    animation: menu-in 160ms var(--motion-ease) both;
+    background: var(--color-float);
+    box-shadow: 0 0 0 1px var(--color-line-2), 0 16px 40px rgb(0 0 0 / 0.5);
+    animation: menu-in var(--motion-base) var(--ease-out) both;
   }
   .menu-item {
     position: relative;
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
     width: 100%;
-    min-height: 40px;
+    min-height: 32px;
     padding: 6px 10px;
-    border-radius: 9px;
-    font-size: var(--text-footnote);
-    color: var(--color-label);
+    border-radius: 6px;
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--color-ink);
     text-align: left;
   }
-  .menu-item:hover,
+  @media (hover: hover) {
+    .menu-item:hover {
+      background: var(--color-raised);
+    }
+  }
   .menu-item:focus-visible {
-    background: rgb(255 255 255 / 0.08);
+    background: var(--color-raised);
     outline: none;
   }
   .menu-item[aria-disabled="true"] {
@@ -416,7 +940,7 @@
   .menu-item .mi-check {
     width: 16px;
     flex: none;
-    color: var(--color-accent);
+    color: var(--color-ink);
     opacity: 0;
   }
   .menu-item[aria-selected="true"] .mi-check {
@@ -425,42 +949,44 @@
   .menu-item .mi-note {
     margin-left: auto;
     padding-left: 16px;
-    color: var(--color-label2);
-    font-size: var(--text-caption);
+    color: var(--color-ink-3);
+    font-size: 12px;
+    line-height: 16px;
   }
   .menu-sep {
     height: 1px;
-    margin: 5px 10px;
-    background: var(--color-sep);
+    margin: 4px 8px;
+    background: var(--color-line-2);
   }
 
-  /* ---- sheet: bottom sheet on phone, centered popover on desktop ---- */
+  /* ------------------------------------------------------------------ */
+  /* sheet: bottom sheet on phone, dialog on desktop                     */
+  /* ------------------------------------------------------------------ */
   .sheet-backdrop {
     position: fixed;
     inset: 0;
     z-index: 90;
-    background: rgb(0 0 0 / 0.55);
-    animation: fade-in 200ms var(--motion-standard) both;
+    background: rgb(0 0 0 / 0.6);
+    animation: fade-in var(--motion-base) var(--ease-out) both;
   }
   .sheet-panel {
     position: fixed;
     z-index: 91;
     display: flex;
     flex-direction: column;
-    background: rgb(28 28 30 / 0.92);
-    box-shadow: 0 -12px 48px rgb(0 0 0 / 0.5), 0 0 0 0.5px rgb(255 255 255 / 0.08);
+    background: var(--color-float);
+    box-shadow: 0 0 0 1px var(--color-line-2), 0 24px 64px rgb(0 0 0 / 0.55);
   }
   @media (max-width: 767px) {
     .sheet-panel {
       left: 0;
       right: 0;
       bottom: 0;
-      max-height: min(86dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 12px));
-      border-radius: 20px 20px 0 0;
+      max-height: min(88dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 12px));
+      border-radius: var(--radius-panel) var(--radius-panel) 0 0;
       padding-bottom: env(safe-area-inset-bottom, 0px);
-      /* entrance runs via Web Animations in the Sheet component — a CSS
-         animation here froze at its first keyframe on some compositor
-         paths and left the panel stuck over the page */
+      /* the entrance runs via Web Animations in the Sheet component (a CSS
+         animation here once froze at its first keyframe on some compositors) */
     }
   }
   @media (min-width: 768px) {
@@ -470,18 +996,18 @@
       transform: translate(-50%, -50%);
       width: min(92vw, 460px);
       max-height: 80dvh;
-      border-radius: 16px;
+      border-radius: var(--radius-panel);
     }
     .sheet-panel.wide {
       width: min(94vw, 680px);
     }
   }
   .grabber {
-    width: 36px;
-    height: 5px;
-    border-radius: 3px;
-    background: rgb(255 255 255 / 0.25);
-    margin: 8px auto 2px;
+    width: 32px;
+    height: 4px;
+    border-radius: 2px;
+    background: rgb(241 236 227 / 0.25);
+    margin: 8px auto 0;
     flex: none;
     touch-action: none;
   }
@@ -490,65 +1016,374 @@
       display: none;
     }
   }
-
-  /* ---- chart scrub tooltip: frosted, 13px radius ---- */
-  .tip {
-    background: rgb(30 30 32 / 0.74);
-    border-radius: var(--radius-menu);
-    box-shadow: 0 10px 36px rgb(0 0 0 / 0.5), 0 0 0 0.5px rgb(255 255 255 / 0.08);
-    padding: 10px 13px;
-    pointer-events: none;
-    z-index: 30;
+  .sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 56px;
+    padding: 8px;
   }
-
-  /* ---- data chips + bars ---- */
-  .tailcode {
-    font-size: var(--text-caption);
-    font-weight: 600;
-    letter-spacing: 0.01em;
-    background: rgb(255 255 255 / 0.07);
-    border-radius: 6px;
-    padding: 2px 6px;
+  @media (min-width: 768px) {
+    .sheet-head {
+      padding: 8px 8px 8px 20px;
+    }
+  }
+  .sheet-title {
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .sharebar {
-    height: 3px;
-    border-radius: 2px;
-    background: rgb(255 255 255 / 0.09);
+  .sheet-sub {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    margin-top: 2px;
     overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .sharebar > i {
+  .sheet-x,
+  .sheet-act {
+    flex: none;
+    height: 40px;
+    padding: 0 12px;
+    border-radius: var(--radius-ctrl);
+    font-size: 14px;
+    line-height: 20px;
+    white-space: nowrap;
+    transition: color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
+  }
+  .sheet-x {
+    font-weight: 400;
+    color: var(--color-ink-2);
+  }
+  .sheet-act {
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+  .sheet-act.danger {
+    color: var(--color-bad-ink);
+  }
+  .sheet-act:disabled {
+    opacity: 0.4;
+  }
+  @media (hover: hover) {
+    .sheet-x:hover,
+    .sheet-act:hover:not(:disabled) {
+      background: var(--color-raised);
+    }
+  }
+  .sheet-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+    padding: 0 20px 20px;
+  }
+  @media (max-width: 767px) {
+    .sheet-body {
+      padding: 0 16px 16px;
+    }
+  }
+  .sheet-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 16px 20px 20px;
+    border-top: 1px solid var(--color-line);
+  }
+  @media (min-width: 768px) {
+    .sheet-foot {
+      flex-direction: row-reverse;
+      justify-content: flex-start;
+    }
+    .sheet-foot > .btn {
+      min-width: 140px;
+    }
+  }
+
+
+  /* rows sit straight on the sheet: no card inside the panel */
+  .sheet-body > .row:first-child::before,
+  .sheet-body > .list:first-child > .row:first-child::before {
+    display: none;
+  }
+  /* what must stay in reach while a long sheet scrolls: the search and tabs */
+  .sheet-sticky {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0 -20px;
+    padding: 4px 20px 12px;
+    background: var(--color-float);
+    border-bottom: 1px solid var(--color-line);
+  }
+  @media (max-width: 767px) {
+    .sheet-sticky {
+      margin: 0 -16px;
+      padding: 4px 16px 12px;
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* notices, banners, empty states                                      */
+  /* ------------------------------------------------------------------ */
+  .notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+  }
+  .banner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 8px 8px 16px;
+    border-radius: var(--radius-menu);
+    border: 1px solid transparent;
+    font-size: 13px;
+    line-height: 20px;
+    min-width: 0;
+  }
+  .banner--warn {
+    color: var(--color-warn);
+    background: rgb(233 162 59 / 0.08);
+    border-color: rgb(233 162 59 / 0.28);
+  }
+  .banner--bad {
+    color: var(--color-bad-ink);
+    background: rgb(234 96 86 / 0.08);
+    border-color: rgb(234 96 86 / 0.3);
+  }
+  .banner > span {
+    min-width: 0;
+  }
+  .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 32px 24px;
+    text-align: center;
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    min-width: 0;
+  }
+  .empty > p {
+    max-width: 44ch;
+  }
+  .code {
     display: block;
-    height: 100%;
-    border-radius: 2px;
-    transform-origin: left;
-    transition: transform var(--motion-slow) var(--motion-ease);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ok);
+    word-break: break-all;
+    user-select: all;
+    padding: 12px;
+    border-radius: var(--radius-ctrl);
+    background: var(--color-fill);
   }
+
+  /* ------------------------------------------------------------------ */
+  /* data: meters, share bars, gap bars                                  */
+  /* ------------------------------------------------------------------ */
   .pctbar {
-    height: 4px;
-    border-radius: 2px;
-    background: var(--color-fill2);
+    height: 6px;
+    border-radius: 3px;
+    background: rgb(241 236 227 / 0.1);
     overflow: hidden;
     flex: 1;
     min-width: 40px;
   }
-  .pctbar > i {
+  .pctbar > i,
+  .sharebar > i,
+  .gapbar > i {
     display: block;
     height: 100%;
-    border-radius: 2px;
+    border-radius: inherit;
     transform-origin: left;
-    transition: transform var(--motion-slow) var(--motion-ease);
+    transition: transform var(--motion-slow) var(--ease-out);
+  }
+  .sharebar {
+    height: 4px;
+    border-radius: 2px;
+    background: rgb(241 236 227 / 0.07);
+    overflow: hidden;
+    margin-top: 8px;
+  }
+  /* streaming gaps: p50 solid to the median, light on to p95 */
+  .gapbar {
+    position: relative;
+    height: 8px;
+    border-radius: 2px;
+    background: rgb(241 236 227 / 0.07);
+    overflow: hidden;
+    margin-top: 8px;
+  }
+  .gapbar > i {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+  .gapbar > .p95 {
+    background: var(--bar);
+    opacity: 0.34;
+  }
+  .gapbar > .p50 {
+    background: var(--bar);
+  }
+  .swatch {
+    width: 12px;
+    height: 6px;
+    border-radius: 2px;
+    background: rgb(241 236 227 / 0.92);
+    flex: none;
+  }
+  .swatch.light {
+    background: rgb(241 236 227 / 0.32);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    flex: none;
   }
 
-  /* ---- quota cards: one card per account, one line per usage window ---- */
+  /* ranked rows (boards, leaderboards): one line when there is room, two when not */
+  .rk-line {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+  .rank-row {
+    display: block;
+  }
+  .rk-title {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .rk-meta,
+  .rk-pct {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    white-space: nowrap;
+    flex: none;
+  }
+  .rk-value {
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    white-space: nowrap;
+    flex: none;
+  }
+  .rk-check {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    align-self: center;
+    border-radius: 4px;
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: transparent;
+    transition: background-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
+  }
+  .rank-row[aria-checked="true"] .rk-check {
+    background: var(--color-ink);
+    box-shadow: inset 0 0 0 1px var(--color-ink);
+    color: var(--color-page);
+  }
+  @media (hover: hover) {
+    .rank-row:hover .rk-check {
+      box-shadow: inset 0 0 0 1px var(--color-ink-3);
+    }
+  }
+  .list-cq {
+    container-type: inline-size;
+  }
+  .rk-wide {
+    display: none;
+  }
+  .rk-narrow {
+    display: block;
+  }
+  .rk-wide .rk-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rk-narrow .rk-title {
+    overflow-wrap: anywhere;
+  }
+  @container (width >= 420px) {
+    .rk-wide {
+      display: block;
+    }
+    .rk-narrow {
+      display: none;
+    }
+  }
+
+  /* a model's identity line: the provider mark, the id, and (only where the
+     id cannot fit) its tail code. The line measures the room it actually has. */
+  .model-title {
+    container-type: inline-size;
+    flex: 1 1 0;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+  .model-title-mark {
+    display: none;
+  }
+  @container (width < 140px) {
+    .model-title-mark {
+      display: inline;
+    }
+    .model-title-id {
+      display: none;
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* quota: one card per account, one line per window                    */
+  /* ------------------------------------------------------------------ */
   .quota-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
+    align-items: start; /* a card takes its windows' height, no blank tail */
+  }
+  @container view (width >= 640px) {
+    .quota-grid--pair {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .quota-grid--fill {
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    }
   }
   .quota-card {
-    min-width: 0;
-    padding: 12px 16px 14px;
+    padding: 12px 16px 8px;
   }
   .quota-card-head {
     display: flex;
@@ -556,7 +1391,8 @@
     justify-content: space-between;
     gap: 8px;
     min-width: 0;
-    margin-bottom: 6px;
+    min-height: 24px;
+    margin-bottom: 4px;
   }
   .quota-card-title {
     display: flex;
@@ -569,187 +1405,156 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--text-callout);
-    font-weight: 600;
-    color: var(--color-label);
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
   }
-  /* The reset column is captioned once per card; rows carry only the span. */
   .quota-reset-hint {
     flex: none;
-    font-size: var(--text-caption);
-    color: var(--color-label2);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
   }
   .quota-stale {
     flex: none;
-    font-size: var(--text-caption);
+    font-size: 12px;
+    line-height: 16px;
     font-weight: 500;
-    color: var(--color-orange);
+    color: var(--color-warn);
   }
   .quota-row {
     display: grid;
-    /* Fixed label/percent/reset columns: every bar in the card starts and
-       ends at the same x, whatever the reset text says. */
-    grid-template-columns: 88px minmax(48px, 1fr) 38px 56px;
+    /* fixed label / percent / reset columns: every bar in the card starts and ends at the same x */
+    grid-template-columns: 96px minmax(48px, 1fr) 44px 64px;
     align-items: center;
-    column-gap: 8px;
+    column-gap: 12px;
     min-height: 28px;
-  }
-  .quota-row .pctbar {
-    height: 6px;
   }
   .quota-row-label {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--text-footnote);
-    color: var(--color-label2);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
   }
   .quota-pct {
     text-align: right;
-    font-size: var(--text-footnote);
-    font-weight: 600;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
     font-variant-numeric: tabular-nums;
+    color: var(--color-ink);
   }
   .quota-row-reset {
     text-align: right;
-    font-size: var(--text-caption);
-    color: var(--color-label2);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
     white-space: nowrap;
   }
-  /* Two cards per row once there is room for a real bar in each. */
-  @media (min-width: 640px) {
-    .quota-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-  @media (max-width: 359px) {
+  @container (width < 340px) {
     .quota-row {
-      grid-template-columns: 80px minmax(36px, 1fr) 34px 52px;
-      column-gap: 6px;
-    }
-    /* the hero figure captions hold one fact per line; a notch smaller
-       keeps the longest line inside the half-card at 320px */
-    .hero-sub {
-      font-size: 12px;
+      grid-template-columns: 80px minmax(36px, 1fr) 40px 56px;
+      column-gap: 8px;
     }
   }
-
-  /* ---- quota forecast: two quiet lines under a polled window's row ---- */
+  /* the forecast: two quiet lines under a polled window's row */
   .quota-fc {
-    padding: 3px 0 9px;
+    padding: 4px 0 8px;
     min-width: 0;
   }
-  /* both lines wrap as units, never mid-phrase: the figures first, then how
-     far to trust them. No dot separators on the second line — a wrapped dot
-     reads as a stray mark at a line start. */
   .quota-fc-nums,
   .quota-fc-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 1px 10px;
-    font-size: var(--text-caption);
+    gap: 0 10px;
+    font-size: 12px;
+    line-height: 16px;
     font-variant-numeric: tabular-nums;
-    color: var(--color-label2);
+    color: var(--color-ink-2);
   }
   .quota-fc-nums > span,
   .quota-fc-meta > span {
     white-space: nowrap;
   }
   .quota-fc-meta > .stale {
-    color: var(--color-orange);
+    color: var(--color-warn);
+  }
+  .plan-since {
+    padding: 4px 0 8px;
+    font-size: 12px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-ink-3);
   }
 
-  /* ---- plan windows: the same meter rows, plus the cycle line under one ---- */
-  .plan-since {
-    padding: 3px 0 9px;
-    font-size: var(--text-caption);
-    font-variant-numeric: tabular-nums;
-    color: var(--color-label2);
-  }
-  /* the first row of a list nested in a padded card still opens on the
-     inset hairline every other row does */
-  .hairtop {
+  /* ------------------------------------------------------------------ */
+  /* the fold: a list's tail behind a fade, expanded in place            */
+  /* ------------------------------------------------------------------ */
+  .expandable {
     position: relative;
+    overflow: hidden;
+    transition: max-height 280ms var(--ease-out);
   }
-  .hairtop::before {
+  .fold-fade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: var(--fold-band, 41%);
+    background: linear-gradient(to top, var(--color-card) 8%, transparent);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 280ms linear;
+  }
+  .expandable.clamped .fold-fade {
+    opacity: 1;
+  }
+  .board-fold {
+    --fold-band: 85%;
+  }
+  .board-fold::before {
     content: "";
     position: absolute;
     left: 16px;
     right: 0;
     top: 0;
     height: 1px;
-    background: var(--color-sep);
+    background: var(--color-line);
   }
 
-  /* ---- streaming gap bars: one scale per card, solid to p50, light to p95.
-     The track is the scale's top (the widest p95, snapped nice). ---- */
-  .gapbar {
-    position: relative;
-    height: 6px;
-    border-radius: 3px;
-    background: var(--color-fill2);
-    overflow: hidden;
+  /* disclosure rows (Live filters, a window's cycles) */
+  .disclosure {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 0 8px 0 4px;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink-2);
+    transition: color var(--motion-fast) var(--ease-out);
   }
-  .gapbar > i {
-    position: absolute;
-    inset: 0;
-    border-radius: 3px;
-    transform-origin: left;
-    transition: transform var(--motion-slow) var(--motion-ease);
+  @media (hover: hover) {
+    .disclosure:hover {
+      color: var(--color-ink);
+    }
   }
-  /* the light layer is the same color at a lower opacity — over the bare
-     track that reads as a tint, on every engine, with no color-mix fallback
-     that could paint it solid */
-  .gapbar > .p95 {
-    background: var(--bar);
-    opacity: 0.34;
+  .disclosure svg {
+    color: var(--color-ink-3);
+    transition: transform var(--motion-base) var(--ease-out);
   }
-  .gapbar > .p50 {
-    background: var(--bar);
-  }
-  /* the legend's two swatches: the same solid / light pairing */
-  .swatch {
-    width: 12px;
-    height: 6px;
-    border-radius: 3px;
-    background: rgb(255 255 255 / 0.92);
-    flex: none;
-  }
-  .swatch.light {
-    background: rgb(255 255 255 / 0.32);
+  .disclosure[aria-expanded="true"] svg {
+    transform: rotate(90deg);
   }
 
-  /* ---- model identity: dot, registration mark, full id. The line is its
-     own container, so it lays out on the room it actually has rather than
-     on the viewport's. Wide enough for both (>=200px: the mark plus an id
-     column past 100px) shows both. Narrower, the mark steps aside and the
-     id — the part that cannot be shortened — takes the line. Only where not
-     even an id fits (<110px) does the mark, the id's distinctive part,
-     carry the row alone. The thresholds are measured, not guessed: with the
-     mark kept below 200px, a long id's column fell to 88px on a 320px row
-     and read as a stub. ---- */
-  .model-title {
-    container-type: inline-size;
-  }
-  @container (width < 200px) {
-    .model-title-mark {
-      display: none;
-    }
-  }
-  @container (width < 110px) {
-    .model-title-mark {
-      display: inline;
-    }
-    .model-title-id {
-      display: none;
-    }
-  }
-
-  /* ---- plan-limit change timeline: the time, a kind dot on a hairline rail,
-     the change. The rail lives in the dot's own column, so it follows the
-     dots however wide the stamps are, and stops at the first and last. ---- */
+  /* plan-limit change timeline: the time, a kind dot on a hairline rail, the change */
   .timeline {
     list-style: none;
     margin: 0;
@@ -757,8 +1562,8 @@
   }
   .timeline > li {
     display: grid;
-    grid-template-columns: max-content 14px minmax(0, 1fr);
-    column-gap: 10px;
+    grid-template-columns: max-content 16px minmax(0, 1fr);
+    column-gap: 12px;
     align-items: start;
     padding: 10px 16px;
   }
@@ -775,15 +1580,13 @@
     top: 0;
     bottom: 0;
     width: 1px;
-    background: var(--color-sep);
+    background: var(--color-line-2);
   }
-  /* the rail starts at the first dot and ends at the last (6px = the dot's
-     top inside the row; 14px = that plus the dot) */
   .timeline > li:first-child .tl-rail::before {
-    top: 6px;
+    top: 7px;
   }
   .timeline > li:last-child .tl-rail::before {
-    bottom: calc(100% - 14px);
+    bottom: calc(100% - 15px);
   }
   .tl-dot {
     position: absolute;
@@ -791,206 +1594,20 @@
     left: 0;
     width: 8px;
     height: 8px;
-    border-radius: 999px;
-    /* the card's own color rings the dot, so it sits on the rail */
+    border-radius: 4px;
     box-shadow: 0 0 0 3px var(--color-card);
   }
 
-  /* ---- frosted chrome ---- */
-  .sidebar {
-    background: rgb(16 16 18 / 0.72);
-  }
-  .tabbar {
-    background: rgb(18 18 20 / 0.72);
-  }
-  .frostbar {
-    background: rgb(18 18 20 / 0.9);
-  }
-  /* sidebar nav rows: iOS hover fill */
-  .nav-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    height: 44px;
-    padding: 0 10px;
-    border-radius: 10px;
-    font-size: var(--text-callout);
-    font-weight: 500;
-    color: var(--color-label2);
-    transition: background-color var(--motion-fast) var(--motion-standard),
-      color var(--motion-fast) var(--motion-standard);
-  }
-  .nav-row:hover {
-    background: var(--color-fill);
-    color: var(--color-label);
-  }
-  .nav-row.on {
-    color: var(--color-accent);
-    background: rgb(10 132 255 / 0.12);
-  }
-
-  /* data-arrival entrance: cards fade/rise once, with a small stagger.
-     Numbers render final immediately — nothing tweens. */
-  .card-in {
-    animation: card-in var(--motion-base) var(--motion-ease) both;
-  }
-
-  /* the fold (errors ledger, usage boards): a list's tail expands in place
-     — animate height, not contents. The fade is a card-colored veil riding
-     the tail's bottom edge, dimming in and out with the height: a closing
-     fold keeps its rows until they are clipped instead of blanking first
-     and shrinking after. (A mask-image fade cannot do that — the property
-     is discrete, so it snaps.) */
-  .expandable {
-    position: relative;
-    overflow: hidden;
-    transition: max-height 280ms var(--motion-ease);
-  }
-  .fold-fade {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: var(--fold-band, 41%);
-    background: linear-gradient(to top, var(--color-card) 8%, transparent);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 280ms linear;
-  }
-  .expandable.clamped .fold-fade {
-    opacity: 1;
-  }
-  /* a board's fold keeps a single row, so its veil covers that whole row
-     where the ledger's leaves two above it; and the tail opens on the same
-     inset hairline as any row */
-  .board-fold {
-    --fold-band: 85%;
-  }
-  .board-fold::before {
-    content: "";
-    position: absolute;
-    left: 16px;
-    right: 0;
-    top: 0;
-    height: 1px;
-    background: var(--color-sep);
-  }
-
-  /* disclosure rows (Live filters) */
-  .disclosure {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 44px;
-    padding: 0 4px;
-    font-size: var(--text-footnote);
-    font-weight: 500;
-    color: var(--color-label2);
-  }
-  .disclosure:hover {
-    color: var(--color-label);
-  }
-  .disclosure svg {
-    transition: transform var(--motion-base) var(--motion-ease);
-  }
-  .disclosure[aria-expanded="true"] svg {
-    transform: rotate(90deg);
-  }
-
-  /* status word dot */
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 999px;
-    flex: none;
-  }
-
-  /* skeleton — the card surface breathing */
-  .skeleton {
-    background: var(--color-card);
-    animation: skeleton-breathe 1.5s ease-in-out infinite alternate;
-    border-radius: var(--radius-card);
-  }
-
-  /* chart entrance (only ever entrance) */
-  .chart-grow {
-    transform-origin: bottom;
-    transform-box: fill-box;
-    animation: grow var(--motion-slow) var(--motion-ease) backwards;
-  }
-  .chart-line {
-    transform-box: fill-box;
-    transform-origin: left;
-    animation: line-enter 520ms var(--motion-ease) both;
-  }
-
-  .feed-arrival {
-    animation: feed-enter var(--motion-slow) var(--motion-ease) both;
-  }
-  .rank-row {
-    animation: row-enter var(--motion-slow) var(--motion-ease) both;
-  }
-  .rank-row:nth-child(2) { animation-delay: 30ms; }
-  .rank-row:nth-child(3) { animation-delay: 60ms; }
-  .rank-row:nth-child(4) { animation-delay: 90ms; }
-  .rank-row:nth-child(n + 5) { animation-delay: 120ms; }
-
-  .rise {
-    animation: rise var(--motion-base) var(--motion-ease) backwards;
-  }
-
-  /*
-     Content-width layouts. The old md: breakpoints tracked the SIDEBAR, so
-     the boards and the live table collapsed into slivers between 768 and
-     1280. These containers measure the content column itself: narrow idiom
-     below, wide grid above.
-  */
-  .list-cq {
-    container-type: inline-size;
-  }
-  /* models + providers share one row of cards only when the column is wide */
-  .board-grid {
-    display: grid;
-    gap: 12px;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  /* rank rows: wide = one line + share bar; narrow = iOS two-line row */
-  .rk-wide {
-    display: none;
-  }
-  .rk-narrow {
-    display: block;
-  }
-  /* the board title column: ellipsis when wide, the full id when narrow */
-  .rk-wide .rk-title {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .rk-narrow .rk-title {
-    overflow-wrap: anywhere;
-  }
-  @container (min-width: 640px) {
-    .board-grid {
-      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-    }
-    .rk-wide {
-      display: block;
-    }
-    .rk-narrow {
-      display: none;
-    }
-  }
-  /* the live feed ledger: phone-row idiom until the column fits 7 tracks
-     (content caps at 816px inside the 880 view, so 760 it is) */
+  /* ------------------------------------------------------------------ */
+  /* the live ledger                                                     */
+  /* ------------------------------------------------------------------ */
   .feed-grid {
     display: none;
   }
   .feed-compact {
     display: block;
   }
-  @container (min-width: 760px) {
+  @container (width >= 760px) {
     .feed-grid {
       display: grid;
     }
@@ -998,93 +1615,233 @@
       display: none;
     }
   }
-  /* Eight tracks. The numbers take only what their widest value needs, so
-     the provider fits between the model and the environment without
-     squeezing the model id below what it had in seven. */
   .feed-cols {
-    grid-template-columns: 60px minmax(0, 1fr) minmax(0, 84px) minmax(0, 128px) 60px 56px 68px 46px;
-    gap: 12px;
+    grid-template-columns: 64px minmax(0, 1.8fr) minmax(0, 1fr) minmax(0, 1.2fr) 72px 64px 72px 84px;
+    gap: 16px;
     align-items: center;
   }
-  .feed-cols > .min0 {
-    min-width: 0;
+  .ledger-head {
+    min-height: 36px;
+    padding: 8px 16px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+  .ledger-row {
+    min-height: 36px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  .ledger-sep {
+    justify-content: flex-start;
+    min-height: 28px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
   }
 
-  /* sheet header: Cancel / action as 17px text buttons, no × */
-  .sheet-head {
+  /* ------------------------------------------------------------------ */
+  /* shell: sidebar, dock, strips, toasts                                */
+  /* ------------------------------------------------------------------ */
+  .sidebar {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    width: 248px;
+    padding: 16px 12px;
+    background: var(--color-canvas);
+    border-right: 1px solid var(--color-line);
+  }
+  .brand {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    min-height: 44px;
-    padding: 6px 8px 6px 16px;
+    gap: 10px;
+    height: 32px;
+    padding: 0 10px;
+    color: var(--color-ink);
   }
-  @media (min-width: 768px) {
-    .sheet-head {
-      padding: 10px 12px 10px 20px;
+  .brand-name {
+    font-size: 16px;
+    line-height: 24px;
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+  .side-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 20px;
+  }
+  .nav-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: var(--radius-ctrl);
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+  }
+  .nav-row > svg {
+    color: var(--color-ink-3);
+    transition: color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .nav-row:hover {
+      background: var(--color-raised);
+      color: var(--color-ink);
+    }
+    .nav-row:hover > svg {
+      color: var(--color-ink-2);
     }
   }
-  .sheet-x {
+  .nav-row.on {
+    background: var(--color-raised);
+    color: var(--color-ink);
+    font-weight: 500;
+  }
+  .nav-row.on > svg {
+    color: var(--color-ink);
+  }
+
+  /* Phones: the dock owns the bottom edge and its safe area. */
+  .tabbar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    display: flex;
+    align-items: stretch;
+    height: calc(56px + env(safe-area-inset-bottom, 0px));
+    padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    background: rgb(16 15 13 / 0.96);
+    border-top: 1px solid var(--color-line);
+  }
+  .dock-item {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    color: var(--color-ink-3);
+    font-size: 12px;
+    line-height: 16px;
+    transition: color var(--motion-fast) var(--ease-out);
+  }
+  .dock-item.on {
+    color: var(--color-ink);
+    font-weight: 500;
+  }
+  .dock-hide {
     flex: none;
+    width: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--color-ink-3);
+    border-left: 1px solid var(--color-line);
+  }
+  .dock-show {
+    position: fixed;
+    z-index: 40;
+    right: calc(16px + env(safe-area-inset-right, 0px));
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    width: 44px;
     height: 44px;
-    padding: 0 8px;
-    font-size: var(--text-body);
-    font-weight: 400;
-    color: var(--color-label2);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-card);
+    background: var(--color-float);
+    color: var(--color-ink-2);
+    box-shadow: 0 0 0 1px var(--color-line-2), 0 8px 24px rgb(0 0 0 / 0.45);
   }
-  .sheet-x:hover {
-    color: var(--color-label);
+
+  .strip {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 40px;
+    padding: 8px 32px;
+    background: var(--color-canvas);
+    border-bottom: 1px solid var(--color-line);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-warn);
   }
-  .sheet-act {
-    flex: none;
-    height: 44px;
-    padding: 0 8px;
-    font-size: var(--text-body);
-    font-weight: 600;
-    color: var(--color-accent);
+  .strip > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .sheet-act:disabled {
-    opacity: 0.4;
+
+  .toast {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 8px 16px 8px 12px;
+    border-radius: var(--radius-menu);
+    background: var(--color-float);
+    color: var(--color-ink);
+    font-size: 14px;
+    line-height: 20px;
+    box-shadow: 0 0 0 1px var(--color-line-2), 0 12px 32px rgb(0 0 0 / 0.5);
+    animation: toast-in var(--motion-base) var(--ease-out) both;
   }
-  .sheet-act.danger {
-    color: var(--color-red);
+
+  /* ------------------------------------------------------------------ */
+  /* loading                                                             */
+  /* ------------------------------------------------------------------ */
+  .skeleton {
+    background: var(--color-card);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-card);
+    animation: skeleton 1.6s var(--ease-out) infinite alternate;
   }
-  .sheet-body-scroll {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-    touch-action: pan-y;
-    overscroll-behavior: contain;
+
+  /* ------------------------------------------------------------------ */
+  /* motion                                                              */
+  /* ------------------------------------------------------------------ */
+  /* The one entrance: each section rises once, a few dozen ms apart, top
+     to bottom. Nothing else moves on load. */
+  .card-in {
+    animation: card-in var(--motion-slow) var(--ease-out) both;
+  }
+  .feed-arrival {
+    animation: feed-enter var(--motion-base) var(--ease-out) both;
   }
 }
 
 @keyframes fade-in {
-  from { opacity: 0; }
+  from {
+    opacity: 0;
+  }
 }
 @keyframes menu-in {
   from {
     opacity: 0;
-    transform: scale(0.96) translateY(-2px);
+    transform: translateY(-4px);
   }
 }
-@keyframes skeleton-breathe {
-  from { opacity: 0.5; }
-  to { opacity: 1; }
-}
-@keyframes grow {
-  from { transform: scaleY(0); }
-}
-@keyframes line-enter {
+@keyframes skeleton {
   from {
-    opacity: 0;
-    transform: scaleX(0.97);
+    opacity: 0.55;
   }
-}
-@keyframes rise {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
+  to {
+    opacity: 1;
   }
 }
 @keyframes card-in {
@@ -1093,23 +1850,16 @@
     transform: translateY(8px);
   }
 }
-@keyframes row-enter {
+@keyframes feed-enter {
   from {
     opacity: 0;
-    transform: translateY(4px);
   }
-}
-@keyframes feed-enter {
-  from { opacity: 0; }
 }
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(-10px) scale(0.97);
+    transform: translateY(-8px);
   }
-}
-.toast-in {
-  animation: toast-in 220ms var(--motion-ease) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1121,33 +1871,59 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  .chart-grow,
-  .chart-line,
-  .rank-row,
-  .feed-arrival,
-  .rise,
-  .toast-in,
   .card-in,
+  .feed-arrival,
+  .toast,
   .skeleton {
     animation: none !important;
     transform: none !important;
   }
   .expandable,
-  .fold-fade {
+  .fold-fade,
+  .pctbar > i,
+  .sharebar > i,
+  .gapbar > i {
     transition: none !important;
   }
 }
 
 /*
-   Phones: 44px touch targets everywhere, 17px fields (iOS size — Safari
-   never zooms), the tab bar owns the bottom safe area.
+   Phones: 44px touch targets, a narrower page edge, and the dock's clearance.
 */
 @media (max-width: 767px) {
+  .view {
+    padding: 12px 16px calc(88px + env(safe-area-inset-bottom, 0px));
+  }
+  .page-head {
+    min-height: 44px;
+    margin-bottom: 16px;
+  }
+  .page-title {
+    font-size: 24px;
+    line-height: 28px;
+  }
+  .sec,
+  .duo {
+    margin-top: 32px;
+  }
+  .body-pad {
+    padding: 16px;
+  }
+  .row {
+    min-height: 44px;
+  }
+  .link-btn {
+    min-height: 44px;
+  }
   .btn {
     min-height: 44px;
   }
   .btn-sm {
     min-height: 36px;
+  }
+  .btn-icon {
+    width: 44px;
+    height: 44px;
   }
   .seg {
     height: 40px;
@@ -1156,26 +1932,32 @@
     min-height: 36px;
   }
   .menu-btn {
+    height: 44px;
+  }
+  .menu-item {
     min-height: 44px;
-    height: auto;
   }
   .chip {
-    min-height: 44px;
-    height: auto;
+    height: 36px;
+    padding: 0 12px;
   }
   .field {
+    height: 44px;
+  }
+  textarea.field {
+    height: auto;
+  }
+  .switch {
+    height: 44px;
+  }
+  .disclosure {
     min-height: 44px;
-    font-size: 17px;
   }
-  input,
-  select,
-  textarea {
-    font-size: 17px;
+  .stat-figure--hero {
+    font-size: 28px;
+    line-height: 32px;
   }
-  main,
-  main > div,
-  section,
-  .row {
-    min-width: 0;
+  .strip {
+    padding: 8px 16px;
   }
 }

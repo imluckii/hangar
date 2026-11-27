@@ -97,16 +97,35 @@ directory (`go:embed`) and `internal/server/static.go` serves it:
 ## Stack
 
 Vite 8 · React 19 · TypeScript · Tailwind CSS 4 (CSS-first tokens in
-`src/index.css`) · react-router 7 · lucide-react icons ·
-hand-rolled SVG charts (no chart lib). Fonts self-hosted via Fontsource
-(Archivo + IBM Plex Mono) so the embedded build makes zero external requests.
+`src/index.css`) · hand-rolled SVG charts (no chart lib) · a hand-drawn
+line-icon set (`Glyph` in `src/components/ui.tsx`). Fonts are self-hosted
+(IBM Plex Sans + Plex Mono, SIL OFL, in `public/assets/fonts`) so the
+embedded build makes zero external requests.
 
 ## Design
 
-The panel uses Archivo for the interface and IBM Plex Mono for identifiers.
-Surfaces share a slate palette, spacing follows 8/12/16/20/24px, and mobile
-navigation stays docked below the page. Error states offer a retry; closed
-live feeds offer reconnect. Numeric fields keep typed text until blur or Enter.
+The direction is written at the top of `src/index.css`: the night desk.
+One warm graphite ramp (canvas, page, card, raised, float) and three text
+roles (ink, ink-2, ink-3); Plex Sans for the interface, Plex Mono for ids,
+stamps and tail codes; every size on a 4px step; one easing curve.
 
-The tightening pass used [unslop](https://heydamir.design/unslop) by
-Damir Sokolovsky ([@heydamir](https://x.com/heydamir)), CC BY 4.0.
+Color means something and nothing else. Amber, the favicon's bar, is the
+brand hue and marks attention (a tight quota, a stale reading, a paused
+feed); it is never a button or a link. Green is on, live or healthy; red is
+a failure. Primary actions are the ramp's own ink. Provider hues appear only
+in charts and row marks, where they are series.
+
+The signature is the tail code: every model has one (`4.1 FLASH`, `6.1 SOL`)
+and the charts and the live ledger call a model by it where the full id
+does not fit.
+
+Layouts read the width they have, not the viewport: each view is a CSS
+container, and the two-column rows (`duo`), quota grids and figure grids
+switch on container queries in `src/index.css`. Phones get 44px targets and
+a dock along the bottom edge; a sheet is a bottom sheet there and a dialog
+on a desk. Error states offer a retry; closed live feeds offer reconnect.
+Numeric fields keep typed text until blur or Enter.
+
+The desk pass was an unslop by the book ([unslop](https://heydamir.design/unslop)
+by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)), CC BY 4.0): the
+audit, the direction and the nine passes, spacing first.

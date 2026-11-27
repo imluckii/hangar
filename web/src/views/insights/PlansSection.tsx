@@ -13,7 +13,7 @@ import {
   type PlanEventKind,
 } from "../../lib/insights";
 import { showMore } from "../../lib/fold";
-import { quotaLamp } from "../../lib/palette";
+import { lampBar, lampInk, quotaLamp } from "../../lib/palette";
 import { fmtCompact, fmtDayTime, fmtInt, fmtSpan, fmtStamp, resetSpan } from "../../lib/format";
 import { Empty, Fold, Glyph, ProviderIcon, QuotaWindowRow, RankRow } from "../../components/ui";
 import { ForecastLine } from "../../components/ForecastLine";
@@ -27,14 +27,14 @@ const PEEK_PX = 44;
 /** The engine's own cap on the changes it reports. */
 const EVENT_CAP = 50;
 
-/** The timeline's dots in the iOS semantic colors: a window appearing is a
- *  status, one leaving is an error-shaped loss, a length change is worth a
- *  look, and a rename changes nothing anyone routes on. */
+/** The timeline's dots: a window appearing is a status, one leaving is an
+ *  error-shaped loss, a length change is worth a look, and a rename changes
+ *  nothing anyone routes on. */
 const KIND_COLOR: Record<PlanEventKind, string> = {
-  added: "var(--color-green)",
-  removed: "var(--color-red)",
-  length_changed: "var(--color-orange)",
-  label_changed: "var(--color-label2)",
+  added: "var(--color-ok)",
+  removed: "var(--color-bad)",
+  length_changed: "var(--color-warn)",
+  label_changed: "var(--color-ink-2)",
 };
 
 /**
@@ -88,17 +88,17 @@ export function PlansSection({
     const detail = `${accountName(ev.account_id, ev.provider)} · ${text.window}`;
     return (
       <li key={`${ev.ts}-${i}`}>
-        <span className="text-caption text-label2 tnum whitespace-nowrap" title={Number.isFinite(at) ? fmtDayTime(new Date(at)) : undefined}>
+        <span className="mono text-caption text-ink-3 whitespace-nowrap" title={Number.isFinite(at) ? fmtDayTime(new Date(at)) : undefined}>
           {Number.isFinite(at) ? fmtStamp(new Date(at)) : "—"}
         </span>
         <span className="tl-rail" aria-hidden>
-          <i className="tl-dot" style={{ background: text.kind ? KIND_COLOR[text.kind] : "var(--color-label3)" }} />
+          <i className="tl-dot" style={{ background: text.kind ? KIND_COLOR[text.kind] : "var(--color-ink-3)" }} />
         </span>
         <span className="min-w-0">
-          <span className="block text-footnote text-label">{text.title}</span>
+          <span className="block text-footnote text-ink">{text.title}</span>
           {/* wraps rather than truncates: an account label can be long, and
               a phone has no hover to reveal what an ellipsis hid */}
-          <span className="block text-caption text-label2 break-words">{detail}</span>
+          <span className="block text-caption text-ink-3 break-words">{detail}</span>
         </span>
       </li>
     );
@@ -113,7 +113,7 @@ export function PlansSection({
           <Empty note="No polled quota windows in the last 30 days" />
         </div>
       ) : (
-        <div className="quota-grid">
+        <div className="quota-grid quota-grid--fill">
           {groups.map((g) => {
             const name = accountName(g.account_id, g.provider);
             const hasReset = g.windows.some((w) => Number.isFinite(tsMs(w.resets_at)));
@@ -123,7 +123,7 @@ export function PlansSection({
               <div key={`${g.account_id}\x00${g.provider}`} className="card quota-card">
                 <div className="quota-card-head">
                   <span className="quota-card-title">
-                    <ProviderIcon provider={g.provider} size={13} />
+                    <ProviderIcon provider={g.provider} />
                     <span className="quota-card-name" title={name}>{name}</span>
                   </span>
                   {hasReset && <span className="quota-reset-hint">resets in</span>}
@@ -145,17 +145,17 @@ export function PlansSection({
 
       {/* the audit trail: what the pollers saw change, newest first */}
       {(forecast ?? []).length > 0 && (
-        <p className="text-caption text-label2 px-4 mt-2.5">
-          forecast lines are estimates: each window’s burn over its current cycle, from the last 48 hours
+        <p className="text-caption text-ink-3 mt-3">
+          Forecast lines are estimates: each window’s burn over its current cycle, from the last 48 hours
         </p>
       )}
       <div className="card mt-3">
-        <div className="row !min-h-[44px] !py-2.5">
-          <span className="text-footnote font-semibold text-label">Changes</span>
-          <span className="ml-auto text-caption text-label2">newest first</span>
+        <div className="list-head">
+          <span>Changes</span>
+          <span className="list-head-meta">Newest first</span>
         </div>
         {events.length === 0 ? (
-          <p className="row !min-h-0 !py-2.5 text-footnote text-label2">No plan changes recorded in the last 30 days</p>
+          <p className="row text-footnote text-ink-2">No plan changes recorded in the last 30 days</p>
         ) : (
           <>
             <ol className="timeline" aria-label="Plan-limit changes, newest first">
@@ -175,7 +175,7 @@ export function PlansSection({
               </Fold>
             )}
             {events.length >= EVENT_CAP && (
-              <p className="row !min-h-0 !py-2.5 text-caption text-label2">the engine keeps the latest {fmtInt(EVENT_CAP)} changes</p>
+              <p className="list-foot list-foot--line">The engine keeps the latest {fmtInt(EVENT_CAP)} changes</p>
             )}
           </>
         )}
@@ -217,14 +217,14 @@ function PlanWindow({
     return (
       <RankRow
         key={`${c.start_ts}\x00${c.end_ts}`}
-        barColor={lamp}
+        barColor={lampBar[lamp]}
         title={
-          <span title={Number.isFinite(from) ? `${fmtDayTime(new Date(from))} → ${fmtDayTime(new Date(to))}` : undefined}>
+          <span className="tnum" title={Number.isFinite(from) ? `${fmtDayTime(new Date(from))} → ${fmtDayTime(new Date(to))}` : undefined}>
             {span}
           </span>
         }
         meta={`${fmtInt(toCount(c.requests))} req · ${fmtCompact(toCount(c.input_tokens))} in · ${fmtCompact(toCount(c.output_tokens))} out`}
-        value={<span style={{ color: lamp }}>{Math.round(peak)}%</span>}
+        value={<span style={{ color: lampInk[lamp] }}>{Math.round(peak)}%</span>}
         share={peak / 100}
         bar
       />
@@ -240,23 +240,23 @@ function PlanWindow({
         {toCount(w.observations) === 1 ? "check" : "checks"}
       </p>
       {rows.length === 0 ? (
-        <p className="plan-since !pt-0">no completed cycle yet</p>
+        <p className="plan-since pt-0">No completed cycle yet</p>
       ) : (
         <>
           <button
             type="button"
-            className="disclosure !px-0 w-full"
+            className="disclosure px-0! w-full"
             aria-expanded={open}
             aria-controls={open ? id : undefined}
             onClick={() => setOpen((v) => !v)}
           >
-            <Glyph name="chevron" size={13} strokeWidth={2.2} />
+            <Glyph name="chevron" />
             <span>{fmtInt(rows.length)} completed cycles</span>
             {cycles?.peak != null && <span className="tnum">· busiest {Math.round(cycles.peak)}%</span>}
           </button>
           {open && (
             <div id={id} className="hairtop -mx-4 mt-1">
-              <p className="px-4 pb-1 text-caption text-label2">newest first · peak fill, and the traffic inside each cycle</p>
+              <p className="px-4 pb-2 text-caption text-ink-3">Newest first · peak fill, and the traffic inside each cycle</p>
               {rows.slice(0, CYCLE_SHOWN).map(cycleRow)}
               {rows.length > CYCLE_SHOWN && (
                 <Fold

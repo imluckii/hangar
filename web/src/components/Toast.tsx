@@ -12,9 +12,8 @@ const ToastCtx = createContext<(kind: "ok" | "err", text: string) => void>(() =>
 export const useToast = () => useContext(ToastCtx);
 
 /**
- * The iOS HUD: a frosted capsule that drops in at the top of the screen,
- * says its one line, and leaves. Never modal, never in the way of the
- * bottom tab bar.
+ * A toast: a floating card that drops in at the top of the screen, says its
+ * one line, and leaves. Never modal, never in the way of the bottom dock.
  */
 export function ToastHost({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -46,23 +45,17 @@ export function ToastHost({ children }: { children: ReactNode }) {
       {children}
       <div
         aria-live="polite"
-        className="fixed left-1/2 -translate-x-1/2 top-[calc(env(safe-area-inset-top,0px)+8px)] md:top-6 z-[100] flex flex-col items-center gap-2 px-4 w-full max-w-[420px] pointer-events-none"
+        className="fixed left-1/2 -translate-x-1/2 top-[calc(env(safe-area-inset-top,0px)+12px)] md:top-6 z-[100] flex flex-col items-center gap-2 px-4 w-full max-w-[440px] pointer-events-none"
       >
         {toasts.map((t) => (
-          <div
-            key={t.id}
-            className="toast-in flex items-center gap-2.5 rounded-full px-4 py-2.5 shadow-[0_12px_40px_rgb(0_0_0/0.5)]"
-            style={{
-              background: "rgb(30 30 32 / 0.78)",
-              backdropFilter: "blur(24px) saturate(180%)",
-              WebkitBackdropFilter: "blur(24px) saturate(180%)",
-              boxShadow: "0 12px 40px rgb(0 0 0 / 0.5), 0 0 0 0.5px rgb(255 255 255 / 0.08)",
-            }}
-          >
-            <span className="flex-none flex" style={{ color: t.kind === "ok" ? "var(--color-green)" : "var(--color-red)" }}>
-              <Glyph name={t.kind === "ok" ? "check" : "alert"} size={14} strokeWidth={2.4} />
+          <div key={t.id} className="toast">
+            <span
+              className="flex-none flex"
+              style={{ color: t.kind === "ok" ? "var(--color-ok)" : "var(--color-bad-ink)" }}
+            >
+              <Glyph name={t.kind === "ok" ? "check" : "alert"} />
             </span>
-            <span className="text-footnote text-label">{t.text}</span>
+            <span>{t.text}</span>
           </div>
         ))}
       </div>
