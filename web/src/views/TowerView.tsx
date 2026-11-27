@@ -250,7 +250,7 @@ export default function TowerView() {
       </div>
 
       {/* one light row: search, status, the transport control */}
-      <div className="flex items-center gap-2">
+      <div className="live-bar flex items-center gap-2">
         <SearchField
           value={search}
           onChange={setSearch}
@@ -409,7 +409,7 @@ function FeedBanner({ tone, text, action }: { tone: "bad" | "warn"; text: string
   return (
     <div role="status" className={`banner banner--${tone} mb-3 mt-3`}>
       <Glyph name="alert" />
-      <span className="flex-1 min-w-0 truncate">{text}</span>
+      <span className="flex-1 min-w-0">{text}</span>
       {action}
     </div>
   );

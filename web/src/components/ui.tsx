@@ -791,11 +791,14 @@ export function Sheet({
     };
   }, []);
 
-  // phone drag-to-dismiss from the grabber
+  // phone drag-to-dismiss from the grip: the grabber and the header row
+  // around it, never its buttons (their click would be lost to the capture)
   const dragRef = useRef<{ y0: number; dy: number } | null>(null);
   const onGrabPointerDown = (e: React.PointerEvent) => {
+    if (window.matchMedia("(min-width: 768px)").matches) return;
+    if ((e.target as HTMLElement).closest("button, a, input")) return;
     dragRef.current = { y0: e.clientY, dy: 0 };
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
   const onGrabPointerMove = (e: React.PointerEvent) => {
     const d = dragRef.current;
@@ -833,35 +836,36 @@ export function Sheet({
       <div className="sheet-backdrop" onClick={onClose} aria-hidden />
       <div ref={panelRef} className={`sheet-panel${wide ? " wide" : ""}`} tabIndex={-1}>
         <div
-          className="grabber"
+          className="sheet-grip"
           onPointerDown={onGrabPointerDown}
           onPointerMove={onGrabPointerMove}
           onPointerUp={onGrabPointerUp}
           onPointerCancel={onGrabPointerUp}
-          aria-hidden
-        />
-        <div className="sheet-head">
-          {closeLabel !== "" && (
-            <button type="button" className="sheet-x" onClick={onClose}>
-              {closeLabel}
-            </button>
-          )}
-          <div className="flex-1 min-w-0 text-center">
-            <p className="sheet-title">{title}</p>
-            {sub != null && <p className="sheet-sub">{sub}</p>}
+        >
+          <div className="grabber" aria-hidden />
+          <div className="sheet-head">
+            {closeLabel !== "" && (
+              <button type="button" className="sheet-x" onClick={onClose}>
+                {closeLabel}
+              </button>
+            )}
+            <div className="flex-1 min-w-0 text-center">
+              <p className="sheet-title">{title}</p>
+              {sub != null && <p className="sheet-sub">{sub}</p>}
+            </div>
+            {action ? (
+              <button
+                type="button"
+                className={`sheet-act${action.tone === "red" ? " danger" : ""}`}
+                onClick={action.onClick}
+                disabled={action.disabled}
+              >
+                {action.label}
+              </button>
+            ) : (
+              <span style={{ width: 52 }} className="flex-none" aria-hidden />
+            )}
           </div>
-          {action ? (
-            <button
-              type="button"
-              className={`sheet-act${action.tone === "red" ? " danger" : ""}`}
-              onClick={action.onClick}
-              disabled={action.disabled}
-            >
-              {action.label}
-            </button>
-          ) : (
-            <span style={{ width: 52 }} className="flex-none" aria-hidden />
-          )}
         </div>
         <div className="sheet-body">{children}</div>
         {footer && <div className="sheet-foot">{footer}</div>}

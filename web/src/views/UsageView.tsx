@@ -1160,13 +1160,17 @@ function SpeedChart({ groups, lines, valueFmt, ariaLabel }: {
   );
 }
 
+/** A key as one list row: its name, then when it was last used and what it
+ *  can reach — the same two-line row as an account or an environment, so
+ *  the three lists read alike on a desk and on a phone. */
 function KeyRow({ name, lastUsed, scope, revoked }: { name: string; lastUsed: string; scope: string; revoked?: boolean }) {
   return (
-    <div className={`row grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-4 ${revoked ? "opacity-60" : ""}`}>
-      <span className="row-title" title={name}>{name}</span>
-      <span className="text-footnote text-ink-2 tnum whitespace-nowrap">{lastUsed === "never" || lastUsed === "—" ? lastUsed : `Used ${lastUsed}`}</span>
-      <span className="text-footnote text-ink-3 truncate max-w-[42vw] md:max-w-[220px]" title={scope}>
-        {scope}
+    <div className={`row ${revoked ? "opacity-60" : ""}`}>
+      <span className="row-main">
+        <span className="row-title" title={name}>{name}</span>
+        <span className="row-sub">
+          {lastUsed === "never" || lastUsed === "—" ? `Used ${lastUsed}` : `Used ${lastUsed}`} · {scope}
+        </span>
       </span>
     </div>
   );

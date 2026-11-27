@@ -312,15 +312,19 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
             </div>
             {accountWindows(detail).length > 0 && (
               <div className="row row--top">
-                <span className="row-sub w-24 flex-none">Quota</span>
-                <div className="flex-1 min-w-0 py-1">
-                  {accountWindows(detail).map((w) => (
-                    <QuotaWindowRow key={w.key} label={w.label} pct={w.percent_used} reset={windowReset(w)} />
-                  ))}
+                <span className="row-main">
+                  <span className="row-sub">Quota</span>
+                  {/* the meters take the sheet's whole width: a label column
+                      beside them would squeeze the bar on a phone */}
+                  <span className="block mt-1">
+                    {accountWindows(detail).map((w) => (
+                      <QuotaWindowRow key={w.key} label={w.label} pct={w.percent_used} reset={windowReset(w)} />
+                    ))}
+                  </span>
                   {detail.quota?.stale && (
-                    <p className="text-caption text-warn mt-1">Stale: {detail.quota.error || "the last usage check failed"}</p>
+                    <span className="block text-caption text-warn mt-1">Stale: {detail.quota.error || "the last usage check failed"}</span>
                   )}
-                </div>
+                </span>
               </div>
             )}
           </div>
@@ -1218,7 +1222,7 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
               if (list.length === 0) return null;
               return (
                 <div key={prov}>
-                  <div className="flex items-center gap-2 h-8 px-4 text-footnote text-ink-3">
+                  <div className="flex items-center gap-2 h-8 text-footnote text-ink-3">
                     <ProviderIcon provider={prov} size={12} color={providerColor(prov)} />
                     {providerLabel(prov)}
                   </div>
@@ -1322,7 +1326,7 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
             {saveError}
           </p>
         )}
-        <div className="row row--top">
+        <div className="row row--top setting">
           <SettingLabel title="Strategy" sub="Fill-first drains one account before using the next. Round-robin spreads every request" />
           <MenuButton
             ariaLabel="Strategy"
@@ -1335,7 +1339,7 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
             onChange={(v) => res.set({ ...routing, strategy: v })}
           />
         </div>
-        <div className="row row--top">
+        <div className="row row--top setting">
           <SettingLabel title="Keep sessions on one account" sub="The same session stays on one account, so a conversation never jumps mid-thread" />
           <Switch
             label="Keep sessions on one account"
@@ -1343,7 +1347,7 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
             onChange={(v) => res.set({ ...routing, session_affinity: v })}
           />
         </div>
-        <div className="row row--top">
+        <div className="row row--top setting">
           <SettingLabel title="Failover attempts" sub="How many tries one request gets before its error is returned" />
           <NumField
             value={routing.failover.max_attempts}
@@ -1351,7 +1355,7 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
             onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
           />
         </div>
-        <div className="row row--top">
+        <div className="row row--top setting">
           <SettingLabel
             title="Cooldown"
             htmlFor="fo-cooldown"
@@ -1378,7 +1382,7 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
         {pins.length > 0 && (
           <div className="row row--top">
             <span className="row-sub flex-1">Pinned routes</span>
-            <span className="stack--tight flex flex-col items-end min-w-0">
+            <span className="pinned-routes stack--tight flex flex-col items-end min-w-0">
               {pins.map(([m, p]) => (
                 <span key={m} className="text-footnote min-w-0 flex items-baseline gap-2 justify-end">
                   <span className="mono text-ink truncate" title={m}>

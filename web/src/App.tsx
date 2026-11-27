@@ -299,7 +299,7 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
             aria-label={label}
             className={`dock-item${on ? " on" : ""}`}
           >
-            <Glyph name={icon} size={22} strokeWidth={1.75} />
+            <Glyph name={icon} size={22} />
             <span>{label}</span>
           </button>
         );

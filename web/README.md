@@ -126,6 +126,8 @@ a dock along the bottom edge; a sheet is a bottom sheet there and a dialog
 on a desk. Error states offer a retry; closed live feeds offer reconnect.
 Numeric fields keep typed text until blur or Enter.
 
-The desk pass was an unslop by the book ([unslop](https://heydamir.design/unslop)
-by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)), CC BY 4.0): the
-audit, the direction and the nine passes, spacing first.
+Two passes of an unslop by the book ([unslop](https://heydamir.design/unslop)
+by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)), CC BY 4.0) shaped
+this: the audit, the direction and the nine passes, spacing first, once for
+the desk and once for the phone (touch sizing follows the pointer, not the
+width, so a tablet keeps the 44px targets in any orientation).
