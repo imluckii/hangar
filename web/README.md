@@ -126,8 +126,16 @@ a dock along the bottom edge; a sheet is a bottom sheet there and a dialog
 on a desk. Error states offer a retry; closed live feeds offer reconnect.
 Numeric fields keep typed text until blur or Enter.
 
-Two passes of an unslop by the book ([unslop](https://heydamir.design/unslop)
+Three passes of an unslop by the book ([unslop](https://heydamir.design/unslop)
 by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)), CC BY 4.0) shaped
 this: the audit, the direction and the nine passes, spacing first, once for
-the desk and once for the phone (touch sizing follows the pointer, not the
-width, so a tablet keeps the 44px targets in any orientation).
+the desk, once for the phone (touch sizing follows the pointer, not the
+width, so a tablet keeps the 44px targets in any orientation) and once as a
+sweep of every width from 320 to 1920 in 16px steps, breakpoints either side,
+landscape phones and tablets included, with every menu, sheet and expanded
+board open. Each fix sits under a comment where it lives, mostly
+`src/index.css`: a section's controls take their own lines under a 640px
+view instead of squeezing beside the title; a quota card is measured by its
+own width, so a card in a three-column grid keeps its labels; a dialog
+centres on the content column, not the viewport; a chart tooltip keeps its
+width near an edge; a sheet title wraps a long name instead of cutting it.

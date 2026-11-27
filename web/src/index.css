@@ -559,7 +559,7 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 16px 12px;
   }
-  @container view (width < 320px) {
+  @container view (width < 344px) {
     .stat-strip--bare .stat-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -733,6 +733,11 @@
     min-width: 0;
   }
   @container view (width < 640px) {
+    /* the controls take their own lines under the title, never a squeezed
+       block beside it */
+    .sec-head > .head-tools {
+      flex: 1 1 100%;
+    }
     .head-tools > .seg-row {
       flex: 1 1 100%;
     }
@@ -1012,7 +1017,9 @@
   }
   @media (min-width: 768px) {
     .sheet-panel {
-      left: 50%;
+      /* centred on the content column, which sits 124px (half the sidebar)
+         right of the viewport's middle */
+      left: calc(50% + 124px);
       top: 50%;
       transform: translate(-50%, -50%);
       width: min(92vw, 460px);
@@ -1021,6 +1028,10 @@
     }
     .sheet-panel.wide {
       width: min(94vw, 680px);
+      /* as far right as the content column's middle, never closer than 40px
+         to the viewport's edge (a landscape tablet is narrower than the
+         column's middle plus half the dialog) */
+      left: min(calc(50% + 124px), calc(50% + (100vw - 760px) / 2));
     }
   }
   /* the drag handle: the grabber and the header row around it */
@@ -1062,18 +1073,14 @@
     line-height: 20px;
     font-weight: 500;
     color: var(--color-ink);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .sheet-sub {
     font-size: 13px;
     line-height: 20px;
     color: var(--color-ink-2);
     margin-top: 2px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .sheet-x,
   .sheet-act {
@@ -1133,11 +1140,14 @@
   }
   @media (min-width: 768px) {
     .sheet-foot {
-      flex-direction: row-reverse;
+      flex-direction: row-reverse; /* the confirming button sits on the right */
       justify-content: flex-start;
+      gap: 8px;
     }
-    .sheet-foot > .btn {
-      min-width: 140px;
+    /* stacked full-width on a phone; a fixed, comfortable width in a dialog */
+    .sheet-foot > .btn-full {
+      width: auto;
+      min-width: 160px;
     }
   }
 
@@ -1415,6 +1425,9 @@
   }
   .quota-card {
     padding: 12px 16px 8px;
+    /* its rows (a window's cycles) pick their idiom by the card's own width,
+       not the view's: a card in a three-column grid is narrow on a wide view */
+    container-type: inline-size;
   }
   .quota-card-head {
     display: flex;
@@ -1487,9 +1500,11 @@
     color: var(--color-ink-3);
     white-space: nowrap;
   }
-  @container (width < 340px) {
+  /* the full layout needs 288px of card: below that the columns tighten
+     (a card in a two- or three-column grid, a 320px phone) */
+  @container (width < 292px) {
     .quota-row {
-      grid-template-columns: 80px minmax(36px, 1fr) 40px 56px;
+      grid-template-columns: 88px minmax(36px, 1fr) 40px 56px;
       column-gap: 8px;
     }
   }
@@ -1991,10 +2006,6 @@
   }
   .sheet-head {
     padding: 4px 4px 4px 4px;
-  }
-  .sheet-title,
-  .sheet-sub {
-    white-space: normal;
   }
   /* a notch: the page, and anything pinned to the top edge, start below it */
   .strip {

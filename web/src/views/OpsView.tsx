@@ -1230,7 +1230,7 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
                     {list.map((m) => (
                       <label key={qualified(m)} className="row cursor-pointer">
                         <span className="row-main">
-                          <span className="mono text-footnote text-ink truncate">{qualified(m)}</span>
+                          <span className="mono text-footnote text-ink truncate block" title={qualified(m)}>{qualified(m)}</span>
                         </span>
                         <Switch label={`Enable ${qualified(m)}`} checked={visibleOf(m)} onChange={() => toggle(qualified(m), visibleOf(m))} />
                       </label>

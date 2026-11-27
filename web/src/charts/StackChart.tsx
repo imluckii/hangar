@@ -342,7 +342,7 @@ export function StackChart({
           aria-label={`Scrubbing ${groups[active].label}${
             mode !== "compare" ? `: total ${valueFmt(totals[active] ?? 0)}` : ""
           }`}
-          style={{ left: tip.left, transform: tip.transform, maxWidth: tip.width }}
+          style={{ left: tip.left, transform: tip.transform, width: tip.width, maxWidth: tip.width }}
         >
           <div className="flex items-baseline justify-between gap-5 mb-1">
             <span className="text-caption text-ink-3">{groups[active].label}</span>

@@ -295,7 +295,7 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
               ? scrubbed.map(({ line, value }) => `${line.label} ${valueFmt(value)}`).join(", ")
               : "no data"
           }`}
-          style={{ left: tip.left, transform: tip.transform, maxWidth: tip.width }}
+          style={{ left: tip.left, transform: tip.transform, width: tip.width, maxWidth: tip.width }}
         >
           <div className="text-caption text-ink-3 mb-1">{groups[active].label}</div>
           {scrubbed.length === 0 && <div className="text-footnote text-ink-2 leading-5">No data</div>}

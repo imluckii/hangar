@@ -73,8 +73,10 @@ export function monoWidth(text: string): number {
   return text.length * AXIS_CHAR_W;
 }
 
-/** Tooltip anchor: right of the crosshair, else left, else centred — always
- *  inside the chart, so a floating card cannot hang off a phone. */
+/** Tooltip: its width and anchor — right of the crosshair, else left, else
+ *  centred, always inside the chart. The width is set, never shrink-to-fit:
+ *  anchored left of the crosshair near the right edge, an auto width would
+ *  be squeezed to the room right of `left` and drop every series name. */
 export function tipPlacement(cx: number | null, width: number) {
   const w = Math.min(260, Math.max(140, width - 24));
   if (cx == null || width <= 0) return { left: 0, transform: "translateX(12px)", width: w };
