@@ -79,9 +79,10 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "instant" });
   }, [shell]);
 
-  // The incoming view rises in. Views stay mounted, so this animates the
-  // host the shell just revealed — a soft arrival, not a remount flash.
-  // The first mount already has the sections' own stagger; skip it there.
+  // The incoming view rises in and its sections cascade after it, top to
+  // bottom — every tab switch moves, not just the first load. Views stay
+  // mounted, so this animates the host the shell just revealed. The first
+  // mount already has the sections' own stagger; skip it there.
   const firstShell = useRef(true);
   useEffect(() => {
     if (firstShell.current) {
@@ -91,9 +92,23 @@ export default function App() {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const el = document.querySelector<HTMLElement>(".view-host:not(.hidden)");
     if (!el || typeof el.animate !== "function") return;
-    el.animate([{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "none" }], {
-      duration: 260,
-      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+    const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
+    el.animate([{ opacity: 0, transform: "translateY(12px)" }, { opacity: 1, transform: "none" }], {
+      duration: 300,
+      easing: ease,
+    });
+    // cascade only the sections already on screen — below-fold ones belong
+    // to the scroll-driven reveal, and animating them here would snap them
+    // back to hidden when the cascade hands back to the timeline
+    let shown = 0;
+    el.querySelectorAll<HTMLElement>(".card-in").forEach((sec) => {
+      const r = sec.getBoundingClientRect();
+      if (r.top >= window.innerHeight || r.height === 0) return;
+      sec.animate(
+        [{ opacity: 0, transform: "translateY(14px)" }, { opacity: 1, transform: "none" }],
+        { duration: 360, delay: 60 + shown * 50, easing: ease },
+      );
+      shown += 1;
     });
   }, [shell]);
 

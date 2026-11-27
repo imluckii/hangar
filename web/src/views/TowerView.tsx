@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
@@ -384,14 +384,17 @@ export default function TowerView() {
                 ? rowClock(e).slice(0, 5)
                 : null;
             return (
-              <div key={eventKey(e)}>
+              // Fragment: the sep and the row must be DIRECT children of the
+              // feed so the hairline rule and row padding stay uniform — a
+              // wrapper div here is what produced the phantom gaps.
+              <Fragment key={eventKey(e)}>
                 {sep && (
                   <div role="presentation" className="row ledger-sep">
                     <span>{sep}</span>
                   </div>
                 )}
                 <TowerRow e={e} />
-              </div>
+              </Fragment>
             );
           })}
           {shown.length > rowLimit && (

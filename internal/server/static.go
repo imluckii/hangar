@@ -79,7 +79,10 @@ func serveIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
+	// no-store, not no-cache: a heuristic-cached index.html references the
+	// previous deploy's asset hash and the user runs the old panel (paid for
+	// with a "did you even deploy" round on 2026-11-28).
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodHead {
 		w.WriteHeader(http.StatusOK)
 		return

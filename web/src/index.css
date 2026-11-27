@@ -1701,9 +1701,9 @@
   }
   .ledger-sep {
     justify-content: flex-start;
-    min-height: 28px;
-    padding-top: 4px;
-    padding-bottom: 4px;
+    min-height: 20px;
+    padding-top: 2px;
+    padding-bottom: 2px;
     font-family: var(--font-mono);
     font-size: 12px;
     line-height: 16px;
@@ -1971,11 +1971,14 @@
 
 /* Scroll-driven entrance where the browser has it: sections fade in as
    they enter the viewport while scrolling instead of animating while the
-   fold still hides them. Falls back to the mount stagger above. */
+   fold still hides them. Opacity ONLY — a timeline-driven translateY
+   extends the scrollable overflow and wobbles scrollHeight as sections
+   cross their range, which read as the page shifting under controls.
+   Falls back to the mount stagger above. */
 @supports (animation-timeline: view()) {
   @media (prefers-reduced-motion: no-preference) {
     .card-in {
-      animation: card-in auto linear both;
+      animation: card-fade auto linear both;
       animation-timeline: view();
       animation-range: entry 0% entry 72%;
       animation-delay: 0s;
@@ -1983,11 +1986,8 @@
   }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  html {
-    scroll-behavior: smooth;
-  }
-}
+/* no scroll-behavior: smooth — nothing on the panel navigates by anchors,
+   and the glide made control taps drift the page mid-measurement */
 
 @keyframes fade-in {
   from {
@@ -2012,6 +2012,11 @@
   from {
     opacity: 0;
     transform: translateY(8px);
+  }
+}
+@keyframes card-fade {
+  from {
+    opacity: 0;
   }
 }
 @keyframes feed-enter {
@@ -2132,6 +2137,10 @@
 @media (max-width: 767px), (hover: none) and (pointer: coarse) {
   .row {
     min-height: 44px;
+  }
+  /* a time separator is a label, not a control — it stays tight */
+  .row.ledger-sep {
+    min-height: 20px;
   }
   .link-btn {
     min-height: 44px;

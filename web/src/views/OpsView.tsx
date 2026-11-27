@@ -219,13 +219,13 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
 
   return (
     <>
-      <SectionHead title="Accounts" />
+      <SectionHead title="Accounts" action={<AddAccount onDone={reload} />} />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
         !res.error && <Skeleton h={160} />
       ) : res.data.length === 0 ? (
         <div className="card">
-          <Empty note="No accounts yet. Add one below" />
+          <Empty note="No accounts yet" />
         </div>
       ) : (
         <div className="card">
@@ -256,7 +256,6 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
               </button>
             );
           })}
-          <AddAccount onDone={reload} />
         </div>
       )}
 
@@ -407,9 +406,8 @@ function AddAccount({ onDone }: { onDone: () => void }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOpen(true)}>
-        <Glyph name="plus" size={14} />
-        Add account
+      <button type="button" className="btn btn-secondary btn-sm btn-icon" aria-label="Add account" title="Add account" onClick={() => setOpen(true)}>
+        <Glyph name="plus" size={16} />
       </button>
       {open && (
         <Sheet title="Add account" onClose={() => setOpen(false)}>
