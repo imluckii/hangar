@@ -119,6 +119,11 @@ type LoginUI interface {
 // LoginOptions parameterize a login run.
 type LoginOptions struct {
 	Label string
+	// NoReuse marks a caller that starts a NEW login for a human (the
+	// panel wizard): a usable credential already sitting in the auth
+	// store must not silently answer for it, the provider has to run its
+	// real interactive flow.
+	NoReuse bool
 }
 
 // LoginResult describes a freshly logged-in account so the caller can

@@ -318,12 +318,14 @@ func TestSettingsRejectsCombinedEditAtomically(t *testing.T) {
 // provider: Login shows its code immediately, then blocks until released.
 type fakeLoginProvider struct {
 	release chan struct{}
+	options chan provider.LoginOptions
 	result  *provider.LoginResult
 }
 
 func (f *fakeLoginProvider) Name() string { return "fake" }
 
 func (f *fakeLoginProvider) Login(ctx context.Context, ui provider.LoginUI, opts provider.LoginOptions) (*provider.LoginResult, error) {
+	f.options <- opts
 	if err := ui.DeviceCode("https://verify.example/device", "ABCD-1234"); err != nil {
 		return nil, err
 	}
@@ -359,6 +361,7 @@ func TestAdminLoginWizard(t *testing.T) {
 	}
 	fake := &fakeLoginProvider{
 		release: make(chan struct{}),
+		options: make(chan provider.LoginOptions, 1),
 		result: &provider.LoginResult{
 			Provider: "fake",
 			ID:       "fake-1",
@@ -388,6 +391,9 @@ func TestAdminLoginWizard(t *testing.T) {
 	}
 	if start.UserCode != "ABCD-1234" || start.VerificationURL == "" || start.DeviceCode == "" {
 		t.Errorf("start = %+v", start)
+	}
+	if opts := <-fake.options; !opts.NoReuse {
+		t.Errorf("panel login options = %+v, want NoReuse", opts)
 	}
 
 	// Unknown provider: 400.
@@ -450,7 +456,7 @@ func TestAdminLoginWizardCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgr, _ := config.NewManager(cfgPath, nil)
-	fake := &fakeLoginProvider{release: make(chan struct{})}
+	fake := &fakeLoginProvider{release: make(chan struct{}), options: make(chan provider.LoginOptions, 1)}
 	s := server.New(server.Options{
 		Config:    mgr,
 		Pool:      pool.New(mgr, map[string]provider.Provider{"fake": fake}, nil),

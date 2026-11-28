@@ -343,6 +343,36 @@ func TestLoginReusesExistingStore(t *testing.T) {
 	}
 }
 
+func TestLoginNoReuseStartsDeviceFlowWithExistingStore(t *testing.T) {
+	oauth := newFakeOAuth(t)
+	path := filepath.Join(t.TempDir(), ".grok", "auth.json")
+	writeStore(t, path, map[string]any{
+		StoreKey(oauth.srv.URL, "client-1"): storeEntry(t, map[string]any{"oidc_issuer": oauth.srv.URL}),
+	})
+	c := New(config.GrokSettings{
+		AuthURL:  oauth.srv.URL,
+		ClientID: "client-1",
+		AuthFile: path,
+	}, t.TempDir())
+
+	ui := &stubUI{}
+	res, err := c.Login(context.Background(), ui, provider.LoginOptions{NoReuse: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ui.deviceCalls != 1 || ui.userCode != "CODE-1" {
+		t.Errorf("NoReuse login skipped device prompt: %+v", ui)
+	}
+	if res.Provider != ProviderName {
+		t.Errorf("result provider = %q", res.Provider)
+	}
+	store := readStore(t, path)
+	entry := store[StoreKey(oauth.srv.URL, "client-1")]
+	if entry["key"] != "access-device" {
+		t.Errorf("fresh device grant was not persisted, key = %v", entry["key"])
+	}
+}
+
 func TestLoginDeviceFlowPersists(t *testing.T) {
 	oauth := newFakeOAuth(t)
 	oauth.pending = 1

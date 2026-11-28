@@ -143,8 +143,14 @@ func (c *Client) postForm(ctx context.Context, issuer, path string, form url.Val
 // not. The device grant writes the same store key the CLI uses, so both
 // keep sharing one session.
 func (c *Client) loginDevice(ctx context.Context, ui provider.LoginUI, opts provider.LoginOptions) (*provider.LoginResult, error) {
-	if cred, err := c.credential(ctx, c.authFile, 0); err == nil {
-		return c.loginResult(cred, opts), nil
+	// The wizard (NoReuse) always gets a fresh device flow: returning an
+	// existing credential here ends the session without ever showing a
+	// code, which the panel reads as a failed login. The CLI keeps the
+	// reuse so an already-logged-in box re-logins as a no-op.
+	if !opts.NoReuse {
+		if cred, err := c.credential(ctx, c.authFile, 0); err == nil {
+			return c.loginResult(cred, opts), nil
+		}
 	}
 
 	code, err := c.deviceCode(ctx)

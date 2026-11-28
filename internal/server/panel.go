@@ -566,7 +566,10 @@ func (s *Server) startLogin(provName, label string) (*loginSession, error) {
 				sess.mu.Unlock()
 			}
 		}()
-		res, err := prov.Login(ctx, ui, provider.LoginOptions{Label: label})
+		// NoReuse: the wizard adds an account, so a store that already
+		// holds a credential (grok shares the CLI's auth.json) must start
+		// its device flow, not return the old login as if it were new.
+		res, err := prov.Login(ctx, ui, provider.LoginOptions{Label: label, NoReuse: true})
 		if err == nil {
 			// Register in config.yaml (same as `hangar login`) BEFORE the
 			// session reads as complete, so a completed wizard always means
