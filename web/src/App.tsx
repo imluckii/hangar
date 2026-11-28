@@ -79,10 +79,10 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "instant" });
   }, [shell]);
 
-  // The incoming view rises in and its sections cascade after it, top to
-  // bottom — every tab switch moves, not just the first load. Views stay
-  // mounted, so this animates the host the shell just revealed. The first
-  // mount already has the sections' own stagger; skip it there.
+  // The incoming view fades while its on-screen sections cascade — every tab
+  // switch moves. The host itself animates opacity only: a translateY on the
+  // whole view promotes a viewport-sized compositor layer, which on Android
+  // Chromium (Brave included) double-paints and flickers mid-scroll.
   const firstShell = useRef(true);
   useEffect(() => {
     if (firstShell.current) {
@@ -93,13 +93,7 @@ export default function App() {
     const el = document.querySelector<HTMLElement>(".view-host:not(.hidden)");
     if (!el || typeof el.animate !== "function") return;
     const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
-    el.animate([{ opacity: 0, transform: "translateY(12px)" }, { opacity: 1, transform: "none" }], {
-      duration: 300,
-      easing: ease,
-    });
-    // cascade only the sections already on screen — below-fold ones belong
-    // to the scroll-driven reveal, and animating them here would snap them
-    // back to hidden when the cascade hands back to the timeline
+    el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: ease });
     let shown = 0;
     el.querySelectorAll<HTMLElement>(".card-in").forEach((sec) => {
       const r = sec.getBoundingClientRect();
@@ -312,6 +306,12 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
       return false;
     }
   });
+  // collapsing animates the dock off-screen first; only then does it unmount
+  const [closing, setClosing] = useState(false);
+  const hide = () => {
+    setClosing(true);
+    setTimeout(() => setHidden(true), 230);
+  };
   useEffect(() => {
     try {
       localStorage.setItem("hangar.dock", hidden ? "hidden" : "shown");
@@ -329,7 +329,7 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
     );
   }
   return (
-    <nav className="tabbar md:hidden" aria-label="Views">
+    <nav className={`tabbar md:hidden${closing ? " closing" : ""}`} aria-label="Views" aria-hidden={closing}>
       {NAV_MAIN.map(([id, icon, label]) => {
         const on = view === id;
         return (
@@ -346,7 +346,7 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
         );
       })}
       <button
-        onClick={() => setHidden(true)}
+        onClick={hide}
         aria-label="Hide navigation"
         title="Hide the navigation dock"
         className="dock-hide"

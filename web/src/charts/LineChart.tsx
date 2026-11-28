@@ -204,7 +204,7 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
       onBlur={() => setHover(null)}
     >
       {width > 0 && (
-        <svg width={width} height={height} aria-hidden="true" focusable="false">
+        <svg width={width} height={height} aria-hidden="true" focusable="false" className="chart-in">
           <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} />
 
           {series.map((l) => (

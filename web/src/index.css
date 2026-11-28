@@ -1848,6 +1848,13 @@
     border: 1px solid var(--color-line-2);
     box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
     overflow: hidden;
+    animation: dock-in var(--motion-slow) var(--ease-out) both;
+    transition: transform var(--motion-base) var(--ease-out), opacity var(--motion-base) var(--ease-out);
+  }
+  .tabbar.closing {
+    transform: translateY(110%);
+    opacity: 0.4;
+    pointer-events: none;
   }
   .dock-item {
     position: relative;
@@ -1901,6 +1908,7 @@
     bottom: calc(16px + env(safe-area-inset-bottom, 0px));
     width: 44px;
     height: 44px;
+    animation: dock-hide-in var(--motion-base) var(--ease-out) both;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1969,21 +1977,9 @@
   }
 }
 
-/* Scroll-driven entrance where the browser has it: sections fade in as
-   they enter the viewport while scrolling instead of animating while the
-   fold still hides them. Opacity ONLY — a timeline-driven translateY
-   extends the scrollable overflow and wobbles scrollHeight as sections
-   cross their range, which read as the page shifting under controls.
-   Falls back to the mount stagger above. */
-@supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) {
-    .card-in {
-      animation: card-fade auto linear both;
-      animation-timeline: view();
-      animation-range: entry 0% entry 72%;
-      animation-delay: 0s;
-    }
-  }
+/* Chart draw-in: each graph reveals left-to-right as it loads. */
+.chart-in {
+  animation: chart-in var(--motion-slow) var(--ease-out) both;
 }
 
 /* no scroll-behavior: smooth — nothing on the panel navigates by anchors,
@@ -2019,6 +2015,27 @@
     opacity: 0;
   }
 }
+@keyframes chart-in {
+  from {
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+@keyframes dock-in {
+  from {
+    transform: translateY(110%);
+  }
+}
+@keyframes dock-hide-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.9);
+  }
+}
 @keyframes feed-enter {
   from {
     opacity: 0;
@@ -2041,6 +2058,7 @@
     transition-duration: 0.01ms !important;
   }
   .card-in,
+  .chart-in,
   .feed-arrival,
   .toast,
   .skeleton {
