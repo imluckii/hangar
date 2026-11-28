@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
 import { BrandMark, Glyph, type IconName } from "./components/ui";
+import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
 import type { RangeId } from "./lib/ranges";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
@@ -65,38 +65,134 @@ function gateFor(s: AuthStatus): Gate {
  *  errors) are one probe. */
 const AUTH_RECHECK_MS = 250;
 
+/** Entrances that play once per element: card-in, chart-in, feed-enter. */
+const ONE_SHOT = new Set(["card-in", "chart-in", "feed-enter"]);
+
+/** A CSS animation restarts whenever its ancestor comes back from
+ *  display: none, so every tab switch replayed the whole entrance set:
+ *  all sections of the view dropped to opacity 0 together (a blank frame)
+ *  and faded back in. The recordings show that shape on every switch: a
+ *  drop to the page background in one frame, then the fade back in. Once
+ *  an entrance has finished it is taken off the element; nothing is left
+ *  to restart. Sections that mount later still get their entrance. */
+function retireEntrance(e: AnimationEvent) {
+  if (!ONE_SHOT.has(e.animationName)) return;
+  const el = e.target;
+  if (el instanceof Element) (el as HTMLElement | SVGElement).style.animation = "none";
+}
+
 export default function App() {
   const [gate, setGate] = useState<Gate>("loading");
   const [stale, setStale] = useState(false);
   const initial = parseHash();
   const [shell, setShell] = useState<Shell>(initial);
+
   // One range for the two analytics views: Usage and Insights read the same
   // window, so switching between them never changes the story under it.
   const [range, setRange] = useState<RangeId>("30d");
 
-  // Tab switches crossfade through the View Transitions API: the old view is
-  // snapshotted, the DOM swaps, and the two snapshots crossfade — no blank
-  // frame between them. Faking it with an opacity fade on the incoming view
-  // flickered, because the views sit in normal flow: the old one unmounts
-  // instantly and the new one starts transparent over bare background.
+  // Entrances retire themselves the moment they finish (see retireEntrance).
+  useEffect(() => {
+    document.addEventListener("animationend", retireEntrance);
+    return () => document.removeEventListener("animationend", retireEntrance);
+  }, []);
+
+  // A tab switch is a dissolve: the outgoing view is pinned exactly where
+  // it stood (fixed, at its last rect) and fades out over the new view,
+  // which is fully opaque underneath from the first frame. Only one layer
+  // moves: fading the new view in at the same time would let the page
+  // background show between the two (a quarter of it at mid-fade, a dip
+  // on every switch). Not the View Transitions API: its one build (2a0e227)
+  // never reached the panel (the served asset hash did not change), so it
+  // is unproven on Brave for Android, the browser this panel is used on,
+  // and this way asks no engine feature to cooperate. The rect is read
+  // before the commit, while the view is still laid out in flow and at
+  // its scroll offset.
+  const hosts = useRef<Partial<Record<Shell, HTMLDivElement | null>>>({});
+  // Skeletons dissolve under the content that replaces them (dissolve.ts).
+  const dissolveRef = useRef<SkeletonDissolve | null>(null);
+  const holdSkeletons = useCallback((node: HTMLElement | null): (() => void) => {
+    dissolveRef.current = node ? dissolveRemovedSkeletons(node) : null;
+    return () => {
+      dissolveRef.current?.disconnect();
+      dissolveRef.current = null;
+    };
+  }, []);
+  const leaving = useRef<HTMLElement | null>(null);
+  const nextLeave = useRef<{ el: HTMLElement; rect: DOMRect } | null>(null);
+
+  const releaseLeaving = useCallback(() => {
+    const el = leaving.current;
+    if (!el) return;
+    leaving.current = null;
+    el.getAnimations().forEach((a) => a.cancel());
+    el.removeAttribute("aria-hidden");
+    const s = el.style;
+    s.display = s.position = s.top = s.left = s.width = s.zIndex = s.pointerEvents = "";
+  }, []);
+
   const switchShell = useCallback(
     (next: Shell) => {
       if (next === shell) return;
-      const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
-      if (doc.startViewTransition && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        doc.startViewTransition(() => flushSync(() => setShell(next)));
-      } else {
-        setShell(next);
-      }
+      const from = hosts.current[shell];
+      nextLeave.current = from ? { el: from, rect: from.getBoundingClientRect() } : null;
+      // A switch landed while the last one was still fading: put that view
+      // back under its class before React moves the hidden classes around.
+      releaseLeaving();
+      setShell(next);
     },
-    [shell],
+    [shell, releaseLeaving],
   );
 
-  // A tab switch starts the new view at the top: all four views stay
-  // mounted, so without this the old view's scroll offset carries over.
-  useEffect(() => {
+  // Runs after the commit and before paint, so the first frame of the
+  // switch is already the settled layout: new view at the top, old view
+  // pinned over it. A tab switch starts at the top because all four views
+  // stay mounted, and the old view's scroll offset would carry over.
+  useLayoutEffect(() => {
+    const job = nextLeave.current;
+    nextLeave.current = null;
     window.scrollTo({ top: 0, behavior: "instant" });
-  }, [shell]);
+    const host = hosts.current[shell];
+    if (!host) return;
+    host.getAnimations().forEach((a) => a.cancel());
+    // A skeleton still dissolving belongs to the view that was on screen.
+    // It sits in the layer under the content, so it would show through the
+    // empty areas of the view arriving now.
+    dissolveRef.current?.clear();
+    // First showing or re-show, same thing: an entrance still waiting inside
+    // view starts now, over a view that is already leaving: the blank and
+    // the fade again. An entrance belongs to content that arrives while the
+    // view is on screen, never to the switch itself.
+    host.querySelectorAll<HTMLElement | SVGElement>(".card-in, .chart-in, .feed-arrival").forEach((el) => {
+      if (el.getAnimations().some((a) => a instanceof CSSAnimation && ONE_SHOT.has(a.animationName))) {
+        el.style.animation = "none";
+      }
+    });
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || typeof host.animate !== "function") {
+      return;
+    }
+    // Ease-out, so the old view is mostly gone in the first frames and
+    // only its ghost lingers: the switch reads as instant.
+    const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
+    const ms = 240;
+    const out = job?.el;
+    const r = job?.rect;
+    if (out && r && r.bottom > 0 && r.top < window.innerHeight && r.width > 0) {
+      Object.assign(out.style, {
+        display: "block",
+        position: "fixed",
+        top: `${r.top}px`,
+        left: `${r.left}px`,
+        width: `${r.width}px`,
+        zIndex: "30",
+        pointerEvents: "none",
+      });
+      out.setAttribute("aria-hidden", "true");
+      leaving.current = out;
+      const fade = out.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: ease, fill: "forwards" });
+      fade.onfinish = releaseLeaving;
+    }
+  }, [shell, releaseLeaving]);
 
   // Listeners outlive renders; the gate must be readable without re-binding.
   const gateRef = useRef<Gate>("loading");
@@ -137,9 +233,15 @@ export default function App() {
     [applyGate],
   );
 
-  // Back/Forward must drive the UI, not just the address bar.
+  // Back/Forward must drive the UI, not just the address bar, and take
+  // the same crossfade as a tap (the handler is bound once, so it reads
+  // the switch through a ref instead of closing over a stale shell).
+  const switchRef = useRef(switchShell);
+  useLayoutEffect(() => {
+    switchRef.current = switchShell;
+  });
   useEffect(() => {
-    const onHash = () => setShell(parseHash());
+    const onHash = () => switchRef.current(parseHash());
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -234,17 +336,25 @@ export default function App() {
           {/* all four views stay mounted — a tab switch back never refetches
               or re-skeletons what is already on the client. Insights is the
               one store scan that waits for its first showing. */}
-          <main className="flex-1 min-h-0">
-            <div className={`view-host${shell === "usage" ? "" : " hidden"}`}>
+          <main ref={holdSkeletons} className="flex-1 min-h-0">
+            <div ref={(el) => {
+              hosts.current.usage = el;
+            }} className={`view-host${shell === "usage" ? "" : " hidden"}`}>
               <UsageView range={range} setRange={setRange} />
             </div>
-            <div className={`view-host${shell === "insights" ? "" : " hidden"}`}>
+            <div ref={(el) => {
+              hosts.current.insights = el;
+            }} className={`view-host${shell === "insights" ? "" : " hidden"}`}>
               <InsightsView active={shell === "insights"} range={range} setRange={setRange} />
             </div>
-            <div className={`view-host${shell === "ops" ? "" : " hidden"}`}>
+            <div ref={(el) => {
+              hosts.current.ops = el;
+            }} className={`view-host${shell === "ops" ? "" : " hidden"}`}>
               <OpsView />
             </div>
-            <div className={`view-host${shell === "tower" ? "" : " hidden"}`}>
+            <div ref={(el) => {
+              hosts.current.tower = el;
+            }} className={`view-host${shell === "tower" ? "" : " hidden"}`}>
               <TowerView />
             </div>
           </main>

@@ -1963,6 +1963,22 @@
     border-radius: var(--radius-card);
     animation: skeleton 1.6s var(--ease-out) infinite alternate;
   }
+  /* A skeleton taken off the screen is drawn again here for a moment, in
+     the layer under the content that replaces it, and fades out while that
+     content rises over it (dissolve.ts). The shimmer is held at its
+     mid-pulse strength: a restarted pulse would jump against the frame
+     before it. */
+  .exit-ghost {
+    position: fixed;
+    /* Under the content rising over it, above the page background (which
+       only body paints). On top it would cover the content instead. */
+    z-index: -1;
+    pointer-events: none;
+  }
+  .exit-ghost .skeleton {
+    animation: none;
+    opacity: 0.8;
+  }
 
   /* ------------------------------------------------------------------ */
   /* motion                                                              */
@@ -1985,28 +2001,19 @@
 /* no scroll-behavior: smooth — nothing on the panel navigates by anchors,
    and the glide made control taps drift the page mid-measurement */
 
-/* View transitions: the tab crossfade. Old and new view snapshots fade
-   over each other — no blank frame between views. */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 240ms;
-  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
-}
-::view-transition-new(root) {
-  animation-name: vt-in;
-}
-@keyframes vt-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-old(root),
-  ::view-transition-new(root) {
-    animation: none;
-  }
-}
+/* Tab crossfade: App.tsx pins the outgoing view where it stood and fades
+   it out over the new one. It does this by hand rather than through the
+   View Transitions API, whose one build never reached the panel (the
+   served asset hash did not change) and which is unproven on Brave for
+   Android. Nothing to style here beyond keeping the pinned view under
+   the dock (z 40) and above the view arriving beneath it. */
+
+/* Entrances are one-shot per element. A CSS animation restarts whenever
+   its view comes back from display: none, which replayed every card-in
+   and chart-in on each tab switch: the whole view dropped to opacity 0
+   and faded back in, so every re-show began on a blank view. App.tsx
+   takes each entrance off its element as soon as it ends, so a re-show
+   has nothing to replay. */
 
 @keyframes fade-in {
   from {

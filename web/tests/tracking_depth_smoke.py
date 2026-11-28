@@ -102,10 +102,21 @@ async def small_targets(page):
 
 async def open_view(page, name):
     """Switch views the way a person does: the dock on a phone, the sidebar
-    on a desktop. Both carry the view's name."""
+    on a desktop. Both carry the view's name. The view being left stays on
+    screen for a moment, fading over the one arriving, and is marked
+    aria-hidden while it does; the heading asked for is the arriving
+    view's own (a plain `h1:visible` resolves to two mid-switch; the hosts
+    that are display: none carry theirs too, so both filters are needed)."""
     await tap(page, page.get_by_role("button", name=name, exact=True).locator("visible=true"))
-    await expect(page.locator("h1:visible")).to_have_text(name)
+    await expect(page.locator('main > .view-host:not([aria-hidden]) h1:visible')).to_have_text(name)
     await settle(page)
+
+
+async def stuck_skeletons(page):
+    """Loading blocks still inside the view being shown. A skeleton the view
+    has already dropped is drawn once more outside it, dissolving for half a
+    second under what replaced it; that one is on its way out, not stuck."""
+    return await page.locator('main > .view-host:not([aria-hidden]) .skeleton:visible').count()
 
 
 async def goto_view(page, url, path, title):
@@ -186,6 +197,16 @@ async def main():
                 for title in ("Streaming quality", "Tool usage", "Plan limits"):
                     await expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
             await step("Insights opens on the dock and reads the shared range on its first showing", first_showing)
+
+            async def skeleton_dissolves():
+                # the loading state the view stood on is drawn once more under
+                # the sections arriving over it and fades; once nothing moves,
+                # no trace of it may be left anywhere in the document
+                await settle(page)
+                check(await page.locator(".exit-ghost").count() == 0, "a dissolved skeleton stayed on screen")
+                check(await stuck_skeletons(page) == 0, "the first showing left its skeleton on screen")
+            await step("the skeleton a first showing stands on dissolves under the sections arriving over it and is gone once they are in",
+                       skeleton_dissolves)
 
             async def forecast_verdicts():
                 for card, rate, line in [("OpenCode Plus", "3.21%/h", "full ≈"), ("OpenCode Plus", "0.84%/h", "low confidence · 3 samples"),
@@ -501,7 +522,7 @@ async def main():
                 panel.fail("GET", "/api/admin/insights", "couldn’t read insights; retry")
                 await goto_view(page, url, "/#/insights", "Insights")
                 await expect(page.get_by_text("couldn’t read insights; retry", exact=False)).to_be_visible()
-                check(await page.locator(".skeleton:visible").count() == 0, "a failed read left a skeleton on screen")
+                check(await stuck_skeletons(page) == 0, "a failed read left a skeleton on screen")
                 panel.remove("GET", "/api/admin/insights")
                 await tap(page, page.get_by_role("button", name="Retry", exact=True))
                 await expect(page.get_by_text("Gap between tokens", exact=True)).to_be_visible()
@@ -523,7 +544,7 @@ async def main():
                 await pick_range(page, "24h")
                 await expect(page.get_by_text("insights query timed out", exact=False)).to_be_visible()
                 check(await page.get_by_text("Gap between tokens", exact=True).count() == 0, "another range's numbers sit under the new range's title")
-                check(await page.locator(".skeleton:visible").count() == 0, "a failed range change left a skeleton on screen")
+                check(await stuck_skeletons(page) == 0, "a failed range change left a skeleton on screen")
                 panel.remove("GET", "/api/admin/insights")
                 await tap(page, page.get_by_role("button", name="Retry", exact=True))
                 await expect(page.get_by_text("Gap between tokens", exact=True)).to_be_visible()
