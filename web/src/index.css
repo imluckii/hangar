@@ -1985,6 +1985,29 @@
 /* no scroll-behavior: smooth — nothing on the panel navigates by anchors,
    and the glide made control taps drift the page mid-measurement */
 
+/* View transitions: the tab crossfade. Old and new view snapshots fade
+   over each other — no blank frame between views. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 240ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+::view-transition-new(root) {
+  animation-name: vt-in;
+}
+@keyframes vt-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+  }
+}
+
 @keyframes fade-in {
   from {
     opacity: 0;

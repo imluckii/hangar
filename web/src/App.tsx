@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
@@ -73,37 +74,28 @@ export default function App() {
   // window, so switching between them never changes the story under it.
   const [range, setRange] = useState<RangeId>("30d");
 
+  // Tab switches crossfade through the View Transitions API: the old view is
+  // snapshotted, the DOM swaps, and the two snapshots crossfade — no blank
+  // frame between them. Faking it with an opacity fade on the incoming view
+  // flickered, because the views sit in normal flow: the old one unmounts
+  // instantly and the new one starts transparent over bare background.
+  const switchShell = useCallback(
+    (next: Shell) => {
+      if (next === shell) return;
+      const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
+      if (doc.startViewTransition && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        doc.startViewTransition(() => flushSync(() => setShell(next)));
+      } else {
+        setShell(next);
+      }
+    },
+    [shell],
+  );
+
   // A tab switch starts the new view at the top: all four views stay
   // mounted, so without this the old view's scroll offset carries over.
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "instant" });
-  }, [shell]);
-
-  // The incoming view fades while its on-screen sections cascade — every tab
-  // switch moves. The host itself animates opacity only: a translateY on the
-  // whole view promotes a viewport-sized compositor layer, which on Android
-  // Chromium (Brave included) double-paints and flickers mid-scroll.
-  const firstShell = useRef(true);
-  useEffect(() => {
-    if (firstShell.current) {
-      firstShell.current = false;
-      return;
-    }
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const el = document.querySelector<HTMLElement>(".view-host:not(.hidden)");
-    if (!el || typeof el.animate !== "function") return;
-    const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
-    el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: ease });
-    let shown = 0;
-    el.querySelectorAll<HTMLElement>(".card-in").forEach((sec) => {
-      const r = sec.getBoundingClientRect();
-      if (r.top >= window.innerHeight || r.height === 0) return;
-      sec.animate(
-        [{ opacity: 0, transform: "translateY(14px)" }, { opacity: 1, transform: "none" }],
-        { duration: 360, delay: 60 + shown * 50, easing: ease },
-      );
-      shown += 1;
-    });
   }, [shell]);
 
   // Listeners outlive renders; the gate must be readable without re-binding.
@@ -225,7 +217,7 @@ export default function App() {
   return (
     <ToastHost>
       <div className="min-h-screen md:flex">
-        <Sidebar view={shell} setView={setShell} />
+        <Sidebar view={shell} setView={switchShell} />
         <div className="flex-1 min-w-0 min-h-screen flex flex-col">
           {stale && (
             <div role="status" className="strip">
@@ -257,7 +249,7 @@ export default function App() {
             </div>
           </main>
         </div>
-        <TabBar view={shell} setView={setShell} />
+        <TabBar view={shell} setView={switchShell} />
       </div>
     </ToastHost>
   );
