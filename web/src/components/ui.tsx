@@ -34,6 +34,7 @@ const ICONS = {
   lock: "M7 11V8a5 5 0 0 1 10 0v3 M5.5 11h13v10h-13Z M12 15v2",
   copy: "M9 9h10v12H9Z M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
   pin: "M9 4h6 M12 4v6 M8 10h8l-1 4v3l2 3H7l2-3v-3Z",
+  external: "M7 17 17 7 M9.5 7H17v7.5",
 } as const;
 
 export type IconName = keyof typeof ICONS;

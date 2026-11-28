@@ -391,16 +391,27 @@ function windowReset(w: UsageWindow): string {
   return "";
 }
 
-/** Login modes per provider: codex/grok walk the browser device flow; zai
- * and opencode-go take a pasted API key, validated by the engine's
- * POST /api/admin/accounts/key. */
-const LOGIN_PROVIDERS: { value: string; label: string; mode: "device" | "key"; note: string }[] = [
-  { value: "codex", label: "Codex", mode: "device", note: "browser login" },
-  { value: "grok", label: "Grok", mode: "device", note: "browser login" },
-  { value: "zai", label: "Zai", mode: "key", note: "paste key" },
-  { value: "opencode-go", label: "OpenCode", mode: "key", note: "paste key" },
-  { value: "tinygrad", label: "Tinygrad", mode: "key", note: "paste key" },
+/** How an account is added, per provider. Codex and Grok walk the browser
+ *  device flow: the engine starts it, the panel shows the code and polls.
+ *  The rest take a pasted API key, validated by the engine's
+ *  POST /api/admin/accounts/key (it re-probes before persisting). Names
+ *  come from the one provider vocabulary the rest of the panel reads. */
+const LOGIN_PROVIDERS: { value: string; mode: "device" | "key" }[] = [
+  { value: "codex", mode: "device" },
+  { value: "grok", mode: "device" },
+  { value: "zai", mode: "key" },
+  { value: "opencode-go", mode: "key" },
+  { value: "tinygrad", mode: "key" },
 ];
+
+function loginMode(provider: string): "device" | "key" {
+  return LOGIN_PROVIDERS.find((p) => p.value === provider)?.mode ?? "key";
+}
+
+/** Milliseconds until an ISO timestamp; 0 when it is absent or unparsable. */
+function msUntil(iso: string | undefined): number {
+  return iso ? Date.parse(iso) - Date.now() : 0;
+}
 
 function AddAccount({ onDone }: { onDone: () => void }) {
   const [open, setOpen] = useState(false);
@@ -410,34 +421,42 @@ function AddAccount({ onDone }: { onDone: () => void }) {
         <Glyph name="plus" size={16} />
       </button>
       {open && (
-        <Sheet title="Add account" onClose={() => setOpen(false)}>
-          <AddAccountForm
-            onDone={() => {
-              setOpen(false);
-              onDone();
-            }}
-          />
-        </Sheet>
+        <AddAccountSheet
+          onClose={() => setOpen(false)}
+          onDone={() => {
+            setOpen(false);
+            onDone();
+          }}
+        />
       )}
     </>
   );
 }
 
-function AddAccountForm({ onDone }: { onDone: () => void }) {
+/** The add-account sheet in two steps: the providers the pool runs, then the
+ *  chosen provider's sign-in. A browser sign-in starts the moment its
+ *  provider is picked and shows its code, large, with copy beside it; a key
+ *  provider opens on the field. Leaving the step or the sheet at any point
+ *  aborts a sign-in that is still running, one the engine is still starting
+ *  included. */
+function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const toast = useToast();
-  const [provider, setProvider] = useState("codex");
+  const [provider, setProvider] = useState<string | null>(null);
   const [phase, setPhase] = useState<"idle" | "starting" | "waiting">("idle");
   const [key, setKey] = useState("");
   const [keyBusy, setKeyBusy] = useState(false);
   const [prompt, setPrompt] = useState<{ url: string; code: string } | null>(null);
   const [progress, setProgress] = useState("");
   const [failure, setFailure] = useState("");
-
-  const mode = LOGIN_PROVIDERS.find((p) => p.value === provider)?.mode ?? "device";
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const codeRef = useRef<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const deadlineRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Bumped whenever this sheet stops waiting for a sign-in, so a reply that
+  // lands after that is recognised as orphaned.
+  const runRef = useRef(0);
 
   const stop = useCallback(() => {
     if (pollRef.current) {
@@ -453,6 +472,7 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
   const finish = useCallback(
     (text: string) => {
       stop();
+      runRef.current += 1;
       codeRef.current = null;
       setPrompt(null);
       setProgress("");
@@ -464,6 +484,7 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
 
   const cancel = useCallback(async () => {
     stop();
+    runRef.current += 1;
     const deviceCode = codeRef.current;
     codeRef.current = null;
     if (deviceCode) {
@@ -483,13 +504,14 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
   // polling from the engine until the 15-minute TTL runs out.
   useEffect(() => {
     return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-      if (deadlineRef.current) clearTimeout(deadlineRef.current);
+      stop();
+      runRef.current += 1;
+      if (copyTimer.current) clearTimeout(copyTimer.current);
       const deviceCode = codeRef.current;
       codeRef.current = null;
       if (deviceCode) void api.deviceLoginCancel(deviceCode).catch(() => undefined);
     };
-  }, []);
+  }, [stop]);
 
   const poll = async (deviceCode: string) => {
     try {
@@ -497,6 +519,7 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
       if (codeRef.current !== deviceCode) return; // cancelled or superseded
       if (p.status === "complete") {
         stop();
+        runRef.current += 1;
         codeRef.current = null;
         setPrompt(null);
         setProgress("");
@@ -518,18 +541,26 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
     }
   };
 
-  const start = async () => {
+  const start = async (which: string) => {
+    stop();
+    const run = ++runRef.current;
     setFailure("");
     setProgress("");
+    setPrompt(null);
     setPhase("starting");
-    stop();
     try {
-      const d = await api.deviceLoginStart(provider);
+      const d = await api.deviceLoginStart(which);
+      if (runRef.current !== run) {
+        // left while the engine was still starting it: the login exists on
+        // the engine's side, so it is cancelled rather than left to time out
+        void api.deviceLoginCancel(d.device_code).catch(() => undefined);
+        return;
+      }
       codeRef.current = d.device_code;
       setPrompt({ url: d.verification_url ?? "", code: d.user_code ?? "" });
       setPhase("waiting");
       pollRef.current = setInterval(() => void poll(d.device_code), (d.interval_sec ?? 5) * 1000);
-      const window = d.expires_at ? Date.parse(d.expires_at) - Date.now() : 0;
+      const window = msUntil(d.expires_at);
       if (window > 0) {
         deadlineRef.current = setTimeout(
           () => finish("The sign-in window closed. Start again"),
@@ -537,23 +568,34 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
         );
       }
     } catch (e) {
+      if (runRef.current !== run) return;
       setPhase("idle");
       setFailure(errText(e, "Could not start the sign-in"));
     }
+  };
+
+  const pick = (which: string) => {
+    setFailure("");
+    setKey("");
+    setProvider(which);
+    if (loginMode(which) === "device") void start(which);
+  };
+
+  const back = async () => {
+    await cancel();
+    setProvider(null);
+    setKey("");
   };
 
   // paste-key providers: the engine validates the key and registers the
   // account in one synchronous call
   const connectKey = async () => {
     const trimmed = key.trim();
-    if (!trimmed) {
-      toast("err", "Paste the API key first");
-      return;
-    }
+    if (!trimmed || keyBusy) return;
     setKeyBusy(true);
     setFailure("");
     try {
-      const p = await api.accountKey(provider, "", trimmed);
+      const p = await api.accountKey(provider ?? "", "", trimmed);
       toast("ok", p.message || "Account added");
       setKey("");
       onDone();
@@ -564,80 +606,147 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
     }
   };
 
-  const waiting = phase !== "idle";
+  const copy = async () => {
+    if (!prompt?.code) return;
+    try {
+      await navigator.clipboard.writeText(prompt.code);
+      setCopied(true);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 1500);
+    } catch {
+      toast("err", "Clipboard blocked. Select the code and copy it by hand");
+    }
+  };
+
+  const mode = provider ? loginMode(provider) : null;
+  const host = prompt?.url ? prompt.url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "";
+
+  // The footer keeps its shape while a sign-in starts: the primary slot is a
+  // placeholder until the engine has said where to open, so the sheet does
+  // not jump when the code arrives.
+  let footer: ReactNode = null;
+  if (mode === "key") {
+    footer = (
+      <button type="button" className="btn btn-primary btn-full" onClick={() => void connectKey()} disabled={!key.trim() || keyBusy}>
+        {keyBusy ? "Connecting…" : "Connect"}
+      </button>
+    );
+  } else if (mode === "device" && provider) {
+    footer = (
+      <>
+        {phase === "waiting" && prompt?.url ? (
+          <a className="btn btn-primary btn-full" href={prompt.url} target="_blank" rel="noreferrer">
+            Open {host}
+            <Glyph name="external" />
+          </a>
+        ) : phase === "starting" ? (
+          <div className="btn btn-full skeleton" aria-hidden="true" />
+        ) : failure ? (
+          <button type="button" className="btn btn-primary btn-full" onClick={() => void start(provider)}>
+            Try again
+          </button>
+        ) : null}
+        <button type="button" className="btn btn-secondary btn-full" onClick={() => void back()}>
+          Start over
+        </button>
+      </>
+    );
+  }
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2 min-w-0">
-        <MenuButton
-          ariaLabel="Provider"
-          items={LOGIN_PROVIDERS.map(({ value, label, note }) => ({ value, label, note }))}
-          value={provider}
-          onChange={(v) => {
-            setProvider(v);
-            setFailure("");
-            setKey("");
-          }}
-          disabled={waiting}
-        />
-        {mode === "device" ? (
-          phase === "idle" ? (
-            <button className="btn btn-primary btn-sm" onClick={() => void start()}>
-              Sign in
-            </button>
-          ) : (
-            <button className="btn btn-secondary btn-sm" onClick={() => void cancel()}>
-              Cancel
-            </button>
-          )
-        ) : (
-          <>
-            <input
-              type="password"
-              value={key}
-              onChange={(e) => setKey(e.target.value)}
-              placeholder="API key"
-              autoComplete="off"
-              spellCheck={false}
-              disabled={keyBusy}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !keyBusy) void connectKey();
-              }}
-              className="field w-56 max-w-full"
-              aria-label="API key"
-            />
-            <button className="btn btn-primary btn-sm" onClick={() => void connectKey()} disabled={keyBusy}>
-              {keyBusy ? "Connecting…" : "Connect"}
-            </button>
-          </>
-        )}
-      </div>
-      {(prompt && (prompt.url !== "" || prompt.code !== "")) || progress || failure ? (
-        <div className="flex flex-col gap-1 mt-2">
-          {prompt && (prompt.url !== "" || prompt.code !== "") && (
-            <span className="text-footnote text-ink-2">
-              {prompt.url && (
-                <a
-                  href={prompt.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-ink underline underline-offset-4 decoration-line-2 hover:decoration-ink-3"
-                >
-                  Open {prompt.url.replace(/^https?:\/\//, "")}
-                </a>
+    <Sheet
+      title="Add account"
+      onClose={onClose}
+      action={provider ? { label: "Change", onClick: () => void back() } : undefined}
+      footer={footer}
+    >
+      {provider ? (
+        <div key={provider} className="step-in flex flex-col gap-4">
+          <div className="row">
+            <span className="w-4 flex-none flex">
+              <ProviderIcon provider={provider} size={16} />
+            </span>
+            <span className="row-main">
+              <span className="row-title">{providerLabel(provider)}</span>
+              <span className="row-sub">{mode === "device" ? "Browser sign-in" : "API key"}</span>
+            </span>
+          </div>
+          {mode === "device" ? (
+            <div className="flex flex-col gap-2">
+              {/* the tile stands while a code is on its way or on screen; a
+                  sign-in that has failed shows its reason instead, never a
+                  placeholder that says something is still happening */}
+              {!(phase === "idle" && failure) && (
+                <div className="code-tile">
+                  {prompt?.code ? (
+                    <>
+                      <code aria-label="Sign-in code">{prompt.code}</code>
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copy()}>
+                        <Glyph name={copied ? "check" : "copy"} />
+                        {copied ? "Copied" : "Copy"}
+                      </button>
+                    </>
+                  ) : (
+                    <div className="w-1/2" aria-hidden>
+                      <Skeleton h={28} />
+                    </div>
+                  )}
+                </div>
               )}
-              {prompt.code && <> · code <span className="mono text-ink">{prompt.code}</span></>}
-            </span>
-          )}
-          {progress && <span className="text-footnote text-ink-3 truncate">{progress}</span>}
-          {failure && (
-            <span className="text-footnote text-bad-ink" role="alert">
-              {failure}
-            </span>
+              {failure ? (
+                <p className="text-footnote text-bad-ink" role="alert">
+                  {failure}
+                </p>
+              ) : progress ? (
+                <p className="text-footnote text-ink-3">{progress}</p>
+              ) : null}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <input
+                type="password"
+                autoFocus
+                value={key}
+                onChange={(e) => {
+                  setKey(e.target.value);
+                  if (failure) setFailure("");
+                }}
+                placeholder="API key"
+                aria-label="API key"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={keyBusy}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void connectKey();
+                }}
+                className={`field w-full${failure ? " field--bad" : ""}`}
+              />
+              {failure && (
+                <p className="text-footnote text-bad-ink" role="alert">
+                  {failure}
+                </p>
+              )}
+            </div>
           )}
         </div>
-      ) : null}
-    </div>
+      ) : (
+        <div key="pick" className="step-in">
+          {LOGIN_PROVIDERS.map((p) => (
+            <button key={p.value} type="button" className="row row-btn" onClick={() => pick(p.value)}>
+              <span className="w-4 flex-none flex">
+                <ProviderIcon provider={p.value} size={16} />
+              </span>
+              <span className="row-main">
+                <span className="row-title">{providerLabel(p.value)}</span>
+              </span>
+              <span className="chev flex flex-none" aria-hidden>
+                <Glyph name="chevron" />
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </Sheet>
   );
 }
 

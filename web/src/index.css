@@ -1187,6 +1187,46 @@
     }
   }
 
+  /* a step of the add-account sheet arrives: a short fade with a 4px rise (a
+     small block, never a whole view) */
+  .step-in {
+    animation: step-in var(--motion-base) var(--ease-out) both;
+  }
+  @keyframes step-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+  /* the sign-in code: one raised tile, the code large in mono, copy beside it */
+  .code-tile {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 60px;
+    padding: 8px 8px 8px 16px;
+    background: var(--color-fill);
+    border-radius: var(--radius-ctrl);
+  }
+  .code-tile > code {
+    font-family: var(--font-mono);
+    font-size: 24px;
+    line-height: 32px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    color: var(--color-ink);
+    user-select: all;
+    overflow-wrap: anywhere;
+  }
+  /* placeholders standing in for a control take that control's radius; a
+     .btn.skeleton is a button's box with the skeleton's fill, so the footer
+     holds its height until the real control arrives */
+  .code-tile .skeleton,
+  .sheet-foot .skeleton {
+    border-radius: var(--radius-ctrl);
+  }
+
   /* ------------------------------------------------------------------ */
   /* notices, banners, empty states                                      */
   /* ------------------------------------------------------------------ */
@@ -1601,7 +1641,9 @@
     align-items: center;
     gap: 6px;
     min-height: 36px;
-    padding: 0 8px 0 4px;
+    /* no leading padding, and the glyph's own side bearing is pulled out, so
+       the chevron's ink sits on the same edge as the content under it */
+    padding: 0 8px 0 0;
     font-size: 13px;
     line-height: 20px;
     font-weight: 500;
@@ -1614,6 +1656,7 @@
     }
   }
   .disclosure svg {
+    margin-left: -4px;
     color: var(--color-ink-3);
     transition: transform var(--motion-base) var(--ease-out);
   }
@@ -2090,6 +2133,7 @@
   .card-in,
   .chart-in,
   .feed-arrival,
+  .step-in,
   .toast,
   .skeleton {
     animation: none !important;
@@ -2175,6 +2219,11 @@
   .sheet-body {
     padding: 0 16px 16px;
   }
+  /* the footer's buttons sit on the body's text edge, as its rows do */
+  .sheet-foot {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
 }
 
 /*
@@ -2189,6 +2238,12 @@
   /* a time separator is a label, not a control — it stays tight */
   .row.ledger-sep {
     min-height: 20px;
+  }
+  /* a request on a phone is two lines: they hug, and the 6px lets one
+     request part from the next across the hairline */
+  .row.ledger-row {
+    padding-top: 6px;
+    padding-bottom: 6px;
   }
   .link-btn {
     min-height: 44px;

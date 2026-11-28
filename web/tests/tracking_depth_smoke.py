@@ -621,6 +621,115 @@ async def main():
                 check([n.strip().split("\n")[-1] for n in names] == ["Usage", "Insights", "Settings", "Live"], f"sidebar reads {names}")
             await step("Settings and Live still open from the four-view navigation; the desktop sidebar lists the four views", other_views)
 
+            # ---------- Add account: two steps, and nothing started that is not kept ----------
+            # The engine's sign-in endpoints are answered here, at the browser's
+            # edge: the mock panel has none. What the engine "sees" is recorded.
+            login = {"starts": [], "cancels": [], "polls": 0, "delay": 0.0}
+            key_calls = []
+            sheet = page.get_by_role("dialog")
+            panel_box = page.locator(".sheet-panel")
+
+            async def reply(route, body):
+                await route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+            async def login_start(route):
+                login["starts"].append(route.request.post_data_json)
+                if login["delay"]:
+                    await asyncio.sleep(login["delay"])
+                await reply(route, {"device_code": f"dev-{len(login['starts'])}", "user_code": "ABCD-1234", "verification_url": "https://auth.example.invalid/device", "interval_sec": 1, "expires_at": "2099-01-01T00:00:00Z"})
+
+            async def login_poll(route):
+                login["polls"] += 1
+                await reply(route, {"status": "pending", "message": "Waiting"})
+
+            async def login_cancel(route):
+                login["cancels"].append(route.request.post_data_json)
+                await reply(route, {})
+
+            async def account_key(route):
+                key_calls.append(route.request.post_data_json)
+                await reply(route, {"status": "complete", "message": "Account added"})
+
+            await page.route("**/api/admin/accounts/login/start", login_start)
+            await page.route("**/api/admin/accounts/login/poll", login_poll)
+            await page.route("**/api/admin/accounts/login/cancel", login_cancel)
+            await page.route("**/api/admin/accounts/key", account_key)
+            await page.set_viewport_size({"width": 390, "height": 844})
+            await goto_view(page, url, "/#/settings", "Settings")
+
+            async def add_account_sign_in():
+                await tap(page, page.get_by_role("button", name="Add account", exact=True))
+                await expect(panel_box).to_be_visible()
+                await settle(page)
+                labels = [(await b.inner_text()).strip() for b in await sheet.get_by_role("button").all()]
+                check(labels == ["Cancel", "Codex", "Grok", "Zai", "OpenCode", "Tinygrad"], f"the list step reads {labels}")
+                check(login["starts"] == [], "a sign-in started before a provider was picked")
+                heights = await sheet.locator(".btn, .row-btn").evaluate_all("els => els.map(e => Math.round(e.getBoundingClientRect().height))")
+                check(min(heights) >= 44, f"a control under 44px on touch: {heights}")
+                await tap(page, sheet.get_by_role("button", name="Codex", exact=True))
+                await expect(sheet.get_by_text("ABCD-1234")).to_be_visible()
+                await settle(page)
+                check([s.get("provider") for s in login["starts"]] == ["codex"], f"the engine saw {login['starts']}")
+                link = sheet.get_by_role("link")
+                await expect(link).to_have_text("Open auth.example.invalid/device")
+                check(await link.get_attribute("target") == "_blank", "the provider's page replaces the panel")
+                heights = await sheet.locator(".btn").evaluate_all("els => els.map(e => Math.round(e.getBoundingClientRect().height))")
+                check(min(heights) >= 44, f"a control under 44px on touch: {heights}")
+                edge = await sheet.locator(".sheet-body").evaluate("e => e.getBoundingClientRect().left + parseFloat(getComputedStyle(e).paddingLeft)")
+                lefts = await sheet.locator(".sheet-foot .btn, .code-tile").evaluate_all("els => els.map(e => e.getBoundingClientRect().left)")
+                check(all(abs(x - edge) <= 0.5 for x in lefts), f"footer buttons at {lefts}, the body's text edge at {edge}")
+                await page.screenshot(path=str(OUT / "add-account-sign-in-390.png"))
+                await tap(page, sheet.get_by_role("button", name="Change", exact=True))
+                await expect(sheet.get_by_role("button", name="Grok", exact=True)).to_be_visible()
+                check([c.get("device_code") for c in login["cancels"]] == ["dev-1"], f"the engine saw cancels {login['cancels']}")
+                polls = login["polls"]
+                await page.wait_for_timeout(1300)
+                check(login["polls"] == polls, f"polling went on after Change: {polls} -> {login['polls']}")
+            await step("Add account lists the five providers as rows; picking a browser sign-in starts it at once, the code large with Copy beside it and the provider's page as the primary action, every control 44px on the body's text edge; Change cancels the sign-in on the engine and polling stops", add_account_sign_in)
+
+            async def add_account_key():
+                await tap(page, sheet.get_by_role("button", name="Zai", exact=True))
+                field = sheet.get_by_label("API key", exact=True)
+                await expect(field).to_be_focused()
+                connect = sheet.get_by_role("button", name="Connect", exact=True)
+                await expect(connect).to_be_disabled()
+                widths = await sheet.locator(".sheet-body, input.field").evaluate_all("els => els.map(e => e.getBoundingClientRect().width - (e.tagName === 'INPUT' ? 0 : parseFloat(getComputedStyle(e).paddingLeft) + parseFloat(getComputedStyle(e).paddingRight)))")
+                check(abs(widths[0] - widths[1]) <= 1, f"the field is {widths[1]}px in a {widths[0]}px column")
+                await field.fill("sk-smoke-1234")
+                await expect(connect).to_be_enabled()
+                await tap(page, connect)
+                await expect(sheet).to_have_count(0)
+                check(key_calls == [{"provider": "zai", "label": "", "key": "sk-smoke-1234"}], f"the engine saw {key_calls}")
+                await expect(page.get_by_text("Account added", exact=True).first).to_be_visible()
+            await step("a key provider opens on a focused field as wide as the sheet, Connect stays disabled until there is a key, and Connect sends it, closes the sheet and confirms", add_account_key)
+
+            async def add_account_leaving():
+                # closed while the engine is still starting the sign-in: its
+                # reply lands on a sheet that is gone, and is cancelled there
+                login["delay"] = 0.5
+                login["cancels"].clear()
+                login["polls"] = 0
+                await tap(page, page.get_by_role("button", name="Add account", exact=True))
+                await expect(panel_box).to_be_visible()
+                await tap(page, sheet.get_by_role("button", name="Codex", exact=True))
+                await expect(sheet.get_by_role("button", name="Start over", exact=True)).to_be_visible()
+                await tap(page, sheet.get_by_role("button", name="Cancel", exact=True))
+                await expect(sheet).to_have_count(0)
+                await page.wait_for_timeout(1100)
+                check([c.get("device_code") for c in login["cancels"]] == ["dev-2"], f"the engine saw cancels {login['cancels']}")
+                check(login["polls"] == 0, f"polled {login['polls']} times after the sheet closed")
+                login["delay"] = 0.0
+                for leave in ("Escape", "backdrop"):
+                    await tap(page, page.get_by_role("button", name="Add account", exact=True))
+                    await expect(panel_box).to_be_visible()
+                    await settle(page)
+                    if leave == "Escape":
+                        await page.keyboard.press("Escape")
+                    else:
+                        await page.mouse.click(4, 4)
+                    await expect(sheet).to_have_count(0)
+            await step("a sign-in the engine is still starting when the sheet closes is cancelled when its reply lands and is never polled; the sheet also closes on Escape and on a backdrop tap", add_account_leaving)
+
             await phone.close()
         await browser.close()
 

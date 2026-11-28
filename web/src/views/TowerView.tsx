@@ -322,8 +322,10 @@ export default function TowerView() {
           />
         </div>
       )}
+      {/* the status line belongs with the log under it: close below the
+          controls and close above the card */}
       <p
-        className="text-footnote tnum mt-3"
+        className="text-footnote tnum mt-1"
         title="Failures and client cancels in the last five minutes"
         style={{ color: recentErr + recentCancels > 0 ? "var(--color-warn)" : "var(--color-ink-3)" }}
       >
@@ -481,7 +483,7 @@ function TowerRow({ e }: { e: RequestEvent }) {
             {statusText}
           </span>
         </div>
-        <div className="flex items-center gap-x-3 flex-wrap gap-y-0.5 mt-1 text-caption text-ink-3 tnum min-w-0">
+        <div className="flex items-center gap-x-3 flex-wrap gap-y-0.5 mt-0.5 text-caption text-ink-3 tnum min-w-0">
           <span className="shrink-0">{provider}</span>
           <span className="truncate text-ink-2">{displayKeyName(e.key_name)}</span>
           <span className="shrink-0">{tokenText} tok</span>
