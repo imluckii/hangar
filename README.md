@@ -1,18 +1,32 @@
 # Hangar
 
-Hangar is a self-hosted proxy that puts every AI subscription account you
-own behind one OpenAI-compatible API. It ships with a built-in admin panel,
-an account pool that fails over per request, and usage + quota tracking for
-every served call.
+**Every AI subscription you pay for, behind one OpenAI-compatible API.**
+
+Hangar is a self-hosted proxy that pools your ChatGPT, Claude, Grok and
+OpenCode accounts, fails over between them per request, and shows you what
+every call used. One API key per machine, one panel to run it all.
 
 ```
-your machines ──▶ hangar :8080 ──▶ account #1 (codex, ChatGPT plan)
-   (one API key        │  └─────▶ account #2 (codex)   ── failover / fill-first
-    per machine)       │  └─────▶ account #3 (claude)  ── native /v1/messages
-                      panel: accounts, usage, keys, routing — in the browser
+your machines --> hangar :8080 --> account #1 (ChatGPT plan)
+  (one API key        |  `-----> account #2 (Claude)      -- failover / fill-first
+   per machine)       |  `-----> account #3 (Grok)        -- native /v1/messages
+                     panel: accounts, usage, quota, keys, routing, models
 ```
 
-## Install — one command
+## Why
+
+- **Subscriptions are per seat, tools are per machine.** Codex CLI, Claude
+  Code, OpenCode, t3 and your own scripts each want their own login.
+  Hangar holds the logins once; everything else speaks OpenAI to it.
+- **Limits hit at the worst time.** A 429 on one account moves the request
+  to the next; cooldowns, retries and streaming resumes are handled for you.
+- **You cannot see what you are not measuring.** Every served call is
+  recorded: tokens, time to first byte, output speed, errors, quota windows
+  and forecasts, per account, model and environment.
+- **One switch for every picker.** Hide a model on the panel and it
+  disappears from every T3 Code picker Hangar fronts, with no restart.
+
+## Quick start
 
 Any Linux box with systemd (x86_64 or arm64):
 
@@ -20,40 +34,35 @@ Any Linux box with systemd (x86_64 or arm64):
 curl -fsSL https://raw.githubusercontent.com/imluckii/hangar/main/install.sh | sh
 ```
 
-That installs the binary to `/usr/local/bin/hangar`, writes
-`/var/lib/hangar/config.yaml` (port 8080) and a systemd unit, and starts
-it. Re-running is safe; nothing existing is touched unless `FORCE=1`.
-Already running a hangar? It serves the identical script:
+That installs `/usr/local/bin/hangar`, writes `/var/lib/hangar/config.yaml`
+(port 8080) and a systemd unit, and starts it. Re-running is safe; nothing
+existing is touched unless `FORCE=1`. Add `-- --dry-run` to see the plan
+first. Already running a Hangar? It serves the identical script:
 `curl -fsSL https://<that-host>/install.sh | sh`.
 
-Want to see the plan first?
-`curl -fsSL ... | sh -s -- --dry-run`. No GitHub release for your platform?
-The script says so and builds from source when `go`, `git`, `make` and
-`npm` are present — or lists exactly what is missing.
+Then, in the panel at `http://<host>:8080`:
 
-## First run — 60 seconds
-
-1. **Open the panel**: `http://<host>:8080` — it asks you to set the admin
-   password (until then hangar stays reachable from localhost only; that is
-   deliberate, see [security](docs/security.md)).
-2. **Add an AI account**: panel → Accounts → Add account
-   (or `hangar login codex` — approve in any browser).
-3. **Make an API key**: panel → API keys → Create key (`sk-hangar-…`).
+1. **Set the admin password.** Until then Hangar stays reachable from
+   localhost only, on purpose.
+2. **Add an account.** Accounts -> Add account, pick a provider, approve the
+   login in any browser (or run `hangar login <provider>` on the box).
+3. **Create an API key.** API keys -> Create key (`sk-hangar-...`),
+   optionally rate-limited or scoped to specific accounts.
 
 Point anything OpenAI-compatible at it:
 
 ```sh
 curl http://<host>:8080/v1/chat/completions \
-  -H 'Authorization: Bearer sk-hangar-…' -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $HANGAR_KEY" -H 'Content-Type: application/json' \
   -d '{"model":"gpt-5.2","messages":[{"role":"user","content":"ping"}]}'
 ```
 
-Faces: `/v1/chat/completions`, `/v1/responses`, `/v1/models`, `/health`,
-plus native Anthropic `/v1/messages`.
+Faces: `/v1/chat/completions`, `/v1/responses` (streams and websockets),
+`/v1/models`, `/health`, and native Anthropic `/v1/messages`.
 
-## Connect a machine
+### Connect your other machines
 
-Each machine gets its own key. Panel → Environments → Add environment,
+Each machine gets its own key. Panel -> Environments -> Add environment,
 then run the one-liner it prints **on that machine**:
 
 ```sh
@@ -61,73 +70,92 @@ curl -fsSL https://<hangar-host>/connect.sh | \
   HANGAR_URL=https://<hangar-host> HANGAR_ENROLL_TOKEN=<token> sh
 ```
 
-The token is single-use; the machine's key is minted on enroll and shown
-exactly once.
+The token is single-use and the machine's key is minted on enroll, shown
+exactly once. Revoke the environment and that machine is off.
 
-## Lifecycle — one command each
+## Providers
 
-```sh
-hangar status            # service, version, uptime, panel URL, accounts, health
-hangar logs 50           # last 50 log lines      (hangar logs -f to follow)
-sudo hangar update       # newest release → verified download → atomic binary
-                         #   swap → service restart → /health check,
-                         #   automatic rollback to the previous binary on failure
-sudo hangar uninstall    # stop + remove service and binary; asks before
-                         #   deleting config/data (default: keep, path printed)
+| Provider | Login | Served | Notes |
+|---|---|---|---|
+| **Codex** (ChatGPT plan) | device code, CLI or panel | `/v1/chat/completions`, `/v1/responses`, `/v1/models` | production-tested; usage-window headers relayed so the CLI keeps its own limits view |
+| **Claude** (Pro/Max) | OAuth, CLI or panel | native `/v1/messages` plus OpenAI-face translation | implemented; live verification pending a subscription |
+| **Grok** (CLI subscription) | reuses the Grok CLI login, or device code | `/v1/chat/completions`, merged `/v1/models` | verified against the CLI proxy |
+| **OpenCode Go** | static API key | Go-plan models plus pay-per-token Zen models | one key, both catalogs |
+| **Z.AI** (coding plan) | coding-plan API key | GLM models on every face | |
+| **tinygrad** (tiny corp gateway) | API key | GLM and Qwen models | |
+
+Routing is per model: each model id belongs to the provider whose catalog
+lists it, with a merge order (Codex, Claude, Grok, OpenCode Go, then the
+rest) for ids more than one account could serve. Details and walkthroughs:
+[docs/providers.md](docs/providers.md).
+
+## The panel
+
+Accounts and their quota windows, live request feed, usage by model,
+account and environment (tokens, speed, latency, errors), quota forecasts,
+API keys and environments, routing strategy, and a Models page that decides
+what every client is allowed to see. Everything it edits is `config.yaml`,
+hot-reloaded the moment it is saved; an invalid edit keeps the last good
+snapshot and says so.
+
+### T3 Code, driven from the panel
+
+T3 Code hides models natively through `providerModelPreferences` in its
+`settings.json` and hot-reloads that file. Point Hangar at it:
+
+```yaml
+t3:
+  settings: /root/.t3/userdata/settings.json
 ```
 
-`hangar update` works with the unit install.sh wrote, with
-`hangar service install`, and with a hand-rolled `hangar.service`.
+From then on the Models page drives t3's picker for every provider Hangar
+fronts (the opencode blocks and the codex and grok instances), on boot and
+on every toggle. Hangar only writes those instances' `hiddenModels`; your
+ordering and everything else stay as t3 wrote them. A t3 machine that only
+reaches Hangar over the API runs `scripts/hangar-t3-sync.py` before t3
+lists models; it applies the same payload from
+`GET /v1/t3-model-preferences`.
 
-## How it works
-
-- **CLI → hangar → upstream.** Clients speak OpenAI (or Anthropic) to
-  hangar; hangar holds the subscription OAuth tokens and forwards to
-  ChatGPT/Claude, spreading load over the account pool and failing over
-  per request.
-- **One key per machine.** Keys are stored hashed, can be rate-limited and
-  scoped to accounts, and environments (connected machines) are just keys
-  with a heartbeat — revoke one, that machine is off.
-- **`config.yaml` is the truth.** Accounts, routing, keys and provider
-  settings live in one file, hot-reloaded on change; the panel edits the
-  same file.
-- **Panel auth.** One admin password unlocks it. Prefer gating it behind
-  your Discord server instead? That's the advanced `admin.auth_mode:
-  gateway` setting — see [configuration](docs/configuration.md#admin).
-
-## Security model (summary)
-
-- Fresh instance ⇒ **loopback-only bind** until an admin password exists —
-  no flag can widen it.
-- Consumer API keys are stored hashed (SHA-256), carry optional RPM limits
-  and per-key account scoping.
-- Credentials never live in config.yaml; provider tokens sit in files under
-  `data/`, config.yaml is written `0600`.
-
-Details: [docs/security.md](docs/security.md).
-
-## Provider status
-
-| Provider | Login | Serving | Notes |
-|---|---|---|---|
-| **Codex** (ChatGPT plan) | ✅ device-code flow (CLI + panel) | ✅ live — `/v1/chat/completions`, `/v1/responses`, `/v1/models` | production-tested |
-| **Claude** (Pro/Max) | ✅ OAuth (CLI + panel) | ⚠️ implemented (`/v1/messages` native face + openai-face translation), live testing pending a subscription | see [docs/providers.md](docs/providers.md) |
-| **Grok** (CLI subscription) | Reuses the Grok CLI login, or device code (CLI + panel) | ✅ live, `/v1/chat/completions` and merged `/v1/models` | verified against `cli-chat-proxy.grok.com` |
-| **OpenCode Go** | Static API key (CLI) | `/v1/chat/completions`, merged `/v1/models` | Go subscription models and configured pay-per-token Zen models |
-| Gemini, zai | — | — | planned, see [roadmap](#roadmap) |
+The `/v0/management/*` surface (cliproxy-compatible) is what t3 reads
+usage limits from.
 
 ## Configuration
 
 `config.yaml` is the truth: accounts, routing, consumer keys, provider
-endpoints. The panel edits the same file; every change hot-reloads
-(invalid edits keep the last good snapshot). Full key reference with
-defaults: [docs/configuration.md](docs/configuration.md).
+endpoints, the hidden-model list. Full reference with defaults:
+[docs/configuration.md](docs/configuration.md).
 
-## Build & release
+## Security model
 
-The panel requires Node.js 22.12+ (or 20.19+); Go requirements are in
-`go.mod`. Build the web bundle before the Go binary so embedded assets
-match the source. Run `npm --prefix web test` for panel API regressions.
+- A fresh instance binds to **loopback only** until an admin password
+  exists, and no flag can widen that.
+- Consumer keys are stored hashed (SHA-256), carry optional RPM limits and
+  per-key account scoping, and can be revoked from the panel.
+- Provider tokens live in files under `data/`, never in `config.yaml`;
+  the config file is written `0600`.
+- Prefer your own SSO in front of the panel? `admin.auth_mode: gateway`
+  trusts a header your gateway injects after authenticating the user.
+
+Details: [docs/security.md](docs/security.md).
+
+## Operating it
+
+```sh
+hangar status            # service, version, uptime, panel URL, accounts, health
+hangar logs 50           # last 50 log lines (hangar logs -f to follow)
+sudo hangar update       # newest release, verified download, atomic swap,
+                         # health check, automatic rollback on failure
+sudo hangar uninstall    # stop and remove; config and data are kept unless asked
+```
+
+`hangar update` works with the unit `install.sh` wrote, with
+`hangar service install`, and with a hand-rolled `hangar.service`.
+
+## Build and release
+
+The panel needs Node.js 22.12+ (or 20.19+); Go requirements are in
+`go.mod`. The web bundle is built before the binary so the embedded assets
+match the source.
 
 ```sh
 make build          # panel (npm) + binary with it embedded
@@ -135,28 +163,16 @@ make test vet fmt
 make release        # linux amd64 + arm64 static binaries + sha256sums -> dist/release/
 ```
 
-Publishing: attach everything in `dist/release/` (both binaries **and**
-`sha256sums`) to a GitHub release — that is what makes `install.sh` and
-`hangar update` fully one-command for strangers. Until a release exists
-(the repo may still be private), install.sh says so plainly and falls back
-to a source build.
+Publishing means attaching everything in `dist/release/` (both binaries
+**and** `sha256sums`) to a GitHub release; that is what makes `install.sh`
+and `hangar update` one command for strangers. Until a release exists the
+installer says so plainly and builds from source instead.
 
-Layout: `cmd/hangar` (CLI: serve, login, service, update, status, logs,
-uninstall), `internal/config`, `internal/server` (API faces + admin API +
-embedded SPA), `internal/pool`, `internal/provider/{codex,claude,grok,opencodego}`,
-`internal/usage` (sqlite), `internal/auth`, `web/` (React+Vite panel).
+Layout: `cmd/hangar` (CLI), `internal/config`, `internal/server` (API
+faces, admin API, embedded SPA), `internal/pool`, `internal/provider/*`,
+`internal/usage` (sqlite), `internal/auth`, `web/` (React + Vite panel).
 
-Docs: [configuration](docs/configuration.md) · [security](docs/security.md)
-· [providers](docs/providers.md)
+## Docs
 
-## Roadmap
-
-Phase 2, in no particular order: a Gemini provider (key + OAuth doors),
-zai (coding plan), a Claude
-API-key account mode (console keys via `/v1/messages`, for users without a
-subscription), a Discord OAuth gate as a built-in panel auth option, and
-multi-node/cluster mode.
-
-Hangar is dogfooded daily on a small fleet of boxes: one instance per
-machine, every agent a connected environment. Nothing above depends on
-that setup; it is just the deployment the code is tested hardest on.
+[Configuration](docs/configuration.md) - [Security](docs/security.md) -
+[Providers](docs/providers.md) - [Design system](docs/design-system.md)
