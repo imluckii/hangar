@@ -53,6 +53,21 @@ type Config struct {
 
 	Providers Providers `yaml:"providers"`
 	Models    *Models   `yaml:"models,omitempty"`
+
+	T3 T3 `yaml:"t3"`
+}
+
+// T3 mirrors model visibility into a T3 Code server's settings.json
+// (providerModelPreferences.<instance>.hiddenModels), which t3 hot-reloads
+// into its model picker. Opt-in: an empty Settings path disables the sync.
+type T3 struct {
+	// Settings is the t3 settings.json path, e.g. /root/.t3/userdata/settings.json.
+	Settings string `yaml:"settings"`
+	// OpencodeBlocks maps a hangar provider to the opencode provider block
+	// (slug prefix) t3's opencode instance lists it under. Merged over the
+	// built-in defaults: zai -> zai-coding-plan, opencode-go ->
+	// opencode-go-relay, every other provider -> its own name.
+	OpencodeBlocks map[string]string `yaml:"opencode_blocks,omitempty"`
 }
 
 // Server holds HTTP listen settings.

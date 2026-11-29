@@ -113,6 +113,27 @@ the file.
 |---|---|---|---|
 | `models.hidden` | list | `[]` | models excluded from `/v1/models` and unavailable through the hidden provider. A colliding id can still be listed and served by a visible provider; a bare hidden id blocks every provider. Entries are `provider/model` (one owner's row) or a bare model id (hidden on every provider serving it); the list is normalized on load (trim, dedupe, sort). Entries that no longer match any catalog row are kept — the upstream catalogs rotate |
 
+## `t3`
+
+[T3 Code](https://t3.codes) hides models natively through
+`providerModelPreferences.<instance>.hiddenModels` in its `settings.json`
+and hot-reloads that file. Point Hangar at it and the Models page drives
+t3's picker too — every provider Hangar fronts (opencode blocks, the codex
+and grok instances), on boot and on every toggle. Hangar only ever writes
+the `hiddenModels` of those instances: `modelOrder` and everything else
+stay as t3 wrote them, and under the opencode blocks Hangar fronts your own
+hides elsewhere are kept.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `t3.settings` | path | (off) | t3's `settings.json`, e.g. `/root/.t3/userdata/settings.json`. Unset disables the mirror |
+| `t3.opencode_blocks` | map | `zai: zai-coding-plan`, `opencode-go: opencode-go-relay`, others under their own name | hangar provider → the opencode provider block t3 lists it under |
+
+A t3 machine that only reaches Hangar over the API runs
+[`scripts/hangar-t3-sync.py`](../scripts/hangar-t3-sync.py) (same payload
+from `GET /v1/t3-model-preferences`, same rule) right before t3 lists
+models.
+
 ## `usage`
 
 | Key | Type | Default | Meaning |

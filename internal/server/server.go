@@ -135,6 +135,12 @@ type Server struct {
 	// of holding Shutdown for its whole timeout.
 	sseDone     chan struct{}
 	sseDoneOnce sync.Once
+
+	// t3Mu guards the t3 settings mirror; t3Synced is the fingerprint of
+	// the last sync applied (or confirmed as a no-op), so config reloads
+	// that touch nothing relevant never re-read the file. See t3_sync.go.
+	t3Mu     sync.Mutex
+	t3Synced string
 }
 
 // New builds the server (an http.Handler).
@@ -223,6 +229,13 @@ func New(opts Options) *Server {
 	mux.HandleFunc("/", s.handleSPA)
 
 	s.handler = s.withMiddleware(mux)
+
+	// Every config reload re-checks the t3 mirror off the reload goroutine:
+	// the sync fingerprints what it would write and returns at once when
+	// the hidden set (or the settings path) did not change.
+	opts.Config.Subscribe(func(*config.Config) {
+		go s.syncT3Preferences("config reload")
+	})
 	return s
 }
 
@@ -262,6 +275,9 @@ func (s *Server) Run(ctx context.Context, bind string) error {
 		"api_keys", len(cfg.APIKeys),
 		"hidden_models", len(cfg.HiddenModels()),
 		"admin_auth", cfg.Admin.AuthMode)
+	// Reconcile the t3 picker with the panel once at boot: whatever edited
+	// the settings file while hangar was down, the panel is the truth.
+	go s.syncT3Preferences("startup")
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -359,6 +375,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 // handleProxy routes the /v1 faces through the pool to a provider.
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	switch {
+	case r.URL.Path == "/v1/t3-model-preferences":
+		s.handleT3ModelPreferences(w, r)
 	case r.URL.Path == "/v1/models" || r.URL.Path == "/models":
 		s.handleModels(w, r)
 	case r.URL.Path == "/v1/chat/completions":
