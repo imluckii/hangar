@@ -648,21 +648,29 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
   const hide = () => {
     setClosing(true);
     const nav = navRef.current;
-    const done = () => setHidden(true);
     if (!nav) {
-      setTimeout(done, 230);
+      setTimeout(() => setHidden(true), 230);
       return;
     }
     let finished = false;
     const finish = () => {
       if (finished) return;
       finished = true;
-      done();
+      clearTimeout(failsafe);
+      nav.removeEventListener("transitionend", onEnd);
+      nav.removeEventListener("transitioncancel", onEnd);
+      setHidden(true);
     };
-    nav.addEventListener("transitionend", (e) => {
-      if (e.target === nav && e.propertyName === "transform") finish();
-    }, { once: true });
-    setTimeout(finish, 600);
+    // The dock slides on two properties and its opacity reports first: a
+    // listener that left after the first report never saw the transform's,
+    // and the unmount fell to the failsafe (the corner stood empty for
+    // 400ms). This one stays until the transform is done, or is cancelled.
+    const onEnd = (e: TransitionEvent) => {
+      if (e.target === nav && (e.propertyName === "transform" || e.type === "transitioncancel")) finish();
+    };
+    const failsafe = setTimeout(finish, 600);
+    nav.addEventListener("transitionend", onEnd);
+    nav.addEventListener("transitioncancel", onEnd);
   };
   const show = () => {
     setClosing(false);
