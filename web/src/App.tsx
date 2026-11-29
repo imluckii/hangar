@@ -4,7 +4,7 @@ import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
 import { BrandMark, Glyph, type IconName } from "./components/ui";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
-import { EASE_OUT, canAnimate, reducedMotion } from "./lib/motion";
+import { EASE_OUT, canAnimate, reducedMotion, useFlowPresence } from "./lib/motion";
 import type { RangeId } from "./lib/ranges";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
@@ -85,6 +85,38 @@ function retireEntrance(e: AnimationEvent) {
   if (el instanceof Element) (el as HTMLElement | SVGElement).style.animation = "none";
 }
 
+/** What a pinned view's folds were given back when the view is released. */
+const frozenFolds = new WeakMap<HTMLElement, { maxHeight: string; transition: string; at: string }>();
+
+/** A fold's max-height transition must not keep running inside the departing
+ *  view while that view is pinned (a layout animation in a fixed, composited
+ *  layer is what leaves ghost tiles on the owner's phone): each fold is
+ *  frozen at the height it has reached for the length of the dissolve. */
+function holdFolds(host: HTMLElement) {
+  for (const fold of host.querySelectorAll<HTMLElement>(".expandable")) {
+    const at = getComputedStyle(fold).maxHeight;
+    frozenFolds.set(fold, { maxHeight: fold.style.maxHeight, transition: fold.style.transition, at });
+    fold.style.transition = "none";
+    fold.style.maxHeight = at;
+  }
+}
+/** The folds resume their own styles: `maxHeight` is React's to write, so it
+ *  gets back what React had written, unless React has written again since. */
+function releaseFolds(host: HTMLElement) {
+  for (const fold of host.querySelectorAll<HTMLElement>(".expandable")) {
+    const saved = frozenFolds.get(fold);
+    if (!saved) continue;
+    frozenFolds.delete(fold);
+    if (fold.style.maxHeight === saved.at) fold.style.maxHeight = saved.maxHeight;
+    fold.style.transition = saved.transition;
+  }
+}
+
+/** Our marks on history entries: a sheet's entry is the one Back steps over
+ *  to close it. */
+type Entry = { hangar?: "sheet" };
+const entryMark = (): Entry | null => window.history.state as Entry | null;
+
 export default function App() {
   const [gate, setGate] = useState<Gate>("loading");
   const [stale, setStale] = useState(false);
@@ -130,6 +162,7 @@ export default function App() {
     if (!el) return;
     leaving.current = null;
     el.getAnimations().forEach((a) => a.cancel());
+    releaseFolds(el);
     el.removeAttribute("aria-hidden");
     const s = el.style;
     s.display = s.position = s.top = s.left = s.width = s.zIndex = s.pointerEvents = "";
@@ -194,6 +227,7 @@ export default function App() {
         pointerEvents: "none",
       });
       out.setAttribute("aria-hidden", "true");
+      holdFolds(out);
       leaving.current = out;
       const fade = out.animate(
         [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-6px)" }],
@@ -258,22 +292,117 @@ export default function App() {
   // the same crossfade as a tap (the handler is bound once, so it reads
   // the switch through a ref instead of closing over a stale shell).
   const switchRef = useRef(switchShell);
+  const shellRef = useRef(shell);
   useLayoutEffect(() => {
     switchRef.current = switchShell;
+    shellRef.current = shell;
   });
-  useEffect(() => {
-    const onHash = () => switchRef.current(parseHash());
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
 
-  // Tab switches replace history: a click is not a navigation step.
+  // A tap on the dock or the sidebar is a navigation step: it PUSHES a
+  // history entry, so the phone's back gesture (the owner's main navigation)
+  // walks back through the views instead of leaving the panel. Every view
+  // change used to replace the entry, and Back had nothing to return to.
+  // Every switch starts at the top, Back and Forward included (the views stay
+  // mounted and would otherwise carry their old offset over); the outgoing
+  // view is scrolled there BEFORE its entry is left, so the offset the
+  // browser saves for that entry is the top too and its own restore, a frame
+  // later, lands on the same place.
+  const navigate = useCallback(
+    (next: Shell) => {
+      if (next === shell) return;
+      window.scrollTo({ top: 0, behavior: "instant" });
+      const h = hashFor(next);
+      // Leave a bare URL alone; "#/" only appears when the view needs saying.
+      if (!(h === "#/" && window.location.hash === "") && window.location.hash !== h) {
+        window.history.pushState({ hangar: "view" }, "", h);
+      }
+      switchShell(next);
+    },
+    [shell, switchShell],
+  );
+
+  // History is owned here; sheets know nothing of it (they live in
+  // ui.tsx, outside the router). Order, when a sheet is open and Back is
+  // pressed: the sheet closes, the view does NOT change.
+  //  - the first sheet of a stack gets an entry of its own the moment it
+  //    mounts; Back steps over that entry (same URL), which asks the top
+  //    sheet to close the way a route change does (it listens for
+  //    hashchange; its veto and busy lock still apply) and leaves the view;
+  //  - a sheet without an entry of its own (a second one over the first,
+  //    after that first Back): Back has already moved to the previous entry,
+  //    so the view's entry is put back and the top sheet is asked to close;
+  //  - a sheet closed by its own buttons drops its entry at once (a step
+  //    of its own would otherwise be a Back press that does nothing);
+  //  - with no sheet open, a traversal simply follows the address.
+  // A reload (or a duplicated tab) on a sheet's entry comes back without the
+  // sheet: that entry is dropped at start.
   useEffect(() => {
-    const h = hashFor(shell);
-    // Leave a bare URL alone; "#/" only appears when the view needs saying.
-    if (h === "#/" && window.location.hash === "") return;
-    if (window.location.hash !== h) window.history.replaceState(null, "", h);
-  }, [shell]);
+    let sheetEntry = false;
+    let sheetsOpen = document.querySelector(".sheet-panel") !== null;
+    let selfBack = false;
+    let selfBackTimer = 0;
+    const selfTraverse = () => {
+      selfBack = true;
+      // if that traversal never reports (a new navigation superseded it), it must not swallow a real Back
+      window.clearTimeout(selfBackTimer);
+      selfBackTimer = window.setTimeout(() => (selfBack = false), 1500);
+      window.history.back();
+    };
+    /** The address is the truth: no history is written, the browser already moved. */
+    const follow = () => {
+      const next = parseHash();
+      const h = hashFor(next);
+      // an alias hash (#/ops, #/tower) is written as its view's own, in place
+      if (!(h === "#/" && window.location.hash === "") && window.location.hash !== h) {
+        window.history.replaceState(window.history.state, "", h);
+      }
+      switchRef.current(next);
+    };
+    if (entryMark()?.hangar === "sheet") selfTraverse();
+    else follow(); // the first URL only: an alias is normalised, the view is already this one
+
+    const onPop = () => {
+      if (selfBack) {
+        selfBack = false;
+        window.clearTimeout(selfBackTimer);
+        return;
+      }
+      if (!document.querySelector(".sheet-panel")) {
+        follow();
+        return;
+      }
+      if (sheetEntry) sheetEntry = false;
+      else window.history.pushState({ hangar: "view" }, "", hashFor(shellRef.current));
+      // the top sheet closes the way a route change makes it (ui.tsx listens
+      // for hashchange); the view stays where it is
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    };
+    const onHash = () => follow();
+    const onBody = () => {
+      const open = document.querySelector(".sheet-panel") !== null;
+      if (open === sheetsOpen) return;
+      sheetsOpen = open;
+      if (open) {
+        if (!sheetEntry) {
+          sheetEntry = true;
+          window.history.pushState({ hangar: "sheet" }, "", window.location.href);
+        }
+      } else if (sheetEntry) {
+        sheetEntry = false;
+        if (entryMark()?.hangar === "sheet") selfTraverse();
+      }
+    };
+    const observer = new MutationObserver(onBody);
+    observer.observe(document.body, { childList: true });
+    window.addEventListener("popstate", onPop);
+    window.addEventListener("hashchange", onHash);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("popstate", onPop);
+      window.removeEventListener("hashchange", onHash);
+      window.clearTimeout(selfBackTimer);
+    };
+  }, []);
 
   useEffect(() => {
     check(true);
@@ -309,6 +438,9 @@ export default function App() {
   };
 
   const retry = () => check(true);
+  // the stale strip rises in and, on leaving, is pinned where it stood while
+  // the page under it follows (useFlowPresence in lib/motion.ts)
+  const strip = useFlowPresence(stale);
 
   if (gate === "loading") {
     return <Splash note="Connecting to the engine" />;
@@ -340,20 +472,9 @@ export default function App() {
   return (
     <ToastHost>
       <div className="min-h-screen md:flex">
-        <Sidebar view={shell} setView={switchShell} />
+        <Sidebar view={shell} setView={navigate} />
         <div className="flex-1 min-w-0 min-h-screen flex flex-col">
-          {stale && (
-            <div role="status" className="strip">
-              <Glyph name="alert" />
-              <span>Can’t reach the engine, showing the last known state</span>
-              <button
-                onClick={retry}
-                className="ml-auto flex-none font-medium text-ink underline underline-offset-4 decoration-line-2 hover:decoration-ink-3"
-              >
-                Retry
-              </button>
-            </div>
-          )}
+          {strip.mounted && <StaleStrip setNode={strip.setNode} onRetry={retry} />}
           {/* all four views stay mounted — a tab switch back never refetches
               or re-skeletons what is already on the client. Insights is the
               one store scan that waits for its first showing. */}
@@ -380,9 +501,26 @@ export default function App() {
             </div>
           </main>
         </div>
-        <TabBar view={shell} setView={switchShell} />
+        <TabBar view={shell} setView={navigate} />
       </div>
     </ToastHost>
+  );
+}
+
+/** The strip over the panel while the engine cannot be reached: what is on
+ *  screen is the last known state. */
+function StaleStrip({ setNode, onRetry }: { setNode: (node: HTMLElement | null) => void; onRetry: () => void }) {
+  return (
+    <div ref={setNode} role="status" className="strip">
+      <Glyph name="alert" />
+      <span>Can’t reach the engine, showing the last known state</span>
+      <button
+        onClick={onRetry}
+        className="ml-auto flex-none font-medium text-ink underline underline-offset-4 decoration-line-2 hover:decoration-ink-3"
+      >
+        Retry
+      </button>
+    </div>
   );
 }
 
@@ -461,9 +599,14 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
   const index = NAV_MAIN.findIndex(([id]) => id === view);
 
   const place = useCallback(() => {
-    const item = navRef.current?.querySelectorAll<HTMLElement>(".dock-item")[index];
-    if (!item || item.offsetWidth === 0) return;
-    const x = item.offsetLeft + item.offsetWidth / 2 - 2;
+    const nav = navRef.current;
+    const item = nav?.querySelectorAll<HTMLElement>(".dock-item")[index];
+    if (!nav || !item || item.offsetWidth === 0) return;
+    // the bay's centre in exact pixels: offsetLeft and offsetWidth are rounded
+    // to whole ones, which left the lamp 1px off a half-pixel bay (360px, 320px).
+    // A pressed bay is scaled about its centre, so its centre is still this.
+    const ir = item.getBoundingClientRect();
+    const x = ir.left - nav.getBoundingClientRect().left - nav.clientLeft + ir.width / 2 - 2;
     setLamp((prev) => (prev === x ? prev : x));
   }, [index]);
 
