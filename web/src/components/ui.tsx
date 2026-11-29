@@ -844,17 +844,25 @@ function restackSheets() {
 function followHeight(panel: HTMLElement): () => void {
   if (typeof ResizeObserver === "undefined" || !window.matchMedia("(min-width: 768px)").matches) return () => {};
   const body = panel.querySelector<HTMLElement>(".sheet-body");
-  // The height the panel settles at with its body fully expanded: the body's
-  // scrollHeight is the content's natural height and does not change while
-  // the panel's own height is being animated. Reading the panel's offsetHeight
-  // as the target fed the tween back into itself (the observer saw every
-  // animated frame as a content change and restarted the tween towards a
-  // moving target: 1.3 s of jitter, audit 2026-11-29).
-  const maxH = parseFloat(getComputedStyle(panel).maxHeight);
+  // The height the panel settles at for the content it has now. Everything
+  // but the body is read off the panel; the body is measured through its
+  // children's boxes and margins, never through its own box: while a tween is
+  // in flight the body is stretched or clipped to the animated height, and a
+  // target that moved with the animation fed the tween back into itself (the
+  // observer saw every animated frame as a content change: 1.3 s of jitter,
+  // audit 2026-11-29).
   const target = () => {
     const h = panel.offsetHeight;
     if (!body) return h;
-    const full = h - body.clientHeight + body.scrollHeight;
+    const maxH = parseFloat(getComputedStyle(panel).maxHeight);
+    const pad = getComputedStyle(body);
+    let content = (parseFloat(pad.paddingTop) || 0) + (parseFloat(pad.paddingBottom) || 0);
+    for (const child of Array.from(body.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      const cs = getComputedStyle(child);
+      content += child.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+    }
+    const full = h - body.clientHeight + content;
     return Number.isFinite(maxH) && maxH > 0 ? Math.min(full, maxH) : full;
   };
   let prev = target();
@@ -862,22 +870,38 @@ function followHeight(panel: HTMLElement): () => void {
   const ro = new ResizeObserver(() => {
     const next = target();
     if (Math.abs(next - prev) < 2) return;
-    const from = panel.offsetHeight;
+    // The panel is auto-height: by the time this runs it already lays out at
+    // its NEW size, so its own offsetHeight is the tween's target, never its
+    // start (a tween from there ran from its target to itself: a snap behind
+    // a 280 ms no-op). The start is where the panel stood before the content
+    // changed - the last target - or, with a tween still running, wherever
+    // that one has got to.
+    const from = current?.playState === "running" ? panel.offsetHeight : prev;
     prev = next;
     if (reducedMotion() || !canAnimate(panel)) return;
     current?.cancel();
+    // the animation takes effect on the next frame; without this the current
+    // frame would paint the panel at its new height for one flash first
+    panel.style.height = `${from}px`;
     panel.classList.add("resizing");
     const a = panel.animate([{ height: `${from}px` }, { height: `${next}px` }], { duration: 280, easing: EASE });
     current = a;
     const settle = () => {
-      if (current === a) panel.classList.remove("resizing");
+      // a tween cancelled because the content changed again is not this one
+      if (current !== a) return;
+      current = null;
+      panel.classList.remove("resizing");
+      panel.style.height = "";
     };
     a.onfinish = settle;
     a.oncancel = settle;
   });
   ro.observe(panel);
   if (body) ro.observe(body);
-  return () => ro.disconnect();
+  return () => {
+    ro.disconnect();
+    panel.style.height = "";
+  };
 }
 
 export function Sheet({
