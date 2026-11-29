@@ -623,6 +623,25 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
   const mode = provider ? loginMode(provider) : null;
   const host = prompt?.url ? prompt.url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "";
 
+  // The focus follows the step. A step swap unmounts whatever had the focus
+  // (the provider row that was picked, the copy button), and a focus dropped
+  // to <body> left a keyboard or screen-reader user nowhere: the next Tab
+  // re-entered the sheet at its first stop. A failure's alert is where the
+  // focus goes (it says what happened); any other step is its own wrapper. A
+  // step with a field keeps the focus the field takes itself.
+  const step = provider ? `${provider}:${phase}` : "pick";
+  const stepRef = useRef<HTMLDivElement>(null);
+  const shown = useRef(false);
+  useEffect(() => {
+    if (!shown.current) {
+      shown.current = true; // the sheet's own focus on open
+      return;
+    }
+    const el = stepRef.current;
+    if (!el || el.querySelector("input")) return;
+    (el.querySelector<HTMLElement>('[role="alert"]') ?? el).focus({ preventScroll: true });
+  }, [step, failure]);
+
   // The footer keeps its shape while a sign-in starts: the primary slot is a
   // placeholder until the engine has said where to open, so the sheet does
   // not jump when the code arrives.
@@ -663,7 +682,7 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
       footer={footer}
     >
       {provider ? (
-        <div key={provider} className="step-in flex flex-col gap-4">
+        <div key={provider} ref={stepRef} tabIndex={-1} className="flex flex-col gap-4">
           <div className="row">
             <span className="w-4 flex-none flex">
               <ProviderIcon provider={provider} size={16} />
@@ -674,10 +693,17 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
             </span>
           </div>
           {mode === "device" ? (
-            <div className="flex flex-col gap-2">
+            // Keyed by phase, so each state fades in on its own final text:
+            // keyed by provider alone, the start reply rewrote the body ~18ms
+            // into a 200ms opacity animation (old and new text doubled, the
+            // owner's Android; audit 2026-11-29). The provider row above
+            // never changes and is left out of it, so it does not blink.
+            <div key={phase} className={`step-in sign-in${failure ? " sign-in--failed" : ""}`}>
               {/* the tile stands while a code is on its way or on screen; a
                   sign-in that has failed shows its reason instead, never a
-                  placeholder that says something is still happening */}
+                  placeholder that says something is still happening. The
+                  block keeps its height either way (see .sign-in), so the
+                  sheet does not move again while this step runs */}
               {!(phase === "idle" && failure) && (
                 <div className="code-tile">
                   {prompt?.code ? (
@@ -696,7 +722,7 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
                 </div>
               )}
               {failure ? (
-                <p className="text-footnote text-bad-ink" role="alert">
+                <p className="text-footnote text-bad-ink" role="alert" tabIndex={-1}>
                   {failure}
                 </p>
               ) : progress ? (
@@ -704,7 +730,7 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
               ) : null}
             </div>
           ) : (
-            <div className="flex flex-col gap-2">
+            <div className="step-in flex flex-col gap-2">
               <input
                 type="password"
                 autoFocus
@@ -724,7 +750,7 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
                 className={`field w-full${failure ? " field--bad" : ""}`}
               />
               {failure && (
-                <p className="text-footnote text-bad-ink" role="alert">
+                <p className="text-footnote text-bad-ink" role="alert" tabIndex={-1}>
                   {failure}
                 </p>
               )}
@@ -732,7 +758,7 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
           )}
         </div>
       ) : (
-        <div key="pick" className="step-in">
+        <div key="pick" ref={stepRef} tabIndex={-1} className="step-in">
           {LOGIN_PROVIDERS.map((p) => (
             <button key={p.value} type="button" className="row row-btn" onClick={() => pick(p.value)}>
               <span className="w-4 flex-none flex">
