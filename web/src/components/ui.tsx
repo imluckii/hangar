@@ -599,7 +599,7 @@ export function MenuButton({
     window.clearTimeout(exitTimer.current);
     exitTimer.current = window.setTimeout(() => {
       if (closing.current) setOpen(false);
-    }, 240);
+    }, 1000);
   }, []);
 
   const openMenu = () => {
@@ -840,15 +840,26 @@ function restackSheets() {
  */
 function followHeight(panel: HTMLElement): () => void {
   if (typeof ResizeObserver === "undefined" || !window.matchMedia("(min-width: 768px)").matches) return () => {};
-  let prev = panel.offsetHeight;
+  const body = panel.querySelector<HTMLElement>(".sheet-body");
+  // The height the panel settles at with its body fully expanded: the body's
+  // scrollHeight is the content's natural height and does not change while
+  // the panel's own height is being animated. Reading the panel's offsetHeight
+  // as the target fed the tween back into itself (the observer saw every
+  // animated frame as a content change and restarted the tween towards a
+  // moving target: 1.3 s of jitter, audit 2026-11-29).
+  const maxH = parseFloat(getComputedStyle(panel).maxHeight);
+  const target = () => {
+    const h = panel.offsetHeight;
+    if (!body) return h;
+    const full = h - body.clientHeight + body.scrollHeight;
+    return Number.isFinite(maxH) && maxH > 0 ? Math.min(full, maxH) : full;
+  };
+  let prev = target();
   let current: Animation | null = null;
   const ro = new ResizeObserver(() => {
-    const next = panel.offsetHeight;
-    if (Math.abs(next - prev) < 2) {
-      prev = next;
-      return;
-    }
-    const from = prev;
+    const next = target();
+    if (Math.abs(next - prev) < 2) return;
+    const from = panel.offsetHeight;
     prev = next;
     if (reducedMotion() || !canAnimate(panel)) return;
     current?.cancel();
@@ -862,6 +873,7 @@ function followHeight(panel: HTMLElement): () => void {
     a.oncancel = settle;
   });
   ro.observe(panel);
+  if (body) ro.observe(body);
   return () => ro.disconnect();
 }
 
@@ -876,6 +888,7 @@ export function Sheet({
   closeLabel = "Cancel",
   action,
   onEscapeKey,
+  beforeClose,
   dismissible = true,
 }: {
   title: string;
@@ -894,6 +907,12 @@ export function Sheet({
   action?: { label: string; onClick: () => void; disabled?: boolean; tone?: "accent" | "red" };
   /** Intercept Escape (e.g. to confirm discarding a draft). */
   onEscapeKey?: () => void;
+  /** A veto, checked BEFORE any close gesture starts its exit (X, backdrop,
+   *  Escape, drag, a route change). Return false to keep the sheet exactly as
+   *  it is - typically to open a confirm over it. The Models drawer used to
+   *  pass a maybe-close as `onClose`: the exit ran first, then the app asked
+   *  "discard?", and the filled, inert panel trapped the screen for good. */
+  beforeClose?: () => boolean;
   /** False while an action is in flight: backdrop, X, Escape and drag no
    *  longer close it (a close that the caller would refuse left an invisible,
    *  inert sheet over the page until the action ended). */
@@ -903,10 +922,12 @@ export function Sheet({
   const escapeKeyRef = useRef(onEscapeKey);
   const onCloseRef = useRef(onClose);
   const dismissibleRef = useRef(dismissible ?? true);
+  const beforeCloseRef = useRef(beforeClose);
   useEffect(() => {
     escapeKeyRef.current = onEscapeKey;
     onCloseRef.current = onClose;
     dismissibleRef.current = dismissible ?? true;
+    beforeCloseRef.current = beforeClose;
   });
 
   // The page behind a sheet must not scroll (iOS locks it), and the sheet's
@@ -987,15 +1008,19 @@ export function Sheet({
   // its own async action closes instantly — that close is a consequence,
   // not a gesture.
   const closingRef = useRef(false);
-  const requestClose = useCallback(() => {
-    if (closingRef.current || !dismissibleRef.current) return;
+  /** Runs the exit and unmounts after it. False when the close was refused
+   *  (busy, or vetoed by `beforeClose`): the sheet is untouched, so a drag
+   *  that asked to close must settle back instead. */
+  const requestClose = useCallback((): boolean => {
+    if (closingRef.current || !dismissibleRef.current) return false;
+    if (beforeCloseRef.current && beforeCloseRef.current() === false) return false;
     closingRef.current = true;
     const panel = panelRef.current;
     const host = panel?.parentElement;
     const backdrop = host?.querySelector<HTMLElement>(".sheet-backdrop") ?? null;
     if (!panel || reducedMotion() || !canAnimate(panel)) {
       onCloseRef.current();
-      return;
+      return true;
     }
     // from the moment it starts leaving, the panel is a ghost: out of the
     // stack (the sheet under it returns to full size now), untouchable, and
@@ -1024,8 +1049,32 @@ export function Sheet({
       onCloseRef.current();
     };
     anim.addEventListener("finish", finish, { once: true });
-    setTimeout(finish, dur + 150);
+    // the animation's own end is the path; the timer only rescues a sheet
+    // whose animation never reports finishing (a hidden tab), and it must
+    // never win against an exit that is merely slow
+    setTimeout(
+      () => {
+        anim.cancel();
+        finish();
+      },
+      Math.max(dur + 150, 1200),
+    );
+    return true;
   }, []);
+
+  // A route change (the phone's back gesture, a hash link) closes the top
+  // sheet the way Escape does; sheets live outside the router, so without
+  // this the sheet of a view that just got hidden floated over the next one
+  // until Escape (audit 2026-11-29). The veto and the busy lock still apply.
+  useEffect(() => {
+    const onHash = () => {
+      const sheets = document.querySelectorAll(".sheet-panel");
+      if (sheets[sheets.length - 1] !== panelRef.current) return;
+      requestClose();
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [requestClose]);
 
   // phone drag-to-dismiss from the grip: the grabber and the header row
   // around it, never its buttons (their click would be lost to the capture).
@@ -1062,10 +1111,7 @@ export function Sheet({
     if (!d || !panel) return;
     panel.classList.remove("dragging");
     const backdrop = panel.parentElement?.querySelector<HTMLElement>(".sheet-backdrop") ?? null;
-    if (d.dy > 110 && dismissibleRef.current) {
-      requestClose();
-      return;
-    }
+    if (d.dy > 110 && requestClose()) return;
     if (d.dy === 0) {
       panel.style.transform = "";
       if (backdrop) backdrop.style.opacity = "";

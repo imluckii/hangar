@@ -519,7 +519,7 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
     nav.addEventListener("transitionend", (e) => {
       if (e.target === nav && e.propertyName === "transform") finish();
     }, { once: true });
-    setTimeout(finish, 320);
+    setTimeout(finish, 600);
   };
   const show = () => {
     setClosing(false);

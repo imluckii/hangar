@@ -1203,9 +1203,18 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
     });
   };
 
-  const requestClose = () => {
-    if (draft.size > 0) setConfirmDiscard(true);
-    else setDrawer(false);
+  const requestClose = () => setDrawer(false);
+  // Every close gesture (X, backdrop, Escape, drag, a route change) asks the
+  // sheet first: with unsaved toggles the drawer stays exactly as it is and
+  // the discard confirm rises over it. Passing this as `onClose` let the
+  // sheet's exit run BEFORE the app decided, and the filled, inert panel
+  // then trapped the screen behind the confirm (audit 2026-11-29).
+  const beforeClose = () => {
+    if (draft.size > 0) {
+      setConfirmDiscard(true);
+      return false;
+    }
+    return true;
   };
 
   // Only the delta goes out: hide/show merge server-side, so a model the
@@ -1247,8 +1256,8 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
     }
   };
 
-  // Escape is routed through the Sheet itself (onEscapeKey asks first when
-  // there is a draft to discard).
+  // Every close gesture is routed through the Sheet, which asks `beforeClose`
+  // first: with a draft the drawer stays put and the discard confirm opens.
 
   return (
     <>
@@ -1319,7 +1328,7 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
           title="Model visibility"
           sub={`${visibleCount} of ${catalog.length} enabled${draft.size > 0 ? ` · ${draft.size} unsaved` : ""}`}
           onClose={requestClose}
-          onEscapeKey={requestClose}
+          beforeClose={beforeClose}
           label="Model visibility"
           action={{
             label: saving ? "Saving…" : draft.size > 0 ? `Save (${draft.size})` : "Save",

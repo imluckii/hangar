@@ -147,8 +147,9 @@ function ToastItem({
       fill: "forwards",
     });
     anim.onfinish = exit;
-    // a hidden tab may hold the animation's finish; the toast still goes
-    const failsafe = setTimeout(exit, EXIT_MS + 120);
+    // a hidden tab may hold the animation's finish; the toast still goes,
+    // but never before an exit that is merely slow has had its time
+    const failsafe = setTimeout(exit, 1000);
     return () => clearTimeout(failsafe);
   }, [toast.leaving, toast.id, onGone]);
 
