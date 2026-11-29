@@ -767,6 +767,9 @@ export function MenuButton({
                 if (it.disabled) return;
                 onChange(it.value);
                 close();
+                // the item that was pressed goes with the card: without this
+                // the focus fell to <body>, for a pointer pick as for Enter
+                btnRef.current?.focus({ preventScroll: true });
               }}
             >
               <span className="mi-check">
@@ -841,17 +844,25 @@ function restackSheets() {
 function followHeight(panel: HTMLElement): () => void {
   if (typeof ResizeObserver === "undefined" || !window.matchMedia("(min-width: 768px)").matches) return () => {};
   const body = panel.querySelector<HTMLElement>(".sheet-body");
-  // The height the panel settles at with its body fully expanded: the body's
-  // scrollHeight is the content's natural height and does not change while
-  // the panel's own height is being animated. Reading the panel's offsetHeight
-  // as the target fed the tween back into itself (the observer saw every
-  // animated frame as a content change and restarted the tween towards a
-  // moving target: 1.3 s of jitter, audit 2026-11-29).
-  const maxH = parseFloat(getComputedStyle(panel).maxHeight);
+  // The height the panel settles at for the content it has now. Everything
+  // but the body is read off the panel; the body is measured through its
+  // children's boxes and margins, never through its own box: while a tween is
+  // in flight the body is stretched or clipped to the animated height, and a
+  // target that moved with the animation fed the tween back into itself (the
+  // observer saw every animated frame as a content change: 1.3 s of jitter,
+  // audit 2026-11-29).
   const target = () => {
     const h = panel.offsetHeight;
     if (!body) return h;
-    const full = h - body.clientHeight + body.scrollHeight;
+    const maxH = parseFloat(getComputedStyle(panel).maxHeight);
+    const pad = getComputedStyle(body);
+    let content = (parseFloat(pad.paddingTop) || 0) + (parseFloat(pad.paddingBottom) || 0);
+    for (const child of Array.from(body.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      const cs = getComputedStyle(child);
+      content += child.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+    }
+    const full = h - body.clientHeight + content;
     return Number.isFinite(maxH) && maxH > 0 ? Math.min(full, maxH) : full;
   };
   let prev = target();
@@ -859,22 +870,38 @@ function followHeight(panel: HTMLElement): () => void {
   const ro = new ResizeObserver(() => {
     const next = target();
     if (Math.abs(next - prev) < 2) return;
-    const from = panel.offsetHeight;
+    // The panel is auto-height: by the time this runs it already lays out at
+    // its NEW size, so its own offsetHeight is the tween's target, never its
+    // start (a tween from there ran from its target to itself: a snap behind
+    // a 280 ms no-op). The start is where the panel stood before the content
+    // changed - the last target - or, with a tween still running, wherever
+    // that one has got to.
+    const from = current?.playState === "running" ? panel.offsetHeight : prev;
     prev = next;
     if (reducedMotion() || !canAnimate(panel)) return;
     current?.cancel();
+    // the animation takes effect on the next frame; without this the current
+    // frame would paint the panel at its new height for one flash first
+    panel.style.height = `${from}px`;
     panel.classList.add("resizing");
     const a = panel.animate([{ height: `${from}px` }, { height: `${next}px` }], { duration: 280, easing: EASE });
     current = a;
     const settle = () => {
-      if (current === a) panel.classList.remove("resizing");
+      // a tween cancelled because the content changed again is not this one
+      if (current !== a) return;
+      current = null;
+      panel.classList.remove("resizing");
+      panel.style.height = "";
     };
     a.onfinish = settle;
     a.oncancel = settle;
   });
   ro.observe(panel);
   if (body) ro.observe(body);
-  return () => ro.disconnect();
+  return () => {
+    ro.disconnect();
+    panel.style.height = "";
+  };
 }
 
 export function Sheet({
@@ -889,6 +916,7 @@ export function Sheet({
   action,
   onEscapeKey,
   beforeClose,
+  closeRequest,
   dismissible = true,
 }: {
   title: string;
@@ -913,6 +941,12 @@ export function Sheet({
    *  pass a maybe-close as `onClose`: the exit ran first, then the app asked
    *  "discard?", and the filled, inert panel trapped the screen for good. */
   beforeClose?: () => boolean;
+  /** The caller's own close, at a moment it chooses: increment it and the
+   *  sheet runs the same exit a gesture gets, then `onClose`. It is not a
+   *  gesture, so the busy lock (`dismissible`) does not hold it back - an
+   *  action that has just finished may still have its busy flag up for a
+   *  render - but `beforeClose` can still veto it. */
+  closeRequest?: number;
   /** False while an action is in flight: backdrop, X, Escape and drag no
    *  longer close it (a close that the caller would refuse left an invisible,
    *  inert sheet over the page until the action ended). */
@@ -1003,24 +1037,24 @@ export function Sheet({
     };
   }, []);
 
-  // Every user-initiated close (backdrop, X, Escape, drag) runs the exit
-  // animation first, then unmounts. A caller calling the raw onClose after
-  // its own async action closes instantly — that close is a consequence,
-  // not a gesture.
+  // Every close runs the exit animation first, then unmounts: the gestures
+  // (backdrop, X, Escape, drag, a route change) and the caller's own
+  // `closeRequest`. A caller that drops its state directly still closes in a
+  // pop, and the affirmative button of a confirm used to: an action that
+  // went through is as good a reason to leave as a gesture, and it leaves
+  // the same way.
   const closingRef = useRef(false);
-  /** Runs the exit and unmounts after it. False when the close was refused
-   *  (busy, or vetoed by `beforeClose`): the sheet is untouched, so a drag
-   *  that asked to close must settle back instead. */
-  const requestClose = useCallback((): boolean => {
-    if (closingRef.current || !dismissibleRef.current) return false;
-    if (beforeCloseRef.current && beforeCloseRef.current() === false) return false;
+  /** The exit itself, from wherever the panel is; `onClose` runs once it has
+   *  finished. The checks a close answers to are made before this (see
+   *  requestClose). */
+  const leave = useCallback(() => {
     closingRef.current = true;
     const panel = panelRef.current;
     const host = panel?.parentElement;
     const backdrop = host?.querySelector<HTMLElement>(".sheet-backdrop") ?? null;
     if (!panel || reducedMotion() || !canAnimate(panel)) {
       onCloseRef.current();
-      return true;
+      return;
     }
     // from the moment it starts leaving, the panel is a ghost: out of the
     // stack (the sheet under it returns to full size now), untouchable, and
@@ -1059,8 +1093,29 @@ export function Sheet({
       },
       Math.max(dur + 150, 1200),
     );
-    return true;
   }, []);
+
+  /** A gesture asking to close (backdrop, X, Escape, drag, a route change).
+   *  False when it was refused - the sheet is busy, or `beforeClose` vetoed
+   *  it - and the sheet is untouched, so a drag that asked must settle back
+   *  instead. */
+  const requestClose = useCallback((): boolean => {
+    if (closingRef.current || !dismissibleRef.current) return false;
+    if (beforeCloseRef.current && beforeCloseRef.current() === false) return false;
+    leave();
+    return true;
+  }, [leave]);
+
+  // The caller's close (see `closeRequest`): not a gesture, so the busy lock
+  // does not hold it back; the veto still can.
+  const seenCloseRequest = useRef(closeRequest);
+  useEffect(() => {
+    if (closeRequest === undefined || closeRequest === seenCloseRequest.current) return;
+    seenCloseRequest.current = closeRequest;
+    if (closingRef.current) return;
+    if (beforeCloseRef.current && beforeCloseRef.current() === false) return;
+    leave();
+  }, [closeRequest, leave]);
 
   // A route change (the phone's back gesture, a hash link) closes the top
   // sheet the way Escape does; sheets live outside the router, so without
@@ -1239,28 +1294,79 @@ export function ConfirmSheet({
   busyLabel?: string;
   busy?: boolean;
   destructive?: boolean;
-  onConfirm: () => void;
+  /** The decision. It may return a promise, which the sheet waits for (the
+   *  button shows its busy label meanwhile). `false`, or a rejection, means
+   *  "not done": the sheet stays open and the caller has already said why (a
+   *  toast). Anything else sends the sheet out through its exit, the one way
+   *  this panel ever leaves - the button used to drop it in a pop while its
+   *  own Cancel slid away. */
+  onConfirm: () => void | boolean | Promise<unknown>;
   onClose: () => void;
 }) {
+  /** The decision is still being carried out (its promise has not settled). */
+  const [pending, setPending] = useState(false);
+  /** A decision that did not go through: the button takes the focus back. */
+  const [refused, setRefused] = useState(0);
+  /** Bumped to send the sheet out through Sheet's own exit. */
+  const [leave, setLeave] = useState(0);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  });
+  // a button that was disabled while busy drops the focus to <body>; a sheet
+  // that stays open must not leave the keyboard nowhere
+  useEffect(() => {
+    if (refused) confirmRef.current?.focus({ preventScroll: true });
+  }, [refused, busy]);
+
+  const confirm = () => {
+    const outcome = onConfirm();
+    if (typeof outcome === "object" && outcome !== null && typeof outcome.then === "function") {
+      setPending(true);
+      outcome.then(
+        (value: unknown) => {
+          if (!mounted.current) return;
+          setPending(false);
+          if (value === false) setRefused((n) => n + 1);
+          else setLeave((n) => n + 1);
+        },
+        () => {
+          if (!mounted.current) return;
+          setPending(false);
+          setRefused((n) => n + 1);
+        },
+      );
+      return;
+    }
+    if (outcome === false) setRefused((n) => n + 1);
+    else setLeave((n) => n + 1);
+  };
+
   return (
     <Sheet
       title={title}
       onClose={onClose}
-      dismissible={!busy}
+      dismissible={!busy && !pending}
+      closeRequest={leave}
       label={title}
       closeLabel=""
       footer={(close) => (
         <>
-          <button type="button" className="btn btn-secondary btn-full" onClick={close} disabled={busy}>
+          <button type="button" className="btn btn-secondary btn-full" onClick={close} disabled={busy || pending}>
             Cancel
           </button>
           <button
+            ref={confirmRef}
             type="button"
             className={`btn btn-full ${destructive ? "btn-confirm-danger" : "btn-primary"}`}
-            onClick={onConfirm}
-            disabled={busy}
+            onClick={confirm}
+            disabled={busy || pending}
           >
-            {busy && busyLabel ? busyLabel : confirmLabel}
+            {busy || pending ? busyLabel ?? confirmLabel : confirmLabel}
           </button>
         </>
       )}

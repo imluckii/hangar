@@ -1298,6 +1298,27 @@
   .sheet-foot .skeleton {
     border-radius: var(--radius-ctrl);
   }
+  /* the device sign-in's working area under the provider row: the code tile
+     over one status line. Its height is fixed, so the sheet takes this step's
+     size once, when the step arrives, and keeps it for as long as the step
+     runs: the tile stands while a code is on its way or on screen, the status
+     line's place is already there when the first poll reply lands, and a
+     failure's reason takes the tile's place without the sheet shrinking under
+     the finger. On phones the panel's height is never animated, so every
+     change of it was a jump: 304 -> 349 -> 309 px through one failed sign-in
+     (audit 2026-11-29). */
+  .sign-in {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    /* the tile's own 60px, the gap, one 20px line of status text */
+    min-height: 88px;
+  }
+  /* a failure has no tile; its reason sits centred in the area the tile
+     leaves, not pinned under the provider row above a void */
+  .sign-in--failed {
+    justify-content: center;
+  }
 
   /* ------------------------------------------------------------------ */
   /* notices, banners, empty states                                      */
@@ -2196,7 +2217,10 @@
 }
 @keyframes layer-in {
   from {
-    opacity: 0;
+    /* never from 0: Provider -> Model shares no layer keys, so the whole set
+       is replaced at once, and a fade from nothing left the plot blank for
+       the first frames. The new layers rise out of a half-visible state. */
+    opacity: 0.5;
   }
 }
 @keyframes chart-in {
