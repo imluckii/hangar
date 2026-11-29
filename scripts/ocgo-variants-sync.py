@@ -1,8 +1,16 @@
 #!/usr/bin/env python3
 """Sync panel-visible OpenCode Go reasoning metadata without rewriting JSONC.
 
-Only variants of existing visible relay models are changed. Missing visible models
-require --add-missing; hidden models and all other config remain byte-for-byte.
+Only variants of existing visible relay models are changed; missing visible
+models require --add-missing. Every other byte stays as written, other providers
+included, with one exception: --prune-hidden deletes the relay entries whose
+model hangar hides (hidden catalog rows plus models.hidden entries, qualified
+"opencode-go/<id>" or bare "<id>"). Without the flag such entries are only
+reported in one warning line. The relay whitelist must follow what hangar
+exposes right now, never a stale snapshot: a hidden model left in the whitelist
+is a dead entry that answers 404 forever. --dry-run names the ids it would
+remove and writes nothing.
+
 Empty catalog reasoning_options produces an explicit empty variant map, matching
 the native handler and preventing generic effort injection; no toggle is guessed.
 No completion requests, service restarts, credentials in output, or third-party deps.
@@ -14,9 +22,13 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
 import urllib.request
 
 TOKEN = re.compile(r'\s+|//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[^\s{}\[\]:,]+|[{}\[\]:,]')
+
+RELAY = 'opencode-go-relay'  # provider block in the opencode config
+SOURCE = 'opencode-go'       # hangar's provider id behind the relay
 
 class Document:
     """Small JSONC parser retaining object member value spans for surgical edits."""
@@ -26,6 +38,7 @@ class Document:
                        if not m[0].isspace() and not m[0].startswith(('//', '/*'))]
         self.i = 0
         self.spans = {}
+        self.members = {}  # object path -> [(key, key start, end of the comma after it or None)]
         self.value = self.parse(())
         if self.i != len(self.tokens):
             raise ValueError('Trailing JSONC tokens')
@@ -38,11 +51,15 @@ class Document:
             close = '}' if token == '{' else ']'
             while self.tokens[self.i][0] != close:
                 if isinstance(obj, dict):
-                    key = json.loads(self.tokens[self.i][0]); self.i += 1
+                    key = json.loads(self.tokens[self.i][0])
+                    key_start = self.tokens[self.i][1]
+                    self.i += 1
                     if key in obj: raise ValueError('Duplicate key: ' + key)
                     if self.tokens[self.i][0] != ':': raise ValueError('Expected colon')
                     self.i += 1
                     obj[key] = self.parse(path + (key,))
+                    self.members.setdefault(path, []).append(
+                        (key, key_start, self.tokens[self.i][2] if self.tokens[self.i][0] == ',' else None))
                 else:
                     obj.append(self.parse(path + (len(obj),)))
                 if self.tokens[self.i][0] != ',': break
@@ -67,10 +84,112 @@ def insert_members(doc, path, fields):
     return previous[2], previous[2], separator + '\n' + rendered + '\n' + indent
 
 
+def remove_members(doc, path, keys):
+    """Spans that delete object members, each taking the comma after it.
+
+    A member goes with the whitespace before its key and the comma after its
+    value; the comma before it stays and serves the next kept member. That
+    keeps comments between members in place and never lands a comma at the
+    end of a line comment. A run that closes the object has no comma after
+    it and takes the one before the run instead.
+    """
+    cuts = []
+    floor = doc.spans[path][0]
+    members = doc.members[path]
+    for i, (key, start, comma) in enumerate(members):
+        if key not in keys: continue
+        while start > floor + 1 and doc.text[start-1].isspace(): start -= 1
+        cuts.append((start, doc.spans[path + (key,)][1], ''))
+        if comma is None and i:
+            first = i
+            while first and members[first-1][0] in keys: first -= 1
+            comma = members[first-1][2] if first else None
+        if comma is not None: cuts.append((comma-1, comma, ''))
+    return cuts
+
+
 def fetch(url, headers=None):
     req = urllib.request.Request(url, headers=headers or {})
     with urllib.request.urlopen(req, timeout=40) as response:
         return json.load(response)
+
+
+def _strip_comment(text):
+    quote = None
+    for i, ch in enumerate(text):
+        if quote:
+            if ch == quote: quote = None
+        elif ch in '\'"': quote = ch
+        elif ch == '#' and (i == 0 or text[i-1].isspace()): return text[:i]
+    return text
+
+
+def _scalar(text):
+    """One YAML scalar: trailing comment and quotes removed."""
+    return _strip_comment(text).strip().strip('\'"')
+
+
+def hidden_entries(text):
+    """models.hidden entries from hangar's config.yaml, without a YAML library.
+
+    Reads the block list the panel writes and the flow list a hand edit may
+    use. Any other layout beside `models:` raises instead of reading as
+    "nothing hidden".
+    """
+    lines = text.splitlines()
+    for n, line in enumerate(lines):
+        if line.startswith('models:'): break
+    else:
+        return []
+    inline = _strip_comment(line[len('models:'):]).strip()
+    if inline.startswith('{'):  # models: {hidden: [a, b]}
+        found = re.fullmatch(r'\{\s*(?:\bhidden:\s*\[([^\]]*)\]\s*)?\}', inline)
+        if not found: raise ValueError('Unsupported models layout in hangar config')
+        return _items(found[1] or '')
+    if inline: raise ValueError('Unsupported models layout in hangar config')
+    for i in range(n+1, len(lines)):
+        line = lines[i]
+        if not _strip_comment(line).strip(): continue
+        if not line[0].isspace(): return []
+        m = re.match(r'(\s+)hidden:(.*)$', line)
+        if not m: continue
+        rest = _strip_comment(m[2]).strip()
+        if rest.startswith('['):  # hidden: [a, b]
+            found = re.fullmatch(r'\[([^\]]*)\]', rest)
+            if not found: raise ValueError('Unsupported models.hidden layout in hangar config')
+            return _items(found[1])
+        if rest: raise ValueError('Unsupported models.hidden layout in hangar config')
+        return _sequence(lines, i+1, len(m[1]))
+    return []
+
+
+def _items(body):
+    return [item for item in map(_scalar, body.split(',')) if item]
+
+
+def _sequence(lines, n, indent):
+    """Block list items from line n on, at or below the key's indentation."""
+    items = []
+    for line in lines[n:]:
+        if not _strip_comment(line).strip(): continue
+        m = re.match(r'(\s*)-(?:\s+(.*))?$', line)
+        if not m or len(m[1]) < indent: break
+        item = _scalar(m[2] or '')
+        if item: items.append(item)
+    return items
+
+
+def hidden_ids(panel, entries):
+    """Ids hangar hides for the relay's provider: hidden catalog rows plus
+    hidden entries, qualified "opencode-go/<id>" or bare "<id>"."""
+    ids = {m['id'] for m in panel['models'] if m['provider'] == SOURCE and not m['visible']}
+    for entry in list(entries) + list(panel.get('unknown_hidden') or []):  # hangar sends null when empty
+        provider, sep, mid = entry.partition('/')
+        if sep and provider and mid:
+            if provider == SOURCE: ids.add(mid)
+        else:
+            ids.add(entry)
+    return ids
 
 
 def variants(mid, model):
@@ -96,19 +215,30 @@ def variants(mid, model):
     raise ValueError('Unreviewed wire family for visible model: ' + mid)
 
 
-def sync(path, panel, catalog, add_missing=False, dry_run=False):
+def sync(path, panel, catalog, add_missing=False, dry_run=False, prune_hidden=False, hidden=frozenset()):
     original = path.read_text()
+    root = ('provider', RELAY, 'models')
     doc = Document(original)
-    root = ('provider', 'opencode-go-relay', 'models')
-    models = doc.value['provider']['opencode-go-relay']['models']
+    stale = sorted(mid for mid in doc.value['provider'][RELAY]['models'] if mid in hidden)
+    if stale and not prune_hidden:
+        print('warning: hidden in hangar but still whitelisted in %s (rerun with --prune-hidden): %s'
+              % (RELAY, ', '.join(stale)), file=sys.stderr)
+    base = original
+    if stale and prune_hidden:
+        for a, b, _ in sorted(remove_members(doc, root, stale), reverse=True):
+            base = base[:a]+base[b:]
+        print('%s: %s' % ('would prune (dry-run)' if dry_run else 'prune', ', '.join(stale)))
+        doc = Document(base)  # later spans are relative to the pruned text; kept bytes never move
+    models = doc.value['provider'][RELAY]['models']
     visible = sorted(m['id'] for m in panel['models']
-                     if m['provider'] == 'opencode-go' and m['visible'])
+                     if m['provider'] == SOURCE and m['visible'])
     expected = copy.deepcopy(doc.value)
-    target = expected['provider']['opencode-go-relay']['models']
+    target = expected['provider'][RELAY]['models']
     changes = []
     additions = {}
     summary = {}
     for mid in visible:
+        if prune_hidden and mid in hidden: continue  # a conflicting id is hidden: never re-add it
         source = catalog['opencode-go']['models'][mid]
         block, reason = variants(mid, source)
         summary[mid] = {'variants': list(block), 'source': reason}
@@ -127,13 +257,13 @@ def sync(path, panel, catalog, add_missing=False, dry_run=False):
         rendered = json.dumps(block, indent=2)
         if key in doc.spans:
             a, b = doc.spans[key]
-            indent = re.match(r'[ \t]*', original[original.rfind('\n', 0, a)+1:a])[0]
+            indent = re.match(r'[ \t]*', base[base.rfind('\n', 0, a)+1:a])[0]
             changes.append((a, b, rendered.replace('\n', '\n'+indent)))
         else:
             changes.append(insert_members(doc, root + (mid,), {'variants': block}))
     if additions:
         changes.append(insert_members(doc, root, additions))
-    updated = original
+    updated = base
     for a,b,text in sorted(changes, reverse=True): updated = updated[:a]+text+updated[b:]
     assert Document(updated).value == expected, 'Changes outside permitted model metadata'
     if updated != original and not dry_run:
@@ -145,7 +275,10 @@ def sync(path, panel, catalog, add_missing=False, dry_run=False):
         # Keep inode/owner/permissions for file watchers, write only after full validation.
         path.write_text(updated)
         print('backup:', backup)
-    print(json.dumps({'changed': updated != original, 'dry_run': dry_run, 'models': summary}, indent=2))
+    print(json.dumps({'changed': updated != original, 'dry_run': dry_run,
+                      'pruned': stale if prune_hidden else [],
+                      'hidden_present': [] if prune_hidden else stale,
+                      'models': summary}, indent=2))
     return summary
 
 
@@ -154,18 +287,26 @@ def main():
     p.add_argument('config', type=Path)
     p.add_argument('--panel-json', type=Path, help='Previously fetched trusted admin response')
     p.add_argument('--panel-url', default='http://127.0.0.1:8080/api/admin/models')
-    p.add_argument('--hangar-config', type=Path, default=Path('/root/hangar/config.yaml'))
+    p.add_argument('--hangar-config', type=Path,
+                   help='hangar config.yaml, read for the gateway secret and models.hidden (default /root/hangar/config.yaml)')
     p.add_argument('--catalog-json', type=Path, help='Explicit fresh catalog snapshot (offline/reproducible rollout)')
     p.add_argument('--catalog-url', default='https://models.dev/api.json')
     p.add_argument('--add-missing', action='store_true')
-    p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--prune-hidden', action='store_true',
+                   help='Delete relay entries whose model hangar hides (hidden panel rows, models.hidden '
+                        '"opencode-go/<id>" and bare "<id>"); without it they are only reported')
+    p.add_argument('--dry-run', action='store_true', help='Report, naming the ids --prune-hidden would remove; write nothing')
     a = p.parse_args()
+    hangar = a.hangar_config or Path('/root/hangar/config.yaml')
     if a.panel_json: panel = json.loads(a.panel_json.read_text())
     else:
-        secret = re.search(r'gateway_secret:\s*([0-9a-f]+)', a.hangar_config.read_text())[1]
+        secret = re.search(r'gateway_secret:\s*([0-9a-f]+)', hangar.read_text())[1]
         panel = fetch(a.panel_url, {'X-Hangar-Trust': secret})
     catalog = json.loads(a.catalog_json.read_text()) if a.catalog_json else fetch(a.catalog_url)
-    sync(a.config, panel, catalog, a.add_missing, a.dry_run)
+    if hangar.exists(): entries = hidden_entries(hangar.read_text())
+    elif a.hangar_config: p.error('cannot read hangar config: %s' % hangar)
+    else: entries = []  # no hangar on this box: the panel response is the only hidden source
+    sync(a.config, panel, catalog, a.add_missing, a.dry_run, a.prune_hidden, hidden_ids(panel, entries))
 
 if __name__ == '__main__':
     main()
