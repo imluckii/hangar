@@ -1,10 +1,12 @@
-import { useId, useEffect, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, clampHover } from "./scale";
 import { runPath, type Point } from "./smooth";
 import { CHART_MARGIN, AXIS_FONT, AXIS_FONT_SIZE, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, axisLeft, monoWidth } from "./theme";
-import { GRID_LINES } from "./theme";
+import { GRID_LINES, MORPH_MS } from "./theme";
 import { useMeasure } from "./useMeasure";
+import { useOwnedTouch, useScrubDismiss } from "./scrub";
+import { useDip } from "./useDip";
 import { ProviderIcon } from "../components/ui";
 
 export interface Line {
@@ -41,18 +43,9 @@ const LABEL_STEP = 16;
  */
 export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
+  const hitRef = useRef<SVGRectElement>(null);
   const hintId = useId();
-
-  // Touch scrubbing: the chart owns the gesture — see StackChart.
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const stop = (e: TouchEvent) => {
-      if (e.touches.length === 1) e.preventDefault();
-    };
-    el.addEventListener("touchstart", stop, { passive: false });
-    return () => el.removeEventListener("touchstart", stop);
-  }, [wrapRef]);
+  useOwnedTouch(hitRef, width > 0);
 
   const yMax = useMemo(
     () => axisMax(lines.flatMap((l) => l.values.filter((v): v is number => v != null))),
@@ -130,6 +123,9 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
   // stale hover after a data change (31 → 30 buckets) would point off-canvas,
   // so the index is tagged with the bucket signature and discarded on change
   const groupSig = `${groups.length}|${groups[0]?.key ?? ""}|${groups[groups.length - 1]?.key ?? ""}`;
+  // the names sit where the lines end, so a scale change moves them: they
+  // dip through the morph like the ticks (useDip), never jump ahead of the lines
+  const { shown: namesShown, ref: namesRef } = useDip(endLabels, `${yMax}|${groupSig}|${lines.map((l) => l.key).join(",")}`);
   const [hoverState, setHoverState] = useState<{ sig: string; index: number | null }>({
     sig: groupSig,
     index: null,
@@ -137,6 +133,9 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
   const hover = hoverState.sig === groupSig ? hoverState.index : null;
   const setHover = (index: number | null) => setHoverState({ sig: groupSig, index });
   const active = clampHover(hover, groups.length);
+  // the tip leaves with the next press off the plot, or with the plot itself
+  const clearHover = useCallback(() => setHoverState((s) => (s.index == null ? s : { sig: s.sig, index: null })), []);
+  useScrubDismiss(wrapRef, hitRef, active != null, clearHover);
 
   const tip = tipPlacement(active != null ? xAt(active) : null, width);
 
@@ -195,7 +194,9 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
     <div
       ref={wrapRef}
       className="relative select-none"
-      style={{ height }}
+      // the page scrolls from the labels, the gutter and the band above the
+      // plot; only the plot itself (touch-action: none) keeps its touch
+      style={{ height, touchAction: "pan-y pinch-zoom" }}
       tabIndex={0}
       role="group"
       aria-label={ariaLabel}
@@ -219,30 +220,32 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   opacity={active != null ? 0.35 : 1}
-                  style={{ transition: "d 480ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)" }}
+                  style={{ transition: `d ${MORPH_MS}ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)` }}
                 />
               ))}
             </g>
           ))}
 
           {/* each line names itself in the column past the plot */}
-          {endLabels.map((p) => (
-            <text
-              key={p.key}
-              x={labelX}
-              y={p.y + 4}
-              textAnchor="start"
-              fontSize={AXIS_FONT_SIZE}
-              fontFamily={AXIS_FONT}
-              fontWeight={500}
-              fill={p.color}
-              opacity={active == null ? (p.dim ? 0.5 : 1) : p.dim ? 0.35 : 0.7}
-              style={{ transition: "opacity var(--motion-fast) var(--ease-out)" }}
-            >
-              {p.dim && saysNoData ? `${p.label} · no data` : p.label}
-              {p.dim && !saysNoData && <title>{`${p.label}: no data in this range`}</title>}
-            </text>
-          ))}
+          <g ref={namesRef}>
+            {namesShown.map((p) => (
+              <text
+                key={p.key}
+                x={labelX}
+                y={p.y + 4}
+                textAnchor="start"
+                fontSize={AXIS_FONT_SIZE}
+                fontFamily={AXIS_FONT}
+                fontWeight={500}
+                fill={p.color}
+                opacity={active == null ? (p.dim ? 0.5 : 1) : p.dim ? 0.35 : 0.7}
+                style={{ transition: "opacity var(--motion-fast) var(--ease-out)" }}
+              >
+                {p.dim && saysNoData ? `${p.label} · no data` : p.label}
+                {p.dim && !saysNoData && <title>{`${p.label}: no data in this range`}</title>}
+              </text>
+            ))}
+          </g>
 
           {active != null && (
             <>
@@ -260,6 +263,7 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
           <XLabels groups={groups} band={band} left={m.left} y={height - 8} width={width - m.right} />
 
           <rect
+            ref={hitRef}
             x={m.left}
             y={m.top}
             width={plotW}

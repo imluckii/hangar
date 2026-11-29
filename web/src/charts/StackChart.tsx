@@ -1,10 +1,11 @@
-import { useId, useEffect, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, axisTop, clampHover } from "./scale";
 import { areaPath, smoothPath } from "./smooth";
 import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, axisLeft } from "./theme";
-import { GRID_LINES } from "./theme";
+import { GRID_LINES, MORPH_MS } from "./theme";
 import { useMeasure } from "./useMeasure";
+import { useOwnedTouch, useScrubDismiss } from "./scrub";
 import { ProviderIcon } from "../components/ui";
 
 export interface Stack {
@@ -40,8 +41,8 @@ function barPath(x: number, y: number, w: number, h: number, r: number): string 
 }
 
 /** The paths' shape change, where the browser can interpolate it. */
-const MORPH = { transition: "d 480ms var(--ease-out)" };
-const MORPH_FADE = { transition: "d 480ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)" };
+const MORPH = { transition: `d ${MORPH_MS}ms var(--ease-out)` };
+const MORPH_FADE = { transition: `d ${MORPH_MS}ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)` };
 
 /**
  * The Usage chart: smooth stacked areas, one layer per series, the lead
@@ -65,21 +66,9 @@ export function StackChart({
   ariaLabel,
 }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
+  const hitRef = useRef<SVGRectElement>(null);
   const hintId = useId();
-
-  // Touch scrubbing: Chrome's gesture detector starts tap/scroll disambiguation
-  // on touchstart and cancels the active pointer once the tooltip renders. The
-  // chart owns the gesture (touch-action: none + a non-passive preventDefault),
-  // which is how Chart.js and Plotly keep Android drags alive.
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const stop = (e: TouchEvent) => {
-      if (e.touches.length === 1) e.preventDefault();
-    };
-    el.addEventListener("touchstart", stop, { passive: false });
-    return () => el.removeEventListener("touchstart", stop);
-  }, [wrapRef]);
+  useOwnedTouch(hitRef, width > 0);
 
   // a single bucket, or bar modes, always draw bars — a lone area has no width
   const asBars = mode !== "stack" || groups.length <= 1;
@@ -134,6 +123,9 @@ export function StackChart({
   const hover = hoverState.sig === groupSig ? hoverState.index : null;
   const setHover = (index: number | null) => setHoverState({ sig: groupSig, index });
   const active = clampHover(hover, groups.length);
+  // the tip leaves with the next press off the plot, or with the plot itself
+  const clearHover = useCallback(() => setHoverState((s) => (s.index == null ? s : { sig: s.sig, index: null })), []);
+  useScrubDismiss(wrapRef, hitRef, active != null, clearHover);
 
   const tip = tipPlacement(active != null ? xAt(active) : null, width);
 
@@ -207,7 +199,9 @@ export function StackChart({
     <div
       ref={wrapRef}
       className="relative select-none"
-      style={{ height }}
+      // the page scrolls from the labels, the gutter and the band above the
+      // plot; only the plot itself (touch-action: none) keeps its touch
+      style={{ height, touchAction: "pan-y pinch-zoom" }}
       tabIndex={0}
       role="group"
       aria-label={ariaLabel}
@@ -317,6 +311,7 @@ export function StackChart({
 
           {/* hit surface */}
           <rect
+            ref={hitRef}
             x={m.left}
             y={m.top}
             width={plotW}

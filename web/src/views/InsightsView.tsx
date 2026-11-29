@@ -4,6 +4,7 @@ import type { Account, ForecastWindow } from "../api/types";
 import { RANGES, type RangeId } from "../lib/ranges";
 import { normalizeInsights, type TrackingDepth } from "../lib/insights";
 import { Empty, Glyph, MenuButton } from "../components/ui";
+import { overlayOpen, useOverlayInterval } from "../charts/overlay";
 import { StreamSection } from "./insights/StreamSection";
 import { ToolsSection } from "./insights/ToolsSection";
 import { PlansSection } from "./insights/PlansSection";
@@ -40,12 +41,10 @@ export default function InsightsView({
   range: RangeId;
   setRange: (r: RangeId) => void;
 }) {
-  // the clock ticks: reset countdowns and reading ages must not go stale
+  // the clock ticks: reset countdowns and reading ages must not go stale.
+  // It stops while a menu or a sheet covers the page (useOverlayInterval).
   const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 60_000);
-    return () => clearInterval(t);
-  }, []);
+  useOverlayInterval(() => setNow(new Date()), 60_000);
 
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -58,6 +57,8 @@ export default function InsightsView({
     // only missing the projection lines: windows fall back to the provider's
     // name either way, so neither takes the sections down with it.
     const load = () => {
+      // a reply landing under an open menu would redraw the page beneath it
+      if (overlayOpen()) return;
       Promise.all([
         api.insights(range),
         api.accounts().then((r) => r.accounts).catch(() => null),
