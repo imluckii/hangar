@@ -17,6 +17,16 @@ token counts, or model routing decisions as the next one.
 Exact byte claims below come from replaying the *same recorded response*
 through the real provider client, pool, scope gate, and server.
 
+**Additive context windows.** A catalog entry that publishes no context
+window (tinygrad today, every opencode-go model) gets `context_length` and
+`context_window` appended on every listing path (native passthrough, merged
+list, admin projection): the operator's `models.context_windows` pin, else a
+window the provider itself named on a `context_length_exceeded` reply
+(in-memory, learned on relay, outranks the catalog claim). An entry that
+names its own window, and a row nobody taught, stay byte-for-byte. Tests:
+`context_window_test.go`, `context_window_internal_test.go`,
+`internal/config/models_context_windows_test.go`.
+
 ## Evidence commands
 
 Run these from the repository root. `live` always captures the vendor first,

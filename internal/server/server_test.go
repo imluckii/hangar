@@ -31,11 +31,12 @@ const sseFixture = "testdata/sse_text.txt"
 type behavior int
 
 const (
-	behaveOK    behavior = iota // serve the SSE fixture
-	behave500                   // transient upstream failure
-	behave429                   // quota upstream failure
-	behaveEmpty                 // 200 with an empty stream body
-	behaveNoWS                  // refuse the websocket upgrade (GET /responses)
+	behaveOK            behavior = iota // serve the SSE fixture
+	behave500                           // transient upstream failure
+	behave429                           // quota upstream failure
+	behaveEmpty                         // 200 with an empty stream body
+	behaveNoWS                          // refuse the websocket upgrade (GET /responses)
+	behaveContextLength                 // 400: the prompt exceeded the model's context window
 )
 
 type fakeUpstream struct {
@@ -96,6 +97,12 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
 			return // zero bytes: an empty stream
+		case behaveContextLength:
+			// tinygrad's own phrasing: the window is named in the message.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"prompt has 1052896 tokens, but the model context is 524288","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}`))
+			return
 		}
 
 		w.Header().Set("Content-Type", "text/event-stream")

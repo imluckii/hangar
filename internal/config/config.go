@@ -263,6 +263,15 @@ type Models struct {
 	// serving it. Load normalizes the list (trim, dedupe, sort) and the
 	// panel reads and writes qualified ids only.
 	Hidden []string `yaml:"hidden,omitempty"`
+
+	// ContextWindows names a model's context window in tokens for
+	// catalogs whose native /models publishes none (tinygrad today).
+	// Keys follow the hidden-list grammar: qualified "provider/model"
+	// pins one owner's row, a bare model id pins every provider serving
+	// it. The listing adds context_length and context_window to such an
+	// entry; an entry that names its own window is left untouched. Load
+	// trims the keys and drops empty keys and non-positive values.
+	ContextWindows map[string]int64 `yaml:"context_windows,omitempty"`
 }
 
 // HiddenModels returns the hidden model entries, nil-safe for configs
@@ -272,6 +281,15 @@ func (c *Config) HiddenModels() []string {
 		return nil
 	}
 	return c.Models.Hidden
+}
+
+// ModelContextWindows returns the pinned context windows, nil-safe for
+// configs without a models block.
+func (c *Config) ModelContextWindows() map[string]int64 {
+	if c == nil || c.Models == nil {
+		return nil
+	}
+	return c.Models.ContextWindows
 }
 
 // Duration is a time.Duration that marshals to/from YAML as "30m", "1h30m", ...
@@ -415,6 +433,17 @@ func (c *Config) Validate() error {
 			if !IsKnownProvider(prov) {
 				return fmt.Errorf("models.hidden[%d]: unknown provider %q (want codex, claude, grok or opencode-go)", i, prov)
 			}
+		}
+	}
+	for key, window := range c.ModelContextWindows() {
+		if strings.TrimSpace(key) == "" {
+			return fmt.Errorf("models.context_windows: key must not be empty")
+		}
+		if window <= 0 {
+			return fmt.Errorf("models.context_windows[%s]: must be a positive number of tokens", key)
+		}
+		if prov, id, ok := strings.Cut(key, "/"); ok && id != "" && !IsKnownProvider(prov) {
+			return fmt.Errorf("models.context_windows[%s]: unknown provider %q", key, prov)
 		}
 	}
 
@@ -622,8 +651,29 @@ func (c *Config) ApplyDefaults() *Config {
 	}
 	if c.Models != nil {
 		c.Models.Hidden = normalizeHiddenModels(c.Models.Hidden)
+		c.Models.ContextWindows = normalizeContextWindows(c.Models.ContextWindows)
 	}
 	return c
+}
+
+// normalizeContextWindows trims the keys and drops empty keys and
+// non-positive values; an emptied map collapses to nil so Save drops it.
+func normalizeContextWindows(in map[string]int64) map[string]int64 {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(in))
+	for key, window := range in {
+		key = strings.TrimSpace(key)
+		if key == "" || window <= 0 {
+			continue
+		}
+		out[key] = window
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // normalizeZenModels trims and dedupes providers.opencode-go.zen_models,

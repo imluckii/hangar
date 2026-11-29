@@ -191,7 +191,9 @@ func (s *Server) modelsState(rows []mergedModel) modelsState {
 	known := make(map[string]bool, len(rows)*2)
 	for _, row := range rows {
 		state.Models = append(state.Models, modelVisibilityRow{
-			modelDetails: detailsFromCatalog(row.Raw),
+			// The panel's context figure: the native entry, plus the
+			// operator pin or the learned window when it publishes none.
+			modelDetails: detailsFromCatalog(s.catalogEntry(row)),
 			Provider:     row.Provider,
 			ID:           row.ID,
 			Visible:      !vis.rowHidden(row.Provider, row.ID),

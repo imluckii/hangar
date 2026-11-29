@@ -113,6 +113,12 @@ type Server struct {
 	limMu  sync.Mutex
 	limits map[string]*provider.RateLimitSnapshot
 
+	// Context window each provider named when it refused a prompt for
+	// length ("provider/model" -> int64 tokens). In-memory: a restart
+	// starts clean and the next too-long prompt teaches it again. See
+	// context_window.go.
+	learnedContext sync.Map
+
 	// Background usage reporters: one cached normalized report per account
 	// (plus the optional Cursor entry), with per-account attempt times so
 	// checks are interval-cached. See quota_reporter.go.
@@ -361,6 +367,9 @@ func (s *Server) syncModelCatalog(ctx context.Context) {
 				}
 			}
 		}
+		// The panel's context fill reads this figure: a catalog that
+		// publishes none still gets the operator pin or the learned window.
+		f.ContextWindow = s.effectiveContextWindow(m.Provider, m.ID, f.ContextWindow)
 		facts = append(facts, f)
 	}
 	s.modelSync.SyncModels(facts, time.Now())
@@ -455,10 +464,17 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		}
 		first = false
 		if len(m.Raw) > 0 {
-			body.Write(m.Raw)
+			// Native entry; a catalog that publishes no context window
+			// gets one added (operator pin, else a window the provider
+			// itself named). See context_window.go.
+			body.Write(s.catalogEntry(m))
 		} else {
 			// Legacy in-process providers without native entries (test doubles).
-			raw, _ := json.Marshal(map[string]any{"id": m.ID, "object": "model", "owned_by": "hangar/" + m.Provider})
+			row := map[string]any{"id": m.ID, "object": "model", "owned_by": "hangar/" + m.Provider}
+			if window := s.effectiveContextWindow(m.Provider, m.ID, 0); window > 0 {
+				row["context_length"], row["context_window"] = window, window
+			}
+			raw, _ := json.Marshal(row)
 			body.Write(raw)
 		}
 	}
@@ -841,6 +857,13 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		ev.Error = err.Error()
 		ev.LatencyMS = time.Since(started).Milliseconds()
 		s.usage.Record(ev)
+		// A 4xx the provider answered itself can name the model's context
+		// window ("prompt has N tokens, but the model context is M"); the
+		// next catalog read publishes it. See context_window.go.
+		var status *provider.StatusError
+		if errors.As(err, &status) && status.Code >= 400 && status.Code < 500 {
+			s.learnContextWindow(res.ProviderName, model, []byte(status.Body))
+		}
 		s.writeUpstreamError(w, r, err)
 		return
 	}
@@ -852,6 +875,9 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	}
 
 	stats := s.copyResponse(w, r, res.Value)
+	if stats.status >= 400 && stats.status < 500 {
+		s.learnContextWindow(res.ProviderName, model, stats.upstreamError)
+	}
 	ev.Status = stats.status
 	ev.LatencyMS = time.Since(started).Milliseconds()
 	ev.TTFTMS = stats.ttftMS
@@ -1099,6 +1125,10 @@ type copyStats struct {
 	err       error
 	cancelled bool // the client went away mid-stream: a cancel, not a failure
 
+	// A 4xx body the provider answered itself (capped at 64 KB): read for
+	// the context window it may name. See context_window.go.
+	upstreamError []byte
+
 	// Tracking depth: streaming quality summary, tool-call counts and the
 	// raw stream curve persisted to stream_samples.
 	quality   usage.StreamResult
@@ -1138,6 +1168,9 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 		started := time.Now()
 		body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<20)+1))
 		resp.Body.Close()
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 && len(body) <= 64<<10 {
+			stats.upstreamError = body
+		}
 		if len(body) > 64<<20 {
 			err = fmt.Errorf("upstream response exceeds 64 MB limit")
 		}
@@ -1185,6 +1218,9 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 		n, err := sniffer.Read(buf)
 		if n > 0 {
 			stats.bytesOut += int64(n)
+			if resp.StatusCode >= 400 && resp.StatusCode < 500 && len(stats.upstreamError) < 64<<10 {
+				stats.upstreamError = append(stats.upstreamError, buf[:n]...)
+			}
 			if stats.ttftMS == 0 {
 				stats.ttftMS = time.Since(started).Milliseconds()
 			}

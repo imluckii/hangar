@@ -81,7 +81,10 @@ func (s *Server) nativeModels(w http.ResponseWriter, r *http.Request) bool {
 				var id string
 				_ = json.Unmarshal(props[idField], &id)
 				if !vis.rowHidden(name, id) {
-					out = append(out, entry)
+					// A native entry that publishes no context window gets the
+					// operator pin, else the one the provider itself named. An
+					// entry that names its own window stays byte-for-byte.
+					out = append(out, withContextWindow(entry, s.effectiveContextWindow(name, id, nativeContextWindow(entry))))
 				}
 			}
 			// an upstream that answers empty must not empty the client's
@@ -89,7 +92,7 @@ func (s *Server) nativeModels(w http.ResponseWriter, r *http.Request) bool {
 			if len(out) == 0 {
 				for _, m := range s.modelsCache.lastGood(name) {
 					if len(m.Raw) > 0 && !vis.rowHidden(name, m.ID) {
-						out = append(out, json.RawMessage(m.Raw))
+						out = append(out, withContextWindow(json.RawMessage(m.Raw), s.effectiveContextWindow(name, m.ID, nativeContextWindow(m.Raw))))
 					}
 				}
 			}
