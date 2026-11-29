@@ -1,16 +1,28 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, providerLabel, tailCode } from "../lib/palette";
 import { Empty, Glyph, MenuButton, ProviderIcon, SearchField, Segmented, Skeleton, TailCode } from "../components/ui";
 import { displayKeyName } from "../lib/identity";
-import { EASE_OUT, canAnimate, currentTranslateY, reducedMotion } from "../lib/motion";
+import { EASE_OUT, canAnimate, currentTranslateY, reducedMotion, scrollAtLastPaint, scrollSettled, useFlowPresence } from "../lib/motion";
 
 /** Rows the feed keeps. */
 const CAP = 150;
 /** A connected feed that says nothing for this long is probably stalled. */
 const STALL_MS = 45_000;
+/** Held rows go back in one commit each, this far apart: every row lands as
+ *  its own arrival and the rows under it take their own step. */
+const DRAIN_STEP_MS = 60;
+/** ...but a long pause does not trickle for seconds: whatever is held is in
+ *  within this, the step shrinking as the queue grows. */
+const DRAIN_MAX_MS = 1000;
+/** The status line's window, and how often its clock moves. */
+const RECENT_MS = 5 * 60_000;
+const RECENT_TICK_MS = 30_000;
+
+/** A menu card is on screen (a portal on <body>, kept through its exit). */
+const menuOnScreen = () => document.querySelector(".menu-card") !== null;
 
 type Conn = "connecting" | "live" | "disconnected";
 
@@ -95,8 +107,12 @@ export default function TowerView() {
 
   const pausedRef = useRef(false);
   const liveRef = useRef(false);
+  /** A menu card is on screen: the ledger holds still under it. */
+  const menuRef = useRef(false);
+  /** Rows received while held (paused, or under a menu), oldest first. */
   const queue = useRef<RequestEvent[]>([]);
-  const lastEvent = useRef(Date.now());
+  const drainTimer = useRef(0);
+  const lastEvent = useRef(0);
 
   useEffect(() => {
     let dead = false;
@@ -122,9 +138,11 @@ export default function TowerView() {
         liveRef.current = true;
         setStale(false);
         setConn("live");
-        if (pausedRef.current) {
+        if (pausedRef.current || menuRef.current) {
           queue.current = [...queue.current, e].slice(-CAP);
-          setBuffered(queue.current.length);
+          // a paused feed counts its held rows on the head; a menu owns the
+          // screen, so that count waits for it to close
+          if (pausedRef.current && !menuRef.current) setBuffered(queue.current.length);
           return;
         }
         setEvents((prev) => mergeEvents(prev ?? [], [e]));
@@ -180,18 +198,57 @@ export default function TowerView() {
     };
   }, [attempt]);
 
+  /** Let the held rows in, one commit each. Stops the moment the feed is
+   *  held again (Pause, a menu opening): what is left stays in the queue and
+   *  the next release carries on from there. */
+  const release = useCallback(() => {
+    window.clearTimeout(drainTimer.current);
+    const step = () => {
+      if (pausedRef.current || menuRef.current || queue.current.length === 0) return;
+      const [next, ...rest] = queue.current;
+      queue.current = rest;
+      setEvents((prev) => mergeEvents(prev ?? [], [next]));
+      if (rest.length > 0) {
+        drainTimer.current = window.setTimeout(step, Math.min(DRAIN_STEP_MS, Math.round(DRAIN_MAX_MS / (rest.length + 1))));
+      }
+    };
+    step();
+  }, []);
+  // a release in progress outlives a reconnect (it is only commits), not the view
+  useEffect(() => () => window.clearTimeout(drainTimer.current), []);
+
+  // A menu card owns the screen, so the ledger does not re-render under it:
+  // text changing under a composited overlay is what leaves stale tiles on
+  // the owner's phone, and every row used to re-render the whole view. Rows
+  // that land meanwhile are held and let in when the last card is gone (the
+  // card is a direct child of <body> from its opening to the end of its exit).
+  useEffect(() => {
+    const sync = () => {
+      const open = menuOnScreen();
+      if (open === menuRef.current) return;
+      menuRef.current = open;
+      if (open) return;
+      if (pausedRef.current) setBuffered(queue.current.length);
+      else release();
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.body, { childList: true });
+    return () => observer.disconnect();
+  }, [release]);
+
   function togglePause() {
     if (pausedRef.current) {
       pausedRef.current = false;
       setPaused(false);
-      const queued = queue.current;
-      queue.current = [];
       setBuffered(0);
-      if (queued.length) setEvents((prev) => mergeEvents(prev ?? [], queued));
+      release();
       return;
     }
     pausedRef.current = true;
     setPaused(true);
+    // a release stopped mid-way: what is left is held again, and counted
+    setBuffered(queue.current.length);
   }
 
   function reconnect() {
@@ -219,10 +276,6 @@ export default function TowerView() {
   const providersInFeed = [...new Set(merged.map((e) => e.provider).filter(Boolean))];
   const envsInFeed = [...new Set(merged.map((e) => e.key_name).filter(Boolean))].sort();
   const modelsInFeed = [...new Set(merged.map((e) => e.model).filter(Boolean))].sort();
-  const recent = merged.filter((e) => Date.now() - eventMs(e) < 5 * 60_000);
-  const recentErr = recent.filter(isFailure).length;
-  const recentCancels = recent.filter((e) => !isFailure(e) && isCancel(e)).length;
-
   const feedLabel =
     paused && buffered > 0
       ? `Paused, ${fmtInt(buffered)} held`
@@ -241,18 +294,24 @@ export default function TowerView() {
 
   // The ledger makes room: when a request lands, the rows under it have moved
   // by the time React commits, and this slides each one from where it was to
-  // where it is now (a flip), instead of the whole list jumping. Two readings
-  // per row, both needed (audit 2026-11-29): the LAYOUT offset is the amount
-  // to slide (scroll-independent), and the settled SCREEN position decides
-  // whether to slide at all - the browser's scroll anchoring keeps the rows
-  // in view still when the arrival lands above the viewport, and a flip there
-  // moved them a second time (a row up, then back). Screen positions alone
-  // misread a user's scroll as movement. Only a top row never seen before
-  // counts as an arrival (also at the row cap, where the count does not
-  // change); a slide still running is restarted from its residual offset,
-  // not from a whole row height. A hidden view has no layout and resets.
+  // where it is now (a flip), instead of the whole list jumping.
+  //
+  // Where a row was is its layout offset at the last commit (up the offset
+  // chain, so in document terms), read under the scroll offset the last
+  // frame was painted with; where it is now is its settled screen position
+  // in this commit's layout, scroll anchoring included. The difference is
+  // exactly what moved on screen, which is the only thing worth animating: anchored rows (an arrival above the
+  // viewport) did not move and stay dead still, a row below an arrival in
+  // view slid a row down, and a user's scroll in between is neither (audit
+  // 2026-11-29: comparing screen positions alone misread that scroll as
+  // movement, and the offset alone re-moved what anchoring had already kept
+  // still whenever the feed had been scrolled since the last commit).
+  // Only a top row never seen before counts as an arrival (also at the row
+  // cap, where the count does not change); a slide still running is
+  // continued from its residual offset, not restarted from a whole step back.
+  // A hidden view has no layout and resets.
   const feedRef = useRef<HTMLDivElement>(null);
-  const places = useRef(new Map<string, { layout: number; screen: number }>());
+  const places = useRef(new Map<string, number>());
   const slides = useRef(new WeakMap<Element, Animation>());
   const lastTopKey = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -263,30 +322,47 @@ export default function TowerView() {
       lastTopKey.current = null;
       return;
     }
+    // first, before any rectangle forces the layout: the offset the previous frame was painted with
+    const scroll = scrollAtLastPaint();
+    // the feed's own place in the document (offsetTop is relative to it, and
+    // transforms and scrolling are not in an offset chain)
+    let origin = 0;
+    for (let up: HTMLElement | null = feed; up; up = up.offsetParent as HTMLElement | null) origin += up.offsetTop;
     const rows = [...feed.querySelectorAll<HTMLElement>("[data-key]")];
     const topKey = rows[0]?.dataset.key ?? null;
     const arrived = lastTopKey.current !== null && topKey !== null && topKey !== lastTopKey.current && !places.current.has(topKey);
     lastTopKey.current = topKey;
-    const next = new Map<string, { layout: number; screen: number }>();
+    const next = new Map<string, number>();
     for (const row of rows) {
       const key = row.dataset.key!;
       const layout = row.offsetTop;
       const running = slides.current.get(row);
       const residual = running ? currentTranslateY(row) : 0;
-      const screen = row.getBoundingClientRect().top - residual; // where it settles
       const prev = places.current.get(key);
-      next.set(key, { layout, screen });
-      if (!arrived || !prev || reducedMotion() || !canAnimate(row)) continue;
-      if (Math.abs(prev.screen - screen) < 1) continue; // anchoring kept it still
+      next.set(key, layout);
+      if (!arrived || prev === undefined || reducedMotion() || !canAnimate(row)) continue;
+      const moved = prev + origin - scroll - (row.getBoundingClientRect().top - residual);
+      if (Math.abs(moved) < 1) continue; // it did not move on screen (anchoring kept it still)
       running?.cancel();
-      const a = row.animate([{ transform: `translateY(${prev.layout - layout + residual}px)` }, { transform: "none" }], {
+      const a = row.animate([{ transform: `translateY(${moved + residual}px)` }, { transform: "none" }], {
         duration: running ? 220 : 340,
         easing: EASE_OUT,
       });
       slides.current.set(row, a);
     }
     places.current = next;
+    scrollSettled();
   });
+
+  // The Filters panel and the feed's banner come and go in the flow; the
+  // status line and the ledger under them follow (useFlowPresence).
+  const filters = useFlowPresence(filtersOpen, { exit: 120, rise: false });
+  const banner = conn === "disconnected" ? "bad" : stale ? "warn" : null;
+  const [noticeIn, setNoticeIn] = useState(false);
+  // no banner (gone, or on its way out): the next arrival reports again
+  if (banner === null && noticeIn) setNoticeIn(false);
+  const noticeEntered = useCallback(() => setNoticeIn(true), []);
+  const notice = useFlowPresence(banner !== null, { onEntered: noticeEntered });
 
   return (
     <div className="view">
@@ -334,8 +410,8 @@ export default function TowerView() {
         Filters
         {activeFilterCount > 0 && <span className="tnum text-ink-3">{activeFilterCount} active</span>}
       </button>
-      {filtersOpen && (
-        <div className="flex flex-wrap items-center gap-2 mt-1 mb-3">
+      {filters.mounted && (
+        <FilterPanel setNode={filters.setNode}>
           <button className={`chip${providerFilter === null ? " on" : ""}`} aria-pressed={providerFilter === null} onClick={() => setProviderFilter(null)}>
             All providers
           </button>
@@ -370,31 +446,28 @@ export default function TowerView() {
             value={modelFilter ?? ""}
             onChange={(v) => setModelFilter(v === "" ? null : v)}
           />
-        </div>
+        </FilterPanel>
       )}
       {/* the status line belongs with the log under it: close below the
           controls and close above the card */}
-      <p
-        className="text-footnote tnum mt-1"
-        title="Failures and client cancels in the last five minutes"
-        style={{ color: recentErr + recentCancels > 0 ? "var(--color-warn)" : "var(--color-ink-3)" }}
-      >
-        {recentCancels} cancels · {recentErr} {recentErr === 1 ? "error" : "errors"} in the last 5 min
-      </p>
+      <RecentLine events={merged} />
 
-      {conn === "disconnected" ? (
+      {notice.mounted && (
         <FeedBanner
-          tone="bad"
-          text={authNote ?? "The feed disconnected, the stream stopped"}
+          setNode={notice.setNode}
+          leaving={notice.leaving}
+          entered={noticeIn}
+          tone={banner ?? "bad"}
+          text={
+            conn === "disconnected"
+              ? authNote ?? "The feed disconnected, the stream stopped"
+              : stale
+                ? "No events for 45s, the stream may be stalled"
+                : ""
+          }
           action={<ReconnectButton onClick={reconnect} />}
         />
-      ) : stale ? (
-        <FeedBanner
-          tone="warn"
-          text="No events for 45s, the stream may be stalled"
-          action={<ReconnectButton onClick={reconnect} />}
-        />
-      ) : null}
+      )}
 
       {events === null ? (
         <div className="stack--tight flex flex-col gap-2">
@@ -460,15 +533,90 @@ export default function TowerView() {
   );
 }
 
-function FeedBanner({ tone, text, action }: { tone: "bad" | "warn"; text: string; action?: ReactNode }) {
+/** The Filters disclosure's panel: one wrapper so it can rise in (`card-in`,
+ *  once per opening) and be held for its exit (useFlowPresence). */
+function FilterPanel({ setNode, children }: { setNode: (node: HTMLDivElement | null) => void; children: ReactNode }) {
   return (
-    <div role="status" className={`banner banner--${tone} mb-3 mt-3`}>
+    <div ref={setNode} className="card-in flex flex-wrap items-center gap-2 mt-1 mb-3">
+      {children}
+    </div>
+  );
+}
+
+/** One line of the feed's state when something is wrong: why, and the way
+ *  out. It rises in and, on leaving, is pinned where it stood while it fades
+ *  (useFlowPresence in lib/motion.ts); its place is decided by the caller. */
+function FeedBanner({
+  setNode,
+  tone,
+  text,
+  leaving,
+  entered,
+  action,
+}: {
+  setNode: (node: HTMLDivElement | null) => void;
+  tone: "bad" | "warn";
+  text: string;
+  /** On its way out: it keeps its last words and its height (the button
+   *  stays drawn; the whole banner is inert, so it takes no taps). */
+  leaving: boolean;
+  /** The entrance is over (a banner that turned around on its way out
+   *  arrives a second time). */
+  entered: boolean;
+  action: ReactNode;
+}) {
+  // Its words never change under a fade: text that changes in the frame an
+  // opacity animation crosses shows old and new doubled on the owner's
+  // phone. The stream closing is told at once, and the engine's answer as to
+  // why (an expired session, no route) lands a moment later, while the banner
+  // is still arriving: that swap waits for the entrance.
+  const [words, setWords] = useState(text);
+  if (entered && !leaving && text !== words) setWords(text);
+  const [kind, setKind] = useState(tone);
+  if (!leaving && tone !== kind) setKind(tone);
+  return (
+    <div ref={setNode} className={`banner banner--${kind} mb-3 mt-3`} role="status" data-leaving={leaving ? "" : undefined}>
       <Glyph name="alert" />
-      <span className="flex-1 min-w-0">{text}</span>
+      <span className="flex-1 min-w-0">{words}</span>
       {action}
     </div>
   );
 }
+
+/** Failures and client cancels in the last five minutes. Its clock is a
+ *  state that moves twice a minute, never a `Date.now()` read in a render:
+ *  the line used to be recomputed from the clock on every row (and every
+ *  keystroke), so its output depended on the time of day without anything
+ *  subscribing to it. Events still reach it the moment they land, since a
+ *  new failure is news; only the window's edge waits for the next tick. */
+const RecentLine = memo(function RecentLine({ events }: { events: readonly RequestEvent[] }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      // a menu owns the screen: its beat can wait for the next one
+      if (menuOnScreen()) return;
+      setNow(Date.now());
+    }, RECENT_TICK_MS);
+    return () => window.clearInterval(id);
+  }, []);
+  let err = 0;
+  let cancels = 0;
+  // newest first: the first row outside the window ends it
+  for (const e of events) {
+    if (now - eventMs(e) >= RECENT_MS) break;
+    if (isFailure(e)) err++;
+    else if (isCancel(e)) cancels++;
+  }
+  return (
+    <p
+      className="text-footnote tnum mt-1"
+      title="Failures and client cancels in the last five minutes"
+      style={{ color: err + cancels > 0 ? "var(--color-warn)" : "var(--color-ink-3)" }}
+    >
+      {cancels} cancels · {err} {err === 1 ? "error" : "errors"} in the last 5 min
+    </p>
+  );
+});
 
 function ReconnectButton({ onClick }: { onClick: () => void }) {
   return (
