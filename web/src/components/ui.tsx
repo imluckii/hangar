@@ -139,8 +139,11 @@ export function Figure({
   className?: string;
 }) {
   // A figure whose text changed on this render lifts briefly out of a dimmer
-  // state: the number itself never tweens (the owner rejected count-ups: the
+  // ink: the number itself never tweens (the owner rejected count-ups: the
   // digits changing width read as a font change), this only says "new value".
+  // Colour, never opacity: an opacity animation promotes the text to its own
+  // composited layer, and text that changes in the same frame showed the old
+  // and new digits doubled on the owner's Android.
   const figureRef = useRef<HTMLDivElement>(null);
   const lastText = useRef<string | null>(null);
   useEffect(() => {
@@ -151,7 +154,8 @@ export function Figure({
     lastText.current = text;
     if (previous === null || previous === text || reducedMotion() || !canAnimate(el)) return;
     cancelScripts(el);
-    el.animate([{ opacity: 0.45 }, { opacity: 1 }], { duration: 320, easing: EASE_OUT });
+    const ink = getComputedStyle(el).color;
+    el.animate([{ color: "var(--color-ink-3)" }, { color: ink }], { duration: 360, easing: EASE_OUT });
   });
   return (
     <div className={`stat ${className}`}>
@@ -824,10 +828,14 @@ function restackSheets() {
 /**
  * The panel's height follows its content — a step that changes, a skeleton
  * that becomes a list — and animates from the height it had, so a sheet
- * never jumps to a new size.
+ * never jumps to a new size. Desktop only: on phones the panel is a fixed,
+ * composited layer bottom-anchored to the screen, and animating its height
+ * there left a stale ghost of the header on the owner's Android (a doubled
+ * grabber and title that never cleared); on phones the height snaps and the
+ * content's own step-in carries the change.
  */
 function followHeight(panel: HTMLElement): () => void {
-  if (typeof ResizeObserver === "undefined") return () => {};
+  if (typeof ResizeObserver === "undefined" || !window.matchMedia("(min-width: 768px)").matches) return () => {};
   let prev = panel.offsetHeight;
   let current: Animation | null = null;
   const ro = new ResizeObserver(() => {
@@ -1097,10 +1105,17 @@ export function Sheet({
           [{ opacity: 0, transform: "scale(0.96) translateY(12px)" }, { opacity: 1, transform: "none" }],
           { duration: 260, easing: EASE },
         )
-      : panel.animate([{ transform: "translateY(60%)" }, { transform: "translateY(0)" }], {
-          duration: 380,
-          easing: EASE,
-        });
+      : // the first frames of a new composited layer can paint before the
+        // panel's surface is rasterised (text floating over the page on the
+        // owner's Android), so the slide starts clear and fades in quickly
+        panel.animate(
+          [
+            { opacity: 0, transform: "translateY(60%)" },
+            { opacity: 1, transform: "translateY(38%)", offset: 0.3 },
+            { opacity: 1, transform: "translateY(0)" },
+          ],
+          { duration: 380, easing: EASE },
+        );
     const fade = canAnimate(backdrop) ? backdrop.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: EASE }) : null;
     const fail = setTimeout(() => {
       anim.cancel();

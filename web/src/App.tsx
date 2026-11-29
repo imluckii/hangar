@@ -4,7 +4,7 @@ import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
 import { BrandMark, Glyph, type IconName } from "./components/ui";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
-import { EASE_OUT } from "./lib/motion";
+import { EASE_OUT, canAnimate, reducedMotion } from "./lib/motion";
 import type { RangeId } from "./lib/ranges";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
@@ -483,11 +483,17 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
       return false;
     }
   });
-  // collapsing animates the dock off-screen first; only then does it unmount
+  // collapsing animates the dock off-screen first; only then does it unmount.
+  // Showing it again must also clear `closing`, or the dock remounts with the
+  // closing transform still on it: off-screen, unclickable, for good.
   const [closing, setClosing] = useState(false);
   const hide = () => {
     setClosing(true);
     setTimeout(() => setHidden(true), 230);
+  };
+  const show = () => {
+    setClosing(false);
+    setHidden(false);
   };
   useEffect(() => {
     try {
@@ -496,9 +502,46 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
       /* private mode: the choice just does not persist */
     }
   }, [hidden]);
+
+  // Both entrances (the dock rising, the chip appearing) run through Web
+  // Animations with an explicit cancel a moment after they should end. The
+  // CSS keyframes with fill both that used to do this are the shape that
+  // frozen at its first keyframe on some Android compositors (the dock
+  // translated 110% down, the chip at opacity 0, both for good).
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav || reducedMotion() || !canAnimate(nav)) return;
+    const a = nav.animate([{ transform: "translateY(110%)" }, { transform: "none" }], { duration: 380, easing: EASE_OUT });
+    const failsafe = setTimeout(() => a.cancel(), 700);
+    return () => {
+      clearTimeout(failsafe);
+      a.cancel();
+    };
+  }, [hidden]);
+  const chipRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const chip = chipRef.current;
+    if (!chip || reducedMotion() || !canAnimate(chip)) return;
+    const a = chip.animate(
+      [{ opacity: 0, transform: "translateY(24px) scale(0.9)" }, { opacity: 1, transform: "none" }],
+      { duration: 220, easing: EASE_OUT },
+    );
+    const failsafe = setTimeout(() => a.cancel(), 500);
+    return () => {
+      clearTimeout(failsafe);
+      a.cancel();
+    };
+  }, [hidden]);
+
   if (hidden) {
     return (
-      <button onClick={() => setHidden(false)} aria-label="Show navigation" title="Show the navigation dock" className="dock-show md:hidden">
+      <button
+        ref={chipRef}
+        onClick={show}
+        aria-label="Show navigation"
+        title="Show the navigation dock"
+        className="dock-show md:hidden"
+      >
         <span className="flex rotate-180">
           <Glyph name="chevrons" />
         </span>

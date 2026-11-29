@@ -1967,7 +1967,8 @@
     border: 1px solid var(--color-line-2);
     box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
     overflow: hidden;
-    animation: dock-in var(--motion-slow) var(--ease-out) both;
+    /* its rise is Web Animations in TabBar (a CSS keyframe with fill both
+       froze off-screen on some Android compositors) */
     transition: transform var(--motion-base) var(--ease-out), opacity var(--motion-base) var(--ease-out);
   }
   .tabbar.closing {
@@ -2036,7 +2037,7 @@
     bottom: calc(16px + env(safe-area-inset-bottom, 0px));
     width: 44px;
     height: 44px;
-    animation: dock-hide-in var(--motion-base) var(--ease-out) both;
+    /* its appearance is Web Animations in TabBar */
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2206,17 +2207,6 @@
   to {
     opacity: 1;
     clip-path: inset(0 0 0 0);
-  }
-}
-@keyframes dock-in {
-  from {
-    transform: translateY(110%);
-  }
-}
-@keyframes dock-hide-in {
-  from {
-    opacity: 0;
-    transform: translateY(24px) scale(0.9);
   }
 }
 /* a request arrives at the top of the ledger; the rows under it slide down

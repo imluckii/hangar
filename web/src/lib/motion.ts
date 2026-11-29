@@ -39,3 +39,39 @@ export function currentTranslateY(el: HTMLElement): number {
 export function cancelScripts(el: HTMLElement): void {
   for (const a of el.getAnimations()) if (!(a instanceof CSSAnimation)) a.cancel();
 }
+
+/**
+ * No CSS entrance may outlive its own duration.
+ *
+ * A CSS keyframe animation can freeze at its first keyframe on some Android
+ * compositors (a sheet stuck 60% down, a dock translated off-screen, a chip
+ * at opacity 0), and nothing in CSS ever recovers it: `animationend` never
+ * fires, so the element stays wherever the compositor left it. Every CSS
+ * animation that starts on the page gets a timer for its own duration plus a
+ * margin; if it is still "running" by then, it is cancelled, which drops it
+ * from the cascade and lets the element's real styles show. Loops (the
+ * skeleton pulse) are left alone.
+ */
+export function guardCssAnimations(): () => void {
+  if (typeof document === "undefined") return () => {};
+  const onStart = (e: AnimationEvent) => {
+    const el = e.target;
+    if (!(el instanceof Element)) return;
+    const anim = el
+      .getAnimations()
+      .find((a): a is CSSAnimation => a instanceof CSSAnimation && a.animationName === e.animationName);
+    if (!anim || !anim.effect) return;
+    const timing = anim.effect.getComputedTiming();
+    const iterations = timing.iterations;
+    const end = Number(timing.endTime);
+    if (iterations === Infinity || !Number.isFinite(end)) return;
+    const failsafe = window.setTimeout(() => {
+      if (anim.playState === "running") anim.cancel();
+    }, Math.ceil(end + 160));
+    // once it really ends, the timer has nothing left to guard
+    anim.addEventListener("finish", () => window.clearTimeout(failsafe), { once: true });
+    anim.addEventListener("cancel", () => window.clearTimeout(failsafe), { once: true });
+  };
+  document.addEventListener("animationstart", onStart, true);
+  return () => document.removeEventListener("animationstart", onStart, true);
+}
