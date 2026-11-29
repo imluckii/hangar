@@ -29,6 +29,7 @@ TOKEN = re.compile(r'\s+|//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[^\s{}\[\]:,]
 
 RELAY = 'opencode-go-relay'  # provider block in the opencode config
 SOURCE = 'opencode-go'       # hangar's provider id behind the relay
+USER_AGENT = 'curl/8.5.0'    # models.dev 403s urllib's default agent; every fetch looks like a normal client
 
 class Document:
     """Small JSONC parser retaining object member value spans for surgical edits."""
@@ -109,7 +110,7 @@ def remove_members(doc, path, keys):
 
 
 def fetch(url, headers=None):
-    req = urllib.request.Request(url, headers=headers or {})
+    req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, **(headers or {})})
     with urllib.request.urlopen(req, timeout=40) as response:
         return json.load(response)
 

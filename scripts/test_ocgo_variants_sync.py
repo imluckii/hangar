@@ -402,5 +402,27 @@ class HiddenSourceTests(unittest.TestCase):
         self.assertEqual(ocgo.hidden_ids(rows, []), set())
 
 
+class FetchTests(unittest.TestCase):
+    def test_every_fetch_sends_a_client_user_agent(self):
+        # models.dev answers urllib's default "Python-urllib" agent with 403; the
+        # opener only adds that default when the request carries no User-agent.
+        seen = []
+
+        def urlopen(request, timeout):
+            seen.append(request)
+            return io.StringIO(json.dumps({'url': request.full_url}))
+
+        with mock.patch.object(ocgo.urllib.request, 'urlopen', urlopen):
+            self.assertEqual(ocgo.fetch('https://models.dev/api.json'), {'url': 'https://models.dev/api.json'})
+            self.assertEqual(ocgo.fetch('http://127.0.0.1:8080/api/admin/models', {'X-Hangar-Trust': 'secret'}),
+                             {'url': 'http://127.0.0.1:8080/api/admin/models'})
+        self.assertEqual(len(seen), 2)
+        for request in seen:
+            self.assertTrue(request.has_header('User-agent'))
+            self.assertEqual(request.get_header('User-agent'), ocgo.USER_AGENT)
+        self.assertEqual(seen[1].get_header('X-hangar-trust'), 'secret')  # per-call headers still merge in
+        self.assertIsNone(seen[0].get_header('X-hangar-trust'))
+
+
 if __name__ == '__main__':
     unittest.main()
