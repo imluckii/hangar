@@ -767,6 +767,9 @@ export function MenuButton({
                 if (it.disabled) return;
                 onChange(it.value);
                 close();
+                // the item that was pressed goes with the card: without this
+                // the focus fell to <body>, for a pointer pick as for Enter
+                btnRef.current?.focus({ preventScroll: true });
               }}
             >
               <span className="mi-check">
