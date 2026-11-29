@@ -24,8 +24,6 @@ interface Props {
   valueFmt: (n: number) => string;
   /** "stack" = smooth stacked area; "bars" = stacked bars; "compare" = two series side by side */
   mode?: "stack" | "bars" | "compare";
-  /** change to replay the grow-in */
-  animKey?: string | number;
   ariaLabel?: string;
 }
 
@@ -41,11 +39,22 @@ function barPath(x: number, y: number, w: number, h: number, r: number): string 
   return `M${x},${yb} L${x},${y + rr} Q${x},${y} ${x + rr},${y} L${x2 - rr},${y} Q${x2},${y} ${x2},${y + rr} L${x2},${yb} Z`;
 }
 
+/** The paths' shape change, where the browser can interpolate it. */
+const MORPH = { transition: "d 480ms var(--ease-out)" };
+const MORPH_FADE = { transition: "d 480ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)" };
+
 /**
  * The Usage chart: smooth stacked areas, one layer per series, the lead
  * series at the base. Every color is a provider or a model, so every layer
  * is legible without a legend; each layer carries its own hue as a quiet
  * wash with a crisp top edge, and nothing glows.
+ *
+ * A data change (another range, Tokens ↔ Requests, Cumulative) morphs the
+ * shapes in place: the paths carry a CSS transition on `d`, which browsers
+ * interpolate when the new path has the same command structure (the same
+ * bucket count). A different bucket count, or a different set of series,
+ * cannot morph: the new layers then arrive through `.chart-layer` while the
+ * ones that stay snap to their new shape. Never a replayed wipe.
  */
 export function StackChart({
   groups,
@@ -53,7 +62,6 @@ export function StackChart({
   height = 300,
   valueFmt,
   mode = "stack",
-  animKey,
   ariaLabel,
 }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
@@ -217,7 +225,7 @@ export function StackChart({
               const cx = xAt(gi);
               const dimmed = active != null && active !== gi;
               return (
-                <g key={`${animKey}-${g.key}`}>
+                <g key={g.key} className="chart-layer">
                   {mode === "compare" ? (
                     <>
                       {s0 && (
@@ -231,6 +239,7 @@ export function StackChart({
                           )}
                           fill={seriesColor(s0.color)}
                           opacity={dimmed ? 0.35 : 0.92}
+                          style={MORPH_FADE}
                         />
                       )}
                       {s1 && (
@@ -244,6 +253,7 @@ export function StackChart({
                           )}
                           fill={seriesColor(s1.color)}
                           opacity={dimmed ? 0.35 : 0.92}
+                          style={MORPH_FADE}
                         />
                       )}
                     </>
@@ -269,6 +279,7 @@ export function StackChart({
                             d={barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), isTop ? 3 : 0)}
                             fill={seriesColor(s.st.color)}
                             opacity={active != null && active !== gi ? 0.35 : 0.92}
+                            style={MORPH_FADE}
                           />
                         );
                       });
@@ -279,10 +290,10 @@ export function StackChart({
             })
           ) : (
             /* smooth stacked areas, lead series at the base */
-            <g key={`area-${animKey}`}>
+            <g>
               {layers.map((l) => (
-                <g key={l.key}>
-                  <path d={l.d} fill={l.color} opacity={0.52} />
+                <g key={l.key} className="chart-layer">
+                  <path d={l.d} fill={l.color} opacity={0.52} style={MORPH} />
                   <path
                     d={l.topD}
                     fill="none"
@@ -290,7 +301,7 @@ export function StackChart({
                     strokeWidth={1.5}
                     strokeLinecap="round"
                     opacity={active == null ? 0.95 : 0.4}
-                    style={{ transition: "opacity var(--motion-fast) var(--ease-out)" }}
+                    style={MORPH_FADE}
                   />
                 </g>
               ))}

@@ -4,6 +4,7 @@ import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
 import { BrandMark, Glyph, type IconName } from "./components/ui";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
+import { EASE_OUT } from "./lib/motion";
 import type { RangeId } from "./lib/ranges";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
@@ -65,8 +66,11 @@ function gateFor(s: AuthStatus): Gate {
  *  errors) are one probe. */
 const AUTH_RECHECK_MS = 250;
 
-/** Entrances that play once per element: card-in, chart-in, feed-enter. */
-const ONE_SHOT = new Set(["card-in", "chart-in", "feed-enter"]);
+/** Entrances that play once per element: card-in, chart-in, feed-enter, layer-in. */
+const ONE_SHOT = new Set(["card-in", "chart-in", "feed-enter", "layer-in"]);
+
+/** The selectors whose one-shot entrances the switch sweep retires. */
+const ONE_SHOT_SEL = ".card-in, .chart-in, .feed-arrival, .chart-layer";
 
 /** A CSS animation restarts whenever its ancestor comes back from
  *  display: none, so every tab switch replayed the whole entrance set:
@@ -163,7 +167,7 @@ export default function App() {
     // view starts now, over a view that is already leaving: the blank and
     // the fade again. An entrance belongs to content that arrives while the
     // view is on screen, never to the switch itself.
-    host.querySelectorAll<HTMLElement | SVGElement>(".card-in, .chart-in, .feed-arrival").forEach((el) => {
+    host.querySelectorAll<HTMLElement | SVGElement>(ONE_SHOT_SEL).forEach((el) => {
       if (el.getAnimations().some((a) => a instanceof CSSAnimation && ONE_SHOT.has(a.animationName))) {
         el.style.animation = "none";
       }
@@ -172,8 +176,10 @@ export default function App() {
       return;
     }
     // Ease-out, so the old view is mostly gone in the first frames and
-    // only its ghost lingers: the switch reads as instant.
-    const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
+    // only its ghost lingers: the switch reads as instant. The ghost also
+    // lifts a few pixels as it goes, so the old page reads as leaving
+    // upward rather than as a cross-dissolve between two stills.
+    const ease = EASE_OUT;
     const ms = 240;
     const out = job?.el;
     const r = job?.rect;
@@ -189,8 +195,23 @@ export default function App() {
       });
       out.setAttribute("aria-hidden", "true");
       leaving.current = out;
-      const fade = out.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: ease, fill: "forwards" });
+      const fade = out.animate(
+        [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-6px)" }],
+        { duration: ms, easing: ease, fill: "forwards" },
+      );
       fade.onfinish = releaseLeaving;
+    }
+    // The arriving view is whole from the first frame; only its title
+    // rises into place, a small movement at the top that says where you
+    // landed. Never on the first showing: that is the page's own entrance.
+    if (job) {
+      const head = host.querySelector<HTMLElement>(".page-head");
+      if (head && typeof head.animate === "function") {
+        head.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], {
+          duration: 260,
+          easing: ease,
+        });
+      }
     }
   }, [shell, releaseLeaving]);
 
@@ -367,15 +388,48 @@ export default function App() {
 
 /** Desktop: the sidebar. Mark, four numbered bays, and the stencil wordmark
  *  down the rail's foot. The active bay carries the lamp: the one amber dot
- *  of the panel's language, lit where you are standing. */
+ *  of the panel's language, lit where you are standing. The lamp is one
+ *  element that travels between the bays, so a switch carries it down the
+ *  rail instead of putting one out and lighting another. */
 function Sidebar({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
+  const navRef = useRef<HTMLElement>(null);
+  const [lamp, setLamp] = useState<{ y: number; h: number } | null>(null);
+  const index = NAV_MAIN.findIndex(([id]) => id === view);
+
+  const place = useCallback(() => {
+    const row = navRef.current?.querySelectorAll<HTMLElement>(".nav-row")[index];
+    // hidden (a phone width) the rows have no box: keep the last place
+    if (!row || row.offsetHeight === 0) return;
+    const y = row.offsetTop;
+    const h = row.offsetHeight - 18;
+    setLamp((prev) => (prev && prev.y === y && prev.h === h ? prev : { y, h }));
+  }, [index]);
+
+  // before the first paint, so the lamp is never seen at the wrong bay, and
+  // again whenever the rows change size
+  useLayoutEffect(place, [place]);
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(place);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, [place]);
+
   return (
     <aside className="sidebar hidden md:flex" aria-label="Views">
       <div className="brand">
         <BrandMark />
         <span className="brand-name">Hangar</span>
       </div>
-      <nav className="side-nav" aria-label="Views">
+      <nav ref={navRef} className="side-nav" aria-label="Views">
+        {lamp && (
+          <span
+            className="nav-lamp"
+            aria-hidden
+            style={{ transform: `translateY(${lamp.y}px)`, height: lamp.h }}
+          />
+        )}
         {NAV_MAIN.map(([id, icon, label], i) => {
           const on = view === id;
           return (
@@ -399,8 +453,29 @@ function Sidebar({ view, setView }: { view: Shell; setView: (v: Shell) => void }
 
 /** Phones: the dock along the bottom edge, four items and a quiet chevron
  *  column that hides it; a small button brings it back. The hidden choice
- *  persists across visits. */
+ *  persists across visits. The lamp over the active bay is one dot that
+ *  slides between the items. */
 function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
+  const navRef = useRef<HTMLElement>(null);
+  const [lamp, setLamp] = useState<number | null>(null);
+  const index = NAV_MAIN.findIndex(([id]) => id === view);
+
+  const place = useCallback(() => {
+    const item = navRef.current?.querySelectorAll<HTMLElement>(".dock-item")[index];
+    if (!item || item.offsetWidth === 0) return;
+    const x = item.offsetLeft + item.offsetWidth / 2 - 2;
+    setLamp((prev) => (prev === x ? prev : x));
+  }, [index]);
+
+  useLayoutEffect(place, [place]);
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(place);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, [place]);
+
   const [hidden, setHidden] = useState(() => {
     try {
       return localStorage.getItem("hangar.dock") === "hidden";
@@ -431,7 +506,8 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
     );
   }
   return (
-    <nav className={`tabbar md:hidden${closing ? " closing" : ""}`} aria-label="Views" aria-hidden={closing}>
+    <nav ref={navRef} className={`tabbar md:hidden${closing ? " closing" : ""}`} aria-label="Views" aria-hidden={closing}>
+      {lamp != null && <span className="dock-lamp" aria-hidden style={{ transform: `translateX(${lamp}px)` }} />}
       {NAV_MAIN.map(([id, icon, label]) => {
         const on = view === id;
         return (

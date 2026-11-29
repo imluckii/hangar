@@ -1,10 +1,11 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, providerLabel, tailCode } from "../lib/palette";
 import { Empty, Glyph, MenuButton, ProviderIcon, SearchField, Segmented, Skeleton, TailCode } from "../components/ui";
 import { displayKeyName } from "../lib/identity";
+import { EASE_OUT, canAnimate, reducedMotion } from "../lib/motion";
 
 /** Rows the feed keeps. */
 const CAP = 150;
@@ -238,6 +239,38 @@ export default function TowerView() {
   const activeFilterCount =
     (providerFilter ? 1 : 0) + (envFilter ? 1 : 0) + (modelFilter ? 1 : 0);
 
+  // The ledger makes room: when a request lands at the top, the rows under
+  // it have moved down by the time React commits, and this slides each one
+  // from where it was to where it is now (a flip), instead of the whole list
+  // jumping. Positions are layout offsets (offsetTop), so a scroll never
+  // reads as movement; a hidden view has no layout and resets the memory.
+  const feedRef = useRef<HTMLDivElement>(null);
+  const places = useRef(new Map<string, number>());
+  const slides = useRef(new WeakMap<Element, Animation>());
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    if (!feed) return;
+    if (feed.offsetParent === null) {
+      places.current.clear();
+      return;
+    }
+    const next = new Map<string, number>();
+    for (const row of feed.querySelectorAll<HTMLElement>("[data-key]")) {
+      const key = row.dataset.key!;
+      const top = row.offsetTop;
+      const prev = places.current.get(key);
+      next.set(key, top);
+      if (prev === undefined || prev === top || reducedMotion() || !canAnimate(row)) continue;
+      slides.current.get(row)?.cancel();
+      const a = row.animate([{ transform: `translateY(${prev - top}px)` }, { transform: "none" }], {
+        duration: 340,
+        easing: EASE_OUT,
+      });
+      slides.current.set(row, a);
+    }
+    places.current = next;
+  });
+
   return (
     <div className="view">
       <div className="page-head mb-4">
@@ -368,7 +401,7 @@ export default function TowerView() {
           />
         </div>
       ) : (
-        <div className="card list-cq" aria-live="polite" aria-relevant="additions">
+        <div ref={feedRef} className="card list-cq" aria-live="polite" aria-relevant="additions">
           <div className="feed-grid feed-cols ledger-head" role="row">
             <span role="columnheader">Time</span>
             <span role="columnheader" className="min0">Model</span>
@@ -391,7 +424,7 @@ export default function TowerView() {
               // wrapper div here is what produced the phantom gaps.
               <Fragment key={eventKey(e)}>
                 {sep && (
-                  <div role="presentation" className="row ledger-sep">
+                  <div role="presentation" className="row ledger-sep" data-key={`sep:${eventKey(e)}`}>
                     <span>{sep}</span>
                   </div>
                 )}
@@ -445,7 +478,11 @@ function TowerRow({ e }: { e: RequestEvent }) {
   const provider = providerLabel(e.provider);
 
   return (
-    <div className={`row ledger-row ${e.seq != null ? "feed-arrival" : ""}`} title={bad || cancelled ? e.error : undefined}>
+    <div
+      className={`row ledger-row ${e.seq != null ? "feed-arrival" : ""}`}
+      data-key={eventKey(e)}
+      title={bad || cancelled ? e.error : undefined}
+    >
       {/* wide: the ledger line */}
       <div role="row" className="feed-grid feed-cols w-full text-footnote tnum">
         <span role="cell" className="mono text-caption text-ink-3">{rowClock(e)}</span>

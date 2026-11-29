@@ -700,6 +700,7 @@
   /* segmented control                                                   */
   /* ------------------------------------------------------------------ */
   .seg {
+    position: relative;
     display: inline-flex;
     align-items: stretch;
     gap: 2px;
@@ -710,6 +711,8 @@
     flex: none;
   }
   .seg > button {
+    position: relative;
+    z-index: 1;
     padding: 0 12px;
     border-radius: 6px; /* the track's radius less its padding */
     font-size: 13px;
@@ -717,7 +720,8 @@
     font-weight: 400;
     color: var(--color-ink-2);
     white-space: nowrap;
-    transition: color var(--motion-fast) var(--ease-out), background-color var(--motion-base) var(--ease-out);
+    transition: color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out),
+      transform var(--motion-fast) var(--ease-out);
   }
   @media (hover: hover) {
     .seg > button:hover {
@@ -725,13 +729,24 @@
     }
   }
   .seg > button[aria-pressed="true"] {
-    background: var(--color-raised);
     color: var(--color-ink);
     font-weight: 500;
-    box-shadow: inset 0 0 0 1px var(--color-line);
   }
   .seg > button:active {
     background: var(--color-fill-2);
+  }
+  /* the selection is one object that travels between the options, not a
+     background each option switches on; Segmented places it by measurement */
+  .seg-thumb {
+    position: absolute;
+    top: 2px;
+    left: 0;
+    height: calc(100% - 4px);
+    border-radius: 6px;
+    background: var(--color-raised);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    pointer-events: none;
+    transition: transform 300ms var(--ease-out), width 300ms var(--ease-out);
   }
   /* two selectors side by side: natural widths on a desk; on a narrow view
      they share one full-width row and their buttons stretch */
@@ -804,6 +819,13 @@
   .switch[aria-checked="true"] .knob {
     transform: translateX(16px);
   }
+  /* pressed, the knob stretches a little toward the way it will go (iOS) */
+  .switch:active:not(:disabled) .knob {
+    transform: scaleX(1.2);
+  }
+  .switch[aria-checked="true"]:active:not(:disabled) .knob {
+    transform: translateX(16px) scaleX(1.2);
+  }
   .switch:disabled {
     opacity: 0.4;
   }
@@ -824,7 +846,8 @@
     line-height: 20px;
     white-space: nowrap;
     flex: none;
-    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out),
+      transform var(--motion-fast) var(--ease-out);
   }
   @media (hover: hover) {
     .chip:hover {
@@ -838,6 +861,7 @@
   }
   .chip:active {
     background: var(--color-fill-2);
+    transform: scale(0.97);
   }
 
   /* ------------------------------------------------------------------ */
@@ -925,15 +949,25 @@
     color: var(--color-ink);
     white-space: nowrap;
     flex: none;
-    transition: background-color var(--motion-fast) var(--ease-out);
+    transition: background-color var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out);
   }
   @media (hover: hover) {
     .menu-btn:hover:not(:disabled) {
       background: var(--color-fill-2);
     }
   }
+  .menu-btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
   .menu-btn:disabled {
     opacity: 0.4;
+  }
+  /* the trigger's chevron follows the menu: closed it points down, open up */
+  .menu-btn > span[aria-hidden] {
+    transition: transform var(--motion-base) var(--ease-out);
+  }
+  .menu-btn[aria-expanded="true"] > span[aria-hidden] {
+    transform: rotate(180deg);
   }
   .menu-card {
     position: fixed;
@@ -946,7 +980,8 @@
     border-radius: var(--radius-menu);
     background: var(--color-float);
     box-shadow: 0 0 0 1px var(--color-line-2), 0 16px 40px rgb(0 0 0 / 0.5);
-    animation: menu-in var(--motion-base) var(--ease-out) both;
+    /* its entrance and exit run via Web Animations in MenuButton, from the
+       trigger's own corner (transform-origin is set there) */
   }
   .menu-item {
     position: relative;
@@ -1004,7 +1039,8 @@
     inset: 0;
     z-index: 90;
     background: rgb(0 0 0 / 0.6);
-    animation: fade-in var(--motion-base) var(--ease-out) both;
+    /* its fade in and out run via Web Animations in the Sheet component, so
+       the exit can start from the opacity a drag has already taken it to */
   }
   .sheet-panel {
     position: fixed;
@@ -1013,6 +1049,36 @@
     flex-direction: column;
     background: var(--color-float);
     box-shadow: 0 0 0 1px var(--color-line-2), 0 24px 64px rgb(0 0 0 / 0.55);
+    transition: transform 340ms var(--ease-out);
+  }
+  /* a sheet with another sheet over it steps back: a card in a stack. The
+     veil is an overlay, not a filter, so the body under it keeps scrolling
+     cheaply and nothing re-rasterises. */
+  .sheet-panel::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    border-radius: inherit;
+    background: rgb(10 9 8 / 0.42);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 340ms var(--ease-out);
+  }
+  .sheet-panel.under {
+    transform: scale(0.96);
+  }
+  .sheet-panel.under::after {
+    opacity: 1;
+  }
+  /* while a finger holds the sheet, it follows the finger with no lag; while
+     its height is animating to new content, the body clips instead of
+     flashing a scrollbar */
+  .sheet-panel.dragging {
+    transition: none;
+  }
+  .sheet-panel.resizing .sheet-body {
+    overflow: hidden;
   }
   @media (max-width: 767px) {
     .sheet-panel {
@@ -1022,6 +1088,8 @@
       max-height: min(88dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 12px));
       border-radius: var(--radius-panel) var(--radius-panel) 0 0;
       padding-bottom: env(safe-area-inset-bottom, 0px);
+      /* stepping back drops the top edge and keeps the bottom on the screen */
+      transform-origin: 50% 100%;
       /* the entrance runs via Web Animations in the Sheet component (a CSS
          animation here once froze at its first keyframe on some compositors) */
     }
@@ -1029,10 +1097,14 @@
   @media (min-width: 768px) {
     .sheet-panel {
       /* centred on the content column, which sits 124px (half the sidebar)
-         right of the viewport's middle */
+         right of the viewport's middle. The centring is the `translate`
+         property, NOT `transform`: the entrance and exit animate `transform`
+         and a keyframe of `transform: none` used to drop the centring for
+         the length of the animation, opening every dialog 230px off-centre
+         and snapping it to the middle when the animation ended. */
       left: calc(50% + 124px);
       top: 50%;
-      transform: translate(-50%, -50%);
+      translate: -50% -50%;
       width: min(92vw, 460px);
       max-height: 80dvh;
       border-radius: var(--radius-panel);
@@ -1783,6 +1855,7 @@
     color: var(--color-ink);
   }
   .side-nav {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -1799,22 +1872,25 @@
     font-size: 14px;
     line-height: 20px;
     color: var(--color-ink-2);
-    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out),
+      transform var(--motion-fast) var(--ease-out);
   }
-  /* the bay lamp: unlit on every row, lit only where you are */
-  .nav-row::before {
-    content: "";
+  .nav-row:active {
+    transform: scale(0.985);
+  }
+  /* the bay lamp: one object that lights the bay you are in. It is a single
+     element the Sidebar moves between rows, so switching views carries the
+     lamp down the rail instead of putting one out and lighting another. */
+  .nav-lamp {
     position: absolute;
     left: 0;
-    top: 9px;
-    bottom: 9px;
+    top: 0;
     width: 2px;
     border-radius: 1px;
-    background: transparent;
-    transition: background-color var(--motion-fast) var(--ease-out);
-  }
-  .nav-row.on::before {
     background: var(--color-accent);
+    box-shadow: 0 0 10px rgb(233 162 59 / 0.45);
+    pointer-events: none;
+    transition: transform 420ms var(--ease-out), height var(--motion-base) var(--ease-out);
   }
   .nav-bay {
     flex: none;
@@ -1899,6 +1975,19 @@
     opacity: 0.4;
     pointer-events: none;
   }
+  /* the lamp over the active bay: one dot the TabBar slides between items */
+  .dock-lamp {
+    position: absolute;
+    top: 3px;
+    left: 0;
+    width: 4px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--color-accent);
+    box-shadow: 0 0 8px rgb(233 162 59 / 0.55);
+    pointer-events: none;
+    transition: transform 420ms var(--ease-out);
+  }
   .dock-item {
     position: relative;
     flex: 1 1 0;
@@ -1911,25 +2000,21 @@
     color: var(--color-ink-3);
     font-size: 12px;
     line-height: 16px;
-    transition: color var(--motion-fast) var(--ease-out);
+    transition: color var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out);
+  }
+  .dock-item > svg {
+    transition: transform var(--motion-base) var(--ease-out);
   }
   .dock-item.on {
     color: var(--color-ink);
     font-weight: 500;
   }
-  .dock-item.on::before {
-    content: "";
-    position: absolute;
-    top: 3px;
-    left: 50%;
-    width: 4px;
-    height: 4px;
-    margin-left: -2px;
-    border-radius: 999px;
-    background: var(--color-accent);
+  .dock-item.on > svg {
+    transform: translateY(-1px);
   }
   .dock-item:active {
     color: var(--color-ink);
+    transform: scale(0.94);
   }
   @media (hover: none) {
     .dock-item:active {
@@ -1985,7 +2070,7 @@
     align-items: center;
     gap: 8px;
     min-height: 40px;
-    padding: 8px 16px 8px 12px;
+    padding: 8px 12px;
     border-radius: var(--radius-menu);
     background: var(--color-float);
     color: var(--color-ink);
@@ -1993,6 +2078,28 @@
     line-height: 20px;
     box-shadow: 0 0 0 1px var(--color-line-2), 0 12px 32px rgb(0 0 0 / 0.5);
     animation: toast-in var(--motion-base) var(--ease-out) both;
+    pointer-events: auto;
+  }
+  .toast-dismiss {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    margin: -4px -4px -4px 0;
+    display: grid;
+    place-items: center;
+    border-radius: 9px;
+    color: var(--color-ink-3);
+    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out),
+      transform var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .toast-dismiss:hover {
+      background: var(--color-fill-2);
+      color: var(--color-ink);
+    }
+  }
+  .toast-dismiss:active {
+    transform: scale(0.9);
   }
 
   /* ------------------------------------------------------------------ */
@@ -2041,6 +2148,15 @@
   animation: chart-in var(--motion-slow) var(--ease-out) both;
 }
 
+/* One chart layer (a stacked area, a bar group, a line) arriving into a
+   chart that is already on screen: a Provider → Model toggle swaps the set
+   of layers, and the new ones rise into place while the paths that stayed
+   morph to their new shape (the `d` transition lives on the paths). Like the
+   entrances above it plays once per element and App.tsx retires it. */
+.chart-layer {
+  animation: layer-in 380ms var(--ease-out) backwards;
+}
+
 /* no scroll-behavior: smooth — nothing on the panel navigates by anchors,
    and the glide made control taps drift the page mid-measurement */
 
@@ -2058,17 +2174,6 @@
    takes each entrance off its element as soon as it ends, so a re-show
    has nothing to replay. */
 
-@keyframes fade-in {
-  from {
-    opacity: 0;
-  }
-}
-@keyframes menu-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-}
 @keyframes skeleton {
   from {
     opacity: 0.55;
@@ -2084,6 +2189,11 @@
   }
 }
 @keyframes card-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes layer-in {
   from {
     opacity: 0;
   }
@@ -2109,15 +2219,18 @@
     transform: translateY(24px) scale(0.9);
   }
 }
+/* a request arrives at the top of the ledger; the rows under it slide down
+   to make room (TowerView), so the new line drops in from just above */
 @keyframes feed-enter {
   from {
     opacity: 0;
+    transform: translateY(-6px);
   }
 }
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(-8px);
+    transform: translateY(-8px) scale(0.98);
   }
 }
 
@@ -2132,6 +2245,7 @@
   }
   .card-in,
   .chart-in,
+  .chart-layer,
   .feed-arrival,
   .step-in,
   .toast,
@@ -2143,7 +2257,12 @@
   .fold-fade,
   .pctbar > i,
   .sharebar > i,
-  .gapbar > i {
+  .gapbar > i,
+  .nav-lamp,
+  .dock-lamp,
+  .seg-thumb,
+  .sheet-panel,
+  .sheet-panel::after {
     transition: none !important;
   }
 }

@@ -872,7 +872,6 @@ function Body({
                 groups={groups}
                 stacks={shownStacks}
                 valueFmt={metric === "tokens" ? fmtCompact : fmtInt}
-                animKey={`${win.title}-${cumulative ? "cumulative" : "daily"}-${metric}-${groupBy}-${groups.length}`}
                 ariaLabel={`${cumulative ? "cumulative " : ""}${metric} by ${groupBy} for the selected range`}
               />
             </>
@@ -1076,17 +1075,16 @@ function Plot({ children }: { children: (height: number) => ReactNode }) {
   return <div ref={ref} className="chart-fill">{children(Math.max(140, height))}</div>;
 }
 
-function UsageChart({ groups, stacks, valueFmt, animKey, ariaLabel }: {
+function UsageChart({ groups, stacks, valueFmt, ariaLabel }: {
   groups: { key: string; label: string }[];
   stacks: Stack[];
   valueFmt: (n: number) => string;
-  animKey: string;
   ariaLabel: string;
 }) {
   return (
     <Plot>
       {(height) => (
-        <StackChart groups={groups} stacks={stacks} height={height} valueFmt={valueFmt} mode="stack" animKey={animKey} ariaLabel={ariaLabel} />
+        <StackChart groups={groups} stacks={stacks} height={height} valueFmt={valueFmt} mode="stack" ariaLabel={ariaLabel} />
       )}
     </Plot>
   );

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
+import { EASE_IN, EASE_OUT, canAnimate, cancelScripts, currentPose, currentTranslateY, reducedMotion } from "../lib/motion";
 
 /*
    One glyph vocabulary on a 24 grid, rounded caps, inherited color. Every
@@ -137,10 +138,27 @@ export function Figure({
   big?: boolean;
   className?: string;
 }) {
+  // A figure whose text changed on this render lifts briefly out of a dimmer
+  // state: the number itself never tweens (the owner rejected count-ups: the
+  // digits changing width read as a font change), this only says "new value".
+  const figureRef = useRef<HTMLDivElement>(null);
+  const lastText = useRef<string | null>(null);
+  useEffect(() => {
+    const el = figureRef.current;
+    if (!el) return;
+    const text = el.textContent ?? "";
+    const previous = lastText.current;
+    lastText.current = text;
+    if (previous === null || previous === text || reducedMotion() || !canAnimate(el)) return;
+    cancelScripts(el);
+    el.animate([{ opacity: 0.45 }, { opacity: 1 }], { duration: 320, easing: EASE_OUT });
+  });
   return (
     <div className={`stat ${className}`}>
       <div className="stat-label">{label}</div>
-      <div className={`stat-figure tnum ${big ? "stat-figure--hero" : ""}`}>{value}</div>
+      <div ref={figureRef} className={`stat-figure tnum ${big ? "stat-figure--hero" : ""}`}>
+        {value}
+      </div>
       {sub != null && <div className="stat-sub">{sub}</div>}
     </div>
   );
@@ -408,10 +426,46 @@ export function Segmented<T extends string>({
   onChange: (v: T) => void;
   ariaLabel: string;
 }) {
+  const navRef = useRef<HTMLElement>(null);
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  /** The selection pill's place, measured off the pressed option. */
+  const [thumb, setThumb] = useState<{ x: number; w: number } | null>(null);
+
+  const place = useCallback(() => {
+    const i = options.findIndex((o) => o.value === value);
+    const b = buttons.current[i];
+    if (!b) return;
+    setThumb({ x: b.offsetLeft, w: b.offsetWidth });
+  }, [options, value]);
+
+  // before paint, so the pill is never seen at the wrong option; and again
+  // whenever the options resize (a stretched phone row, a weight change on
+  // the pressed label, a window resize) — the pill follows its option
+  useLayoutEffect(place, [place]);
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(place);
+    ro.observe(nav);
+    for (const b of buttons.current) if (b) ro.observe(b);
+    return () => ro.disconnect();
+  }, [place]);
+
   return (
-    <nav className="seg" aria-label={ariaLabel} onKeyDown={segArrowNav}>
-      {options.map((o) => (
-        <button key={o.value} type="button" aria-pressed={value === o.value} onClick={() => onChange(o.value)}>
+    <nav ref={navRef} className="seg" aria-label={ariaLabel} onKeyDown={segArrowNav}>
+      {thumb && (
+        <span className="seg-thumb" aria-hidden style={{ transform: `translateX(${thumb.x}px)`, width: thumb.w }} />
+      )}
+      {options.map((o, i) => (
+        <button
+          key={o.value}
+          ref={(el) => {
+            buttons.current[i] = el;
+          }}
+          type="button"
+          aria-pressed={value === o.value}
+          onClick={() => onChange(o.value)}
+        >
           {o.label}
         </button>
       ))}
@@ -463,6 +517,11 @@ export interface MenuItem {
  * The pull-down menu: a quiet trigger, a floating card with a checkmark on
  * the selected row. The card is position:fixed off the trigger's rect, so
  * cards with overflow:hidden never clip it.
+ *
+ * It opens from the corner of its trigger and closes back into it; every
+ * way of closing (pick, Escape, outside press, scroll, resize) runs the same
+ * exit, and a trigger pressed again mid-exit turns the card around where it
+ * stands instead of remounting it.
  */
 export function MenuButton({
   items,
@@ -485,11 +544,15 @@ export function MenuButton({
   align?: "left" | "right";
   width?: number;
 }) {
+  /** The card is mounted while `open`; a closing card stays mounted for its exit. */
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const closing = useRef(false);
+  const entered = useRef(false);
+  const exitTimer = useRef(0);
 
   const place = () => {
     const btn = btnRef.current;
@@ -506,21 +569,78 @@ export function MenuButton({
     setPos({ left, top });
   };
 
+  const close = useCallback(() => {
+    const card = cardRef.current;
+    if (!card || reducedMotion() || !canAnimate(card)) {
+      setOpen(false);
+      return;
+    }
+    if (closing.current) return;
+    closing.current = true;
+    // a ghost takes no focus and no taps from the first frame of its exit
+    card.inert = true;
+    card.setAttribute("aria-hidden", "true");
+    // from wherever the card is now (it may still be arriving)
+    const from = currentPose(card);
+    cancelScripts(card);
+    const anim = card.animate([from, { opacity: 0, transform: "scale(0.94)" }], {
+      duration: 140,
+      easing: EASE_IN,
+      fill: "forwards",
+    });
+    anim.onfinish = () => {
+      if (closing.current) setOpen(false);
+    };
+    // a hidden tab can hold the animation's finish; the card still goes
+    window.clearTimeout(exitTimer.current);
+    exitTimer.current = window.setTimeout(() => {
+      if (closing.current) setOpen(false);
+    }, 240);
+  }, []);
+
+  const openMenu = () => {
+    if (!closing.current) {
+      setOpen(true);
+      return;
+    }
+    // reopened during its exit: the card is still on screen, so it turns
+    // around where it is
+    closing.current = false;
+    window.clearTimeout(exitTimer.current);
+    const card = cardRef.current;
+    if (!card) return;
+    cancelScripts(card);
+    card.inert = false;
+    card.removeAttribute("aria-hidden");
+    if (canAnimate(card)) {
+      card.animate([currentPose(card), { opacity: 1, transform: "none" }], { duration: 180, easing: EASE_OUT });
+    }
+  };
+
+  // the next mount is a fresh entrance
+  useEffect(() => {
+    if (!open) {
+      entered.current = false;
+      closing.current = false;
+    }
+  }, [open]);
+
   useLayoutEffect(() => {
     if (!open) {
       setPos(null);
       return;
     }
     place();
-    const dismiss = () => setOpen(false);
+    const dismiss = () => close();
     window.addEventListener("resize", dismiss);
     window.addEventListener("scroll", dismiss, { passive: true });
     return () => {
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("scroll", dismiss);
+      window.clearTimeout(exitTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, close]);
 
   useLayoutEffect(() => {
     if (!open || !pos || !cardRef.current || !btnRef.current) return;
@@ -542,18 +662,28 @@ export function MenuButton({
       Math.max(margin, vh - h - margin),
     );
     if (Math.abs(left - pos.left) > 0.5 || Math.abs(top - pos.top) > 0.5) setPos({ left, top });
-  }, [open, pos]);
+    // the card unfolds from the corner of its trigger: a top corner when it
+    // opens below the trigger, a bottom corner when it had to open above
+    card.style.transformOrigin = `${align === "right" ? "right" : "left"} ${below >= h + gap ? "top" : "bottom"}`;
+    if (entered.current || reducedMotion() || !canAnimate(card)) return;
+    entered.current = true;
+    cancelScripts(card);
+    card.animate([{ opacity: 0, transform: "scale(0.94)" }, { opacity: 1, transform: "none" }], {
+      duration: 200,
+      easing: EASE_OUT,
+    });
+  }, [open, pos, align]);
 
   useEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => {
       const target = e.target as Node;
       if (rootRef.current?.contains(target) || cardRef.current?.contains(target)) return;
-      setOpen(false);
+      close();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setOpen(false);
+        close();
         btnRef.current?.focus();
       }
     };
@@ -563,7 +693,7 @@ export function MenuButton({
       document.removeEventListener("pointerdown", away);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [open, close]);
 
   const rove = (dir: 1 | -1) => {
     const els = [...(cardRef.current?.querySelectorAll<HTMLButtonElement>(".menu-item") ?? [])];
@@ -585,7 +715,7 @@ export function MenuButton({
           aria-expanded={open}
           aria-label={ariaLabel}
           disabled={disabled}
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => (open && !closing.current ? close() : openMenu())}
           onKeyDown={(e) => {
             if (e.key === "ArrowDown" && open) {
               e.preventDefault();
@@ -628,7 +758,7 @@ export function MenuButton({
               onClick={() => {
                 if (it.disabled) return;
                 onChange(it.value);
-                setOpen(false);
+                close();
               }}
             >
               <span className="mi-check">
@@ -646,7 +776,6 @@ export function MenuButton({
     </>
   );
 }
-
 /* ---------- sheet: bottom sheet on phone, dialog on desktop ---------- */
 
 let activeSheetLocks = 0;
@@ -671,7 +800,58 @@ function lockPageScroll() {
 }
 
 /** The one curve, for the Web Animations the sheet runs. */
-const EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+const EASE = EASE_OUT;
+
+/**
+ * The sheet stack: every panel on screen but the top one steps back (the
+ * `.under` class, animated in CSS) and leaves the focus order. Called when a
+ * sheet mounts, when one starts leaving (so the one under it returns while
+ * the top one is still on its way out), and when one unmounts outright.
+ */
+function restackSheets() {
+  const panels = [...document.querySelectorAll<HTMLElement>(".sheet-panel")].filter(
+    (p) => p.isConnected && !p.hasAttribute("data-leaving"),
+  );
+  panels.forEach((p, i) => {
+    const under = i < panels.length - 1;
+    p.classList.toggle("under", under);
+    p.inert = under;
+    if (under) p.setAttribute("aria-hidden", "true");
+    else p.removeAttribute("aria-hidden");
+  });
+}
+
+/**
+ * The panel's height follows its content — a step that changes, a skeleton
+ * that becomes a list — and animates from the height it had, so a sheet
+ * never jumps to a new size.
+ */
+function followHeight(panel: HTMLElement): () => void {
+  if (typeof ResizeObserver === "undefined") return () => {};
+  let prev = panel.offsetHeight;
+  let current: Animation | null = null;
+  const ro = new ResizeObserver(() => {
+    const next = panel.offsetHeight;
+    if (Math.abs(next - prev) < 2) {
+      prev = next;
+      return;
+    }
+    const from = prev;
+    prev = next;
+    if (reducedMotion() || !canAnimate(panel)) return;
+    current?.cancel();
+    panel.classList.add("resizing");
+    const a = panel.animate([{ height: `${from}px` }, { height: `${next}px` }], { duration: 280, easing: EASE });
+    current = a;
+    const settle = () => {
+      if (current === a) panel.classList.remove("resizing");
+    };
+    a.onfinish = settle;
+    a.oncancel = settle;
+  });
+  ro.observe(panel);
+  return () => ro.disconnect();
+}
 
 export function Sheet({
   title,
@@ -684,12 +864,16 @@ export function Sheet({
   closeLabel = "Cancel",
   action,
   onEscapeKey,
+  dismissible = true,
 }: {
   title: string;
   sub?: ReactNode;
   onClose: () => void;
   children: ReactNode;
-  footer?: ReactNode;
+  /** The sheet's controls. A function receives the animated close, so a
+   *  footer button that dismisses (Cancel) leaves the way the X and Escape
+   *  do instead of popping out. */
+  footer?: ReactNode | ((close: () => void) => ReactNode);
   wide?: boolean;
   label?: string;
   /** Left text button (defaults to "Cancel"); pass "" to hide. */
@@ -698,18 +882,40 @@ export function Sheet({
   action?: { label: string; onClick: () => void; disabled?: boolean; tone?: "accent" | "red" };
   /** Intercept Escape (e.g. to confirm discarding a draft). */
   onEscapeKey?: () => void;
+  /** False while an action is in flight: backdrop, X, Escape and drag no
+   *  longer close it (a close that the caller would refuse left an invisible,
+   *  inert sheet over the page until the action ended). */
+  dismissible?: boolean;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const escapeKeyRef = useRef(onEscapeKey);
   const onCloseRef = useRef(onClose);
+  const dismissibleRef = useRef(dismissible ?? true);
   useEffect(() => {
     escapeKeyRef.current = onEscapeKey;
     onCloseRef.current = onClose;
+    dismissibleRef.current = dismissible ?? true;
   });
 
   // The page behind a sheet must not scroll (iOS locks it), and the sheet's
   // own scroll area never chains to the page.
   useEffect(() => lockPageScroll(), []);
+
+  // Where this sheet stands in the stack: under whatever came after it. The
+  // cleanup runs in both phases: a raw close (a finished action) must let
+  // the sheet under it return in the same frame the DOM node goes away.
+  useLayoutEffect(() => {
+    restackSheets();
+    return () => restackSheets();
+  }, []);
+  useEffect(() => () => restackSheets(), []);
+
+  // The height follows the content (see followHeight).
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    return followHeight(panel);
+  }, []);
 
   // Escape closes (every sheet must be dismissable); a caller needing a
   // confirm-first policy (unsaved drafts) intercepts via onEscapeKey.
@@ -770,23 +976,35 @@ export function Sheet({
   // not a gesture.
   const closingRef = useRef(false);
   const requestClose = useCallback(() => {
-    if (closingRef.current) return;
+    if (closingRef.current || !dismissibleRef.current) return;
     closingRef.current = true;
     const panel = panelRef.current;
     const host = panel?.parentElement;
     const backdrop = host?.querySelector<HTMLElement>(".sheet-backdrop") ?? null;
-    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (!panel || reduce || typeof host?.animate !== "function") {
+    if (!panel || reducedMotion() || !canAnimate(panel)) {
       onCloseRef.current();
       return;
     }
+    // from the moment it starts leaving, the panel is a ghost: out of the
+    // stack (the sheet under it returns to full size now), untouchable, and
+    // out of the focus order
+    panel.setAttribute("data-leaving", "");
+    panel.inert = true;
+    panel.setAttribute("aria-hidden", "true");
+    restackSheets();
     const desktop = window.matchMedia("(min-width: 768px)").matches;
-    const dur = desktop ? 150 : 240;
+    const dur = desktop ? 160 : 260;
+    // the exit starts wherever the panel is: settled, still arriving, or
+    // held by a finger a hundred pixels down the screen
+    const from = currentPose(panel);
+    const backdropFrom = backdrop ? getComputedStyle(backdrop).opacity : "1";
+    cancelScripts(panel);
+    if (backdrop) cancelScripts(backdrop);
     const out = desktop
-      ? [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(0.97) translateY(8px)" }]
-      : [{ transform: "translateY(0)" }, { transform: "translateY(100%)" }];
-    const anim = panel.animate(out, { duration: dur, easing: "cubic-bezier(0.5, 0, 0.75, 0.6)", fill: "forwards" });
-    backdrop?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: dur, easing: "linear" });
+      ? [from, { opacity: 0, transform: "scale(0.97) translateY(8px)" }]
+      : [from, { opacity: 1, transform: "translateY(100%)" }];
+    const anim = panel.animate(out, { duration: dur, easing: EASE_IN, fill: "forwards" });
+    backdrop?.animate([{ opacity: backdropFrom }, { opacity: 0 }], { duration: dur, easing: "linear" });
     let done = false;
     const finish = () => {
       if (done) return;
@@ -798,50 +1016,100 @@ export function Sheet({
   }, []);
 
   // phone drag-to-dismiss from the grip: the grabber and the header row
-  // around it, never its buttons (their click would be lost to the capture)
-  const dragRef = useRef<{ y0: number; dy: number } | null>(null);
+  // around it, never its buttons (their click would be lost to the capture).
+  // The panel follows the finger with no lag, the dimming leaves with it, a
+  // short drag settles back where it was, a long one keeps going out.
+  const drag = useRef<{ y0: number; base: number; dy: number } | null>(null);
+  const returning = useRef<Animation | null>(null);
   const onGrabPointerDown = (e: React.PointerEvent) => {
     if (window.matchMedia("(min-width: 768px)").matches) return;
     if ((e.target as HTMLElement).closest("button, a, input")) return;
-    dragRef.current = { y0: e.clientY, dy: 0 };
+    const panel = panelRef.current;
+    if (!panel) return;
+    // a new grab interrupts a settle-back in flight, from the offset it reached
+    returning.current?.cancel();
+    returning.current = null;
+    const base = currentTranslateY(panel);
+    drag.current = { y0: e.clientY, base, dy: base };
+    panel.classList.add("dragging");
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
   const onGrabPointerMove = (e: React.PointerEvent) => {
-    const d = dragRef.current;
-    if (!d) return;
-    d.dy = Math.max(0, e.clientY - d.y0);
-    if (panelRef.current) panelRef.current.style.transform = `translateY(${d.dy}px)`;
+    const d = drag.current;
+    const panel = panelRef.current;
+    if (!d || !panel) return;
+    d.dy = Math.max(0, d.base + e.clientY - d.y0);
+    panel.style.transform = `translateY(${d.dy}px)`;
+    const backdrop = panel.parentElement?.querySelector<HTMLElement>(".sheet-backdrop");
+    if (backdrop) backdrop.style.opacity = String(1 - Math.min(d.dy / 420, 0.55));
   };
   const onGrabPointerUp = () => {
-    const d = dragRef.current;
-    dragRef.current = null;
-    if (panelRef.current) panelRef.current.style.transform = "";
-    if (d && d.dy > 110) requestClose();
+    const d = drag.current;
+    drag.current = null;
+    const panel = panelRef.current;
+    if (!d || !panel) return;
+    panel.classList.remove("dragging");
+    const backdrop = panel.parentElement?.querySelector<HTMLElement>(".sheet-backdrop") ?? null;
+    if (d.dy > 110 && dismissibleRef.current) {
+      requestClose();
+      return;
+    }
+    if (d.dy === 0) {
+      panel.style.transform = "";
+      if (backdrop) backdrop.style.opacity = "";
+      return;
+    }
+    if (reducedMotion() || !canAnimate(panel)) {
+      panel.style.transform = "";
+      if (backdrop) backdrop.style.opacity = "";
+      return;
+    }
+    const back = panel.animate([{ transform: `translateY(${d.dy}px)` }, { transform: "none" }], { duration: 320, easing: EASE });
+    returning.current = back;
+    back.onfinish = () => {
+      panel.style.transform = "";
+      returning.current = null;
+    };
+    if (backdrop) {
+      const from = getComputedStyle(backdrop).opacity;
+      const b = backdrop.animate([{ opacity: from }, { opacity: 1 }], { duration: 320, easing: EASE });
+      b.onfinish = () => {
+        backdrop.style.opacity = "";
+      };
+    }
   };
 
   // Entrance via Web Animations, cancelled a tick after it should end. A CSS
   // animation (fill both) once froze at its first keyframe on some compositor
   // paths; WAAPI plus an explicit cancel can never leave the panel
   // off-position or invisible. The panel rises with a touch of scale on
-  // desktop and slides the full way on phones; reduced motion skips it.
+  // desktop and slides the full way on phones; reduced motion skips it. The
+  // backdrop fades in the same way (never a filled CSS animation), so a drag
+  // can take its opacity over and the exit can start from that value.
   useEffect(() => {
     const panel = panelRef.current;
+    const backdrop = panel?.parentElement?.querySelector<HTMLElement>(".sheet-backdrop") ?? null;
     if (!panel) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (reducedMotion() || !canAnimate(panel)) return;
     const desktop = window.matchMedia("(min-width: 768px)").matches;
     const anim = desktop
       ? panel.animate(
-          [{ opacity: 0, transform: "scale(0.97) translateY(10px)" }, { opacity: 1, transform: "none" }],
-          { duration: 240, easing: EASE },
+          [{ opacity: 0, transform: "scale(0.96) translateY(12px)" }, { opacity: 1, transform: "none" }],
+          { duration: 260, easing: EASE },
         )
       : panel.animate([{ transform: "translateY(60%)" }, { transform: "translateY(0)" }], {
-          duration: 360,
+          duration: 380,
           easing: EASE,
         });
-    const fail = setTimeout(() => anim.cancel(), 900);
+    const fade = canAnimate(backdrop) ? backdrop.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: EASE }) : null;
+    const fail = setTimeout(() => {
+      anim.cancel();
+      fade?.cancel();
+    }, 1000);
     return () => {
       clearTimeout(fail);
       if (anim.playState !== "finished") anim.cancel();
+      if (fade && fade.playState !== "finished") fade.cancel();
     };
   }, []);
 
@@ -859,7 +1127,7 @@ export function Sheet({
           <div className="grabber" aria-hidden />
           <div className="sheet-head">
             {closeLabel !== "" && (
-              <button type="button" className="sheet-x" onClick={requestClose}>
+              <button type="button" className="sheet-x" onClick={requestClose} disabled={!dismissible}>
                 {closeLabel}
               </button>
             )}
@@ -882,13 +1150,12 @@ export function Sheet({
           </div>
         </div>
         <div className="sheet-body">{children}</div>
-        {footer && <div className="sheet-foot">{footer}</div>}
+        {footer && <div className="sheet-foot">{typeof footer === "function" ? footer(requestClose) : footer}</div>}
       </div>
     </div>,
     document.body,
   );
 }
-
 /** A confirm: the question, what it means, and the one destructive button
  *  this whole panel allows to be red. */
 export function ConfirmSheet({
@@ -913,12 +1180,13 @@ export function ConfirmSheet({
   return (
     <Sheet
       title={title}
-      onClose={busy ? () => undefined : onClose}
+      onClose={onClose}
+      dismissible={!busy}
       label={title}
       closeLabel=""
-      footer={
+      footer={(close) => (
         <>
-          <button type="button" className="btn btn-secondary btn-full" onClick={onClose} disabled={busy}>
+          <button type="button" className="btn btn-secondary btn-full" onClick={close} disabled={busy}>
             Cancel
           </button>
           <button
@@ -930,7 +1198,7 @@ export function ConfirmSheet({
             {busy && busyLabel ? busyLabel : confirmLabel}
           </button>
         </>
-      }
+      )}
     >
       <p className="text-footnote text-ink-2 leading-5 py-2">{message}</p>
     </Sheet>

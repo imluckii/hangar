@@ -208,7 +208,7 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
           <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} />
 
           {series.map((l) => (
-            <g key={`${ariaLabel}-${l.key}`}>
+            <g key={l.key} className="chart-layer">
               {l.runs.map((run, ri) => (
                 <path
                   key={ri}
@@ -219,7 +219,7 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   opacity={active != null ? 0.35 : 1}
-                  style={{ transition: "opacity var(--motion-fast) var(--ease-out)" }}
+                  style={{ transition: "d 480ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)" }}
                 />
               ))}
             </g>
