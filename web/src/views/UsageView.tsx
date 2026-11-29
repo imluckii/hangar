@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, api } from "../api/client";
 import { BOARD_FOLD_TOKENS, BOARD_PEEK_PX, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
@@ -7,6 +7,7 @@ import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaR
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
 import { useBox } from "../charts/useMeasure";
+import { useOverlayInterval } from "../charts/overlay";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
 import { Empty, Figure, Fold, Glyph, MenuButton, ProviderIcon, QuotaWindowRow, RankRow, Segmented, StatStrip, Switch } from "../components/ui";
@@ -147,12 +148,11 @@ const KIND_BUCKET: Record<string, string> = {
 };
 
 export default function UsageView({ range, setRange }: { range: RangeId; setRange: (r: RangeId) => void }) {
-  // the clock ticks: a panel left open must not report yesterday's window
+  // the clock ticks: a panel left open must not report yesterday's window.
+  // It stops while a menu or a sheet covers the page and ticks once that
+  // closes (useOverlayInterval): nothing re-renders under a fixed card.
   const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 60_000);
-    return () => clearInterval(t);
-  }, []);
+  useOverlayInterval(() => setNow(new Date()), 60_000);
   // the range is the shell's: Usage and Insights read the same window
   const win = useMemo(() => resolveWindow(range, now), [range, now]);
 
@@ -176,16 +176,36 @@ export default function UsageView({ range, setRange }: { range: RangeId; setRang
   const [prev, setPrev] = useState<{ tokens: number; speed: number | null; period: string } | null>(null);
   const periodRef = useRef("");
 
+  // accounts: the first read on mount, then every 30 s, paused while a popup
+  // covers the page
+  const accountsAlive = useRef(true);
+  const loadAccounts = useCallback(
+    () =>
+      api
+        .accounts()
+        .then((r) => {
+          if (!accountsAlive.current) return;
+          setAccounts(r.accounts);
+          setQuotaReporters(r.quota_reporters ?? []);
+          setAccountsError(false);
+        })
+        .catch(() => {
+          if (accountsAlive.current) setAccountsError(true);
+        }),
+    [],
+  );
+  useOverlayInterval(loadAccounts, 30_000);
+
   useEffect(() => {
-    let dead = false;
-    const loadAccounts = () => api.accounts().then((r) => { if (!dead) { setAccounts(r.accounts); setQuotaReporters(r.quota_reporters ?? []); setAccountsError(false); } }).catch(() => { if (!dead) setAccountsError(true); });
+    accountsAlive.current = true;
     void loadAccounts();
-    const timer = window.setInterval(loadAccounts, 30_000);
     // null keeps the "revoked" tag honest: an unreadable key list is unknown
     api.keys().then(setKeys).catch(() => setKeys(null));
     api.models().then(setModels).catch(() => setModels([]));
-    return () => { dead = true; window.clearInterval(timer); };
-  }, []);
+    return () => {
+      accountsAlive.current = false;
+    };
+  }, [loadAccounts]);
 
   const reload = () => setNonce((n) => n + 1);
 

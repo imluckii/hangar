@@ -1,5 +1,6 @@
 import { axisTicks, tickEvery } from "./scale";
 import { AXIS_FONT, AXIS_FONT_SIZE, AXIS_CHAR_W, GRID_LINES, GRID_STROKE, BASELINE_STROKE, axisLabel } from "./theme";
+import { useDip } from "./useDip";
 import type { ReactNode } from "react";
 
 interface YGridProps {
@@ -12,23 +13,27 @@ interface YGridProps {
 
 /** The grid: a few faint horizontal hairlines, no verticals. The baseline is
  *  the one brighter line. Labels are mono, muted, and always compact — never
- *  a raw float off the tick division. */
+ *  a raw float off the tick division. A scale change moves the labels
+ *  through a dip (useDip): the lines keep their places, the words do not. */
 export function YGrid({ width, left, right, yMax, y }: YGridProps) {
   const x2 = Math.max(left, width - right);
+  const ticks = axisTicks(yMax, GRID_LINES);
+  const { shown, ref } = useDip(yMax, String(yMax));
+  const labels = axisTicks(shown, GRID_LINES);
   return (
     <>
-      {axisTicks(yMax, GRID_LINES).map((v) => {
+      {ticks.map((v, i) => {
         const yy = y(v);
         const baseline = v <= 0;
-        return (
-          <g key={v}>
-            <line x1={left} x2={x2} y1={yy} y2={yy} stroke={baseline ? BASELINE_STROKE : GRID_STROKE} strokeWidth={1} />
-            <text x={left - 8} y={yy + 4} textAnchor="end" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT} fill="var(--color-ink-3)">
-              {baseline ? "0" : axisLabel(v)}
-            </text>
-          </g>
-        );
+        return <line key={i} x1={left} x2={x2} y1={yy} y2={yy} stroke={baseline ? BASELINE_STROKE : GRID_STROKE} strokeWidth={1} />;
       })}
+      <g ref={ref}>
+        {ticks.map((v, i) => (
+          <text key={i} x={left - 8} y={y(v) + 4} textAnchor="end" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT} fill="var(--color-ink-3)">
+            {labels[i] <= 0 ? "0" : axisLabel(labels[i])}
+          </text>
+        ))}
+      </g>
     </>
   );
 }

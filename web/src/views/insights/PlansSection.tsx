@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Account, ForecastWindow, PlanLimitCycle, PlanLimitEvent, PlanLimitWindow, PlanLimits } from "../../api/types";
 import { displayAccountName } from "../../lib/identity";
 import { matchForecast } from "../../lib/forecast";
@@ -13,19 +13,58 @@ import {
   type PlanEventKind,
 } from "../../lib/insights";
 import { showMore } from "../../lib/fold";
+import { EASE_OUT, reducedMotion } from "../../lib/motion";
 import { lampBar, lampInk, quotaLamp } from "../../lib/palette";
 import { fmtCompact, fmtDayTime, fmtInt, fmtSpan, fmtStamp, resetSpan } from "../../lib/format";
 import { Empty, Fold, Glyph, ProviderIcon, QuotaWindowRow, RankRow } from "../../components/ui";
 import { ForecastLine } from "../../components/ForecastLine";
 
-/** Cycles on the first view of an opened window, changes on the first view
- *  of the timeline; the rest folds. */
+/** Cycles on the first view of an opened window, then one block of
+ *  CYCLE_STEP more per press; changes on the first view of the timeline fold. */
 const CYCLE_SHOWN = 8;
+const CYCLE_STEP = 50;
 const EVENT_SHOWN = 6;
 /** Collapsed, a folded list keeps one more row under the fade. */
 const PEEK_PX = 44;
 /** The engine's own cap on the changes it reports. */
 const EVENT_CAP = 50;
+
+/** A block of cycles. Its own hairline replaces the one `.row:not(:first-child)`
+ *  draws, which the first row of a block no longer gets. */
+const CYCLE_BLOCK = "relative before:absolute before:top-0 before:left-4 before:right-0 before:h-px before:bg-(--color-line)";
+
+/** The first `shown` cycles, in the blocks they mount by: the first view,
+ *  then `CYCLE_STEP` per press. */
+function cycleBlocks<T>(rows: readonly T[], shown: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < rows.length && i < shown; ) {
+    const end = Math.min(shown, i + (i === 0 ? CYCLE_SHOWN : CYCLE_STEP));
+    out.push(rows.slice(i, end));
+    i = end;
+  }
+  return out;
+}
+
+/**
+ * One block of cycles. A block that arrives by a press fades in, opacity
+ * only: `card-in` moves a transform, which makes a block this tall a
+ * composited layer to raster (a 60-140ms task per press in a headless
+ * measurement), and nothing that arrives has text changing under it. No
+ * fill: nothing can hold the block at its first keyframe.
+ */
+function CycleBlock({ index, children }: { index: number; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (index === 0 || !el || reducedMotion() || typeof el.animate !== "function") return;
+    el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: EASE_OUT });
+  }, [index]);
+  return (
+    <div ref={ref} className={CYCLE_BLOCK}>
+      {children}
+    </div>
+  );
+}
 
 /** The timeline's dots: a window appearing is a status, one leaving is an
  *  error-shaped loss, a length change is worth a look, and a rename changes
@@ -188,7 +227,10 @@ export function PlansSection({
  *  with when its cycle began and how many samples back it, and (when the
  *  engine can see it) the forecast of where this cycle's burn lands. Its
  *  completed cycles open in place: a 5-hour window holds well over a
- *  hundred in 30 days, so they are never dumped on the page. */
+ *  hundred in 30 days, so they are never dumped on the page. The first view
+ *  mounts a handful; each press mounts one more block, whole, with a short
+ *  entrance and no height animation (527 rows once unfolded 36,000px of
+ *  max-height, a long task per frame on a phone). */
 function PlanWindow({
   window: w,
   cycles,
@@ -201,12 +243,18 @@ function PlanWindow({
   now: number;
 }) {
   const [open, setOpen] = useState(false);
-  const [foldOpen, setFoldOpen] = useState(false);
+  /** How many cycles are mounted. */
+  const [shown, setShown] = useState(CYCLE_SHOWN);
   const id = useId();
   const since = tsMs(w.since_ts);
   const resetAt = tsMs(w.resets_at);
   const reset = Number.isFinite(resetAt) ? resetSpan((resetAt - now) / 1000) : "";
   const rows = cycles?.cycles ?? [];
+  const allShown = shown >= rows.length;
+  const toggleCycles = () => {
+    setOpen((v) => !v);
+    setShown(CYCLE_SHOWN); // every opening starts from the first view
+  };
 
   const cycleRow = (c: PlanLimitCycle) => {
     const from = tsMs(c.start_ts);
@@ -248,7 +296,7 @@ function PlanWindow({
             className="disclosure px-0! w-full"
             aria-expanded={open}
             aria-controls={open ? id : undefined}
-            onClick={() => setOpen((v) => !v)}
+            onClick={toggleCycles}
           >
             <Glyph name="chevron" />
             <span>{fmtInt(rows.length)} completed cycles</span>
@@ -257,17 +305,20 @@ function PlanWindow({
           {open && (
             <div id={id} className="hairtop -mx-4 mt-1">
               <p className="px-4 pb-2 text-caption text-ink-3">Newest first · peak fill, and the traffic inside each cycle</p>
-              {rows.slice(0, CYCLE_SHOWN).map(cycleRow)}
+              {cycleBlocks(rows, shown).map((block, bi) => (
+                <CycleBlock key={bi} index={bi}>
+                  {block.map(cycleRow)}
+                </CycleBlock>
+              ))}
               {rows.length > CYCLE_SHOWN && (
-                <Fold
-                  open={foldOpen}
-                  collapsedPx={PEEK_PX}
-                  moreLabel={showMore(rows.length - CYCLE_SHOWN, "cycle")}
-                  lessLabel="Show fewer"
-                  onToggle={() => setFoldOpen((v) => !v)}
+                <button
+                  type="button"
+                  className="link-btn"
+                  aria-expanded={allShown}
+                  onClick={() => setShown((n) => (n >= rows.length ? CYCLE_SHOWN : Math.min(rows.length, n + CYCLE_STEP)))}
                 >
-                  {rows.slice(CYCLE_SHOWN).map(cycleRow)}
-                </Fold>
+                  {allShown ? "Show fewer" : showMore(Math.min(CYCLE_STEP, rows.length - shown), "cycle")}
+                </button>
               )}
             </div>
           )}
