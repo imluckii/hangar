@@ -191,6 +191,25 @@ native rolling, weekly, and monthly quota windows. Management listings and
 calls honor the consumer key's account scope. Zen balance remains
 unverified.
 
+### Per-box relay whitelist
+
+An opencode config reaches hangar through a `opencode-go-relay` provider whose
+`models` map is the relay whitelist. A model hidden in the panel stays in that
+map as a dead entry that answers 404 `model is hidden`, so keep it in step
+with `scripts/ocgo-variants-sync.py` (stdlib Python; edits the JSONC text in
+place, every other byte untouched, backup written beside the file):
+
+- `--add-missing` adds panel-visible models the relay is missing.
+- `--prune-hidden` deletes the entries hangar hides: hidden rows of the admin
+  models response (`--panel-json` / `--panel-url`) plus `models.hidden`
+  entries from `--hangar-config`, qualified `opencode-go/<id>` or bare
+  `<id>`. Off by default; without it the stale ids are listed in one warning.
+- `--dry-run` reports, naming the ids it would remove, and writes nothing.
+
+Derive the whitelist from what hangar exposes right now, never from a stale
+snapshot. `python3 -m unittest discover -s scripts -p 'test_*.py'` runs the
+script's tests.
+
 ## Adding a provider
 
 The pattern providers follow: implement `provider.Provider` —
