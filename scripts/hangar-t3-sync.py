@@ -98,8 +98,9 @@ def apply(current, want):
 def main():
     base = os.environ.get("HANGAR_URL")
     key = os.environ.get("HANGAR_KEY")
-    if not key and os.environ.get("HANGAR_KEY_FILE"):
-        key = open(os.environ["HANGAR_KEY_FILE"]).read().strip()
+    key_file = os.environ.get("HANGAR_KEY_FILE")
+    if not key and key_file and os.path.isfile(key_file):
+        key = open(key_file).read().strip()
     if not base or not key:
         found_base, found_key = hangar_from_opencode()
         base = base or found_base

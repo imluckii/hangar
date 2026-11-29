@@ -200,6 +200,7 @@ func New(opts Options) *Server {
 	proxy := auth.ConsumerKeyAuth(s.keys)(http.HandlerFunc(s.handleProxy))
 	mux.Handle("GET /v1/models", xAPIKeyAuth(proxy))
 	mux.Handle("GET /models", xAPIKeyAuth(proxy)) // codex CLI hits {base}/models directly
+	mux.Handle("GET /v1/t3-model-preferences", xAPIKeyAuth(proxy)) // the t3 picker payload, see t3_sync.go
 	mux.Handle("POST /v1/chat/completions", proxy)
 	mux.Handle("POST /v1/responses", proxy)
 	// Websocket handshakes for the responses face arrive as GET + Upgrade;

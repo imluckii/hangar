@@ -303,7 +303,8 @@ func t3SameSet(a, b []string) bool {
 
 func t3SortedUniq(in []string) []string {
 	sort.Strings(in)
-	out := in[:0]
+	// Always non-nil: the API payload carries [] where nothing is hidden.
+	out := make([]string, 0, len(in))
 	for i, s := range in {
 		if i > 0 && s == in[i-1] {
 			continue

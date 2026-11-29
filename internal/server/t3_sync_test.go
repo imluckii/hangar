@@ -1,0 +1,51 @@
+package server_test
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"testing"
+
+	"github.com/imluckii/hangar/internal/config"
+)
+
+// GET /v1/t3-model-preferences hands t3-only machines the same per-driver
+// payload the local settings mirror writes.
+func TestT3ModelPreferencesEndpoint(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Models = &config.Models{Hidden: []string{"codex/gpt-6.1-sol", "zai/glm-5.3"}}
+	})
+	resp, err := http.Get(h.srv.URL + "/v1/t3-model-preferences")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	var got struct {
+		Instances map[string]struct {
+			Hidden        []string `json:"hidden"`
+			OwnedPrefixes []string `json:"owned_prefixes"`
+		} `json:"instances"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("decode: %v\n%s", err, raw)
+	}
+	codex := got.Instances["codex"]
+	if len(codex.Hidden) != 1 || codex.Hidden[0] != "gpt-6.1-sol" {
+		t.Fatalf("codex: %+v", codex)
+	}
+	// The harness wires only a codex account, so opencode fronts nothing
+	// here; the block mapping itself is covered in t3_sync_internal_test.go.
+	if oc, ok := got.Instances["opencode"]; !ok || oc.Hidden == nil {
+		t.Fatalf("opencode: %v %v", ok, oc)
+	}
+	if resp2, err := http.Post(h.srv.URL+"/v1/t3-model-preferences", "application/json", nil); err == nil {
+		resp2.Body.Close()
+		if resp2.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("POST status %d, want 405", resp2.StatusCode)
+		}
+	}
+}
