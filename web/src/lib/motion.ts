@@ -5,6 +5,8 @@
  * without leaving. Every scripted animation asks `reducedMotion()` first.
  */
 
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+
 /** Arrivals: a long, even deceleration with no overshoot. */
 export const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
 /** Departures: the mirror of EASE_OUT. */
@@ -12,6 +14,14 @@ export const EASE_IN = "cubic-bezier(0.5, 0, 0.75, 0.6)";
 
 export const reducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const subscribeReduced = (onChange: () => void) => {
+  const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+  mq.addEventListener("change", onChange);
+  return () => mq.removeEventListener("change", onChange);
+};
+/** The same setting, readable while rendering (it decides whether an exit exists at all). */
+const useReducedMotion = () => useSyncExternalStore(subscribeReduced, reducedMotion, () => false);
 
 /** True when Web Animations can run on this element. */
 export const canAnimate = (el: Element | null | undefined): el is HTMLElement =>
@@ -74,4 +84,260 @@ export function guardCssAnimations(): () => void {
   };
   document.addEventListener("animationstart", onStart, true);
   return () => document.removeEventListener("animationstart", onStart, true);
+}
+
+/**
+ * The page's scroll offset as of the last frame painted.
+ *
+ * A flip has to know where a thing stood on screen BEFORE the commit, and a
+ * scroll is the one movement that happens between commits. Read inside the
+ * commit's layout effect, before any rectangle does, this is still the offset
+ * the previous frame was painted with: the browser's scroll anchoring adjusts
+ * the offset during the commit's own layout and only reports it (a scroll
+ * event) a frame later. `scrollSettled()` takes that adjustment in.
+ */
+let paintedScroll: number | null = null;
+function trackScroll(): void {
+  if (paintedScroll !== null || typeof window === "undefined") return;
+  paintedScroll = window.scrollY;
+  window.addEventListener("scroll", () => {
+    paintedScroll = window.scrollY;
+  }, { passive: true });
+}
+export function scrollAtLastPaint(): number {
+  trackScroll();
+  return paintedScroll ?? 0;
+}
+/** After a commit's layout has been read: the offset it settled on. */
+export function scrollSettled(): void {
+  if (typeof window !== "undefined") paintedScroll = window.scrollY;
+}
+
+/** Web Animations exist on this page at all (constant for the page). */
+const WAAPI = typeof Element !== "undefined" && typeof Element.prototype.animate === "function";
+
+export interface FlowPresence {
+  /** The ref of the element that comes and goes: hand it to a child element
+   *  through a prop of this name (a `ref` prop read from an object is
+   *  something the React Compiler lint refuses at the call site). */
+  setNode: (node: HTMLElement | null) => void;
+  /** True while it must be in the DOM: present, or still on its way out. */
+  mounted: boolean;
+  /** True from the commit that ended its presence until its exit has run. */
+  leaving: boolean;
+}
+
+export interface FlowOptions {
+  /** The entrance, ms. */
+  enter?: number;
+  /** False when the element brings its own entrance (`card-in`): only the
+   *  content under it follows. */
+  rise?: boolean;
+  /** The exit fade, ms. */
+  exit?: number;
+  /** How long the content under it takes to follow, ms. */
+  follow?: number;
+  /** The entrance is over (at once, when nothing animates). */
+  onEntered?: () => void;
+}
+
+/** Arrive from just above; leave the way it came. */
+const RISE_IN: Keyframe[] = [{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }];
+const FALL_OUT: Keyframe = { opacity: 0, transform: "translateY(-6px)" };
+
+/**
+ * An element that comes and goes in normal flow: a notice strip, a banner, a
+ * disclosure's panel. It used to mount and unmount in one commit, shoving
+ * everything under it by its height in a single frame, both ways. Now it
+ * rises into place, and on leaving is pinned where it stood (out of the flow,
+ * untouchable, out of the accessibility tree) while it fades, then goes.
+ *
+ * The content after it follows, the way ledger rows and toasts do: a flip
+ * from where it stood to where the change in the flow put it. Its place a
+ * frame ago is read, never computed: for a departure it still stands there;
+ * for an arrival the newcomer is taken out of the flow for one reading. The
+ * browser's scroll anchoring is inside those readings, so content that
+ * anchoring kept still is left alone.
+ *
+ * Nothing here touches text under a fade: the element's own content is the
+ * caller's, and `onEntered` tells the caller when the entrance is over.
+ */
+export function useFlowPresence(present: boolean, options: FlowOptions = {}): FlowPresence {
+  const { enter = 200, exit = 150, follow = 260, rise = true } = options;
+  const onEntered = options.onEntered;
+  const reduced = useReducedMotion();
+  /** True from the moment the element is wanted until its exit has run its
+   *  course. Without an exit to play (reduced motion, no Web Animations) it
+   *  is simply taken off, in the very commit that ends it. */
+  const [held, setHeld] = useState(present);
+  if (present && !held) setHeld(true);
+  const leaving = !present && held && WAAPI && !reduced;
+  const mounted = present || leaving;
+
+  const node = useRef<HTMLElement | null>(null);
+  const ref = useCallback((el: HTMLElement | null) => {
+    node.current = el;
+  }, []);
+  /** none: not on screen; in: present; out: on its way. */
+  const phase = useRef<"none" | "in" | "out">("none");
+  const fade = useRef<Animation | null>(null);
+  const slides = useRef(new WeakMap<HTMLElement, Animation>());
+  const failsafe = useRef(0);
+  const entered = useRef(onEntered);
+  useLayoutEffect(() => {
+    entered.current = onEntered;
+  });
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(failsafe.current);
+      fade.current?.cancel();
+    },
+    [],
+  );
+
+  /** The children after `el` in its parent: what its place in the flow moves. */
+  const followers = (el: HTMLElement): HTMLElement[] => {
+    const out: HTMLElement[] = [];
+    for (let s = el.nextElementSibling; s; s = s.nextElementSibling) if (canAnimate(s)) out.push(s);
+    return out;
+  };
+  /** Each one slides from where it stood (`before`, viewport px) to where it
+   *  is laid out now. A slide still running is continued from its residual
+   *  offset, never restarted from a whole step back. */
+  const slide = (els: HTMLElement[], before: number[], can: boolean) => {
+    const residual = els.map((f) => {
+      const s = slides.current.get(f);
+      return s && s.playState === "running" ? currentTranslateY(f) : 0;
+    });
+    els.forEach((f, i) => {
+      if (!can) return;
+      const from = before[i] - (f.getBoundingClientRect().top - residual[i]);
+      if (Math.abs(from) < 1) return;
+      slides.current.get(f)?.cancel();
+      slides.current.set(
+        f,
+        f.animate([{ transform: `translateY(${from}px)` }, { transform: "none" }], { duration: follow, easing: EASE_OUT }),
+      );
+    });
+  };
+  /** Out of the flow, drawn exactly where it stood. The containing block is
+   *  found by measurement: a view is a query container, and containment makes
+   *  it, not the page, what an absolute box is placed against. */
+  const pin = (el: HTMLElement, r: DOMRect) => {
+    const s = el.style;
+    s.position = "absolute";
+    s.margin = "0";
+    s.top = "0";
+    s.left = "0";
+    s.width = `${r.width}px`;
+    const o = el.getBoundingClientRect();
+    s.top = `${r.top - o.top}px`;
+    s.left = `${r.left - o.left}px`;
+    s.zIndex = "1";
+  };
+  const unpin = (el: HTMLElement) => {
+    const s = el.style;
+    s.position = s.top = s.left = s.width = s.margin = s.zIndex = "";
+    el.inert = false;
+    el.removeAttribute("aria-hidden");
+  };
+  const arrive = (el: HTMLElement, can: boolean) => {
+    const after = followers(el);
+    if (after.length > 0) {
+      // one reading with the newcomer out of the flow is where the rest stood a frame ago
+      const position = el.style.position;
+      el.style.position = "absolute";
+      const before = after.map((f) => f.getBoundingClientRect().top);
+      el.style.position = position;
+      slide(after, before, can);
+    }
+    if (!can || !rise) {
+      entered.current?.();
+      return;
+    }
+    const a = el.animate(RISE_IN, { duration: enter, easing: EASE_OUT });
+    fade.current = a;
+    a.finished.then(
+      () => {
+        if (fade.current !== a) return;
+        fade.current = null;
+        entered.current?.();
+      },
+      () => {},
+    );
+  };
+  const depart = (el: HTMLElement, can: boolean) => {
+    const finish = () => {
+      window.clearTimeout(failsafe.current);
+      setHeld(false);
+    };
+    const r = el.getBoundingClientRect();
+    if (r.width === 0) {
+      // its view is not on screen: there is nothing to show of a leaving
+      failsafe.current = window.setTimeout(finish, 0);
+      return;
+    }
+    const after = followers(el);
+    const before = after.map((f) => f.getBoundingClientRect().top);
+    pin(el, r);
+    el.inert = true;
+    el.setAttribute("aria-hidden", "true");
+    slide(after, before, can);
+    if (!can) {
+      failsafe.current = window.setTimeout(finish, 0);
+      return;
+    }
+    // from wherever it is now (it may still be arriving)
+    const a = el.animate([currentPose(el), FALL_OUT], { duration: exit, easing: EASE_IN, fill: "forwards" });
+    fade.current = a;
+    a.onfinish = finish;
+    // a hidden tab can hold the animation's finish; the element still goes
+    failsafe.current = window.setTimeout(finish, 1000);
+  };
+  /** Wanted again mid-exit: back into the flow where it stands, not a remount. */
+  const returnToFlow = (el: HTMLElement, can: boolean) => {
+    const after = followers(el);
+    const before = after.map((f) => f.getBoundingClientRect().top);
+    const from = can ? currentPose(el) : null;
+    // read the pose first: cancelling drops it to the base styles
+    fade.current?.cancel();
+    fade.current = null;
+    window.clearTimeout(failsafe.current);
+    unpin(el);
+    slide(after, before, can);
+    // arriving a second time: it reports that too, once it is back in place
+    if (!from || (from.opacity === "1" && from.transform === "none")) {
+      entered.current?.();
+      return;
+    }
+    const back = el.animate([from, { opacity: 1, transform: "none" }], { duration: 180, easing: EASE_OUT });
+    back.finished.then(
+      () => entered.current?.(),
+      () => {},
+    );
+  };
+
+  // After every commit, before paint. The state of the last commit is kept
+  // in a ref because the same `leaving` can be committed many times.
+  useLayoutEffect(() => {
+    const el = node.current;
+    if (!el) {
+      phase.current = "none";
+      return;
+    }
+    const can = canAnimate(el) && !reduced;
+    if (leaving) {
+      if (phase.current !== "out") {
+        phase.current = "out";
+        depart(el, can);
+      }
+      return;
+    }
+    if (phase.current === "out") returnToFlow(el, can);
+    else if (phase.current === "none") arrive(el, can);
+    phase.current = "in";
+  });
+
+  return { setNode: ref, mounted, leaving };
 }
