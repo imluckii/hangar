@@ -2196,7 +2196,10 @@
 }
 @keyframes layer-in {
   from {
-    opacity: 0;
+    /* never from 0: Provider -> Model shares no layer keys, so the whole set
+       is replaced at once, and a fade from nothing left the plot blank for
+       the first frames. The new layers rise out of a half-visible state. */
+    opacity: 0.5;
   }
 }
 @keyframes chart-in {
