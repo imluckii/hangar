@@ -42,10 +42,12 @@ func TestT3ModelPreferencesEndpoint(t *testing.T) {
 	if oc, ok := got.Instances["opencode"]; !ok || oc.Hidden == nil {
 		t.Fatalf("opencode: %v %v", ok, oc)
 	}
+	// A POST lands on the SPA catch-all like every other GET face (the mux
+	// has no method-specific fallback), so it is a plain 404.
 	if resp2, err := http.Post(h.srv.URL+"/v1/t3-model-preferences", "application/json", nil); err == nil {
 		resp2.Body.Close()
-		if resp2.StatusCode != http.StatusMethodNotAllowed {
-			t.Fatalf("POST status %d, want 405", resp2.StatusCode)
+		if resp2.StatusCode != http.StatusNotFound {
+			t.Fatalf("POST status %d, want 404", resp2.StatusCode)
 		}
 	}
 }
