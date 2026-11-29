@@ -916,6 +916,7 @@ export function Sheet({
   action,
   onEscapeKey,
   beforeClose,
+  closeRequest,
   dismissible = true,
 }: {
   title: string;
@@ -940,6 +941,12 @@ export function Sheet({
    *  pass a maybe-close as `onClose`: the exit ran first, then the app asked
    *  "discard?", and the filled, inert panel trapped the screen for good. */
   beforeClose?: () => boolean;
+  /** The caller's own close, at a moment it chooses: increment it and the
+   *  sheet runs the same exit a gesture gets, then `onClose`. It is not a
+   *  gesture, so the busy lock (`dismissible`) does not hold it back - an
+   *  action that has just finished may still have its busy flag up for a
+   *  render - but `beforeClose` can still veto it. */
+  closeRequest?: number;
   /** False while an action is in flight: backdrop, X, Escape and drag no
    *  longer close it (a close that the caller would refuse left an invisible,
    *  inert sheet over the page until the action ended). */
@@ -1030,24 +1037,24 @@ export function Sheet({
     };
   }, []);
 
-  // Every user-initiated close (backdrop, X, Escape, drag) runs the exit
-  // animation first, then unmounts. A caller calling the raw onClose after
-  // its own async action closes instantly — that close is a consequence,
-  // not a gesture.
+  // Every close runs the exit animation first, then unmounts: the gestures
+  // (backdrop, X, Escape, drag, a route change) and the caller's own
+  // `closeRequest`. A caller that drops its state directly still closes in a
+  // pop, and the affirmative button of a confirm used to: an action that
+  // went through is as good a reason to leave as a gesture, and it leaves
+  // the same way.
   const closingRef = useRef(false);
-  /** Runs the exit and unmounts after it. False when the close was refused
-   *  (busy, or vetoed by `beforeClose`): the sheet is untouched, so a drag
-   *  that asked to close must settle back instead. */
-  const requestClose = useCallback((): boolean => {
-    if (closingRef.current || !dismissibleRef.current) return false;
-    if (beforeCloseRef.current && beforeCloseRef.current() === false) return false;
+  /** The exit itself, from wherever the panel is; `onClose` runs once it has
+   *  finished. The checks a close answers to are made before this (see
+   *  requestClose). */
+  const leave = useCallback(() => {
     closingRef.current = true;
     const panel = panelRef.current;
     const host = panel?.parentElement;
     const backdrop = host?.querySelector<HTMLElement>(".sheet-backdrop") ?? null;
     if (!panel || reducedMotion() || !canAnimate(panel)) {
       onCloseRef.current();
-      return true;
+      return;
     }
     // from the moment it starts leaving, the panel is a ghost: out of the
     // stack (the sheet under it returns to full size now), untouchable, and
@@ -1086,8 +1093,29 @@ export function Sheet({
       },
       Math.max(dur + 150, 1200),
     );
-    return true;
   }, []);
+
+  /** A gesture asking to close (backdrop, X, Escape, drag, a route change).
+   *  False when it was refused - the sheet is busy, or `beforeClose` vetoed
+   *  it - and the sheet is untouched, so a drag that asked must settle back
+   *  instead. */
+  const requestClose = useCallback((): boolean => {
+    if (closingRef.current || !dismissibleRef.current) return false;
+    if (beforeCloseRef.current && beforeCloseRef.current() === false) return false;
+    leave();
+    return true;
+  }, [leave]);
+
+  // The caller's close (see `closeRequest`): not a gesture, so the busy lock
+  // does not hold it back; the veto still can.
+  const seenCloseRequest = useRef(closeRequest);
+  useEffect(() => {
+    if (closeRequest === undefined || closeRequest === seenCloseRequest.current) return;
+    seenCloseRequest.current = closeRequest;
+    if (closingRef.current) return;
+    if (beforeCloseRef.current && beforeCloseRef.current() === false) return;
+    leave();
+  }, [closeRequest, leave]);
 
   // A route change (the phone's back gesture, a hash link) closes the top
   // sheet the way Escape does; sheets live outside the router, so without
@@ -1266,28 +1294,79 @@ export function ConfirmSheet({
   busyLabel?: string;
   busy?: boolean;
   destructive?: boolean;
-  onConfirm: () => void;
+  /** The decision. It may return a promise, which the sheet waits for (the
+   *  button shows its busy label meanwhile). `false`, or a rejection, means
+   *  "not done": the sheet stays open and the caller has already said why (a
+   *  toast). Anything else sends the sheet out through its exit, the one way
+   *  this panel ever leaves - the button used to drop it in a pop while its
+   *  own Cancel slid away. */
+  onConfirm: () => void | boolean | Promise<unknown>;
   onClose: () => void;
 }) {
+  /** The decision is still being carried out (its promise has not settled). */
+  const [pending, setPending] = useState(false);
+  /** A decision that did not go through: the button takes the focus back. */
+  const [refused, setRefused] = useState(0);
+  /** Bumped to send the sheet out through Sheet's own exit. */
+  const [leave, setLeave] = useState(0);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  });
+  // a button that was disabled while busy drops the focus to <body>; a sheet
+  // that stays open must not leave the keyboard nowhere
+  useEffect(() => {
+    if (refused) confirmRef.current?.focus({ preventScroll: true });
+  }, [refused, busy]);
+
+  const confirm = () => {
+    const outcome = onConfirm();
+    if (typeof outcome === "object" && outcome !== null && typeof outcome.then === "function") {
+      setPending(true);
+      outcome.then(
+        (value: unknown) => {
+          if (!mounted.current) return;
+          setPending(false);
+          if (value === false) setRefused((n) => n + 1);
+          else setLeave((n) => n + 1);
+        },
+        () => {
+          if (!mounted.current) return;
+          setPending(false);
+          setRefused((n) => n + 1);
+        },
+      );
+      return;
+    }
+    if (outcome === false) setRefused((n) => n + 1);
+    else setLeave((n) => n + 1);
+  };
+
   return (
     <Sheet
       title={title}
       onClose={onClose}
-      dismissible={!busy}
+      dismissible={!busy && !pending}
+      closeRequest={leave}
       label={title}
       closeLabel=""
       footer={(close) => (
         <>
-          <button type="button" className="btn btn-secondary btn-full" onClick={close} disabled={busy}>
+          <button type="button" className="btn btn-secondary btn-full" onClick={close} disabled={busy || pending}>
             Cancel
           </button>
           <button
+            ref={confirmRef}
             type="button"
             className={`btn btn-full ${destructive ? "btn-confirm-danger" : "btn-primary"}`}
-            onClick={onConfirm}
-            disabled={busy}
+            onClick={confirm}
+            disabled={busy || pending}
           >
-            {busy && busyLabel ? busyLabel : confirmLabel}
+            {busy || pending ? busyLabel ?? confirmLabel : confirmLabel}
           </button>
         </>
       )}

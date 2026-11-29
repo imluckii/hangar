@@ -204,14 +204,18 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
   const [confirm, setConfirm] = useState<Account | null>(null);
   const [detail, setDetail] = useState<Account | null>(null);
 
-  const act = async (id: string, done: string, fn: () => Promise<unknown>) => {
+  /** One account action. Resolves false when it did not go through (the
+   *  toast has said why), so a confirm that asked with it stays open. */
+  const act = async (id: string, done: string, fn: () => Promise<unknown>): Promise<boolean> => {
     setBusyId(id);
     try {
       await fn();
       toast("ok", done);
       reload();
+      return true;
     } catch (e) {
       toast("err", errText(e, "That did not go through"));
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -334,14 +338,12 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
         <ConfirmSheet
           title={`Remove ${displayAccountName(confirm.label, confirm.provider)}?`}
           message="Its traffic stops now. Requests already routed to it finish; nothing new is sent."
-          confirmLabel={busyId === confirm.id ? "Removing…" : "Remove"}
+          confirmLabel="Remove"
+          busyLabel="Removing…"
           busy={busyId === confirm.id}
           onClose={() => setConfirm(null)}
-          onConfirm={() => {
-            const a = confirm;
-            setConfirm(null);
-            void act(a.id, "Account removed", () => api.deleteAccount(a.id));
-          }}
+          // the confirm leaves through its own exit once this resolves
+          onConfirm={() => act(confirm.id, "Account removed", () => api.deleteAccount(confirm.id))}
         />
       )}
     </>
@@ -808,33 +810,36 @@ function KeysSection(
     return () => clearTimeout(timer);
   }, [minted]);
 
-  const create = async (force = false) => {
+  /** Mints a key. Resolves false when none was made (the toast has said
+   *  why), so the "create another key?" confirm that asked stays open. */
+  const create = async (force = false): Promise<boolean> => {
     const wanted = name.trim();
     if (!wanted) {
       toast("err", "Give the key a name first");
-      return;
+      return false;
     }
     if (res.data?.some((k) => k.name === wanted)) {
       toast("err", `A key named ${wanted} already exists. Pick another name`);
-      return;
+      return false;
     }
     if (minted && !force) {
       setOverwrite(true);
-      return;
+      return false;
     }
     setBusy(true);
     try {
       const r = await api.mintKey(wanted);
       setMinted({ raw: r.raw, name: wanted });
       setCopied(false);
-      setOverwrite(false);
       setName("");
       setCreating(false);
       toast("ok", `Key ${wanted} created`);
       reload();
+      return true;
     } catch (e) {
       const raw = errText(e, "Could not create the key");
       toast("err", /duplicate name/i.test(raw) ? `A key named ${wanted} already exists. Pick another name` : raw);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -850,17 +855,20 @@ function KeysSection(
     }
   };
 
-  const act = async (keyName: string, done: string, fn: () => Promise<unknown>) => {
+  /** One key action. Resolves false when it did not go through (the toast
+   *  has said why), so a confirm that asked with it stays open. */
+  const act = async (keyName: string, done: string, fn: () => Promise<unknown>): Promise<boolean> => {
     setBusyKey(keyName);
     try {
       await fn();
       toast("ok", done);
       reload();
+      return true;
     } catch (e) {
       toast("err", errText(e, "That did not go through"));
+      return false;
     } finally {
       setBusyKey(null);
-      setConfirmRevoke(null);
     }
   };
 
@@ -998,13 +1006,12 @@ function KeysSection(
               : "Creating another key replaces the one on screen."
           }
           confirmLabel="Create anyway"
+          busyLabel="Creating…"
           destructive={false}
           busy={busy}
           onClose={() => setOverwrite(false)}
-          onConfirm={() => {
-            setOverwrite(false);
-            void create(true);
-          }}
+          // the confirm leaves through its own exit once this resolves
+          onConfirm={() => create(true)}
         />
       )}
 
@@ -1025,10 +1032,12 @@ function KeysSection(
         <ConfirmSheet
           title={`Revoke ${displayKeyName(confirmRevoke.name)}?`}
           message="Anything using it starts failing. This cannot be undone."
-          confirmLabel={busyKey === confirmRevoke.name ? "Revoking…" : "Revoke"}
+          confirmLabel="Revoke"
+          busyLabel="Revoking…"
           busy={busyKey === confirmRevoke.name}
           onClose={() => setConfirmRevoke(null)}
-          onConfirm={() => void act(confirmRevoke.name, "Key revoked", () => api.revokeKey(confirmRevoke.name))}
+          // the confirm leaves through its own exit once this resolves
+          onConfirm={() => act(confirmRevoke.name, "Key revoked", () => api.revokeKey(confirmRevoke.name))}
         />
       )}
     </>
@@ -1051,17 +1060,20 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
   const [confirm, setConfirm] = useState<Environment | null>(null);
   const [detail, setDetail] = useState<Environment | null>(null);
 
-  const remove = async (env: Environment) => {
+  /** Resolves false when the environment stayed (the toast has said why), so
+   *  the confirm that asked stays open. */
+  const remove = async (env: Environment): Promise<boolean> => {
     setBusyId(env.id);
     try {
       const reply = (await api.deleteEnvironment(env.id)) as { key_revoked?: boolean } | undefined;
       toast("ok", reply?.key_revoked ? "Environment removed, its consumer key was revoked" : "Environment removed");
       onRemoved();
+      return true;
     } catch (e) {
       toast("err", errText(e, "Could not remove the environment"));
+      return false;
     } finally {
       setBusyId(null);
-      setConfirm(null);
     }
   };
 
@@ -1144,10 +1156,12 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
         <ConfirmSheet
           title={`Remove ${displayEnvironmentName(confirm.name)}?`}
           message="Its consumer key is revoked and the machine stops reporting."
-          confirmLabel={busyId === confirm.id ? "Removing…" : "Remove"}
+          confirmLabel="Remove"
+          busyLabel="Removing…"
           busy={busyId === confirm.id}
           onClose={() => setConfirm(null)}
-          onConfirm={() => void remove(confirm)}
+          // the confirm leaves through its own exit once this resolves
+          onConfirm={() => remove(confirm)}
         />
       )}
     </>
@@ -1168,6 +1182,13 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<string>("all");
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  /** Bumped to send the drawer out through its own exit (see Sheet's
+   *  `closeRequest`): after a save went through, and after the discard
+   *  confirm has finished leaving. */
+  const [drawerClose, setDrawerClose] = useState(0);
+  /** Set by Discard; read when the confirm has left, so only that close (not
+   *  Cancel, Escape or the backdrop) takes the drawer with it. */
+  const discardChosen = useRef(false);
 
   const catalog = res.data?.models ?? NO_MODELS;
   const unknownHidden = res.data?.unknown_hidden ?? NO_IDS;
@@ -1234,7 +1255,9 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
       setDraft(new Map());
       toast("ok", `${count(hide.length + show.length, "model")} updated`);
       void res.load(); // refresh the catalog itself
-      setDrawer(false);
+      // the draft is gone, so `beforeClose` lets the drawer leave - through
+      // its exit, not in a pop behind the toast
+      setDrawerClose((n) => n + 1);
     } catch (e) {
       setSaveError(errText(e, "Could not save visibility"));
     } finally {
@@ -1329,6 +1352,7 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
           sub={`${visibleCount} of ${catalog.length} enabled${draft.size > 0 ? ` · ${draft.size} unsaved` : ""}`}
           onClose={requestClose}
           beforeClose={beforeClose}
+          closeRequest={drawerClose}
           label="Model visibility"
           action={{
             label: saving ? "Saving…" : draft.size > 0 ? `Save (${draft.size})` : "Save",
@@ -1387,11 +1411,19 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
           message={`${draft.size} unsaved ${draft.size === 1 ? "change" : "changes"} will be lost.`}
           confirmLabel="Discard"
           busy={saving}
-          onClose={() => setConfirmDiscard(false)}
-          onConfirm={() => {
-            setDraft(new Map());
+          onClose={() => {
             setConfirmDiscard(false);
-            setDrawer(false);
+            // the confirm has left; now the drawer does, the same way
+            if (discardChosen.current) {
+              discardChosen.current = false;
+              setDrawerClose((n) => n + 1);
+            }
+          }}
+          onConfirm={() => {
+            // cleared first, so the drawer's `beforeClose` lets the close
+            // through once the confirm has gone
+            discardChosen.current = true;
+            setDraft(new Map());
           }}
         />
       )}
