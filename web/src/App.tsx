@@ -400,7 +400,7 @@ function Sidebar({ view, setView }: { view: Shell; setView: (v: Shell) => void }
     const row = navRef.current?.querySelectorAll<HTMLElement>(".nav-row")[index];
     // hidden (a phone width) the rows have no box: keep the last place
     if (!row || row.offsetHeight === 0) return;
-    const y = row.offsetTop;
+    const y = row.offsetTop + 9; // the bar is inset 9px like the row's old ::before, centred
     const h = row.offsetHeight - 18;
     setLamp((prev) => (prev && prev.y === y && prev.h === h ? prev : { y, h }));
   }, [index]);
@@ -467,15 +467,6 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
     setLamp((prev) => (prev === x ? prev : x));
   }, [index]);
 
-  useLayoutEffect(place, [place]);
-  useEffect(() => {
-    const nav = navRef.current;
-    if (!nav || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(place);
-    ro.observe(nav);
-    return () => ro.disconnect();
-  }, [place]);
-
   const [hidden, setHidden] = useState(() => {
     try {
       return localStorage.getItem("hangar.dock") === "hidden";
@@ -483,13 +474,52 @@ function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void })
       return false;
     }
   });
+  // The dock unmounts while hidden and comes back as a NEW element, so every
+  // placement effect must also key on `hidden`: a `place` whose identity did
+  // not change never re-ran, the observer stayed on the dead node, and the
+  // lamp was missing after a reload with the dock hidden, sat a bay off
+  // after a hash change while hidden, and drifted on resize after any
+  // hide/show (audit 2026-11-29). A hidden dock also drops its lamp state so
+  // a stale position is never rendered on the way back.
+  useEffect(() => {
+    if (hidden) setLamp(null);
+  }, [hidden]);
+  useLayoutEffect(place, [place, hidden]);
+  // `hidden` is a dependency on purpose: the dock unmounts while hidden and
+  // comes back as a new element, and an observer left on the old one never
+  // saw a resize again (the lamp then sat a few pixels off after a rotation)
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(place);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, [place, hidden]);
   // collapsing animates the dock off-screen first; only then does it unmount.
   // Showing it again must also clear `closing`, or the dock remounts with the
   // closing transform still on it: off-screen, unclickable, for good.
   const [closing, setClosing] = useState(false);
+  // Hide: the dock slides out on its CSS transition and unmounts when that
+  // transition ENDS (a fixed timer killed it 30 ms early and left the corner
+  // empty before the chip appeared); the timer stays only as a failsafe.
   const hide = () => {
     setClosing(true);
-    setTimeout(() => setHidden(true), 230);
+    const nav = navRef.current;
+    const done = () => setHidden(true);
+    if (!nav) {
+      setTimeout(done, 230);
+      return;
+    }
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      done();
+    };
+    nav.addEventListener("transitionend", (e) => {
+      if (e.target === nav && e.propertyName === "transform") finish();
+    }, { once: true });
+    setTimeout(finish, 320);
   };
   const show = () => {
     setClosing(false);

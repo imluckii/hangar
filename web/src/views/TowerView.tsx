@@ -5,7 +5,7 @@ import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, providerLabel, tailCode } from "../lib/palette";
 import { Empty, Glyph, MenuButton, ProviderIcon, SearchField, Segmented, Skeleton, TailCode } from "../components/ui";
 import { displayKeyName } from "../lib/identity";
-import { EASE_OUT, canAnimate, reducedMotion } from "../lib/motion";
+import { EASE_OUT, canAnimate, currentTranslateY, reducedMotion } from "../lib/motion";
 
 /** Rows the feed keeps. */
 const CAP = 150;
@@ -239,31 +239,48 @@ export default function TowerView() {
   const activeFilterCount =
     (providerFilter ? 1 : 0) + (envFilter ? 1 : 0) + (modelFilter ? 1 : 0);
 
-  // The ledger makes room: when a request lands at the top, the rows under
-  // it have moved down by the time React commits, and this slides each one
-  // from where it was to where it is now (a flip), instead of the whole list
-  // jumping. Positions are layout offsets (offsetTop), so a scroll never
-  // reads as movement; a hidden view has no layout and resets the memory.
+  // The ledger makes room: when a request lands, the rows under it have moved
+  // by the time React commits, and this slides each one from where it was to
+  // where it is now (a flip), instead of the whole list jumping. Two readings
+  // per row, both needed (audit 2026-11-29): the LAYOUT offset is the amount
+  // to slide (scroll-independent), and the settled SCREEN position decides
+  // whether to slide at all - the browser's scroll anchoring keeps the rows
+  // in view still when the arrival lands above the viewport, and a flip there
+  // moved them a second time (a row up, then back). Screen positions alone
+  // misread a user's scroll as movement. Only a top row never seen before
+  // counts as an arrival (also at the row cap, where the count does not
+  // change); a slide still running is restarted from its residual offset,
+  // not from a whole row height. A hidden view has no layout and resets.
   const feedRef = useRef<HTMLDivElement>(null);
-  const places = useRef(new Map<string, number>());
+  const places = useRef(new Map<string, { layout: number; screen: number }>());
   const slides = useRef(new WeakMap<Element, Animation>());
+  const lastTopKey = useRef<string | null>(null);
   useLayoutEffect(() => {
     const feed = feedRef.current;
     if (!feed) return;
     if (feed.offsetParent === null) {
       places.current.clear();
+      lastTopKey.current = null;
       return;
     }
-    const next = new Map<string, number>();
-    for (const row of feed.querySelectorAll<HTMLElement>("[data-key]")) {
+    const rows = [...feed.querySelectorAll<HTMLElement>("[data-key]")];
+    const topKey = rows[0]?.dataset.key ?? null;
+    const arrived = lastTopKey.current !== null && topKey !== null && topKey !== lastTopKey.current && !places.current.has(topKey);
+    lastTopKey.current = topKey;
+    const next = new Map<string, { layout: number; screen: number }>();
+    for (const row of rows) {
       const key = row.dataset.key!;
-      const top = row.offsetTop;
+      const layout = row.offsetTop;
+      const running = slides.current.get(row);
+      const residual = running ? currentTranslateY(row) : 0;
+      const screen = row.getBoundingClientRect().top - residual; // where it settles
       const prev = places.current.get(key);
-      next.set(key, top);
-      if (prev === undefined || prev === top || reducedMotion() || !canAnimate(row)) continue;
-      slides.current.get(row)?.cancel();
-      const a = row.animate([{ transform: `translateY(${prev - top}px)` }, { transform: "none" }], {
-        duration: 340,
+      next.set(key, { layout, screen });
+      if (!arrived || !prev || reducedMotion() || !canAnimate(row)) continue;
+      if (Math.abs(prev.screen - screen) < 1) continue; // anchoring kept it still
+      running?.cancel();
+      const a = row.animate([{ transform: `translateY(${prev.layout - layout + residual}px)` }, { transform: "none" }], {
+        duration: running ? 220 : 340,
         easing: EASE_OUT,
       });
       slides.current.set(row, a);

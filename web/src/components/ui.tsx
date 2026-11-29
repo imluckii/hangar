@@ -613,11 +613,15 @@ export function MenuButton({
     window.clearTimeout(exitTimer.current);
     const card = cardRef.current;
     if (!card) return;
+    // the pose is read BEFORE the exit is cancelled: cancelling first drops
+    // the card to its base styles, and the turn-around then snapped from
+    // half-faded to full instead of continuing from where it was
+    const from = currentPose(card);
     cancelScripts(card);
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([currentPose(card), { opacity: 1, transform: "none" }], { duration: 180, easing: EASE_OUT });
+      card.animate([from, { opacity: 1, transform: "none" }], { duration: 180, easing: EASE_OUT });
     }
   };
 
