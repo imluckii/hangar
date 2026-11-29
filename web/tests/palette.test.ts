@@ -8,6 +8,10 @@ test("tail codes compress model ids to registration marks", () => {
   assert.equal(tailCode("grok-4.7"), "4.7");
   assert.equal(tailCode("muse-ember-1.0"), "EMBER 1.0");
   assert.equal(tailCode("opencode-go/pulse-alpha-free"), "PULSE ALPHA");
+  // a vendor namespace is routing chrome, never part of the model's name
+  assert.equal(tailCode("zai-org/GLM-5.3-Flash"), "5.3 FLASH");
+  assert.equal(tailCode("tinygrad/zai-org/GLM-5.3-Flash"), "5.3 FLASH");
+  assert.equal(tailCode("qwen/Qwen3.8-Flash-Next"), "3.8 FLASH NEXT");
   assert.equal(tailCode(""), "—");
 });
 

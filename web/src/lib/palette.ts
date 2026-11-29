@@ -66,15 +66,20 @@ export const lampInk: Record<Lamp, string> = {
  *   grok-4.7             -> 4.7
  *   muse-ember-1.0       -> EMBER 1.0
  *   opencode-go/pulse-alpha-free -> PULSE ALPHA
+ *   zai-org/GLM-5.3-Flash -> 5.3 FLASH   (a vendor namespace is never the name)
+ *   qwen/Qwen3.8-Flash-Next -> 3.8 FLASH NEXT
  */
 export function tailCode(modelId: string): string {
   if (!modelId) return "—";
   let id = modelId.toLowerCase();
-  id = id.replace(/^(opencode-go|openai|anthropic|zai|grok)\//, "");
+  // every leading vendor namespace (openai/, opencode-go/, zai-org/,
+  // tinygrad/zai-org/) is routing chrome: the model keeps its own name
+  // whichever path served it, so it renders like its siblings on other pools
+  id = id.replace(/^([a-z0-9][a-z0-9.-]*\/)+/, "");
   id = id.replace(/^(gpt|glm|grok|deepseek|gemini|claude|mimo)-/, "");
   id = id.replace(/^muse-/, "").replace(/-free$/, "");
   id = id.replace(/(^|-)codex(-|$)/g, "$1$2"); // codex-auto-review -> auto-review
-  id = id.replace(/^gpt/, "");
+  id = id.replace(/^gpt|^qwen/, "");
   id = id.replace(/^v?(\d)/, "$1");
   const code = id
     .split("-")
