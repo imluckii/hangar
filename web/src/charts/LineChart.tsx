@@ -2,7 +2,7 @@ import { useId, useEffect, useMemo, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, clampHover } from "./scale";
 import { runPath, type Point } from "./smooth";
-import { CHART_MARGIN, AXIS_FONT, AXIS_FONT_SIZE, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, axisLeft, monoWidth } from "./theme";
+import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, axisLeft } from "./theme";
 import { GRID_LINES } from "./theme";
 import { useMeasure } from "./useMeasure";
 import { ProviderIcon } from "../components/ui";
@@ -30,14 +30,10 @@ interface Props {
 const hasValue = (v: number | null | undefined): v is number =>
   typeof v === "number" && Number.isFinite(v);
 
-/** 16px between two names in the label column, at 12px mono. */
-const LABEL_STEP = 16;
-
 /**
- * Multi-line chart: one 2px line per series, and no legend to match by eye —
- *  each line names itself in a column just past the plot's right edge, at
- *  the height where it ends. A series with nothing in the range still names
- *  itself there, dimmed, so a pinned model never silently vanishes.
+ * Multi-line chart: one 2px line per series. The plot takes the whole width
+ * — names live in the legend row the caller renders above it (same key as
+ * the stacked chart), never in a column that eats the plot.
  */
 export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
@@ -59,13 +55,9 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
     [lines],
   );
 
-  // A series with nothing in the range names itself "… · no data" where the
-  // column has room for those words; on a narrow chart the dimmed name alone
-  // says it (its tooltip spells it out).
-  const empty = new Set(lines.filter((l) => !l.values.some(hasValue)).map((l) => l.key));
-  const saysNoData = empty.size > 0 && width >= 600;
-  const labelW = Math.max(48, ...lines.map((l) => monoWidth(l.label + (saysNoData && empty.has(l.key) ? " · no data" : ""))));
-  const m = { ...CHART_MARGIN, left: axisLeft(yMax, GRID_LINES), right: Math.min(176, Math.round(labelW) + 20) };
+  // the y-axis gutter sizes to its labels; the plot runs to the card's right
+  // edge (names live in the legend row, not in a column beside the plot)
+  const m = { ...CHART_MARGIN, left: axisLeft(yMax, GRID_LINES) };
   const plotW = Math.max(0, width - m.left - m.right);
   const plotH = Math.max(1, height - m.top - m.bottom);
   const band = groups.length ? plotW / groups.length : plotW;
@@ -95,37 +87,6 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
       return { key: l.key, color: seriesColor(l.color), runs };
     });
   }, [lines, groups.length, band, yMax, plotH, m.left, m.top]);
-
-  // the name column: each line's name sits at the height where the line ends,
-  // nudged apart where two end together and clamped inside the plot
-  const endLabels = useMemo(() => {
-    const pts = series
-      .filter((s) => s.runs.length > 0)
-      .map((s) => {
-        const run = s.runs[s.runs.length - 1];
-        const label = lines.find((l) => l.key === s.key)?.label ?? s.key;
-        return { key: s.key, color: s.color, label, y: run[run.length - 1].y, dim: false };
-      })
-      .sort((a, b) => a.y - b.y);
-    const noData = series
-      .filter((s) => s.runs.length === 0)
-      .map((s, i) => ({
-        key: s.key,
-        color: s.color,
-        label: lines.find((l) => l.key === s.key)?.label ?? s.key,
-        y: m.top + i * LABEL_STEP,
-        dim: true,
-      }));
-    const min = m.top + noData.length * LABEL_STEP;
-    const max = m.top + plotH - 2;
-    let prev = -Infinity;
-    for (const p of pts) {
-      const yy = Math.max(min, Math.min(max, p.y));
-      p.y = Math.max(yy, prev + LABEL_STEP);
-      prev = p.y;
-    }
-    return [...noData, ...pts];
-  }, [series, lines, m.top, plotH]);
 
   // stale hover after a data change (31 → 30 buckets) would point off-canvas,
   // so the index is tagged with the bucket signature and discarded on change
@@ -189,8 +150,6 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
     }
   }
 
-  const labelX = width - m.right + 12;
-
   return (
     <div
       ref={wrapRef}
@@ -223,25 +182,6 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
                 />
               ))}
             </g>
-          ))}
-
-          {/* each line names itself in the column past the plot */}
-          {endLabels.map((p) => (
-            <text
-              key={p.key}
-              x={labelX}
-              y={p.y + 4}
-              textAnchor="start"
-              fontSize={AXIS_FONT_SIZE}
-              fontFamily={AXIS_FONT}
-              fontWeight={500}
-              fill={p.color}
-              opacity={active == null ? (p.dim ? 0.5 : 1) : p.dim ? 0.35 : 0.7}
-              style={{ transition: "opacity var(--motion-fast) var(--ease-out)" }}
-            >
-              {p.dim && saysNoData ? `${p.label} · no data` : p.label}
-              {p.dim && !saysNoData && <title>{`${p.label}: no data in this range`}</title>}
-            </text>
           ))}
 
           {active != null && (

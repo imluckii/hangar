@@ -880,8 +880,8 @@ function Body({
       </section>
 
       {/* 3 + 4 · response time beside quota — a wide chart next to a narrow
-          list of meters. Each line names itself where it ends, so there is
-          no legend to match by eye. */}
+          list of meters. The lines are keyed by the legend row above the
+          plot; the plot itself keeps the whole card width. */}
       <div className="duo">
         {speedLines.length > 0 && (
           <section className="sec sec--fill span-7 card-in" style={{ animationDelay: "80ms" }}>
@@ -900,6 +900,24 @@ function Body({
             </div>
             <ChartCard>
               {speedMetric === "ttft" && <p className="text-caption text-ink-3 mb-2">May include non-streaming samples</p>}
+              {/* the key, same row style as the Usage chart's: the plot below
+                  keeps the whole card width for its lines */}
+              <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-caption text-ink-2">
+                {speedLines.map((line) => {
+                  const measured = line.values.some((v) => typeof v === "number" && Number.isFinite(v));
+                  return (
+                    <span
+                      key={line.key}
+                      className="flex items-center gap-2"
+                      style={{ opacity: measured ? 1 : 0.5 }}
+                      title={measured ? undefined : `${line.label}: no data in this range`}
+                    >
+                      <ProviderIcon provider={line.icon ?? "other"} size={12} color={line.color} />
+                      {line.label}
+                    </span>
+                  );
+                })}
+              </div>
               <SpeedChart
                 groups={groups}
                 lines={speedLines}
