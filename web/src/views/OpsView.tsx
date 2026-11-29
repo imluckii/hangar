@@ -34,11 +34,31 @@ export default function OpsView() {
   const loadSettings = settings.load;
   const loadStatus = status.load;
 
+  // The 30s refresh holds while a sheet is open: rows that change under a
+  // composited overlay (the backdrop, the veil of a sheet under another) can
+  // leave stale tiles on the owner's Android, and nothing behind a sheet
+  // needs the refresh that second. It runs once as soon as the last sheet
+  // has gone, so nothing waits for the next tick.
+  const held = useRef(false);
   const poll = useCallback(() => {
+    if (document.querySelector(".sheet-panel")) {
+      held.current = true;
+      return;
+    }
+    held.current = false;
     void loadAccounts();
     void loadKeys();
     void loadEnvs();
   }, [loadAccounts, loadKeys, loadEnvs]);
+  useEffect(() => {
+    // sheets are portalled straight under <body>, so its own children changing
+    // is one sheet mounting or leaving and nothing else on the page
+    const sheets = new MutationObserver(() => {
+      if (held.current && !document.querySelector(".sheet-panel")) poll();
+    });
+    sheets.observe(document.body, { childList: true });
+    return () => sheets.disconnect();
+  }, [poll]);
 
   useEffect(() => {
     void loadAccounts();
