@@ -11,7 +11,14 @@ function useSize<T extends HTMLElement>(): [React.RefObject<T | null>, number, n
     if (seed.width > 0) setSize({ w: Math.round(seed.width), h: Math.round(seed.height) });
     const ro = new ResizeObserver((entries) => {
       const r = entries[0]?.contentRect;
-      if (r) setSize({ w: Math.round(r.width), h: Math.round(r.height) });
+      // A view hidden with display: none reports 0x0. Adopting that unmounted
+      // every chart (the svg renders only once width > 0), so coming back to
+      // the view re-created them and replayed chart-in and every layer-in:
+      // the flicker the owner reported on 2026-11-28. The last real size is
+      // kept; the first callback after the view is shown again carries the
+      // current size.
+      if (!r || r.width <= 0) return;
+      setSize({ w: Math.round(r.width), h: Math.round(r.height) });
     });
     ro.observe(el);
     return () => ro.disconnect();
