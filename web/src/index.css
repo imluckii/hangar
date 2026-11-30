@@ -2475,3 +2475,44 @@
     right: 8px;
   }
 }
+
+/* ---------- accounts: the fill-first drag order (Ops > Accounts) ---------- */
+
+/* a row with a drag handle: the link keeps the row's own layout, the handle
+   takes the pointer and never lets the page scroll under a drag */
+.row-account {
+  gap: 4px;
+  transition: transform 160ms var(--ease-out);
+}
+.row-account.row--dragging {
+  transition: none;
+  z-index: 2;
+  background: var(--color-raised);
+  box-shadow: 0 0 0 1px var(--color-line-2), 0 8px 24px rgb(0 0 0 / 0.4);
+}
+.row-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  text-align: left;
+}
+.drag-handle {
+  flex: none;
+  width: 36px;
+  height: 44px;
+  margin-left: -8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-ctrl);
+  color: var(--color-ink-3);
+  cursor: grab;
+  touch-action: none;
+}
+.drag-handle:active {
+  cursor: grabbing;
+  color: var(--color-ink-2);
+}

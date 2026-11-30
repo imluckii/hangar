@@ -213,6 +213,14 @@ func (s *Server) handleAdminAccountRemove(w http.ResponseWriter, r *http.Request
 			out = append(out, a)
 		}
 		c.Accounts = out
+		// the drag order names ids; a removed one must not keep validating
+		order := c.Routing.AccountOrder[:0]
+		for _, oid := range c.Routing.AccountOrder {
+			if oid != id {
+				order = append(order, oid)
+			}
+		}
+		c.Routing.AccountOrder = order
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")

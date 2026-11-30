@@ -115,6 +115,10 @@ type Routing struct {
 	SessionAffinity bool     `yaml:"session_affinity"`
 	AffinityTTL     Duration `yaml:"affinity_ttl"`
 	Failover        Failover `yaml:"failover"`
+	// AccountOrder is the fill-first order by account id, as arranged by
+	// hand in the panel (drag and drop). Accounts it does not name follow
+	// in name order, so an account added later still has a place.
+	AccountOrder []string `yaml:"account_order,omitempty" json:"account_order"`
 }
 
 // HoldThrottle holds a request that tripped a short-lived per-minute
@@ -511,6 +515,16 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("%s.accounts[%d]: unknown account id %q", path, j, id)
 			}
 		}
+	}
+	seenOrder := map[string]bool{}
+	for i, id := range c.Routing.AccountOrder {
+		if _, ok := seenAccount[id]; !ok {
+			return fmt.Errorf("routing.account_order[%d]: unknown account id %q", i, id)
+		}
+		if seenOrder[id] {
+			return fmt.Errorf("routing.account_order[%d]: duplicate account id %q", i, id)
+		}
+		seenOrder[id] = true
 	}
 
 	if c.Usage.Retention.D() < 0 {

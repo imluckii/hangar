@@ -520,10 +520,18 @@ type routingDTO struct {
 	SessionAffinity bool        `json:"session_affinity"`
 	AffinityTTL     string      `json:"affinity_ttl"`
 	Failover        failoverDTO `json:"failover"`
+	// AccountOrder is the fill-first order by account id, as dragged in the
+	// panel. Always a list (never null) so the panel can move through it.
+	AccountOrder []string `json:"account_order"`
 }
 
 func routingToDTO(rt config.Routing) routingDTO {
+	order := rt.AccountOrder
+	if order == nil {
+		order = []string{}
+	}
 	return routingDTO{
+		AccountOrder:    order,
 		Strategy:        rt.Strategy,
 		SessionAffinity: rt.SessionAffinity,
 		AffinityTTL:     rt.AffinityTTL.D().String(),
@@ -570,6 +578,7 @@ func (s *Server) handleAdminRoutingPut(w http.ResponseWriter, r *http.Request) {
 		Strategy:        in.Strategy,
 		SessionAffinity: in.SessionAffinity,
 		AffinityTTL:     config.Duration(ttl),
+		AccountOrder:    in.AccountOrder,
 		Failover: config.Failover{
 			MaxAttempts:       in.Failover.MaxAttempts,
 			Cooldown:          config.Duration(cooldown),

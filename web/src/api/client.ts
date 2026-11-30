@@ -354,11 +354,14 @@ export const api = {
     put<ModelsReply>("/api/admin/models/visibility", change),
 
   routing: () => get<Routing>("/api/admin/routing"),
+  /** The whole routing at once: a save that leaves account_order out would
+   *  drop the drag order, so every caller sends it back. */
   updateRouting: (r: Routing) =>
     put<Routing>("/api/admin/routing", {
       strategy: r.strategy,
       session_affinity: r.session_affinity,
       affinity_ttl: r.affinity_ttl,
+      account_order: r.account_order ?? [],
       failover: r.failover,
     }),
 

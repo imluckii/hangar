@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ApiError, api } from "../api/client";
 import { displayAccountName, displayAccountScope, displayEnvironmentName, displayKeyName } from "../lib/identity";
 import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings, UsageWindow } from "../api/types";
@@ -98,7 +98,7 @@ export default function OpsView() {
       <h1 className="page-title mb-6">Settings</h1>
 
       <section className="card-in">
-        <AccountsSection res={accounts} reload={loadAccounts} fillFirst={routing.data?.strategy === "fill-first"} />
+        <AccountsSection res={accounts} reload={loadAccounts} routing={routing} />
       </section>
       <section className="sec card-in" style={{ animationDelay: "40ms" }}>
         <KeysSection res={keys} reload={loadKeys} accounts={accounts} />
@@ -221,17 +221,114 @@ function SectionHead({ title, action, sub }: { title: string; action?: ReactNode
 function AccountsSection({
   res,
   reload,
-  fillFirst,
+  routing,
 }: {
   res: Resource<Account[]>;
   reload: () => void;
-  /** The routing strategy, for the one note a rename can make a difference to. */
-  fillFirst: boolean;
+  /** The routing, for the one thing the list order means under fill-first
+   *  and for saving a new drag order. */
+  routing: Resource<Routing>;
 }) {
   const toast = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Account | null>(null);
   const [detail, setDetail] = useState<Account | null>(null);
+  // Under fill-first the list is the order the pool tries accounts in. The
+  // engine reports that order; a drag keeps its own until the save lands and
+  // drops back to the engine's if the save is refused.
+  const fillFirst = routing.data?.strategy === "fill-first";
+  const dragOrder = routing.data?.account_order ?? [];
+  const [localOrder, setLocalOrder] = useState<string[] | null>(null);
+  const rows = useMemo(() => {
+    const list = res.data ?? [];
+    if (!localOrder) return list;
+    const byId = new Map(list.map((a) => [a.id, a] as const));
+    const placed = new Set<string>();
+    const out: Account[] = [];
+    for (const id of localOrder) {
+      const a = byId.get(id);
+      if (a) {
+        out.push(a);
+        placed.add(id);
+      }
+    }
+    for (const a of list) if (!placed.has(a.id)) out.push(a);
+    return out;
+  }, [res.data, localOrder]);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<{ from: number; to: number; dy: number; startY: number; h: number } | null>(null);
+  const rowRects = useRef<{ top: number; height: number }[]>([]);
+
+  /** Saves a new fill-first order: all account ids, the moved one in its
+   *  place. The list shows it at once; a refusal puts the engine's back. */
+  const saveOrder = async (ids: string[]) => {
+    const base = routing.data;
+    if (!base) return;
+    setLocalOrder(ids);
+    try {
+      const reply = await api.updateRouting({ ...base, account_order: ids });
+      routing.set(reply);
+      reload();
+      toast("ok", "Order saved");
+    } catch (e) {
+      setLocalOrder(null);
+      toast("err", errText(e, "Could not save the order"));
+    }
+  };
+  const move = (from: number, to: number) => {
+    const ids = rows.map((a) => a.id);
+    const [moved] = ids.splice(from, 1);
+    ids.splice(to, 0, moved);
+    void saveOrder(ids);
+  };
+  const onHandleDown = (e: ReactPointerEvent<HTMLButtonElement>, index: number) => {
+    e.preventDefault();
+    const els = listRef.current?.querySelectorAll<HTMLElement>("[data-row-id]");
+    if (!els?.length) return;
+    rowRects.current = [...els].map((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, height: r.height };
+    });
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer already gone */
+    }
+    setDrag({ from: index, to: index, dy: 0, startY: e.clientY, h: rowRects.current[index]?.height ?? 0 });
+  };
+  const onHandleMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!drag) return;
+    const origin = rowRects.current[drag.from];
+    if (!origin) return;
+    const dy = e.clientY - drag.startY;
+    // the dragged row's centre picks the row it is nearest to
+    const center = origin.top + origin.height / 2 + dy;
+    let to = drag.from;
+    let best = Infinity;
+    rowRects.current.forEach((r, i) => {
+      if (i === drag.from) return;
+      const d = Math.abs(r.top + r.height / 2 - center);
+      if (d < best) {
+        best = d;
+        to = i;
+      }
+    });
+    setDrag({ ...drag, dy, to });
+  };
+  const onHandleUp = () => {
+    if (!drag) return;
+    const { from, to } = drag;
+    setDrag(null);
+    if (to !== from) move(from, to);
+  };
+  /** Where a resting row sits while another one is dragged: in its place,
+   *  or stepped aside for the dragged row's slot. */
+  const restShift = (i: number): string | undefined => {
+    if (!drag || drag.to === drag.from || i === drag.from) return undefined;
+    if (drag.from < drag.to && i > drag.from && i <= drag.to) return `translateY(-${drag.h}px)`;
+    if (drag.from > drag.to && i >= drag.to && i < drag.from) return `translateY(${drag.h}px)`;
+    return undefined;
+  };
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
@@ -289,7 +386,11 @@ function AccountsSection({
 
   return (
     <>
-      <SectionHead title="Accounts" action={<AddAccount onDone={reload} />} />
+      <SectionHead
+        title="Accounts"
+        action={<AddAccount onDone={reload} />}
+        sub={fillFirst && rows.length > 1 ? "Drag to set the fill-first order" : undefined}
+      />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
         !res.error && <Skeleton h={160} />
@@ -298,18 +399,12 @@ function AccountsSection({
           <Empty note="No accounts yet" />
         </div>
       ) : (
-        <div className="card">
-          {res.data.map((a) => {
+        <div className="card" ref={listRef}>
+          {rows.map((a, i) => {
             const tok24 = fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0));
             const name = displayAccountName(a.label, a.provider);
-            return (
-              <button
-                key={a.id}
-                type="button"
-                className="row row-btn"
-                onClick={() => setDetail(a)}
-                aria-label={`Account ${name}`}
-              >
+            const content = (
+              <>
                 <span className="w-4 flex-none flex">
                   <i className="dot" style={{ background: statusColor(a.state) }} title={a.state} />
                 </span>
@@ -323,7 +418,53 @@ function AccountsSection({
                 <span className="chev flex flex-none" aria-hidden>
                   <Glyph name="chevron" />
                 </span>
-              </button>
+              </>
+            );
+            if (!fillFirst) {
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  className="row row-btn"
+                  onClick={() => setDetail(a)}
+                  aria-label={`Account ${name}`}
+                >
+                  {content}
+                </button>
+              );
+            }
+            const dragging = drag !== null && drag.from === i;
+            return (
+              <div
+                key={a.id}
+                data-row-id={a.id}
+                className={`row row-account${dragging ? " row--dragging" : ""}`}
+                style={{ transform: dragging ? `translateY(${drag.dy}px)` : restShift(i) }}
+              >
+                <button
+                  type="button"
+                  className="drag-handle"
+                  aria-label={`Reorder ${name}: fill-first tries accounts in this order`}
+                  onPointerDown={(e) => onHandleDown(e, i)}
+                  onPointerMove={onHandleMove}
+                  onPointerUp={onHandleUp}
+                  onPointerCancel={onHandleUp}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowUp" && i > 0) {
+                      e.preventDefault();
+                      move(i, i - 1);
+                    } else if (e.key === "ArrowDown" && i < rows.length - 1) {
+                      e.preventDefault();
+                      move(i, i + 1);
+                    }
+                  }}
+                >
+                  <Glyph name="grip" />
+                </button>
+                <button type="button" className="row-btn row-link" onClick={() => setDetail(a)} aria-label={`Account ${name}`}>
+                  {content}
+                </button>
+              </div>
             );
           })}
         </div>
@@ -453,11 +594,12 @@ function AccountsSection({
                 {renameError}
               </p>
             )}
-            {/* only where the name decides something: fill-first tries the
-                accounts of one provider in name order */}
-            {fillFirst && (res.data ?? []).filter((a) => a.provider === detail.provider).length > 1 && (
+            {/* only where the name still decides something: an account the
+                drag order does not place yet falls among its provider's
+                accounts by name */}
+            {fillFirst && !dragOrder.includes(detail.id) && (res.data ?? []).filter((a) => a.provider === detail.provider).length > 1 && (
               <p className="text-footnote text-ink-3">
-                Fill-first tries {providerLabel(detail.provider)} accounts in name order.
+                Not in the drag order yet: fill-first places it among {providerLabel(detail.provider)} accounts by name.
               </p>
             )}
           </div>

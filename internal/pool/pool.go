@@ -124,9 +124,28 @@ func (p *Pool) registry(cfg *config.Config) *registry {
 		e.order = accountOrder(e.account)
 		entries = append(entries, e)
 	}
-	// Deterministic fill-first order independent of yaml ordering: label
-	// first, else the auth file name, with the id as tie-breaker.
+	// Deterministic fill-first order independent of yaml ordering: the
+	// panel's drag order first (routing.account_order, as written), then
+	// label, else the auth file name, with the id as tie-breaker.
+	ranked := map[string]int{}
+	for i, id := range cfg.Routing.AccountOrder {
+		if _, seen := ranked[id]; !seen {
+			ranked[id] = i
+		}
+	}
 	slices.SortStableFunc(entries, func(a, b registryEntry) int {
+		ra, oka := ranked[a.account.ID]
+		rb, okb := ranked[b.account.ID]
+		if oka && okb && ra != rb {
+			return ra - rb
+		}
+		if oka != okb {
+			// a listed account leads an unlisted one, whatever their names
+			if oka {
+				return -1
+			}
+			return 1
+		}
 		if c := strings.Compare(a.order, b.order); c != 0 {
 			return c
 		}
