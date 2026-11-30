@@ -236,6 +236,10 @@ type settingsDTO struct {
 	Auth       authSettingsDTO `json:"auth"`
 	FirstRun   bool            `json:"first_run"`   // config.yaml does not exist on disk yet
 	ConfigYaml string          `json:"config_yaml"` // masked raw config.yaml
+	// ConfigRev is the snapshot config_yaml was rendered from. A PUT that
+	// carries a config_yaml with another rev started from an older document
+	// and is refused rather than let it overwrite what landed since.
+	ConfigRev string `json:"config_rev"`
 }
 
 // settingsSaveDTO is the write reply: the fresh settings state plus an honest
@@ -294,6 +298,7 @@ func (s *Server) settingsSnapshot() settingsDTO {
 		Auth:       authToDTO(cfg.Admin),
 		FirstRun:   firstRun,
 		ConfigYaml: string(raw),
+		ConfigRev:  config.Revision(cfg),
 	}
 }
 
@@ -302,6 +307,10 @@ func (s *Server) settingsSnapshot() settingsDTO {
 func (s *Server) handleAdminSettingsGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.settingsSnapshot())
 }
+
+// errStaleConfig is the PUT reply for a draft read before the live config
+// last changed; the panel shows the live file in its place.
+const errStaleConfig = "config.yaml changed since it was loaded (an account or key was added, or another save landed). The live file is shown; apply the change to it."
 
 // handleAdminSettingsPut writes back bind and/or the whole config.yaml.
 // Raw YAML is parsed + validated before anything touches the disk, masked
@@ -312,6 +321,7 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 	var in struct {
 		Bind       *bindDTO `json:"bind"`
 		ConfigYaml *string  `json:"config_yaml"`
+		ConfigRev  *string  `json:"config_rev"`
 	}
 	if err := decodeJSON(w, r, io.LimitReader(r.Body, 1<<20), &in); err != nil {
 		return
@@ -339,10 +349,24 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	// A whole-file draft older than the live config would overwrite whatever
+	// landed since it was read — an account that finished logging in, a key
+	// minted, another save — with its stale copy. Checked before the edit so
+	// a stale draft never even rewrites the file, and again inside it, on
+	// the locked draft itself, so nothing can land between the two.
+	if parsed != nil && in.ConfigRev != nil && *in.ConfigRev != config.Revision(before) {
+		writeError(w, http.StatusConflict, errStaleConfig, "conflict_error")
+		return
+	}
+	stale := false
 	var after *config.Config
 	if parsed != nil || in.Bind != nil {
 		var err error
 		after, err = s.cfg.Edit(func(c *config.Config) {
+			if parsed != nil && in.ConfigRev != nil && *in.ConfigRev != config.Revision(c) {
+				stale = true
+				return
+			}
 			if parsed != nil {
 				*c = *parsed
 			}
@@ -352,6 +376,10 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
+			return
+		}
+		if stale {
+			writeError(w, http.StatusConflict, errStaleConfig, "conflict_error")
 			return
 		}
 	}

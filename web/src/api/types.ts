@@ -165,6 +165,10 @@ export interface Settings {
   /** config.yaml does not exist on disk yet */
   first_run: boolean;
   config_yaml: string;
+  /** The snapshot config_yaml was rendered from. Send it back with a save;
+   *  the engine refuses (409) a draft older than the live file instead of
+   *  letting it drop whatever landed since. */
+  config_rev: string;
 }
 
 /** PUT /api/admin/settings — the fresh state plus which sections need a

@@ -619,3 +619,82 @@ func TestAdminLoginStartReportsImmediateFailure(t *testing.T) {
 		t.Fatalf("immediate failure took %v (waited out the prompt timeout?)", elapsed)
 	}
 }
+
+// A draft read before the config last changed must not overwrite what
+// landed since: the owner's device login finished while an older draft sat
+// in the editor, its save dropped the new account. The PUT carries the rev
+// the GET handed out and is refused (409) when it no longer matches.
+func TestSettingsPutRefusesStaleDraft(t *testing.T) {
+	h := newHarness(t, nil)
+	base := h.srv.URL
+
+	var got struct {
+		ConfigYaml string `json:"config_yaml"`
+		ConfigRev  string `json:"config_rev"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/settings", "", &got); code != 200 {
+		t.Fatalf("settings GET: %d", code)
+	}
+	if got.ConfigRev == "" {
+		t.Fatal("settings GET carries no config_rev")
+	}
+	draft := strings.Replace(got.ConfigYaml, "fill-first", "round-robin", 1)
+
+	// The account lands the way a finished login lands it: through the
+	// manager, not the editor.
+	if _, err := h.cfgMgr.Edit(func(c *config.Config) {
+		c.Accounts = append(c.Accounts, config.Account{ID: "late", Provider: "codex", Label: "Late", AuthFile: "data/late.json"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body := `{"config_yaml":` + mustJSON(t, draft) + `,"config_rev":` + mustJSON(t, got.ConfigRev) + `}`
+	if code, out := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings", body, nil); code != 409 {
+		t.Fatalf("stale draft: %d %s, want 409", code, out)
+	}
+	after, err := os.ReadFile(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Error("a refused stale draft rewrote config.yaml")
+	}
+	if len(h.cfgMgr.Current().Accounts) != 2 || h.cfgMgr.Current().Routing.Strategy != config.StrategyFillFirst {
+		t.Errorf("stale draft went live: accounts=%d strategy=%q", len(h.cfgMgr.Current().Accounts), h.cfgMgr.Current().Routing.Strategy)
+	}
+
+	// Without a rev the old contract holds: the save goes through — and that
+	// is exactly the hazard, it drops the late account (the draft never
+	// knew it). Callers that can send a rev should.
+	if code, out := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings",
+		`{"config_yaml":`+mustJSON(t, draft)+`}`, nil); code != 200 {
+		t.Fatalf("unversioned PUT: %d %s", code, out)
+	}
+	if n := len(h.cfgMgr.Current().Accounts); n != 1 {
+		t.Errorf("unversioned PUT: accounts = %d, want 1 (the draft's own)", n)
+	}
+
+	// With the fresh rev (and the fresh document) the edit lands, and the
+	// reply carries the next rev.
+	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/settings", "", &got); code != 200 {
+		t.Fatal("settings GET after save failed")
+	}
+	draft = strings.Replace(got.ConfigYaml, "round-robin", "fill-first", 1)
+	body = `{"config_yaml":` + mustJSON(t, draft) + `,"config_rev":` + mustJSON(t, got.ConfigRev) + `}`
+	var put struct {
+		ConfigRev string `json:"config_rev"`
+	}
+	if code, out := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings", body, &put); code != 200 {
+		t.Fatalf("fresh draft: %d %s", code, out)
+	}
+	if put.ConfigRev == "" || put.ConfigRev == got.ConfigRev {
+		t.Errorf("PUT reply rev = %q, want a new one after the save (was %q)", put.ConfigRev, got.ConfigRev)
+	}
+	if h.cfgMgr.Current().Routing.Strategy != config.StrategyFillFirst || len(h.cfgMgr.Current().Accounts) != 1 {
+		t.Errorf("fresh draft did not land cleanly: strategy=%q accounts=%d", h.cfgMgr.Current().Routing.Strategy, len(h.cfgMgr.Current().Accounts))
+	}
+}
