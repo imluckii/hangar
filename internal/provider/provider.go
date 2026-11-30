@@ -185,6 +185,21 @@ type StatusError struct {
 	Headers http.Header
 }
 
+// IsRequestThrottle reports whether an upstream error is a short-lived
+// per-minute request-cap rejection rather than a spent quota window: the
+// account simply sent too many requests in one minute and the cap clears
+// on its own. The known shape is z.ai's 429 code 1302 ("Rate limit
+// reached for requests"); a spent 5h/weekly quota window (codex reset
+// headers, z.ai 1308) never matches.
+func IsRequestThrottle(err error) bool {
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusTooManyRequests {
+		return false
+	}
+	return strings.Contains(se.Body, `"1302"`) ||
+		strings.Contains(se.Body, "Rate limit reached for requests")
+}
+
 func (e *StatusError) Error() string {
 	summary := e.Body
 	if len(summary) > 300 {

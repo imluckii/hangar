@@ -25,6 +25,18 @@ type fakeProvider struct {
 	mu    sync.Mutex
 	calls []string         // account IDs executed, in order
 	errs  map[string]error // account ID -> next error (one-shot per call)
+	// sticky errs repeat on every call until cleared (the one-shot map
+	// models "next call"; a throttle that never clears needs a hold).
+	sticky map[string]error
+}
+
+func (f *fakeProvider) setStickyErr(id string, err error) {
+	f.mu.Lock()
+	if f.sticky == nil {
+		f.sticky = map[string]error{}
+	}
+	f.sticky[id] = err
+	f.mu.Unlock()
 }
 
 func (f *fakeProvider) setErr(id string, err error) {
@@ -50,8 +62,11 @@ func (f *fakeProvider) Models(ctx context.Context, acct provider.Account) ([]pro
 func (f *fakeProvider) Execute(ctx context.Context, acct provider.Account, req *provider.Request) (*provider.Response, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, acct.ID)
-	err := f.errs[acct.ID]
-	delete(f.errs, acct.ID)
+	err := f.sticky[acct.ID]
+	if err == nil {
+		err = f.errs[acct.ID]
+		delete(f.errs, acct.ID)
+	}
 	f.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -582,5 +597,87 @@ func TestDoCancelledContext(t *testing.T) {
 	}
 	if calls := f.fake.callLog(); len(calls) != 0 {
 		t.Fatalf("executed with cancelled context: %v", calls)
+	}
+}
+
+// ---- Do: the throttle hold ----
+
+// throttleErr is z.ai's per-minute request cap, the shape the hold waits out.
+func throttleErr() error {
+	return &provider.StatusError{
+		Code: http.StatusTooManyRequests,
+		Body: `{"error":{"code":"1302","message":"Rate limit reached for requests"}}`,
+	}
+}
+
+func TestDoHoldThrottleWaitsOutCap(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Failover.HoldThrottle = config.HoldThrottle{Enabled: true, MaxWait: config.Duration(10 * time.Second)}
+	})
+	// The cap trips once and clears: the hold re-runs the same request on
+	// the same account instead of benching it or failing over.
+	f.fake.setErr("a", throttleErr())
+	res, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Value != "a" || res.Account.ID != "a" {
+		t.Fatalf("res = %+v", res)
+	}
+	if calls := f.fake.callLog(); len(calls) != 2 || calls[0] != "a" || calls[1] != "a" {
+		t.Fatalf("calls = %v, want a held retry on a", calls)
+	}
+	f.pool.mu.Lock()
+	_, cooled := f.pool.cooldown["a"]
+	f.pool.mu.Unlock()
+	if cooled {
+		t.Fatal("throttled account was benched; the hold should have cleared it")
+	}
+}
+
+func TestDoHoldThrottleGivesUpAndBenches(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		// A cap that outlasts the hold budget: the request is released as
+		// the throttle it is, and routing benches + fails over as before.
+		cfg.Routing.Failover.HoldThrottle = config.HoldThrottle{Enabled: true, MaxWait: config.Duration(700 * time.Millisecond)}
+	})
+	f.fake.setStickyErr("a", throttleErr())
+	res, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Account.ID != "b" {
+		t.Fatalf("served by %q, want failover to b", res.Account.ID)
+	}
+	calls := f.fake.callLog()
+	if len(calls) < 2 || calls[0] != "a" || calls[len(calls)-1] != "b" {
+		t.Fatalf("calls = %v, want held retries on a then b", calls)
+	}
+	for _, c := range calls[:len(calls)-1] {
+		if c != "a" {
+			t.Fatalf("hold gave up early: %v", calls)
+		}
+	}
+	f.pool.mu.Lock()
+	_, cooled := f.pool.cooldown["a"]
+	f.pool.mu.Unlock()
+	if !cooled {
+		t.Fatal("a spent hold should bench the account like any 429")
+	}
+}
+
+func TestDoThrottleRelaysWhenDisabled(t *testing.T) {
+	// Default config: the hold is off, a throttle is just another 429.
+	f := newFixture(t, nil)
+	f.fake.setErr("a", throttleErr())
+	res, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Account.ID != "b" {
+		t.Fatalf("served by %q, want failover to b", res.Account.ID)
+	}
+	if calls := f.fake.callLog(); len(calls) != 2 || calls[0] != "a" {
+		t.Fatalf("calls = %v, want a single attempt on a then b", calls)
 	}
 }

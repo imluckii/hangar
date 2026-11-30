@@ -348,6 +348,13 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 		}
 
 		v, err := exec(ctx, pick.Provider, pick.Account)
+		// A short-lived per-minute request cap clears on its own; clients
+		// that retry fast (opencode/t3) turn it into a failed turn. When
+		// enabled, hold the request here and re-run it until the cap
+		// clears, the hold budget ends, or the client walks away.
+		if hold := cfg.Routing.Failover.HoldThrottle; hold.Enabled && provider.IsRequestThrottle(err) {
+			v, err = holdThrottle(ctx, p, hold, pick.Provider, pick.Account, exec, err)
+		}
 		if err == nil {
 			if cfg.Routing.SessionAffinity && sessionKey != "" {
 				if !hadBinding || rebound {
@@ -392,6 +399,68 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 		lastErr = ErrNoAccounts
 	}
 	return Result[T]{Account: lastAcct, ProviderName: lastProv, Attempts: attempts}, lastErr
+}
+
+// holdThrottle waits out a short-lived per-minute request cap and re-runs
+// the same request on the same account. Backoff doubles from 500ms (capped
+// at 10s); the wait stops at hold.MaxWait or when the client walks away.
+// A different failure hands control straight back to the routing loop.
+func holdThrottle[T any](
+	ctx context.Context,
+	p *Pool,
+	hold config.HoldThrottle,
+	prov provider.Provider,
+	acct provider.Account,
+	exec ExecFunc[T],
+	err error,
+) (T, error) {
+	var zero T
+	// An unset budget keeps the documented default; the yaml stays a fixed
+	// point because 0s round-trips instead of being filled with 30s.
+	maxWait := hold.MaxWait.D()
+	if maxWait <= 0 {
+		maxWait = 30 * time.Second
+	}
+	deadline := p.now().Add(maxWait)
+	delay := 500 * time.Millisecond
+	attempts, waited := 1, time.Duration(0)
+	for provider.IsRequestThrottle(err) {
+		remaining := deadline.Sub(p.now())
+		if remaining <= 0 {
+			break
+		}
+		d := min(delay, remaining)
+		if !sleepCtx(ctx, d) {
+			return zero, err // client walked away; report the throttle
+		}
+		waited += d
+		attempts++
+		delay = min(delay*2, 10*time.Second)
+		v, execErr := exec(ctx, prov, acct)
+		if execErr == nil {
+			p.logger.Info("held request until the throttle cleared",
+				"account", acct.ID,
+				"provider", prov.Name(),
+				"waited", waited.String(),
+				"attempts", attempts,
+			)
+			return v, nil
+		}
+		err = execErr
+	}
+	return zero, err
+}
+
+// sleepCtx waits d, reporting false when the client canceled the request.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 // HTTP retry policy belongs to the routing snapshot. Quota/auth always

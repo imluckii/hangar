@@ -117,6 +117,16 @@ type Routing struct {
 	Failover        Failover `yaml:"failover"`
 }
 
+// HoldThrottle holds a request that tripped a short-lived per-minute
+// request cap (z.ai 429 code 1302) and retries it in place, so clients
+// that give up on fast 429s (opencode/t3 turns) never see the failure.
+type HoldThrottle struct {
+	// Enabled turns the hold on; off relays the 429 as before.
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// MaxWait bounds how long one request may be held while retrying.
+	MaxWait Duration `yaml:"max_wait" json:"max_wait"`
+}
+
 // Failover controls retry and cooldown behaviour on upstream errors.
 type Failover struct {
 	// MaxAttempts is the total attempts per client request (>=1).
@@ -126,6 +136,8 @@ type Failover struct {
 	// TransientStatuses are upstream HTTP statuses that fail over per
 	// request without a cooldown.
 	TransientStatuses []int `yaml:"transient_statuses"`
+	// HoldThrottle waits out short-lived per-minute request caps.
+	HoldThrottle HoldThrottle `yaml:"hold_throttle"`
 }
 
 // APIKey is a consumer key for the /v1/* proxy faces. Only the SHA-256 of
@@ -416,6 +428,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Routing.Failover.Cooldown.D() < 0 {
 		return fmt.Errorf("routing.failover.cooldown: must not be negative")
+	}
+	if c.Routing.Failover.HoldThrottle.MaxWait.D() < 0 {
+		return fmt.Errorf("routing.failover.hold_throttle.max_wait: must not be negative")
+	}
+	if c.Routing.Failover.HoldThrottle.MaxWait.D() > 10*time.Minute {
+		return fmt.Errorf("routing.failover.hold_throttle.max_wait: must be 10m or less")
 	}
 	for i, id := range c.Providers.OpencodeGo.ZenModels {
 		if strings.TrimSpace(id) == "" {

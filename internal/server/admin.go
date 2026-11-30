@@ -436,16 +436,22 @@ func (s *Server) handleAccountEnable(w http.ResponseWriter, r *http.Request, ena
 // ---- routing ----
 
 type failoverDTO struct {
-	MaxAttempts       int    `json:"max_attempts"`
-	Cooldown          string `json:"cooldown"`
-	TransientStatuses []int  `json:"transient_statuses"`
+	MaxAttempts       int             `json:"max_attempts"`
+	Cooldown          string          `json:"cooldown"`
+	TransientStatuses []int           `json:"transient_statuses"`
+	HoldThrottle      holdThrottleDTO `json:"hold_throttle"`
+}
+
+type holdThrottleDTO struct {
+	Enabled bool   `json:"enabled"`
+	MaxWait string `json:"max_wait"`
 }
 
 type routingDTO struct {
-	Strategy        string       `json:"strategy"`
-	SessionAffinity bool         `json:"session_affinity"`
-	AffinityTTL     string       `json:"affinity_ttl"`
-	Failover        failoverDTO  `json:"failover"`
+	Strategy        string      `json:"strategy"`
+	SessionAffinity bool        `json:"session_affinity"`
+	AffinityTTL     string      `json:"affinity_ttl"`
+	Failover        failoverDTO `json:"failover"`
 }
 
 func routingToDTO(rt config.Routing) routingDTO {
@@ -457,6 +463,10 @@ func routingToDTO(rt config.Routing) routingDTO {
 			MaxAttempts:       rt.Failover.MaxAttempts,
 			Cooldown:          rt.Failover.Cooldown.D().String(),
 			TransientStatuses: rt.Failover.TransientStatuses,
+			HoldThrottle: holdThrottleDTO{
+				Enabled: rt.Failover.HoldThrottle.Enabled,
+				MaxWait: rt.Failover.HoldThrottle.MaxWait.D().String(),
+			},
 		},
 	}
 }
@@ -480,6 +490,14 @@ func (s *Server) handleAdminRoutingPut(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("failover.cooldown: %v", err), "invalid_request_error")
 		return
 	}
+	holdWait := 30 * time.Second
+	if in.Failover.HoldThrottle.MaxWait != "" {
+		var err error
+		if holdWait, err = time.ParseDuration(in.Failover.HoldThrottle.MaxWait); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("failover.hold_throttle.max_wait: %v", err), "invalid_request_error")
+			return
+		}
+	}
 	rt := config.Routing{
 		Strategy:        in.Strategy,
 		SessionAffinity: in.SessionAffinity,
@@ -488,6 +506,10 @@ func (s *Server) handleAdminRoutingPut(w http.ResponseWriter, r *http.Request) {
 			MaxAttempts:       in.Failover.MaxAttempts,
 			Cooldown:          config.Duration(cooldown),
 			TransientStatuses: in.Failover.TransientStatuses,
+			HoldThrottle: config.HoldThrottle{
+				Enabled: in.Failover.HoldThrottle.Enabled,
+				MaxWait: config.Duration(holdWait),
+			},
 		},
 	}
 	// Edit validates before saving: a bad strategy never reaches the file.
