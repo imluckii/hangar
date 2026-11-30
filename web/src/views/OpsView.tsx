@@ -1571,6 +1571,25 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
         </div>
         <div className="row row--top setting">
           <SettingLabel
+            title="Wait out short rate limits"
+            sub="When a provider says too many requests for this minute, hold the request and retry instead of failing your turn"
+          />
+          <Switch
+            label="Wait out short rate limits"
+            checked={routing.failover.hold_throttle?.enabled ?? false}
+            onChange={(v) =>
+              res.set({
+                ...routing,
+                failover: {
+                  ...routing.failover,
+                  hold_throttle: { enabled: v, max_wait: routing.failover.hold_throttle?.max_wait ?? "30s" },
+                },
+              })
+            }
+          />
+        </div>
+        <div className="row row--top setting">
+          <SettingLabel
             title="Cooldown"
             htmlFor="fo-cooldown"
             sub={
@@ -1722,6 +1741,9 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; restart: boolean } | null>(null);
+  // The config document stays masked until the operator asks for it: a
+  // shoulder-surfer sees blurred text, and copy/selection is off.
+  const [revealed, setRevealed] = useState(false);
 
   const loaded = res.data?.config_yaml ?? "";
   // A save writes the normalized reply back into draft; until then the
@@ -1774,9 +1796,11 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
         !res.error && <Skeleton h={160} />
       ) : (
         <>
-          <div className="card">
+          <div className={`card config-card${revealed ? "" : " config-card--masked"}`}>
             <textarea
               aria-label="config.yaml"
+              aria-hidden={!revealed}
+              tabIndex={revealed ? 0 : -1}
               spellCheck={false}
               value={text}
               onChange={(e) => {
@@ -1786,7 +1810,22 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
               className="field w-full mono"
               style={{ minHeight: 320, resize: "vertical", fontSize: 13, lineHeight: 1.6, whiteSpace: "pre", overflowX: "auto" }}
             />
+            {!revealed && (
+              <button type="button" className="config-reveal" onClick={() => setRevealed(true)}>
+                <span className="config-reveal-pill">
+                  <Glyph name="lock" />
+                  Hidden — click to show the config file
+                </span>
+              </button>
+            )}
           </div>
+          {revealed && (
+            <div className="row mt-2" style={{ justifyContent: "flex-end" }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRevealed(false)}>
+                Hide
+              </button>
+            </div>
+          )}
           <p className="text-caption text-ink-3 mt-3">
             Everything the panel does not expose lives here. The gateway secret and key hashes stay masked; saving keeps the stored
             values

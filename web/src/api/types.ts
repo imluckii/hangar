@@ -143,7 +143,12 @@ export interface Routing {
   strategy: string;
   session_affinity: boolean;
   affinity_ttl: string;
-  failover: { max_attempts: number; cooldown: string; transient_statuses: number[] };
+  failover: {
+    max_attempts: number;
+    cooldown: string;
+    transient_statuses: number[];
+    hold_throttle: { enabled: boolean; max_wait: string };
+  };
 }
 
 export interface Bind {
