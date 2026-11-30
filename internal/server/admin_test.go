@@ -179,6 +179,74 @@ func TestAdminAccountsPauseResume(t *testing.T) {
 	}
 }
 
+func TestAdminAccountsRename(t *testing.T) {
+	h := twoAccounts(t, nil)
+	base := h.srv.URL
+
+	var renamed struct {
+		ID    string `json:"id"`
+		Label string `json:"label"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "PATCH", base+"/api/admin/accounts/a", `{"label":"  Primary  "}`, &renamed); code != 200 {
+		t.Fatalf("rename code = %d", code)
+	}
+	if renamed.ID != "a" || renamed.Label != "Primary" {
+		t.Errorf("rename reply = %+v, want a/Primary (trimmed)", renamed)
+	}
+
+	// The list shows the new name at once (new snapshot, no restart) and the
+	// other account keeps its own. The name is also the fill-first order
+	// key, so "Primary" now sorts after "acct-b": the list is led by b.
+	var list struct {
+		Accounts []struct {
+			ID    string `json:"id"`
+			Label string `json:"label"`
+		} `json:"accounts"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/accounts", "", &list); code != 200 {
+		t.Fatalf("list code = %d", code)
+	}
+	labels := map[string]string{}
+	for _, a := range list.Accounts {
+		labels[a.ID] = a.Label
+	}
+	if len(list.Accounts) != 2 || labels["a"] != "Primary" || labels["b"] != "acct-b" {
+		t.Errorf("accounts after rename = %+v", list.Accounts)
+	}
+	if list.Accounts[0].ID != "b" {
+		t.Errorf("fill-first order after rename = %s first, want b (Primary sorts after acct-b)", list.Accounts[0].ID)
+	}
+	disk, err := config.Load(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk.Accounts[0].ID != "a" || disk.Accounts[0].Label != "Primary" {
+		t.Errorf("rename did not persist to config.yaml: %+v", disk.Accounts[0])
+	}
+	if code, _ := h.postChat(t, "", "", chatBody); code != 200 {
+		t.Fatal("request after rename failed")
+	}
+
+	// Bad names, missing names and junk refuse with 400; an unknown id with
+	// 404. None of them touches the file.
+	long := strings.Repeat("n", 65)
+	for _, body := range []string{`{"label":"   "}`, `{"label":""}`, `{"label":"` + long + `"}`, `{"label":"two\nlines"}`, `{}`, `{"provider":"codex"}`, `not json`} {
+		if code, _ := doJSON(t, http.DefaultClient, "PATCH", base+"/api/admin/accounts/a", body, nil); code != 400 {
+			t.Errorf("rename %q: code = %d, want 400", body, code)
+		}
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "PATCH", base+"/api/admin/accounts/ghost", `{"label":"Ghost"}`, nil); code != 404 {
+		t.Errorf("rename unknown: %d, want 404", code)
+	}
+	disk, err = config.Load(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk.Accounts[0].Label != "Primary" || len(disk.Accounts) != 2 {
+		t.Errorf("a refused rename changed config.yaml: %+v", disk.Accounts)
+	}
+}
+
 func TestAdminRoutingRoundTrip(t *testing.T) {
 	h := newHarness(t, nil)
 	base := h.srv.URL

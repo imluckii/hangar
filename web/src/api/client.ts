@@ -312,6 +312,12 @@ export const api = {
   pauseAccount: (id: string) => post(`/api/admin/accounts/${encodeURIComponent(id)}/pause`),
   resumeAccount: (id: string) => post(`/api/admin/accounts/${encodeURIComponent(id)}/resume`),
   deleteAccount: (id: string) => del(`/api/admin/accounts/${encodeURIComponent(id)}`),
+  /** Renames an account: its config label, the name the panel prints. */
+  renameAccount: (id: string, label: string) =>
+    req<{ id: string; label: string }>(`/api/admin/accounts/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ label }),
+    }),
   deviceLoginStart: (provider: string, label?: string) =>
     post<DeviceLoginStart>("/api/admin/accounts/login/start", { provider, label }),
   deviceLoginPoll: (deviceCode: string) =>
@@ -358,9 +364,11 @@ export const api = {
 
   /** The GET carries config.yaml with credentials masked. */
   settings: () => get<Settings>("/api/admin/settings"),
-  /** Validate + save the raw config; the reply says whether a restart is needed. */
-  saveConfig: (config_yaml: string) =>
-    put<SettingsSaveReply>("/api/admin/settings", { config_yaml }),
+  /** Validate + save the raw config; the reply says whether a restart is needed.
+   *  `config_rev` is the revision the draft was loaded from: a draft older
+   *  than the live file is refused (409) instead of overwriting it. */
+  saveConfig: (config_yaml: string, config_rev?: string) =>
+    put<SettingsSaveReply>("/api/admin/settings", { config_yaml, config_rev }),
   /** Mint/rotate reply carries the new secret exactly once. */
   updateAuth: (auth_mode: string, regenerate_secret: boolean, password?: string) =>
     post<AuthUpdateReply>("/api/admin/settings/auth", {

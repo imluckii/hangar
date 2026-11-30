@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
 import { displayAccountName, displayAccountScope, displayEnvironmentName, displayKeyName } from "../lib/identity";
 import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings, UsageWindow } from "../api/types";
 import { fmtCompact, fmtInt, fmtStamp, resetSpan, shortDuration } from "../lib/format";
@@ -98,7 +98,7 @@ export default function OpsView() {
       <h1 className="page-title mb-6">Settings</h1>
 
       <section className="card-in">
-        <AccountsSection res={accounts} reload={loadAccounts} />
+        <AccountsSection res={accounts} reload={loadAccounts} fillFirst={routing.data?.strategy === "fill-first"} />
       </section>
       <section className="sec card-in" style={{ animationDelay: "40ms" }}>
         <KeysSection res={keys} reload={loadKeys} accounts={accounts} />
@@ -218,11 +218,57 @@ function SectionHead({ title, action, sub }: { title: string; action?: ReactNode
 
 /* ---------- accounts ---------- */
 
-function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: () => void }) {
+function AccountsSection({
+  res,
+  reload,
+  fillFirst,
+}: {
+  res: Resource<Account[]>;
+  reload: () => void;
+  /** The routing strategy, for the one note a rename can make a difference to. */
+  fillFirst: boolean;
+}) {
   const toast = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Account | null>(null);
   const [detail, setDetail] = useState<Account | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  /** Bumped to send the rename sheet out through its own exit once the
+   *  name saved (see Sheet's `closeRequest`). */
+  const [renameClose, setRenameClose] = useState(0);
+
+  const openRename = () => {
+    setName(detail?.label ?? "");
+    setRenameError(null);
+    setRenaming(true);
+  };
+
+  /** Saves the new name. On success the open detail sheet takes the name
+   *  at once (its title is a snapshot, not the reloaded list) and the list
+   *  refreshes behind it; a refusal stays here with the engine's reason. */
+  const saveRename = async () => {
+    if (!detail) return;
+    const next = name.trim();
+    if (!next) {
+      setRenameError("Give it a name");
+      return;
+    }
+    setRenameBusy(true);
+    try {
+      await api.renameAccount(detail.id, next);
+      setDetail({ ...detail, label: next });
+      toast("ok", "Account renamed");
+      reload();
+      setRenameClose((n) => n + 1);
+    } catch (e) {
+      setRenameError(errText(e, "That did not go through"));
+    } finally {
+      setRenameBusy(false);
+    }
+  };
 
   /** One account action. Resolves false when it did not go through (the
    *  toast has said why), so a confirm that asked with it stays open. */
@@ -315,6 +361,21 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
           }
         >
           <div className="list">
+            <button
+              type="button"
+              className="row row-btn"
+              disabled={busyId !== null}
+              onClick={openRename}
+              aria-label={`Rename ${displayAccountName(detail.label, detail.provider)}`}
+            >
+              <span className="row-sub flex-1">Name</span>
+              <span className="text-footnote text-ink truncate">
+                {displayAccountName(detail.label, detail.provider)}
+              </span>
+              <span className="chev flex flex-none" aria-hidden>
+                <Glyph name="chevron" />
+              </span>
+            </button>
             <div className="row">
               <span className="row-sub flex-1">Provider</span>
               <span className="text-footnote text-ink">{providerLabel(detail.provider)}</span>
@@ -349,6 +410,55 @@ function AccountsSection({ res, reload }: { res: Resource<Account[]>; reload: ()
                   )}
                 </span>
               </div>
+            )}
+          </div>
+        </Sheet>
+      )}
+
+      {renaming && detail && (
+        <Sheet
+          title="Rename account"
+          sub={providerLabel(detail.provider)}
+          onClose={() => setRenaming(false)}
+          closeRequest={renameClose}
+          dismissible={!renameBusy}
+          label="Rename account"
+          action={{
+            label: renameBusy ? "Saving…" : "Save",
+            onClick: () => void saveRename(),
+            disabled: renameBusy || name.trim() === "" || name.trim() === detail.label,
+          }}
+        >
+          <div className="flex flex-col gap-2">
+            <input
+              autoFocus
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (renameError) setRenameError(null);
+              }}
+              placeholder="Name, like Codex 2"
+              aria-label="Account name"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={64}
+              disabled={renameBusy}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void saveRename();
+              }}
+              className={`field w-full${renameError ? " field--bad" : ""}`}
+            />
+            {renameError && (
+              <p className="text-footnote text-bad-ink" role="alert" tabIndex={-1}>
+                {renameError}
+              </p>
+            )}
+            {/* only where the name decides something: fill-first tries the
+                accounts of one provider in name order */}
+            {fillFirst && (res.data ?? []).filter((a) => a.provider === detail.provider).length > 1 && (
+              <p className="text-footnote text-ink-3">
+                Fill-first tries {providerLabel(detail.provider)} accounts in name order.
+              </p>
             )}
           </div>
         </Sheet>
@@ -1759,7 +1869,7 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
     setError(null);
     setNotice(null);
     try {
-      const reply = await api.saveConfig(text);
+      const reply = await api.saveConfig(text, res.data?.config_rev);
       res.set(reply);
       setDraft(reply.config_yaml ?? text);
       const reasons = reply.restart_reasons ?? [];
@@ -1775,6 +1885,13 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
       }
       onSaved();
     } catch (e) {
+      // The draft was read before the config last changed (an account logged
+      // in, a key was minted): its save was refused. The box now shows the
+      // live file and the reason stays until the next edit.
+      if (e instanceof ApiError && e.status === 409) {
+        setDraft(null);
+        await res.load();
+      }
       setError(errText(e, "Could not save the config"));
     } finally {
       setSaving(false);
@@ -1811,7 +1928,16 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
               style={{ minHeight: 320, resize: "vertical", fontSize: 13, lineHeight: 1.6, whiteSpace: "pre", overflowX: "auto" }}
             />
             {!revealed && (
-              <button type="button" className="config-reveal" onClick={() => setRevealed(true)}>
+              <button
+                type="button"
+                className="config-reveal"
+                onClick={() => {
+                  setRevealed(true);
+                  // the moment editing begins: take the live file, unless a
+                  // draft is already in progress (its rev must stay its own)
+                  if (draft === null) void res.load();
+                }}
+              >
                 <span className="config-reveal-pill">
                   <Glyph name="lock" />
                   Hidden — click to show the config file

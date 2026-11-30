@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/imluckii/hangar/internal/auth"
 	"github.com/imluckii/hangar/internal/config"
@@ -39,6 +40,7 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/admin/forecast", wrap(s.handleAdminForecast))
 	mux.Handle("POST /api/admin/accounts/{id}/pause", wrap(s.handleAdminAccountPause))
 	mux.Handle("POST /api/admin/accounts/{id}/resume", wrap(s.handleAdminAccountResume))
+	mux.Handle("PATCH /api/admin/accounts/{id}", wrap(s.handleAdminAccountPatch))
 	mux.Handle("DELETE /api/admin/accounts/{id}", wrap(s.handleAdminAccountRemove))
 	mux.Handle("POST /api/admin/accounts/login/start", wrap(s.handleAdminLoginStart))
 	mux.Handle("POST /api/admin/accounts/login/poll", wrap(s.handleAdminLoginPoll))
@@ -431,6 +433,72 @@ func (s *Server) handleAccountEnable(w http.ResponseWriter, r *http.Request, ena
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id})
+}
+
+// maxAccountLabel bounds an account's name: it is printed in list rows and
+// sheet titles, and (lowercased) it is the fill-first order key.
+const maxAccountLabel = 64
+
+// handleAdminAccountPatch renames one account. The name is the config.yaml
+// `label` — what the panel prints and the fill-first sort key. The id never
+// changes: usage rows, quota windows and key pins all name an account by
+// id, so a rename orphans nothing. The pool reads the new snapshot on its
+// next pick; nothing to restart.
+func (s *Server) handleAdminAccountPatch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var in struct {
+		Label *string `json:"label"`
+	}
+	if err := decodeJSON(w, r, io.LimitReader(r.Body, 16<<10), &in); err != nil {
+		return
+	}
+	if in.Label == nil {
+		writeError(w, http.StatusBadRequest, "label is required", "invalid_request_error")
+		return
+	}
+	label := strings.TrimSpace(*in.Label)
+	if msg := accountLabelProblem(label); msg != "" {
+		writeError(w, http.StatusBadRequest, msg, "invalid_request_error")
+		return
+	}
+	var found bool
+	_, err := s.cfg.Edit(func(c *config.Config) {
+		for i := range c.Accounts {
+			if c.Accounts[i].ID != id {
+				continue
+			}
+			found = true
+			c.Accounts[i].Label = label
+		}
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown account %q", id), "invalid_request_error")
+		return
+	}
+	for _, st := range s.pool.Statuses() {
+		if st.ID == id {
+			writeJSON(w, http.StatusOK, st)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "label": label})
+}
+
+// accountLabelProblem says why a name cannot be an account label, or "".
+func accountLabelProblem(label string) string {
+	switch {
+	case label == "":
+		return "label cannot be empty"
+	case len(label) > maxAccountLabel:
+		return fmt.Sprintf("label is %d characters; the limit is %d", len(label), maxAccountLabel)
+	case strings.ContainsFunc(label, unicode.IsControl):
+		return "label cannot contain control characters"
+	}
+	return ""
 }
 
 // ---- routing ----
