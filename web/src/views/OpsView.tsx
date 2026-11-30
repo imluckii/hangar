@@ -1851,9 +1851,15 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; restart: boolean } | null>(null);
-  // The config document stays masked until the operator asks for it: a
-  // shoulder-surfer sees blurred text, and copy/selection is off.
-  const [revealed, setRevealed] = useState(false);
+  // The config document is masked by default: a shoulder-surfer sees blurred
+  // text, and copy/selection is off. The mask lifts on its own while the
+  // pointer is over the editor or the caret is in it; the eye button pins it
+  // open, or lets it mask again wherever the pointer is.
+  const [pinned, setPinned] = useState(false);
+  const [hovering, setHovering] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const revealed = pinned || hovering || focused;
 
   const loaded = res.data?.config_yaml ?? "";
   // A save writes the normalized reply back into draft; until then the
@@ -1913,13 +1919,23 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
         !res.error && <Skeleton h={160} />
       ) : (
         <>
-          <div className={`card config-card${revealed ? "" : " config-card--masked"}`}>
+          <div
+            className={`card config-card${revealed ? "" : " config-card--masked"}`}
+            onMouseEnter={() => setHovering(true)}
+            onMouseLeave={() => setHovering(false)}
+          >
             <textarea
+              ref={editorRef}
               aria-label="config.yaml"
-              aria-hidden={!revealed}
-              tabIndex={revealed ? 0 : -1}
               spellCheck={false}
               value={text}
+              onFocus={() => {
+                setFocused(true);
+                // the moment editing begins: take the live file, unless a
+                // draft is already in progress (its rev must stay its own)
+                if (draft === null) void res.load();
+              }}
+              onBlur={() => setFocused(false)}
               onChange={(e) => {
                 setDraft(e.target.value);
                 setNotice(null);
@@ -1927,31 +1943,25 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
               className="field w-full mono"
               style={{ minHeight: 320, resize: "vertical", fontSize: 13, lineHeight: 1.6, whiteSpace: "pre", overflowX: "auto" }}
             />
-            {!revealed && (
-              <button
-                type="button"
-                className="config-reveal"
-                onClick={() => {
-                  setRevealed(true);
-                  // the moment editing begins: take the live file, unless a
-                  // draft is already in progress (its rev must stay its own)
-                  if (draft === null) void res.load();
-                }}
-              >
-                <span className="config-reveal-pill">
-                  <Glyph name="lock" />
-                  Hidden — click to show the config file
-                </span>
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm btn-icon config-eye"
+              aria-label={pinned ? "Mask the config file" : "Keep the config file shown"}
+              aria-pressed={pinned}
+              title={pinned ? "Mask" : "Keep shown"}
+              onClick={() => {
+                // Unpinning masks at once, even under the pointer: the next
+                // entry lifts it again like any other
+                if (pinned) {
+                  setHovering(false);
+                  editorRef.current?.blur();
+                }
+                setPinned((v) => !v);
+              }}
+            >
+              <Glyph name={pinned ? "eyeOff" : "eye"} />
+            </button>
           </div>
-          {revealed && (
-            <div className="row mt-2" style={{ justifyContent: "flex-end" }}>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRevealed(false)}>
-                Hide
-              </button>
-            </div>
-          )}
           <p className="text-caption text-ink-3 mt-3">
             Everything the panel does not expose lives here. The gateway secret and key hashes stay masked; saving keeps the stored
             values

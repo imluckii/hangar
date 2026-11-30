@@ -2445,48 +2445,33 @@
 
 /* ---------- config file mask (Ops > Config file) ---------- */
 
-/* The raw config stays blurred until the operator clicks to reveal it:
-   a shoulder-surfer reads blur, and the textarea takes no clicks or
-   selection while masked. The reveal button sits over the card so the
-   masked text never receives focus or copy. */
+/* The raw config stays blurred until the pointer is over it or the caret is
+   in it: a shoulder-surfer reads blur, and the textarea takes no clicks or
+   selection while masked. The eye button pins it open, or lets it mask
+   again, wherever the pointer is. */
 .config-card {
   position: relative;
 }
 .config-card textarea {
   transition: filter 180ms ease;
+  /* the eye button sits over the top-right corner; keep text from under it */
+  padding-right: 48px;
 }
 .config-card--masked textarea {
   filter: blur(9px);
   user-select: none;
   pointer-events: none;
 }
-.config-reveal {
+.config-eye {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  min-height: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  background: transparent;
-  border: 0;
-  border-radius: inherit;
-  cursor: pointer;
-  color: var(--color-ink);
-  font: inherit;
-  font-size: 13px;
+  top: 10px;
+  /* inside the card's padding, clear of the editor's scrollbar */
+  right: 35px;
+  z-index: 1;
 }
-/* The label rides its own pill so it reads over the blurred text. */
-.config-reveal-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 16px;
-  border-radius: 999px;
-  background: rgba(29, 27, 24, 0.88);
-  box-shadow: 0 0 0 1px rgba(241, 236, 227, 0.14);
-}
-.config-reveal svg {
-  color: var(--color-accent);
+/* phones: overlay scrollbars take no lane, and the button grows to 44px */
+@media (max-width: 767px), (hover: none) and (pointer: coarse) {
+  .config-eye {
+    right: 8px;
+  }
 }
