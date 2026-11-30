@@ -887,7 +887,9 @@
     box-shadow: inset 0 0 0 1px var(--color-line-2);
   }
   .field:focus-visible {
-    outline-offset: 0;
+    /* the inset line and the fill above are a field's focus look; the
+       global 2px ring on top of them read as a doubled, harsh outline */
+    outline: none;
   }
   textarea.field {
     display: block;
