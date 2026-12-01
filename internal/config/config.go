@@ -63,11 +63,20 @@ type Config struct {
 type T3 struct {
 	// Settings is the t3 settings.json path, e.g. /root/.t3/userdata/settings.json.
 	Settings string `yaml:"settings"`
+	// CacheDir holds t3's per-provider model caches (<driver>.json), read
+	// to learn what t3 currently lists. Defaults to the "caches" directory
+	// next to the settings file's parent (t3's own layout).
+	CacheDir string `yaml:"cache_dir,omitempty"`
 	// OpencodeBlocks maps a hangar provider to the opencode provider block
 	// (slug prefix) t3's opencode instance lists it under. Merged over the
 	// built-in defaults: zai -> zai-coding-plan, opencode-go ->
 	// opencode-go-relay, every other provider -> its own name.
 	OpencodeBlocks map[string]string `yaml:"opencode_blocks,omitempty"`
+	// OpencodePassthrough lists slug prefixes of opencode blocks hangar does
+	// not front but must leave alone (a local ollama, say). Every other
+	// non-hangar block t3 lists is hidden: the picker shows what hangar
+	// serves, nothing else.
+	OpencodePassthrough []string `yaml:"opencode_passthrough,omitempty"`
 }
 
 // Server holds HTTP listen settings.

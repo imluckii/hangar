@@ -26,21 +26,27 @@ func TestT3ModelPreferencesEndpoint(t *testing.T) {
 	raw, _ := io.ReadAll(resp.Body)
 	var got struct {
 		Instances map[string]struct {
-			Hidden        []string `json:"hidden"`
-			OwnedPrefixes []string `json:"owned_prefixes"`
+			Blocks []struct {
+				Prefix  string   `json:"prefix"`
+				Allowed []string `json:"allowed"`
+				Hidden  []string `json:"hidden"`
+			} `json:"blocks"`
 		} `json:"instances"`
 	}
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("decode: %v\n%s", err, raw)
 	}
 	codex := got.Instances["codex"]
-	if len(codex.Hidden) != 1 || codex.Hidden[0] != "gpt-6.1-sol" {
-		t.Fatalf("codex: %+v", codex)
+	if len(codex.Blocks) != 1 || codex.Blocks[0].Prefix != "" || len(codex.Blocks[0].Hidden) != 1 || codex.Blocks[0].Hidden[0] != "gpt-6.1-sol" {
+		t.Fatalf("codex: %s", raw)
+	}
+	if codex.Blocks[0].Allowed != nil {
+		t.Fatalf("allowed must be null until a catalog is loaded: %s", raw)
 	}
 	// The harness wires only a codex account, so opencode fronts nothing
 	// here; the block mapping itself is covered in t3_sync_internal_test.go.
-	if oc, ok := got.Instances["opencode"]; !ok || oc.Hidden == nil {
-		t.Fatalf("opencode: %v %v", ok, oc)
+	if oc, ok := got.Instances["opencode"]; !ok || oc.Blocks == nil {
+		t.Fatalf("opencode: %v %s", ok, raw)
 	}
 	// A POST lands on the SPA catch-all like every other GET face (the mux
 	// has no method-specific fallback), so it is a plain 404.

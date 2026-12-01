@@ -2,23 +2,29 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/imluckii/hangar/internal/config"
 )
 
 // T3 Code is the picker hangar's models reach agents through. It hides
 // models natively: settings.json -> providerModelPreferences.<instance>.
 // hiddenModels, hot-reloaded into the picker and the agents' model list
-// with no restart. Hangar mirrors its hidden-model list into that file
-// (and serves the same payload on /v1/t3-model-preferences for machines
-// it cannot write to), so one toggle on the panel is the only place
-// visibility is ever decided.
+// with no restart. With a settings path configured, hangar OWNS those
+// instances: the picker shows exactly what hangar serves, and everything
+// else the CLIs list - a catalog provider opencode grows keyless, a CLI's
+// built-in fallback list, a models.dev leftover - is hidden the moment t3
+// discovers it. The same payload is served on /v1/t3-model-preferences for
+// machines hangar cannot write to, so one toggle on the panel is the only
+// place visibility is ever decided.
 
 // t3DriverProviders maps a t3 provider driver to the hangar provider whose
 // bare model ids that driver lists (the codex CLI shows "gpt-6.2-sol", the
@@ -39,17 +45,27 @@ var defaultOpencodeBlocks = map[string]string{
 	"opencode-go": "opencode-go-relay",
 }
 
+// t3Block is one hangar provider as a t3 instance lists it.
+type t3Block struct {
+	// Prefix is the slug prefix t3 lists this block under; "" for a
+	// bare-id driver (codex, grok), whose whole instance is one block.
+	Prefix string `json:"prefix"`
+	// Allowed lists the model ids hangar serves under this block right now
+	// (its catalog minus the hidden list). Null when the catalog is not
+	// loaded: then only Hidden decides and nothing else under the block
+	// is touched, so an upstream outage never hides a model.
+	Allowed []string `json:"allowed"`
+	// Hidden lists the ids the hidden list names for this block.
+	Hidden []string `json:"hidden"`
+}
+
 // t3InstancePreferences is what hangar owns in one t3 instance's
 // providerModelPreferences record.
 type t3InstancePreferences struct {
-	// Hidden lists the model slugs hangar hides on this instance.
-	Hidden []string `json:"hidden"`
-	// OwnedPrefixes (opencode only): every slug under one of these
-	// prefixes belongs to a hangar-fronted provider, so whoever applies
-	// Hidden drops its previous hangar entries under them first and the
-	// user's own hides elsewhere survive. Without prefixes the list is
-	// replaced wholesale: a bare-id driver has no other models to keep.
-	OwnedPrefixes []string `json:"owned_prefixes,omitempty"`
+	Blocks []t3Block `json:"blocks"`
+	// Passthrough (opencode only): slug prefixes of blocks hangar does not
+	// front but must leave alone. Every other non-hangar block is hidden.
+	Passthrough []string `json:"passthrough,omitempty"`
 }
 
 // t3Preferences is keyed by t3 driver kind, not instance id: a user may
@@ -76,11 +92,12 @@ func opencodeBlockFor(cfg *config.Config, providerName string) string {
 	return providerName
 }
 
-// t3ModelPreferences derives every managed driver's hidden slugs from the
-// hidden-model list alone. No upstream call is involved, so a provider
-// outage can never hide or reveal anything. Qualified entries
-// ("zai/glm-5.3") hit one provider; a bare entry hides that id on every
-// provider that has an account.
+// t3ModelPreferences derives every managed driver's blocks from the hidden
+// list and the in-process catalog cache. No upstream call is involved, so
+// a provider outage can never hide or reveal anything: a provider whose
+// catalog is not loaded keeps Allowed null and only its hidden ids apply.
+// Qualified hidden entries ("zai/glm-5.3") hit one provider; a bare entry
+// hides that id on every provider that has an account.
 func (s *Server) t3ModelPreferences() t3Preferences {
 	cfg := s.cfg.Current()
 	providers := make([]string, 0, len(s.providers))
@@ -103,48 +120,114 @@ func (s *Server) t3ModelPreferences() t3Preferences {
 	hiddenFor := func(p string) []string {
 		return t3SortedUniq(append(append([]string(nil), byProvider[p]...), bare...))
 	}
+	blockFor := func(p, prefix string) t3Block {
+		b := t3Block{Prefix: prefix, Hidden: hiddenFor(p)}
+		if models := s.modelsCache.lastGood(p); len(models) > 0 {
+			hidden := make(map[string]bool, len(b.Hidden))
+			for _, id := range b.Hidden {
+				hidden[id] = true
+			}
+			allowed := make([]string, 0, len(models))
+			for _, m := range models {
+				if m.ID != "" && !hidden[m.ID] {
+					allowed = append(allowed, m.ID)
+				}
+			}
+			b.Allowed = t3SortedUniq(allowed)
+		}
+		return b
+	}
 
 	out := t3Preferences{}
-	var slugs, prefixes []string
+	blocks := []t3Block{}
 	for _, p := range providers {
-		block := opencodeBlockFor(cfg, p)
-		if block == "" {
-			continue
-		}
-		prefixes = append(prefixes, block+"/")
-		for _, id := range hiddenFor(p) {
-			slugs = append(slugs, block+"/"+id)
+		if block := opencodeBlockFor(cfg, p); block != "" {
+			blocks = append(blocks, blockFor(p, block+"/"))
 		}
 	}
-	out["opencode"] = t3InstancePreferences{Hidden: t3SortedUniq(slugs), OwnedPrefixes: t3SortedUniq(prefixes)}
+	var passthrough []string
+	for _, prefix := range cfg.T3.OpencodePassthrough {
+		if prefix = strings.TrimSpace(prefix); prefix != "" {
+			passthrough = append(passthrough, strings.TrimSuffix(prefix, "/")+"/")
+		}
+	}
+	out["opencode"] = t3InstancePreferences{Blocks: blocks, Passthrough: t3SortedUniq(passthrough)}
 	for driver, p := range t3DriverProviders {
-		out[driver] = t3InstancePreferences{Hidden: hiddenFor(p)}
+		out[driver] = t3InstancePreferences{Blocks: []t3Block{blockFor(p, "")}}
 	}
 	return out
 }
 
-// applyT3Hidden merges hangar's hidden set into an instance's current list.
-// Under the owned prefixes hangar is the truth; elsewhere the user's own
-// hides stay. Without prefixes (bare-id drivers) the whole list is
-// hangar's, because those instances list nothing hangar does not own.
-func applyT3Hidden(current []string, want t3InstancePreferences) []string {
-	if len(want.OwnedPrefixes) == 0 {
-		return append([]string(nil), want.Hidden...)
-	}
-	out := make([]string, 0, len(current)+len(want.Hidden))
-	for _, slug := range current {
-		owned := false
-		for _, prefix := range want.OwnedPrefixes {
-			if strings.HasPrefix(slug, prefix) {
-				owned = true
-				break
-			}
+// blockFor finds the block a listed slug belongs to.
+func (w t3InstancePreferences) blockFor(slug string) (t3Block, bool) {
+	for _, b := range w.Blocks {
+		if b.Prefix == "" || strings.HasPrefix(slug, b.Prefix) {
+			return b, true
 		}
-		if !owned {
+	}
+	return t3Block{}, false
+}
+
+// computeT3Hidden is the ownership rule: hangar's hidden ids are hidden,
+// every listed slug outside hangar's blocks is hidden (unless passed
+// through), and under a block with a loaded catalog every listed id hangar
+// does not serve is hidden too. A block whose catalog is not loaded only
+// contributes its hidden ids - the safe direction.
+func computeT3Hidden(want t3InstancePreferences, listed []string) []string {
+	var out []string
+	for _, b := range want.Blocks {
+		for _, id := range b.Hidden {
+			out = append(out, b.Prefix+id)
+		}
+	}
+	for _, slug := range listed {
+		block, fronted := want.blockFor(slug)
+		switch {
+		case !fronted:
+			if !containsString(want.Passthrough, prefixOf(slug)) {
+				out = append(out, slug)
+			}
+		case block.Allowed == nil:
+			// catalog not loaded: the hidden list above already said its part
+		case !containsString(block.Allowed, strings.TrimPrefix(slug, block.Prefix)):
 			out = append(out, slug)
 		}
 	}
-	return t3SortedUniq(append(out, want.Hidden...))
+	return t3SortedUniq(out)
+}
+
+// applyT3HiddenFallback is used while t3's cache for an instance is
+// unreadable, so hangar cannot see what the instance lists. Hangar's
+// hidden ids apply and a revealed model is un-hidden under hangar's own
+// blocks; whatever was decided about other blocks stays as it was.
+func applyT3HiddenFallback(current []string, want t3InstancePreferences) []string {
+	if len(want.Blocks) == 1 && want.Blocks[0].Prefix == "" {
+		out := make([]string, 0, len(want.Blocks[0].Hidden))
+		return append(out, want.Blocks[0].Hidden...)
+	}
+	var out []string
+	for _, b := range want.Blocks {
+		for _, id := range b.Hidden {
+			out = append(out, b.Prefix+id)
+		}
+	}
+	for _, slug := range current {
+		if block, fronted := want.blockFor(slug); fronted {
+			if containsString(block.Hidden, strings.TrimPrefix(slug, block.Prefix)) {
+				out = append(out, slug)
+			}
+			continue
+		}
+		out = append(out, slug)
+	}
+	return t3SortedUniq(out)
+}
+
+func prefixOf(slug string) string {
+	if i := strings.IndexByte(slug, '/'); i >= 0 {
+		return slug[:i+1]
+	}
+	return ""
 }
 
 // syncT3Preferences mirrors the hidden set into the t3 settings file.
@@ -155,12 +238,20 @@ func applyT3Hidden(current []string, want t3InstancePreferences) []string {
 func (s *Server) syncT3Preferences(reason string) {
 	s.t3Mu.Lock()
 	defer s.t3Mu.Unlock()
+	if s.cfg == nil {
+		return
+	}
 	cfg := s.cfg.Current()
 	if cfg.T3.Settings == "" {
 		return
 	}
 	want := s.t3ModelPreferences()
-	fp := t3Fingerprint(cfg.T3.Settings, want)
+	cacheDir := s.t3CacheDir(cfg)
+	listed := map[string][]string{}
+	for driver := range want {
+		listed[driver] = readT3Listed(cacheDir, driver)
+	}
+	fp := t3Fingerprint(cfg.T3.Settings, want, listed)
 	if fp == s.t3Synced {
 		return
 	}
@@ -201,7 +292,12 @@ func (s *Server) syncT3Preferences(reason string) {
 			record = map[string]any{}
 		}
 		current := t3StringSlice(record["hiddenModels"])
-		next := applyT3Hidden(current, wantInst)
+		var next []string
+		if listed[driver] == nil {
+			next = applyT3HiddenFallback(current, wantInst)
+		} else {
+			next = computeT3Hidden(wantInst, listed[driver])
+		}
 		if t3SameSet(current, next) {
 			continue
 		}
@@ -231,6 +327,86 @@ func (s *Server) syncT3Preferences(reason string) {
 	s.logger.Info("t3 model preferences synced", "reason", reason, "path", path, "instances", changed)
 }
 
+// watchT3Caches re-syncs whenever t3 rewrites one of its provider model
+// caches, which is the moment a newly discovered model would reach the
+// picker. Event-driven: no polling.
+func (s *Server) watchT3Caches(ctx context.Context, dir string) {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		s.logger.Debug("t3 cache dir not watched", "dir", dir, "error", err)
+		return
+	}
+	defer watcher.Close()
+	if err := watcher.Add(dir); err != nil {
+		s.logger.Debug("t3 cache dir not watched", "dir", dir, "error", err)
+		return
+	}
+	watched := map[string]bool{"opencode.json": true}
+	for driver := range t3DriverProviders {
+		watched[driver+".json"] = true
+	}
+	var timer *time.Timer
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-watcher.Events:
+			if !ok {
+				return
+			}
+			if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename) == 0 || !watched[filepath.Base(ev.Name)] {
+				continue
+			}
+			// t3 writes the file, then its contents settle: one sync per burst.
+			if timer != nil {
+				timer.Stop()
+			}
+			timer = time.AfterFunc(500*time.Millisecond, func() { s.syncT3Preferences("t3 catalog changed") })
+		case err, ok := <-watcher.Errors:
+			if !ok {
+				return
+			}
+			s.logger.Debug("t3 cache watcher error", "error", err)
+		}
+	}
+}
+
+// t3CacheDir is where t3 keeps <driver>.json model caches.
+func (s *Server) t3CacheDir(cfg *config.Config) string {
+	if cfg.T3.CacheDir != "" {
+		return cfg.T3.CacheDir
+	}
+	return filepath.Join(filepath.Dir(filepath.Dir(cfg.T3.Settings)), "caches")
+}
+
+// readT3Listed returns the slugs t3's cache says an instance lists, or
+// nil when that is unknown (no cache, not ready, or empty).
+func readT3Listed(cacheDir, driver string) []string {
+	raw, err := os.ReadFile(filepath.Join(cacheDir, driver+".json"))
+	if err != nil {
+		return nil
+	}
+	var cache struct {
+		Status string `json:"status"`
+		Models []struct {
+			Slug string `json:"slug"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &cache); err != nil || cache.Status != "ready" {
+		return nil
+	}
+	out := make([]string, 0, len(cache.Models))
+	for _, m := range cache.Models {
+		if m.Slug != "" {
+			out = append(out, m.Slug)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // handleT3ModelPreferences serves the per-driver payload the local sync
 // writes, for t3 machines that reach hangar only through the API.
 func (s *Server) handleT3ModelPreferences(w http.ResponseWriter, r *http.Request) {
@@ -242,11 +418,12 @@ func (s *Server) handleT3ModelPreferences(w http.ResponseWriter, r *http.Request
 }
 
 // t3Fingerprint identifies the content a sync would write.
-func t3Fingerprint(path string, want t3Preferences) string {
+func t3Fingerprint(path string, want t3Preferences, listed map[string][]string) string {
 	b, _ := json.Marshal(struct {
-		Path string        `json:"path"`
-		Want t3Preferences `json:"want"`
-	}{path, want})
+		Path   string              `json:"path"`
+		Want   t3Preferences       `json:"want"`
+		Listed map[string][]string `json:"listed"`
+	}{path, want, listed})
 	return string(b)
 }
 
@@ -299,6 +476,15 @@ func t3SameSet(a, b []string) bool {
 		seen[s]--
 	}
 	return true
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 func t3SortedUniq(in []string) []string {

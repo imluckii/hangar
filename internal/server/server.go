@@ -285,6 +285,9 @@ func (s *Server) Run(ctx context.Context, bind string) error {
 	// Reconcile the t3 picker with the panel once at boot: whatever edited
 	// the settings file while hangar was down, the panel is the truth.
 	go s.syncT3Preferences("startup")
+	if cfg.T3.Settings != "" {
+		go s.watchT3Caches(ctx, s.t3CacheDir(cfg))
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -692,6 +695,10 @@ func (s *Server) fetchProviderModels(ctx context.Context, keyScope []string) []p
 			}
 			s.modelsCache.put(name, res.Value, time.Now())
 			listings[i] = providerListing{provider: name, models: res.Value}
+			// A freshly loaded catalog tells the t3 mirror which ids hangar
+			// serves under this block; off the request path, no-op when
+			// nothing changes.
+			go s.syncT3Preferences("catalog refreshed")
 		}(i, name, scope)
 	}
 	wg.Wait()

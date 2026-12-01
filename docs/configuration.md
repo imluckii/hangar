@@ -135,19 +135,25 @@ the file.
 
 [T3 Code](https://t3.codes) hides models natively through
 `providerModelPreferences.<instance>.hiddenModels` in its `settings.json`
-and hot-reloads that file. Point Hangar at it and the Models page drives
-t3's picker too — every provider Hangar fronts (opencode blocks, the codex
-and grok instances), on boot and on every toggle. Hangar only ever writes
-the `hiddenModels` of those instances: `modelOrder` and everything else
-stay as t3 wrote them, and under the opencode blocks Hangar fronts your own
-hides elsewhere are kept.
+and hot-reloads that file. Point Hangar at it and Hangar owns those
+instances: the picker shows exactly what Hangar serves, and everything
+else the CLIs list - a catalog provider opencode grows, a CLI's built-in
+fallback list, a models.dev leftover - is hidden as soon as t3 discovers
+it, on every provider Hangar fronts (the opencode blocks, the codex and
+grok instances). Hangar only ever writes those instances' `hiddenModels`;
+`modelOrder` and everything else stay as t3 wrote them. Hide models on the
+panel; t3's own hide toggles for those instances are overwritten.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `t3.settings` | path | (off) | t3's `settings.json`, e.g. `/root/.t3/userdata/settings.json`. Unset disables the mirror |
+| `t3.cache_dir` | path | `caches/` beside the settings file's parent | where t3 keeps its per-provider model caches, read to learn what t3 lists |
 | `t3.opencode_blocks` | map | `zai: zai-coding-plan`, `opencode-go: opencode-go-relay`, others under their own name | hangar provider → the opencode provider block t3 lists it under |
+| `t3.opencode_passthrough` | list | `[]` | slug prefixes of non-hangar opencode blocks to leave visible (a local ollama, say) |
 
-A t3 machine that only reaches Hangar over the API runs
+A provider whose catalog has not been loaded yet only contributes its
+hidden ids, so an upstream outage never hides a served model. A t3 machine
+that only reaches Hangar over the API runs
 [`scripts/hangar-t3-sync.py`](../scripts/hangar-t3-sync.py) (same payload
 from `GET /v1/t3-model-preferences`, same rule) right before t3 lists
 models.

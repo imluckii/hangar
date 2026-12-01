@@ -108,13 +108,14 @@ t3:
   settings: /root/.t3/userdata/settings.json
 ```
 
-From then on the Models page drives t3's picker for every provider Hangar
-fronts (the opencode blocks and the codex and grok instances), on boot and
-on every toggle. Hangar only writes those instances' `hiddenModels`; your
-ordering and everything else stay as t3 wrote them. A t3 machine that only
-reaches Hangar over the API runs `scripts/hangar-t3-sync.py` before t3
-lists models; it applies the same payload from
-`GET /v1/t3-model-preferences`.
+From then on Hangar owns those instances: the picker shows exactly what
+Hangar serves, on every provider it fronts (the opencode blocks and the
+codex and grok instances), and anything else the CLIs list is hidden as
+soon as t3 discovers it. Hangar only writes those instances'
+`hiddenModels`; your ordering and everything else stay as t3 wrote them.
+A t3 machine that only reaches Hangar over the API runs
+`scripts/hangar-t3-sync.py` before t3 lists models; it applies the same
+payload from `GET /v1/t3-model-preferences`.
 
 The `/v0/management/*` surface (cliproxy-compatible) is what t3 reads
 usage limits from.

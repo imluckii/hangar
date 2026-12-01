@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Mirror Hangar's model visibility into a T3 Code server's settings.json.
 
-Hangar hides models in t3 natively through
-providerModelPreferences.<instance>.hiddenModels, which t3 hot-reloads into
-its model picker with no restart. Hangar writes that file itself on the
+With a t3 settings path configured, Hangar owns those instances: the picker
+shows exactly what Hangar serves, and everything else the CLIs list (a
+catalog provider opencode grows, a CLI's built-in fallback list, a
+models.dev leftover) is hidden. Hangar writes that file itself on the
 machine it runs on; this script is for the t3 machines that only reach
-hangar through the API. It pulls the same per-driver payload from
-GET /v1/t3-model-preferences and applies it with the same rule hangar's
-local sync uses: under the owned slug prefixes hangar is the truth, the
-user's own hides elsewhere stay, and modelOrder plus every other setting
-are untouched. An unchanged run writes nothing.
+Hangar through the API. It pulls the same per-driver payload from
+GET /v1/t3-model-preferences, reads what t3 has discovered for each
+instance (t3's own model caches), and applies the same rule: hidden ids
+are hidden, nothing outside Hangar's blocks is shown (except passed-through
+prefixes), and under a block with a loaded catalog only the served ids
+show. modelOrder and every other setting are untouched; an unchanged run
+writes nothing.
 
 Run it whenever t3 is about to list models (the opencode wrapper runs it
 before every spawn):
@@ -18,8 +21,9 @@ before every spawn):
         python3 hangar-t3-sync.py
 
 HANGAR_URL / the key default to the first opencode provider block that
-carries a baseURL and apiKey. T3_SETTINGS overrides the settings path
-(default /root/.t3/userdata/settings.json).
+carries a baseURL and apiKey. T3_SETTINGS overrides the settings path and
+T3_CACHE_DIR the model-cache directory (defaults: /root/.t3/userdata and
+its sibling /root/.t3/caches - t3's own layout).
 """
 import json
 import os
@@ -28,6 +32,8 @@ import sys
 import urllib.request
 
 SETTINGS = os.environ.get("T3_SETTINGS", "/root/.t3/userdata/settings.json")
+CACHE_DIR = os.environ.get("T3_CACHE_DIR") or os.path.join(
+    os.path.dirname(os.path.dirname(SETTINGS)), "caches")
 PATH = "/v1/t3-model-preferences"
 
 
@@ -85,14 +91,56 @@ def hangar_from_opencode():
     return None, None
 
 
-def apply(current, want):
-    """Same rule as hangar's applyT3Hidden."""
-    hidden = list(want.get("hidden") or [])
-    prefixes = list(want.get("owned_prefixes") or [])
-    if not prefixes:
-        return hidden
-    keep = [s for s in current if not any(s.startswith(p) for p in prefixes)]
-    return sorted(set(keep + hidden))
+def listed(driver):
+    """The slugs t3's cache says an instance lists, or None when unknown."""
+    try:
+        cache = json.load(open(os.path.join(CACHE_DIR, driver + ".json")))
+    except Exception:
+        return None
+    if cache.get("status") != "ready":
+        return None
+    slugs = [m.get("slug") for m in (cache.get("models") or []) if m.get("slug")]
+    return slugs or None
+
+
+def block_for(want, slug):
+    for block in want["blocks"]:
+        if block["prefix"] == "" or slug.startswith(block["prefix"]):
+            return block, True
+    return None, False
+
+
+def prefix_of(slug):
+    return slug.split("/", 1)[0] + "/" if "/" in slug else ""
+
+
+def hidden_for(want, listed_slugs, current):
+    """Same rule as hangar's computeT3Hidden / applyT3HiddenFallback."""
+    out = [b["prefix"] + i for b in want["blocks"] for i in (b.get("hidden") or [])]
+    if listed_slugs is None:
+        # Fallback: t3's cache is unreadable, so keep whatever was decided
+        # about blocks hangar does not front and only apply its hidden ids.
+        if len(want["blocks"]) == 1 and want["blocks"][0]["prefix"] == "":
+            return list(want["blocks"][0].get("hidden") or [])
+        keep = []
+        for slug in current:
+            block, fronted = block_for(want, slug)
+            if fronted:
+                if slug[len(block["prefix"]):] in (block.get("hidden") or []):
+                    keep.append(slug)
+            else:
+                keep.append(slug)
+        return sorted(set(out + keep))
+    for slug in listed_slugs:
+        block, fronted = block_for(want, slug)
+        if not fronted:
+            if prefix_of(slug) not in (want.get("passthrough") or []):
+                out.append(slug)
+        elif block.get("allowed") is None:
+            pass  # catalog not loaded: the hidden list already said its part
+        elif slug[len(block["prefix"]):] not in block["allowed"]:
+            out.append(slug)
+    return sorted(set(out))
 
 
 def main():
@@ -111,7 +159,7 @@ def main():
     base = re.sub(r"/v1/?$", "", base.rstrip("/"))
     req = urllib.request.Request(
         base + PATH,
-        headers={"Authorization": "Bearer " + key, "User-Agent": "hangar-t3-sync/2.0"})
+        headers={"Authorization": "Bearer " + key, "User-Agent": "hangar-t3-sync/3.0"})
     with urllib.request.urlopen(req, timeout=25) as r:
         want = (json.load(r) or {}).get("instances") or {}
     if not os.path.isfile(SETTINGS):
@@ -122,12 +170,13 @@ def main():
     prefs = settings.get("providerModelPreferences") or {}
     changed = []
     for instance_id, inst in instances.items():
-        w = want.get((inst or {}).get("driver"))
+        driver = (inst or {}).get("driver")
+        w = want.get(driver)
         if not w:
             continue
         record = prefs.get(instance_id) or {}
         current = [s for s in (record.get("hiddenModels") or []) if isinstance(s, str)]
-        nxt = apply(current, w)
+        nxt = hidden_for(w, listed(driver), current)
         if len(current) == len(nxt) and sorted(current) == sorted(nxt):
             continue
         record["hiddenModels"] = nxt
