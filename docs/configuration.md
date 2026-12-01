@@ -70,7 +70,7 @@ One entry per logged-in account. You normally never hand-write these —
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `routing.strategy` | string | `fill-first` | `fill-first` = drain one account of a provider until its window is full, then the next; `round-robin` = spread load |
+| `routing.strategy` | string | `fill-first` | `fill-first` = keep a provider's first account until it degrades (quota or auth error), then the next; `round-robin` = spread load |
 | `routing.account_order` | list | `[]` | fill-first order by account id, as arranged in the panel's Fill order sheet; accounts it does not name follow by label, auth file, then id |
 | `routing.session_affinity` | bool | `true` | pin a conversation to one account (survives failover rebinding) |
 | `routing.affinity_ttl` | duration | `24h` | how long an affinity anchor is remembered (`30m`, `1h30m`, …) |
