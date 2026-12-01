@@ -62,6 +62,70 @@ const grokBillingFixture = `{
 
 const cursorPeriodFixture = `{"planUsage": {"autoPercentUsed": 12.5, "apiPercentUsed": 4}, "billingCycleEnd": "1795437000836"}`
 
+// wham/usage for one pooled Codex account (shape verified live 2026-12-01;
+// ids and email anonymized). The second pooled account answers the same
+// shape with primary used_percent 0, which is the case the poller exists for.
+const codexUsageFixture = `{
+  "user_id": "user-example",
+  "account_id": "00000000-0000-4000-8000-000000000001",
+  "email": "codex@example.com",
+  "plan_type": "plus",
+  "rate_limit": {
+    "allowed": true,
+    "limit_reached": false,
+    "primary_window": {"used_percent": 52, "limit_window_seconds": 18000, "reset_after_seconds": 15420, "reset_at": 1796124177},
+    "secondary_window": {"used_percent": 80, "limit_window_seconds": 604800, "reset_after_seconds": 466836, "reset_at": 1796575594}
+  },
+  "code_review_rate_limit": null,
+  "additional_rate_limits": null,
+  "credits": {"has_credits": false, "unlimited": false}
+}`
+
+func TestParseCodexUsageBothWindows(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	ws, err := parseCodexUsage([]byte(codexUsageFixture), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ws) != 2 {
+		t.Fatalf("windows = %+v, want the 5-hour + Weekly pair", ws)
+	}
+	// Same keys and labels as the response-head pair, so both sources land
+	// on the same history rows and the panel shows one line per window.
+	if ws[0].Key != "5-hour" || ws[0].Label != "5-hour window" || ws[0].PercentUsed != 52 || ws[0].WindowSeconds != 18000 {
+		t.Errorf("primary = %+v", ws[0])
+	}
+	if ws[1].Key != "weekly" || ws[1].Label != "Weekly" || ws[1].PercentUsed != 80 || ws[1].WindowSeconds != 604800 {
+		t.Errorf("secondary = %+v", ws[1])
+	}
+	// The absolute reset epoch is authoritative over reset_after_seconds.
+	if ws[0].ResetsAt == nil || !ws[0].ResetsAt.Equal(time.Unix(1796124177, 0).UTC()) {
+		t.Errorf("primary reset = %v", ws[0].ResetsAt)
+	}
+	if ws[1].ResetsAt == nil || !ws[1].ResetsAt.Equal(time.Unix(1796575594, 0).UTC()) {
+		t.Errorf("secondary reset = %v", ws[1].ResetsAt)
+	}
+	// A fresh account reports 0% used with the same shape: a window, not a gap.
+	fresh := strings.Replace(codexUsageFixture, `"used_percent": 52`, `"used_percent": 0`, 1)
+	ws, err = parseCodexUsage([]byte(fresh), now)
+	if err != nil || len(ws) != 2 || ws[0].PercentUsed != 0 {
+		t.Fatalf("fresh account windows = %+v, err = %v", ws, err)
+	}
+	// Missing rate_limit and a used_percent-less body are errors, never
+	// invented zeros.
+	for _, bad := range []string{`{"plan_type":"plus"}`, `{"rate_limit":{"primary_window":{"limit_window_seconds":18000}}}`} {
+		if _, err := parseCodexUsage([]byte(bad), now); err == nil {
+			t.Errorf("parseCodexUsage(%s) = nil error, want failure", bad)
+		}
+	}
+	// reset_after_seconds alone still yields a reset instant.
+	rel := `{"rate_limit":{"primary_window":{"used_percent":10,"limit_window_seconds":18000,"reset_after_seconds":3600}}}`
+	ws, err = parseCodexUsage([]byte(rel), now)
+	if err != nil || len(ws) != 1 || ws[0].ResetsAt == nil || !ws[0].ResetsAt.Equal(now.Add(time.Hour)) {
+		t.Fatalf("relative reset windows = %+v, err = %v", ws, err)
+	}
+}
+
 func TestParseOpencodeGoUsage(t *testing.T) {
 	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
 	windows, err := parseOpencodeGoUsage([]byte(opencodeGoUsageFixture), now)
@@ -187,8 +251,9 @@ func TestParseCursorPeriodUsageEpochNumberAndBounds(t *testing.T) {
 // ---- poller: bounded, cached, telemetry-only ----
 
 type fakeQuotaProvider struct {
-	name  string
-	token string
+	name      string
+	token     string
+	accountID string
 }
 
 func (f *fakeQuotaProvider) Name() string { return f.name }
@@ -203,20 +268,22 @@ func (f *fakeQuotaProvider) Execute(context.Context, provider.Account, *provider
 	return nil, errors.New("inference is not part of a usage check")
 }
 func (f *fakeQuotaProvider) AccessToken(context.Context, provider.Account) (string, string, error) {
-	return f.token, "", nil
+	return f.token, f.accountID, nil
 }
 
 type quotaFixtureUpstream struct {
-	mu       sync.Mutex
-	calls    []string
-	fail     bool
-	lastAuth string
+	mu            sync.Mutex
+	calls         []string
+	fail          bool
+	lastAuth      string
+	lastAccountID string
 }
 
 func (u *quotaFixtureUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
 	u.calls = append(u.calls, r.Method+" "+r.URL.Path)
 	u.lastAuth = r.Header.Get("Authorization")
+	u.lastAccountID = r.Header.Get("Chatgpt-Account-Id")
 	fail := u.fail
 	u.mu.Unlock()
 	if fail {
@@ -230,6 +297,14 @@ func (u *quotaFixtureUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		_, _ = io.WriteString(w, zaiQuotaFixture)
 	case "/v1/billing":
 		_, _ = io.WriteString(w, grokBillingFixture)
+	case "/backend-api/wham/usage":
+		// The Codex backend routes by the chatgpt workspace id; without it
+		// the read would land on the wrong account or 401.
+		if r.Header.Get("Chatgpt-Account-Id") != "acct-codex" {
+			http.Error(w, "missing workspace id", http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, codexUsageFixture)
 	case "/aiserver.v1.DashboardService/GetCurrentPeriodUsage":
 		if r.Method != http.MethodPost {
 			http.Error(w, "want POST", http.StatusMethodNotAllowed)
@@ -257,6 +332,7 @@ func newQuotaTestServer(t *testing.T, upstreamURL string) *Server {
 		{ID: "go", Provider: "opencode-go", Label: "Open Code Go", AuthFile: filepath.Join(cfg.DataDir, "go.json")},
 		{ID: "zai", Provider: "zai", Label: "Z AI Coding Plan", AuthFile: filepath.Join(cfg.DataDir, "zai.json")},
 		{ID: "grok", Provider: "grok", Label: "Grok", AuthFile: filepath.Join(cfg.DataDir, "grok.json")},
+		{ID: "codex", Provider: "codex", Label: "Codex", AuthFile: filepath.Join(cfg.DataDir, "codex.json")},
 	}
 	for _, a := range accounts {
 		if err := os.WriteFile(a.AuthFile, []byte("{}"), 0o600); err != nil {
@@ -280,7 +356,12 @@ func newQuotaTestServer(t *testing.T, upstreamURL string) *Server {
 		"opencode-go": &fakeQuotaProvider{name: "opencode-go", token: "go-token"},
 		"zai":         &fakeQuotaProvider{name: "zai", token: "zai-key"},
 		"grok":        &fakeQuotaProvider{name: "grok", token: "grok-token"},
+		"codex":       &fakeQuotaProvider{name: "codex", token: "codex-token", accountID: "acct-codex"},
 	}
+	// Codex's usage URL is fixed in production; the fixture server stands in.
+	prev := codexUsageURL
+	codexUsageURL = upstreamURL + "/backend-api/wham/usage"
+	t.Cleanup(func() { codexUsageURL = prev })
 	return New(Options{Config: mgr, Pool: pool.New(mgr, providers, logger), Providers: providers, Logger: logger})
 }
 
@@ -292,13 +373,13 @@ func TestQuotaPollersCacheAndOnlyCallUsageEndpoints(t *testing.T) {
 
 	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
 	s.PollQuotaReports(context.Background(), now)
-	if got := len(up.calls); got != 3 {
-		t.Fatalf("first poll calls = %v, want 3", up.calls)
+	if got := len(up.calls); got != 4 {
+		t.Fatalf("first poll calls = %v, want 4", up.calls)
 	}
 
 	// Within the 5m cache window nothing goes upstream again.
 	s.PollQuotaReports(context.Background(), now.Add(time.Minute))
-	if got := len(up.calls); got != 3 {
+	if got := len(up.calls); got != 4 {
 		t.Fatalf("cached poll added calls: %v", up.calls)
 	}
 
@@ -314,14 +395,24 @@ func TestQuotaPollersCacheAndOnlyCallUsageEndpoints(t *testing.T) {
 	if grokReport == nil || len(grokReport.Windows) != 1 || grokReport.Windows[0].PercentUsed != 40 {
 		t.Fatalf("grok report = %+v", grokReport)
 	}
+	// Every pooled Codex account reports its own pair, whether or not it has
+	// served a request yet; the read rides the workspace id.
+	codexReport := s.quotaReportFor("codex")
+	if codexReport == nil || codexReport.Stale || len(codexReport.Windows) != 2 {
+		t.Fatalf("codex report = %+v", codexReport)
+	}
+	if codexReport.Windows[0].Key != "5-hour" || codexReport.Windows[0].PercentUsed != 52 ||
+		codexReport.Windows[1].Key != "weekly" || codexReport.Windows[1].PercentUsed != 80 {
+		t.Errorf("codex windows = %+v", codexReport.Windows)
+	}
 
-	// Only telemetry GETs, exactly the three usage endpoints.
+	// Only telemetry GETs, exactly the four usage endpoints.
 	for _, call := range up.calls {
 		if !strings.HasPrefix(call, "GET ") {
 			t.Errorf("non-GET usage call: %s", call)
 		}
 		switch strings.TrimPrefix(call, "GET ") {
-		case "/zen/go/v1/usage", "/api/monitor/usage/quota/limit", "/v1/billing":
+		case "/zen/go/v1/usage", "/api/monitor/usage/quota/limit", "/v1/billing", "/backend-api/wham/usage":
 		default:
 			t.Errorf("usage poller called an unexpected path: %s", call)
 		}
@@ -338,8 +429,8 @@ func TestQuotaPollersCacheAndOnlyCallUsageEndpoints(t *testing.T) {
 
 	// The next interval polls again.
 	s.PollQuotaReports(context.Background(), now.Add(6*time.Minute))
-	if got := len(up.calls); got != 6 {
-		t.Fatalf("second interval calls = %v, want 6", up.calls)
+	if got := len(up.calls); got != 8 {
+		t.Fatalf("second interval calls = %v, want 8", up.calls)
 	}
 
 	// GET /api/admin/accounts exposes the same windows on the account DTO

@@ -33,9 +33,13 @@ import (
 //   Grok         GET  {base}/billing?format=credits   Bearer + x-grok-client-version
 //   Cursor       POST {base}/aiserver.v1.DashboardService/GetCurrentPeriodUsage
 //                                                     Bearer session JWT + Connect-Protocol-Version
+//   Codex        GET  https://chatgpt.com/backend-api/wham/usage
+//                                                     Bearer + Chatgpt-Account-Id
 //
-// Codex has no poller: its 5-hour + Weekly windows ride the response
-// headers it already sends and stay the existing primary/secondary reporter.
+// Codex windows come from two places: every response head refreshes the
+// 5-hour + Weekly pair, but only for the account that served the request.
+// The poller reads the same pair for EVERY pooled account, so a second
+// account has real windows before its first request.
 
 const (
 	// quotaPollEvery is the cache interval for OpenCode Go, Z.AI and Grok.
@@ -133,7 +137,7 @@ func (s *Server) PollQuotaReports(ctx context.Context, now time.Time) {
 			continue
 		}
 		switch st.Provider {
-		case "opencode-go", "zai", "grok":
+		case "opencode-go", "zai", "grok", "codex":
 		default:
 			continue
 		}
@@ -188,6 +192,8 @@ func (s *Server) pollQuotaAccount(ctx context.Context, st pool.AccountStatus, no
 		windows, err = s.fetchZaiQuota(cctx, st, now)
 	case "grok":
 		windows, err = s.fetchGrokQuota(cctx, st, now)
+	case "codex":
+		windows, err = s.fetchCodexQuota(cctx, st, now)
 	default:
 		return
 	}
@@ -551,6 +557,97 @@ func zaiTokenWindow(unit, number int) (key, label string, seconds int, ok bool) 
 	default:
 		return "", "", 0, false
 	}
+}
+
+// codexUsageURL is the backend the CLI itself reads its plan windows from
+// (a var so the poller test can point it at its fixture server).
+var codexUsageURL = "https://chatgpt.com/backend-api/wham/usage"
+
+// fetchCodexQuota reads the plan windows as the account: one authenticated
+// GET routed by its chatgpt workspace id. Unlike the response-head pair this
+// works for an account that has not served a request yet, so every pooled
+// Codex account reports its own 5-hour + Weekly windows.
+func (s *Server) fetchCodexQuota(ctx context.Context, st pool.AccountStatus, now time.Time) ([]provider.UsageWindow, error) {
+	prov, ok := s.providers[st.Provider]
+	if !ok {
+		return nil, fmt.Errorf("provider %q not registered", st.Provider)
+	}
+	src, ok := prov.(provider.TokenSource)
+	if !ok {
+		return nil, errors.New("provider cannot mint account tokens")
+	}
+	token, accountID, err := src.AccessToken(ctx, provider.Account{
+		ID:       st.ID,
+		Provider: st.Provider,
+		Label:    st.Label,
+		AuthFile: st.AuthFile,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if token == "" {
+		return nil, errors.New("account token unavailable")
+	}
+	headers := map[string]string{"Authorization": "Bearer " + token}
+	if accountID != "" {
+		headers["Chatgpt-Account-Id"] = accountID
+	}
+	raw, err := quotaGet(ctx, codexUsageURL, headers)
+	if err != nil {
+		return nil, err
+	}
+	return parseCodexUsage(raw, now)
+}
+
+// parseCodexUsage reads wham/usage: rate_limit.primary_window is the 5-hour
+// window and rate_limit.secondary_window the Weekly one. Keys and labels match
+// the response-head pair (windowsFromSnapshot) so the two sources land on the
+// same history rows. The absolute reset epoch wins over the relative seconds.
+func parseCodexUsage(raw []byte, now time.Time) ([]provider.UsageWindow, error) {
+	type window struct {
+		UsedPercent        *float64 `json:"used_percent"`
+		LimitWindowSeconds int      `json:"limit_window_seconds"`
+		ResetAfterSeconds  int      `json:"reset_after_seconds"`
+		ResetAt            int64    `json:"reset_at"`
+	}
+	var payload struct {
+		RateLimit *struct {
+			PrimaryWindow   *window `json:"primary_window"`
+			SecondaryWindow *window `json:"secondary_window"`
+		} `json:"rate_limit"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("codex usage: %w", err)
+	}
+	if payload.RateLimit == nil || (payload.RateLimit.PrimaryWindow == nil && payload.RateLimit.SecondaryWindow == nil) {
+		return nil, errors.New("codex usage: no rate_limit windows")
+	}
+	out := make([]provider.UsageWindow, 0, 2)
+	add := func(key, label string, fallback int, w *window) {
+		if w == nil || w.UsedPercent == nil {
+			return
+		}
+		seconds := w.LimitWindowSeconds
+		if seconds <= 0 {
+			seconds = fallback
+		}
+		var reset *time.Time
+		switch {
+		case w.ResetAt > 0:
+			v := time.Unix(w.ResetAt, 0).UTC()
+			reset = &v
+		case w.ResetAfterSeconds > 0:
+			v := now.Add(time.Duration(w.ResetAfterSeconds) * time.Second)
+			reset = &v
+		}
+		out = append(out, makeUsageWindow(key, label, *w.UsedPercent, seconds, reset, now))
+	}
+	add("5-hour", "5-hour window", 5*3600, payload.RateLimit.PrimaryWindow)
+	add("weekly", "Weekly", 7*24*3600, payload.RateLimit.SecondaryWindow)
+	if len(out) == 0 {
+		return nil, errors.New("codex usage: windows carry no used_percent")
+	}
+	return out, nil
 }
 
 // parseGrokBilling reads config.currentPeriod + creditUsagePercent: the
