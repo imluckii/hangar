@@ -60,8 +60,9 @@ func TestConnectScriptEndToEnd(t *testing.T) {
 	}
 	for _, want := range []string{
 		"systemctl --user set-environment HANGAR_API_KEY='sk-hangar-",
-		"systemctl --user restart t3",
+		"systemctl --user restart t3code",
 		"/v1/models",
+		"api/connect/heartbeat",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("script output missing %q:\n%s", want, out)
@@ -111,10 +112,17 @@ func TestConnectScriptEndToEnd(t *testing.T) {
 	if err2 == nil || !strings.Contains(out2, "refusing to overwrite") {
 		t.Fatalf("second run did not refuse: %v\n%s", err2, out2)
 	}
-	// FORCE=1 replaces the config.
+	// FORCE=1 with a local forward points codex at it, not at the public URL.
 	token3, _ := mintEnrollToken(t, h.srv.URL, "boxy3")
-	out3, err3 := run("HANGAR_ENROLL_TOKEN="+token3, "FORCE=1")
+	out3, err3 := run("HANGAR_ENROLL_TOKEN="+token3, "FORCE=1", "HANGAR_LOCAL_URL=http://127.0.0.1:14096/")
 	if err3 != nil {
 		t.Fatalf("forced run failed: %v\n%s", err3, out3)
+	}
+	cfg3, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if !strings.Contains(string(cfg3), `base_url = "http://127.0.0.1:14096/v1"`) {
+		t.Errorf("config.toml ignored HANGAR_LOCAL_URL:\n%s", cfg3)
+	}
+	if !strings.Contains(out3, "Fast path") {
+		t.Errorf("script output missing the fast-path hint:\n%s", out3)
 	}
 }

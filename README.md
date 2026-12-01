@@ -71,7 +71,19 @@ curl -fsSL https://<hangar-host>/connect.sh | \
 ```
 
 The token is single-use and the machine's key is minted on enroll, shown
-exactly once. Revoke the environment and that machine is off.
+exactly once. Revoke the environment and that machine is off. The script
+writes the codex CLI's config and prints the remaining steps. Machines that
+sit behind a slow public hop can pass a local forward instead:
+
+```sh
+curl -fsSL https://<hangar-host>/connect.sh | \
+  HANGAR_URL=https://<hangar-host> HANGAR_ENROLL_TOKEN=<token> \
+  HANGAR_LOCAL_URL=http://127.0.0.1:14096 sh
+```
+
+Then model traffic rides that forward (an `ssh -L` tunnel or a local
+proxy on the machine) while enroll and the heartbeat keep using the
+public URL.
 
 ## Providers
 
