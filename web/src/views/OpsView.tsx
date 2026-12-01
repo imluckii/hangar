@@ -1120,33 +1120,40 @@ function KeysSection(
             </>
           }
         >
-          <div className="list">
-            <div className="row">
-              <span className="row-sub flex-1">Key</span>
-              <span className="mono text-footnote text-ink truncate" title={`sha256:${detail.key_hash}`}>
-                {detail.key_hash ? `${detail.key_hash.slice(0, 10)}…${detail.key_hash.slice(-4)}` : "—"}
-              </span>
-            </div>
-            <div className="row">
-              <span className="row-sub flex-1">Scope</span>
-              <span className="text-footnote text-ink text-right min-w-0 truncate" title={scopeText(detail, accountLabel)}>
-                {scopeText(detail, accountLabel)}
-              </span>
-            </div>
-            <div className="row">
-              <span className="row-sub flex-1">Requests, 7d</span>
-              <span className="text-footnote text-ink tnum">{fmtInt(reqCounts.get(detail.name) ?? 0)}</span>
-            </div>
-            <div className="row">
-              <span className="row-sub flex-1">Last used</span>
-              <span className="text-footnote text-ink tnum">{detail.last_used ? fmtStamp(new Date(detail.last_used)) : "Never"}</span>
-            </div>
-            {detail.created && (
-              <div className="row">
-                <span className="row-sub flex-1">Created</span>
-                <span className="text-footnote text-ink tnum">{fmtStamp(new Date(detail.created))}</span>
-              </div>
+          <div className="flex flex-col gap-2">
+            {detail.name.startsWith("env-") && (
+              <p className="text-footnote text-warn">
+                No environment owns this key. Reconnect the machine, or revoke it.
+              </p>
             )}
+            <div className="list">
+              <div className="row">
+                <span className="row-sub flex-1">Key</span>
+                <span className="mono text-footnote text-ink truncate" title={`sha256:${detail.key_hash}`}>
+                  {detail.key_hash ? `${detail.key_hash.slice(0, 10)}…${detail.key_hash.slice(-4)}` : "—"}
+                </span>
+              </div>
+              <div className="row">
+                <span className="row-sub flex-1">Scope</span>
+                <span className="text-footnote text-ink text-right min-w-0 truncate" title={scopeText(detail, accountLabel)}>
+                  {scopeText(detail, accountLabel)}
+                </span>
+              </div>
+              <div className="row">
+                <span className="row-sub flex-1">Requests, 7d</span>
+                <span className="text-footnote text-ink tnum">{fmtInt(reqCounts.get(detail.name) ?? 0)}</span>
+              </div>
+              <div className="row">
+                <span className="row-sub flex-1">Last used</span>
+                <span className="text-footnote text-ink tnum">{detail.last_used ? fmtStamp(new Date(detail.last_used)) : "Never"}</span>
+              </div>
+              {detail.created && (
+                <div className="row">
+                  <span className="row-sub flex-1">Created</span>
+                  <span className="text-footnote text-ink tnum">{fmtStamp(new Date(detail.created))}</span>
+                </div>
+              )}
+            </div>
           </div>
         </Sheet>
       )}
@@ -1455,7 +1462,8 @@ function ConnectMachineSheet({
   // A machine that already has a config needs FORCE=1 to replace it: the
   // re-pair case, and a fresh connect onto a name that is already enrolled
   // (the sheet has just warned that the old key stops working).
-  const force = Boolean(lockName) || (Boolean(slug) && existing.includes(slug));
+  const replaces = Boolean(lockName) || (Boolean(slug) && existing.includes(slug));
+  const force = replaces;
   // Re-pair is its own action, so the sheet says so; a fresh connect keeps
   // the generic title.
   const sheetTitle = lockName ? `Re-pair ${displayEnvironmentName(lockName)}` : "Connect machine";
@@ -1531,28 +1539,24 @@ function ConnectMachineSheet({
           onClick={() => void create()}
           disabled={!slug || busy}
         >
-          {busy ? (lockName ? "Issuing…" : "Creating…") : lockName ? "Issue new key" : "Create token"}
+          {busy ? (replaces ? "Issuing…" : "Creating…") : replaces ? "Issue new key" : "Create token"}
         </button>
       }
     >
       <div className="flex flex-col gap-2">
-        {lockName ? (
+        {lockName && (
+          <div className="row">
+            <span className="row-sub flex-1">Machine</span>
+            <span className="text-footnote text-ink">{lockName}</span>
+          </div>
+        )}
+        {replaces && (
+          <p className="text-footnote text-warn">
+            Its current key stops working when the new one is issued
+          </p>
+        )}
+        {!lockName && (
           <>
-            <div className="row">
-              <span className="row-sub flex-1">Machine</span>
-              <span className="text-footnote text-ink">{lockName}</span>
-            </div>
-            <p className="text-footnote text-warn">
-              Its current key stops working when the new one is issued
-            </p>
-          </>
-        ) : (
-          <>
-            {slug && existing.includes(slug) && (
-              <p className="text-footnote text-warn">
-                This machine already has a key. Running the command replaces it and the old key stops working
-              </p>
-            )}
             <input
               autoFocus
               value={name}
@@ -2265,7 +2269,7 @@ function FillOrderGroup({
                     }
                   }}
                 >
-                  <Glyph name="grip" />
+                  <Glyph name="grip" strokeWidth={2.5} />
                 </button>
               ) : (
                 // no handle here, but the name keeps the same column
