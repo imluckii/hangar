@@ -2502,13 +2502,14 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-ctrl);
-  color: var(--color-ink-3);
+  /* the handle is the only grab target, so it has to be visible */
+  color: var(--color-ink-2);
   cursor: grab;
   touch-action: none;
 }
 .drag-handle:active {
   cursor: grabbing;
-  color: var(--color-ink-2);
+  color: var(--color-ink);
 }
 /* a provider's caption over its accounts, and the mark on the account the
    pool drains first */
@@ -2530,6 +2531,24 @@
 }
 .fill-first-mark {
   flex: none;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--color-ink-3);
+}
+/* a provider with one account: the caption is the row, on the same indent as
+   a name beside its handle */
+.order-single {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding-left: 32px;
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--color-ink);
+}
+.order-single-count {
+  margin-left: auto;
   font-size: 13px;
   line-height: 20px;
   color: var(--color-ink-3);

@@ -1080,7 +1080,7 @@ function KeysSection(
                       {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}
                     </span>
                     {k.name.startsWith("env-") && (
-                      <span className="row-sub text-warn">No environment uses this key</span>
+                      <span className="row-sub text-warn">No environment owns this key</span>
                     )}
                   </span>
                   <span className="chev flex flex-none" aria-hidden>
@@ -1270,9 +1270,9 @@ function EnvironmentsSection({
     }
   };
 
-  /** A re-pair is minted for the environment whose detail sheet is open, so
-   *  its name is fixed; a fresh connect takes any name. */
-  const lockName = connect?.lock !== undefined && connect.lock === detail?.name ? connect.lock : undefined;
+  /** A re-pair is minted for the environment whose row opened it, so its name
+   *  is fixed; a fresh connect takes any name. */
+  const lockName = connect?.lock;
 
   return (
     <>
@@ -1324,6 +1324,7 @@ function EnvironmentsSection({
           title={displayEnvironmentName(detail.name)}
           sub={detail.key_disabled ? "Key disabled" : "Reporting"}
           onClose={() => setDetail(null)}
+          closeLabel="Done"
           label={`Environment ${displayEnvironmentName(detail.name)}`}
           footer={
             <button
@@ -1371,7 +1372,12 @@ function EnvironmentsSection({
               type="button"
               className="row row-btn"
               disabled={keyBusy || busyId !== null}
-              onClick={() => setConnect({ lock: detail.name })}
+              onClick={() => {
+                // one sheet at a time: the connect sheet is the whole re-pair
+                // flow, and two stacked sheets read as two live screens
+                setDetail(null);
+                setConnect({ lock: detail.name });
+              }}
             >
               <span className="row-main">
                 <span className="row-title">Re-pair</span>
@@ -1488,7 +1494,7 @@ function ConnectMachineSheet({
     return (
       <Sheet
         title={sheetTitle}
-        sub={slug}
+        sub={lockName ? undefined : slug}
         onClose={onClose}
         closeLabel="Done"
         label={sheetTitle}
@@ -1525,41 +1531,51 @@ function ConnectMachineSheet({
           onClick={() => void create()}
           disabled={!slug || busy}
         >
-          {busy ? "Creating…" : "Create token"}
+          {busy ? (lockName ? "Issuing…" : "Creating…") : lockName ? "Issue new key" : "Create token"}
         </button>
       }
     >
       <div className="flex flex-col gap-2">
-        {lockName && (
-          <p className="text-footnote text-ink-2">The machine gets a new key and the old one stops working</p>
+        {lockName ? (
+          <>
+            <div className="row">
+              <span className="row-sub flex-1">Machine</span>
+              <span className="text-footnote text-ink">{lockName}</span>
+            </div>
+            <p className="text-footnote text-warn">
+              Its current key stops working when the new one is issued
+            </p>
+          </>
+        ) : (
+          <>
+            {slug && existing.includes(slug) && (
+              <p className="text-footnote text-warn">
+                This machine already has a key. Running the command replaces it and the old key stops working
+              </p>
+            )}
+            <input
+              autoFocus
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="Machine name"
+              aria-label="Machine name"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={40}
+              disabled={busy}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void create();
+              }}
+              className={`field w-full${error ? " field--bad" : ""}`}
+            />
+            <p className="text-footnote text-ink-3">
+              {wantsSlugNote ? `Enrolls as ${slug}. ` : ""}Lowercase letters a-z, numbers 0-9 and dashes
+            </p>
+          </>
         )}
-        {!lockName && slug && existing.includes(slug) && (
-          <p className="text-footnote text-warn">
-            This machine is already connected. Running the command gives it a new key and the old one stops working
-          </p>
-        )}
-        <input
-          autoFocus
-          value={name}
-          onChange={(e) => {
-            setName(e.target.value);
-            if (error) setError(null);
-          }}
-          placeholder="Machine name"
-          aria-label="Machine name"
-          autoComplete="off"
-          spellCheck={false}
-          maxLength={40}
-          readOnly={Boolean(lockName)}
-          disabled={busy}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void create();
-          }}
-          className={`field w-full${error ? " field--bad" : ""}`}
-        />
-        <p className="text-footnote text-ink-3">
-          {wantsSlugNote ? `Enrolls as ${slug}. ` : ""}Lowercase letters a-z, numbers 0-9 and dashes
-        </p>
         {error && (
           <p className="text-footnote text-bad-ink" role="alert" tabIndex={-1}>
             {error}
@@ -2127,14 +2143,26 @@ function FillOrderSheet({
     <Sheet title="Fill order" onClose={onClose} closeLabel="Done" label="Fill order">
       <div className="stack">
         <p className="text-footnote text-ink-3">Drag to set which account fills first. Each move saves</p>
-        {groups.map((g) => (
-          <FillOrderGroup
-            key={g.provider}
-            provider={g.provider}
-            accounts={g.accounts}
-            onMove={(from, to) => moveIn(g.provider, from, to)}
-          />
-        ))}
+        {groups.map((g) => {
+          if (g.accounts.length === 1) {
+            // nothing to order here: one provider, one line, no caption
+            // repeating the row under it
+            return (
+              <div key={g.provider} className="order-single">
+                <span>{providerLabel(g.provider)}</span>
+                <span className="order-single-count">1 account</span>
+              </div>
+            );
+          }
+          return (
+            <FillOrderGroup
+              key={g.provider}
+              provider={g.provider}
+              accounts={g.accounts}
+              onMove={(from, to) => moveIn(g.provider, from, to)}
+            />
+          );
+        })}
       </div>
     </Sheet>
   );
