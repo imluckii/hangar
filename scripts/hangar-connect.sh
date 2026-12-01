@@ -37,6 +37,14 @@ json_field() {
 PLATFORM=$(uname -s 2>/dev/null || echo unknown)
 NAME="${HANGAR_ENV_NAME:-}"
 
+# Check before enrolling: on a re-pair the enroll call rotates the key, so a
+# refusal after it would leave the machine holding a key that no longer works.
+if [ -f "$CONFIG" ] && [ "${FORCE:-0}" != "1" ]; then
+  echo "!! $CONFIG already exists; refusing to overwrite it." >&2
+  echo "   re-run with FORCE=1 to replace it. Nothing was enrolled and the token is unspent." >&2
+  exit 1
+fi
+
 echo "==> enrolling this machine with $HANGAR_URL"
 ENROLL=$(curl -fsS -X POST "$HANGAR_URL/api/connect/enroll" \
   -H 'Content-Type: application/json' \
@@ -45,12 +53,6 @@ KEY=$(printf '%s' "$ENROLL" | json_field key)
 if [ -z "$KEY" ]; then
   echo "!! enroll failed: no key in the reply" >&2
   printf '%s\n' "$ENROLL" >&2
-  exit 1
-fi
-
-if [ -f "$CONFIG" ] && [ "${FORCE:-0}" != "1" ]; then
-  echo "!! $CONFIG already exists — refusing to overwrite it." >&2
-  echo "   re-run with FORCE=1 to replace it (the enrolled key above stays valid)." >&2
   exit 1
 fi
 
