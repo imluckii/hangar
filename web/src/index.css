@@ -2479,10 +2479,10 @@
   }
 }
 
-/* ---------- accounts: the fill-first drag order (Ops > Accounts) ---------- */
+/* ---------- fill order (Ops > Routing) ---------- */
 
-/* a row with a drag handle: the link keeps the row's own layout, the handle
-   takes the pointer and never lets the page scroll under a drag */
+/* a row with a drag handle: the handle takes the pointer and never lets the
+   page scroll under a drag, the name keeps the row's own layout */
 .row-account {
   gap: 4px;
   transition: transform 160ms var(--ease-out);
@@ -2493,20 +2493,11 @@
   background: var(--color-raised);
   box-shadow: 0 0 0 1px var(--color-line-2), 0 8px 24px rgb(0 0 0 / 0.4);
 }
-.row-link {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: 1 1 0;
-  min-width: 0;
-  min-height: 44px;
-  text-align: left;
-}
 .drag-handle {
   flex: none;
-  width: 36px;
+  width: 44px;
   height: 44px;
-  margin-left: -8px;
+  margin-left: -12px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2518,4 +2509,41 @@
 .drag-handle:active {
   cursor: grabbing;
   color: var(--color-ink-2);
+}
+/* a provider's caption over its accounts, and the mark on the account the
+   pool drains first */
+.order-group {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--color-ink-3);
+}
+/* the grip's column, kept for a provider with one account so every name in
+   the sheet starts at the same x (not Tailwind's .order-first) */
+.drag-space {
+  flex: none;
+  width: 44px;
+  margin-left: -12px;
+}
+.fill-first-mark {
+  flex: none;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--color-ink-3);
+}
+/* the enroll one-liner: one command block that wraps on a phone */
+.command {
+  display: block;
+  padding: 12px;
+  border-radius: var(--radius-ctrl);
+  background: var(--color-fill);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+  user-select: all;
 }

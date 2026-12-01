@@ -98,7 +98,7 @@ export default function OpsView() {
       <h1 className="page-title mb-6">Settings</h1>
 
       <section className="card-in">
-        <AccountsSection res={accounts} reload={loadAccounts} routing={routing} />
+        <AccountsSection res={accounts} reload={loadAccounts} />
       </section>
       <section className="sec card-in" style={{ animationDelay: "40ms" }}>
         <KeysSection res={keys} reload={loadKeys} accounts={accounts} />
@@ -107,7 +107,7 @@ export default function OpsView() {
         <ModelsSection res={models} />
       </section>
       <section className="sec card-in" style={{ animationDelay: "80ms" }}>
-        <RoutingSection res={routing} />
+        <RoutingSection res={routing} accounts={accounts} reloadAccounts={loadAccounts} />
       </section>
       <section className="sec card-in" style={{ animationDelay: "120ms" }}>
         <AccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
@@ -118,6 +118,7 @@ export default function OpsView() {
       <section className="sec card-in" style={{ animationDelay: "160ms" }}>
         <EnvironmentsSection
           res={envs}
+          reloadKeys={loadKeys}
           onRemoved={() => {
             void loadEnvs();
             void loadKeys(); // the machine's consumer key went with it
@@ -221,114 +222,14 @@ function SectionHead({ title, action, sub }: { title: string; action?: ReactNode
 function AccountsSection({
   res,
   reload,
-  routing,
 }: {
   res: Resource<Account[]>;
   reload: () => void;
-  /** The routing, for the one thing the list order means under fill-first
-   *  and for saving a new drag order. */
-  routing: Resource<Routing>;
 }) {
   const toast = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Account | null>(null);
   const [detail, setDetail] = useState<Account | null>(null);
-  // Under fill-first the list is the order the pool tries accounts in. The
-  // engine reports that order; a drag keeps its own until the save lands and
-  // drops back to the engine's if the save is refused.
-  const fillFirst = routing.data?.strategy === "fill-first";
-  const dragOrder = routing.data?.account_order ?? [];
-  const [localOrder, setLocalOrder] = useState<string[] | null>(null);
-  const rows = useMemo(() => {
-    const list = res.data ?? [];
-    if (!localOrder) return list;
-    const byId = new Map(list.map((a) => [a.id, a] as const));
-    const placed = new Set<string>();
-    const out: Account[] = [];
-    for (const id of localOrder) {
-      const a = byId.get(id);
-      if (a) {
-        out.push(a);
-        placed.add(id);
-      }
-    }
-    for (const a of list) if (!placed.has(a.id)) out.push(a);
-    return out;
-  }, [res.data, localOrder]);
-  const listRef = useRef<HTMLDivElement>(null);
-  const [drag, setDrag] = useState<{ from: number; to: number; dy: number; startY: number; h: number } | null>(null);
-  const rowRects = useRef<{ top: number; height: number }[]>([]);
-
-  /** Saves a new fill-first order: all account ids, the moved one in its
-   *  place. The list shows it at once; a refusal puts the engine's back. */
-  const saveOrder = async (ids: string[]) => {
-    const base = routing.data;
-    if (!base) return;
-    setLocalOrder(ids);
-    try {
-      const reply = await api.updateRouting({ ...base, account_order: ids });
-      routing.set(reply);
-      reload();
-      toast("ok", "Order saved");
-    } catch (e) {
-      setLocalOrder(null);
-      toast("err", errText(e, "Could not save the order"));
-    }
-  };
-  const move = (from: number, to: number) => {
-    const ids = rows.map((a) => a.id);
-    const [moved] = ids.splice(from, 1);
-    ids.splice(to, 0, moved);
-    void saveOrder(ids);
-  };
-  const onHandleDown = (e: ReactPointerEvent<HTMLButtonElement>, index: number) => {
-    e.preventDefault();
-    const els = listRef.current?.querySelectorAll<HTMLElement>("[data-row-id]");
-    if (!els?.length) return;
-    rowRects.current = [...els].map((el) => {
-      const r = el.getBoundingClientRect();
-      return { top: r.top, height: r.height };
-    });
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      /* pointer already gone */
-    }
-    setDrag({ from: index, to: index, dy: 0, startY: e.clientY, h: rowRects.current[index]?.height ?? 0 });
-  };
-  const onHandleMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
-    if (!drag) return;
-    const origin = rowRects.current[drag.from];
-    if (!origin) return;
-    const dy = e.clientY - drag.startY;
-    // the dragged row's centre picks the row it is nearest to
-    const center = origin.top + origin.height / 2 + dy;
-    let to = drag.from;
-    let best = Infinity;
-    rowRects.current.forEach((r, i) => {
-      if (i === drag.from) return;
-      const d = Math.abs(r.top + r.height / 2 - center);
-      if (d < best) {
-        best = d;
-        to = i;
-      }
-    });
-    setDrag({ ...drag, dy, to });
-  };
-  const onHandleUp = () => {
-    if (!drag) return;
-    const { from, to } = drag;
-    setDrag(null);
-    if (to !== from) move(from, to);
-  };
-  /** Where a resting row sits while another one is dragged: in its place,
-   *  or stepped aside for the dragged row's slot. */
-  const restShift = (i: number): string | undefined => {
-    if (!drag || drag.to === drag.from || i === drag.from) return undefined;
-    if (drag.from < drag.to && i > drag.from && i <= drag.to) return `translateY(-${drag.h}px)`;
-    if (drag.from > drag.to && i >= drag.to && i < drag.from) return `translateY(${drag.h}px)`;
-    return undefined;
-  };
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
@@ -386,11 +287,7 @@ function AccountsSection({
 
   return (
     <>
-      <SectionHead
-        title="Accounts"
-        action={<AddAccount onDone={reload} />}
-        sub={fillFirst && rows.length > 1 ? "Drag to set the fill-first order" : undefined}
-      />
+      <SectionHead title="Accounts" action={<AddAccount onDone={reload} />} />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
         !res.error && <Skeleton h={160} />
@@ -399,12 +296,18 @@ function AccountsSection({
           <Empty note="No accounts yet" />
         </div>
       ) : (
-        <div className="card" ref={listRef}>
-          {rows.map((a, i) => {
+        <div className="card">
+          {res.data.map((a) => {
             const tok24 = fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0));
             const name = displayAccountName(a.label, a.provider);
-            const content = (
-              <>
+            return (
+              <button
+                key={a.id}
+                type="button"
+                className="row row-btn"
+                onClick={() => setDetail(a)}
+                aria-label={`Account ${name}`}
+              >
                 <span className="w-4 flex-none flex">
                   <i className="dot" style={{ background: statusColor(a.state) }} title={a.state} />
                 </span>
@@ -418,53 +321,7 @@ function AccountsSection({
                 <span className="chev flex flex-none" aria-hidden>
                   <Glyph name="chevron" />
                 </span>
-              </>
-            );
-            if (!fillFirst) {
-              return (
-                <button
-                  key={a.id}
-                  type="button"
-                  className="row row-btn"
-                  onClick={() => setDetail(a)}
-                  aria-label={`Account ${name}`}
-                >
-                  {content}
-                </button>
-              );
-            }
-            const dragging = drag !== null && drag.from === i;
-            return (
-              <div
-                key={a.id}
-                data-row-id={a.id}
-                className={`row row-account${dragging ? " row--dragging" : ""}`}
-                style={{ transform: dragging ? `translateY(${drag.dy}px)` : restShift(i) }}
-              >
-                <button
-                  type="button"
-                  className="drag-handle"
-                  aria-label={`Reorder ${name}: fill-first tries accounts in this order`}
-                  onPointerDown={(e) => onHandleDown(e, i)}
-                  onPointerMove={onHandleMove}
-                  onPointerUp={onHandleUp}
-                  onPointerCancel={onHandleUp}
-                  onKeyDown={(e) => {
-                    if (e.key === "ArrowUp" && i > 0) {
-                      e.preventDefault();
-                      move(i, i - 1);
-                    } else if (e.key === "ArrowDown" && i < rows.length - 1) {
-                      e.preventDefault();
-                      move(i, i + 1);
-                    }
-                  }}
-                >
-                  <Glyph name="grip" />
-                </button>
-                <button type="button" className="row-btn row-link" onClick={() => setDetail(a)} aria-label={`Account ${name}`}>
-                  {content}
-                </button>
-              </div>
+              </button>
             );
           })}
         </div>
@@ -592,14 +449,6 @@ function AccountsSection({
             {renameError && (
               <p className="text-footnote text-bad-ink" role="alert" tabIndex={-1}>
                 {renameError}
-              </p>
-            )}
-            {/* only where the name still decides something: an account the
-                drag order does not place yet falls among its provider's
-                accounts by name */}
-            {fillFirst && !dragOrder.includes(detail.id) && (res.data ?? []).filter((a) => a.provider === detail.provider).length > 1 && (
-              <p className="text-footnote text-ink-3">
-                Not in the drag order yet: fill-first places it among {providerLabel(detail.provider)} accounts by name.
               </p>
             )}
           </div>
@@ -1058,6 +907,9 @@ function KeysSection(
   // Scopes read as account labels; an id only shows for an account that
   // is no longer configured.
   const accountLabel = (id: string) => accounts.data?.find((a) => a.id === id)?.label;
+  /** A key an environment owns lives with that environment; this list is
+   *  every other key, plus an orphan whose environment is gone. */
+  const clientKeys = (res.data ?? []).filter((k) => k.environment === undefined);
   const toast = useToast();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
@@ -1181,13 +1033,12 @@ function KeysSection(
           </button>
         }
       />
+      <p className="sec-intro">
+        Machine keys live with their environment. These keys are for anything else that needs its own limit or scope
+      </p>
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
         !res.error && <Skeleton h={140} />
-      ) : res.data.length === 0 ? (
-        <div className="card">
-          <Empty note="No API keys yet. A machine needs one before it can send requests" />
-        </div>
       ) : (
         <div className="card">
           {creating && (
@@ -1208,30 +1059,35 @@ function KeysSection(
               </button>
             </div>
           )}
-          {res.data.map((k) => (
-            <button
-              key={k.name}
-              type="button"
-              className="row row-btn"
-              onClick={() => setDetail(k)}
-              aria-label={`API key ${displayKeyName(k.name)}`}
-            >
-              <span className="w-4 flex-none flex">
-                <i className="dot" style={{ background: k.disabled ? "var(--color-ink-3)" : "var(--color-ok)" }} />
-              </span>
-              <span className="row-main">
-                <span className="row-title">{displayKeyName(k.name)}</span>
-                <span className="row-sub">
-                  {k.disabled ? "Disabled" : "Enabled"}
-                  {" · used "}
-                  {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}
-                </span>
-              </span>
-              <span className="chev flex flex-none" aria-hidden>
-                <Glyph name="chevron" />
-              </span>
-            </button>
-          ))}
+          {clientKeys.length === 0
+            ? !creating && <Empty note="No keys of your own yet" />
+            : clientKeys.map((k) => (
+                <button
+                  key={k.name}
+                  type="button"
+                  className="row row-btn"
+                  onClick={() => setDetail(k)}
+                  aria-label={`API key ${displayKeyName(k.name)}`}
+                >
+                  <span className="w-4 flex-none flex">
+                    <i className="dot" style={{ background: k.disabled ? "var(--color-ink-3)" : "var(--color-ok)" }} />
+                  </span>
+                  <span className="row-main">
+                    <span className="row-title">{displayKeyName(k.name)}</span>
+                    <span className="row-sub">
+                      {k.disabled ? "Disabled" : "Enabled"}
+                      {" · used "}
+                      {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}
+                    </span>
+                    {k.name.startsWith("env-") && (
+                      <span className="row-sub text-warn">No environment uses this key</span>
+                    )}
+                  </span>
+                  <span className="chev flex flex-none" aria-hidden>
+                    <Glyph name="chevron" />
+                  </span>
+                </button>
+              ))}
         </div>
       )}
 
@@ -1352,11 +1208,29 @@ function scopeText(k: ApiKey, labelOf?: (id: string) => string | undefined): str
 
 /* ---------- environments ---------- */
 
-function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>; onRemoved: () => void }) {
+/** A machine's client version as it reports it: "v" only before a number,
+ *  because clients send strings like "codex-driver" too. */
+function versionText(v: string | undefined): string {
+  if (!v) return "unknown";
+  return /^\d/.test(v) ? `v${v}` : v;
+}
+
+function EnvironmentsSection({
+  res,
+  onRemoved,
+  reloadKeys,
+}: {
+  res: Resource<Environment[]>;
+  onRemoved: () => void;
+  /** A re-pair or a key toggle changes the key list too. */
+  reloadKeys: () => void;
+}) {
   const toast = useToast();
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [keyBusy, setKeyBusy] = useState(false);
   const [confirm, setConfirm] = useState<Environment | null>(null);
   const [detail, setDetail] = useState<Environment | null>(null);
+  const [connect, setConnect] = useState<{ lock?: string } | null>(null);
 
   /** Resolves false when the environment stayed (the toast has said why), so
    *  the confirm that asked stays open. */
@@ -1365,6 +1239,9 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
     try {
       const reply = (await api.deleteEnvironment(env.id)) as { key_revoked?: boolean } | undefined;
       toast("ok", reply?.key_revoked ? "Environment removed, its consumer key was revoked" : "Environment removed");
+      // The detail sheet described the row that just went away; leaving it
+      // open would offer Re-pair and Remove for a machine that is gone.
+      setDetail(null);
       onRemoved();
       return true;
     } catch (e) {
@@ -1375,15 +1252,45 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
     }
   };
 
+  /** Turns the machine's own key off (or back on). The sheet shows the new
+   *  state at once and the list's dot follows the reloaded environment. */
+  const toggleKey = async (env: Environment) => {
+    const next = !env.key_disabled;
+    setKeyBusy(true);
+    try {
+      await api.setKeyDisabled(env.key_name, next);
+      setDetail((d) => (d && d.id === env.id ? { ...d, key_disabled: next } : d));
+      toast("ok", next ? "Key disabled" : "Key enabled");
+      reloadKeys();
+      void res.load();
+    } catch (e) {
+      toast("err", errText(e, "Could not change the key"));
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  /** A re-pair is minted for the environment whose detail sheet is open, so
+   *  its name is fixed; a fresh connect takes any name. */
+  const lockName = connect?.lock !== undefined && connect.lock === detail?.name ? connect.lock : undefined;
+
   return (
     <>
-      <SectionHead title="Environments" />
+      <SectionHead
+        title="Environments"
+        action={
+          <button className="btn btn-secondary btn-sm" onClick={() => setConnect({})}>
+            <Glyph name="plus" />
+            Connect machine
+          </button>
+        }
+      />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
         !res.error && <Skeleton h={100} />
       ) : res.data.length === 0 ? (
         <div className="card">
-          <Empty note="No environments yet. Run the connect one-liner on a machine" />
+          <Empty note="No environments yet. Connect a machine to enroll one" />
         </div>
       ) : (
         <div className="card">
@@ -1401,7 +1308,7 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
               <span className="row-main">
                 <span className="row-title">{displayEnvironmentName(e.name)}</span>
                 <span className="row-sub tnum">
-                  {e.platform} · v{e.client_version} · {fmtInt(e.requests)} req
+                  {e.platform} · {versionText(e.client_version)} · {fmtInt(e.requests)} req · {displayKeyName(e.key_name)}
                 </span>
               </span>
               <span className="chev flex flex-none" aria-hidden>
@@ -1415,14 +1322,14 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
       {detail && (
         <Sheet
           title={displayEnvironmentName(detail.name)}
-          sub={detail.key_disabled ? "Consumer key disabled" : "Reporting"}
+          sub={detail.key_disabled ? "Key disabled" : "Reporting"}
           onClose={() => setDetail(null)}
           label={`Environment ${displayEnvironmentName(detail.name)}`}
           footer={
             <button
               type="button"
               className="btn btn-quiet-danger btn-full"
-              disabled={busyId !== null}
+              disabled={keyBusy || busyId !== null}
               onClick={() => setConfirm(detail)}
             >
               Remove
@@ -1431,12 +1338,12 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
         >
           <div className="list">
             <div className="row">
-              <span className="row-sub flex-1">Client key</span>
-              <span className="text-footnote text-ink truncate">{displayKeyName(detail.key_name)}</span>
+              <span className="row-sub flex-1">Key</span>
+              <span className="mono text-footnote text-ink truncate">{detail.key_name}</span>
             </div>
             <div className="row">
               <span className="row-sub flex-1">Platform</span>
-              <span className="text-footnote text-ink">{detail.platform} · v{detail.client_version}</span>
+              <span className="text-footnote text-ink">{detail.platform} · {versionText(detail.client_version)}</span>
             </div>
             <div className="row">
               <span className="row-sub flex-1">Requests</span>
@@ -1446,8 +1353,40 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
               <span className="row-sub flex-1">Last seen</span>
               <span className="text-footnote text-ink tnum">{detail.last_seen_at ? fmtStamp(new Date(detail.last_seen_at)) : "Never"}</span>
             </div>
+            <div className="row row--top setting">
+              <span className="row-main">
+                <span className="row-title">Key enabled</span>
+                <span className="row-sub block whitespace-normal">
+                  Off stops this machine's requests until it is on again
+                </span>
+              </span>
+              <Switch
+                label={`Enable key for ${displayEnvironmentName(detail.name)}`}
+                checked={!detail.key_disabled}
+                disabled={keyBusy || busyId !== null}
+                onChange={() => void toggleKey(detail)}
+              />
+            </div>
+            <button
+              type="button"
+              className="row row-btn"
+              disabled={keyBusy || busyId !== null}
+              onClick={() => setConnect({ lock: detail.name })}
+            >
+              <span className="row-main">
+                <span className="row-title">Re-pair</span>
+                <span className="row-sub">Mint a new key for this machine</span>
+              </span>
+              <span className="chev flex flex-none" aria-hidden>
+                <Glyph name="chevron" />
+              </span>
+            </button>
           </div>
         </Sheet>
+      )}
+
+      {connect && (
+        <ConnectMachineSheet lockName={lockName} existing={(res.data ?? []).map((e) => e.name)} onClose={() => setConnect(null)} />
       )}
 
       {confirm && (
@@ -1463,6 +1402,171 @@ function EnvironmentsSection({ res, onRemoved }: { res: Resource<Environment[]>;
         />
       )}
     </>
+  );
+}
+
+/** A machine name as enroll will store it: lowercase slug, a-z 0-9 and
+ *  dashes, the engine's own sanitize rule. */
+function envSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/g, "");
+}
+
+/** The connect flow: a name, a token, and the one command to run on the
+ *  machine. A re-pair locks the name (the machine already has it) and says
+ *  the old key stops working. */
+function ConnectMachineSheet({
+  lockName,
+  existing,
+  onClose,
+}: {
+  lockName?: string;
+  /** Names already connected: a fresh connect reuses one on purpose. */
+  existing: string[];
+  onClose: () => void;
+}) {
+  const toast = useToast();
+  const [name, setName] = useState(lockName ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [minted, setMinted] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    };
+  }, []);
+
+  const slug = envSlug(lockName ?? name);
+  const wantsSlugNote = Boolean(!lockName && slug && slug !== name.trim().toLowerCase());
+  // A machine that already has a config needs FORCE=1 to replace it: the
+  // re-pair case, and a fresh connect onto a name that is already enrolled
+  // (the sheet has just warned that the old key stops working).
+  const force = Boolean(lockName) || (Boolean(slug) && existing.includes(slug));
+  // Re-pair is its own action, so the sheet says so; a fresh connect keeps
+  // the generic title.
+  const sheetTitle = lockName ? `Re-pair ${displayEnvironmentName(lockName)}` : "Connect machine";
+  const origin = window.location.origin;
+  const command = minted
+    ? `curl -fsSL ${origin}/connect.sh | HANGAR_URL=${origin} HANGAR_ENROLL_TOKEN=${minted}${force ? " FORCE=1" : ""} sh`
+    : "";
+
+  const create = async () => {
+    if (!slug || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const reply = await api.mintEnrollToken(slug);
+      setMinted(reply.token);
+    } catch (e) {
+      setError(errText(e, "Could not create the token"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    if (!command) return;
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(true);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 1500);
+    } catch {
+      toast("err", "Clipboard blocked. Select the command and copy it by hand");
+    }
+  };
+
+  if (minted) {
+    return (
+      <Sheet
+        title={sheetTitle}
+        sub={slug}
+        onClose={onClose}
+        closeLabel="Done"
+        label={sheetTitle}
+      >
+        <div className="stack">
+          <div>
+            <p className="text-footnote text-ink-2">Enroll token</p>
+            <code className="code">{minted}</code>
+          </div>
+          <div>
+            <p className="text-footnote text-ink-2">Run this on the machine</p>
+            <code className="command">{command}</code>
+          </div>
+          <button type="button" className="btn btn-secondary btn-full" onClick={() => void copy()}>
+            <Glyph name={copied ? "check" : "copy"} />
+            {copied ? "Copied" : "Copy command"}
+          </button>
+          <p className="text-footnote text-ink-3">The token is shown once and works for 30 minutes</p>
+        </div>
+      </Sheet>
+    );
+  }
+
+  return (
+    <Sheet
+      title={sheetTitle}
+      onClose={onClose}
+      label={sheetTitle}
+      dismissible={!busy}
+      footer={
+        <button
+          type="button"
+          className="btn btn-primary btn-full"
+          onClick={() => void create()}
+          disabled={!slug || busy}
+        >
+          {busy ? "Creating…" : "Create token"}
+        </button>
+      }
+    >
+      <div className="flex flex-col gap-2">
+        {lockName && (
+          <p className="text-footnote text-ink-2">The machine gets a new key and the old one stops working</p>
+        )}
+        {!lockName && slug && existing.includes(slug) && (
+          <p className="text-footnote text-warn">
+            This machine is already connected. Running the command gives it a new key and the old one stops working
+          </p>
+        )}
+        <input
+          autoFocus
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+            if (error) setError(null);
+          }}
+          placeholder="Machine name"
+          aria-label="Machine name"
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={40}
+          readOnly={Boolean(lockName)}
+          disabled={busy}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void create();
+          }}
+          className={`field w-full${error ? " field--bad" : ""}`}
+        />
+        <p className="text-footnote text-ink-3">
+          {wantsSlugNote ? `Enrolls as ${slug}. ` : ""}Lowercase letters a-z, numbers 0-9 and dashes
+        </p>
+        {error && (
+          <p className="text-footnote text-bad-ink" role="alert" tabIndex={-1}>
+            {error}
+          </p>
+        )}
+      </div>
+    </Sheet>
   );
 }
 
@@ -1733,17 +1837,50 @@ const qualified = (m: ModelInfo) => `${m.provider}/${m.id}`;
 
 /* ---------- routing ---------- */
 
-function RoutingSection({ res }: { res: Resource<Routing> }) {
+function RoutingSection({
+  res,
+  accounts,
+  reloadAccounts,
+}: {
+  res: Resource<Routing>;
+  /** The pool's accounts, for the fill order sheet. */
+  accounts: Resource<Account[]>;
+  reloadAccounts: () => void;
+}) {
   const toast = useToast();
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [cooldownEdit, setCooldownEdit] = useState<string | null>(null);
+  const [orderOpen, setOrderOpen] = useState(false);
 
   const routing = res.data;
+  const accountList = accounts.data ?? [];
   // The engine's own spelling ("5m0s", "1h") is what goes back on save; a
   // field nobody touched is never re-serialized. The local override only
   // exists while the operator is typing.
   const cooldown = cooldownEdit ?? routing?.failover.cooldown ?? "";
+
+  /** Saves a fill-first order: every account id, flattened group by group,
+   *  as the sheet shows it. Resolves false when the engine refused it, so
+   *  the sheet puts the engine's order back.
+   *
+   *  The base is the engine's saved routing, not the local draft: editing the
+   *  strategy or a switch and then moving an account must not save those
+   *  edits behind the operator's back. Only the order goes out, and the draft
+   *  stays on screen for the next Save. */
+  const saveOrder = async (ids: string[]): Promise<boolean> => {
+    try {
+      const engine = await api.routing();
+      const reply = await api.updateRouting({ ...engine, account_order: ids });
+      res.set({ ...(res.data ?? reply), account_order: reply.account_order ?? ids });
+      reloadAccounts();
+      toast("ok", "Order saved");
+      return true;
+    } catch (e) {
+      toast("err", errText(e, "Could not save the order"));
+      return false;
+    }
+  };
 
   const save = async () => {
     if (!routing) return;
@@ -1805,6 +1942,17 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
             onChange={(v) => res.set({ ...routing, strategy: v })}
           />
         </div>
+        {routing.strategy === "fill-first" && accountList.length >= 2 && (
+          <div className="row row--top setting">
+            <SettingLabel
+              title="Fill order"
+              sub="Fill-first drains the first account of each provider before it moves to the next"
+            />
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOrderOpen(true)}>
+              Change order
+            </button>
+          </div>
+        )}
         <div className="row row--top setting">
           <SettingLabel title="Keep sessions on one account" sub="The same session stays on one account, so a conversation never jumps mid-thread" />
           <Switch
@@ -1865,7 +2013,245 @@ function RoutingSection({ res }: { res: Resource<Routing> }) {
           />
         </div>
       </div>
+
+      {orderOpen && (
+        <FillOrderSheet
+          accounts={accountList}
+          engineOrder={routing.account_order ?? []}
+          onSave={saveOrder}
+          onClose={() => setOrderOpen(false)}
+        />
+      )}
     </>
+  );
+}
+
+/* ---------- fill order ---------- */
+
+interface AccountGroup {
+  provider: string;
+  accounts: Account[];
+}
+
+/** The accounts by provider: the ones the engine order names first, in that
+ *  order, then the rest by name. Group order is the order providers first
+ *  appear in the accounts list. */
+function groupAccounts(accounts: Account[], order: string[]): AccountGroup[] {
+  const rank = new Map<string, number>();
+  order.forEach((id, i) => rank.set(id, i));
+  const groups: AccountGroup[] = [];
+  const byProvider = new Map<string, AccountGroup>();
+  for (const a of accounts) {
+    let g = byProvider.get(a.provider);
+    if (!g) {
+      g = { provider: a.provider, accounts: [] };
+      byProvider.set(a.provider, g);
+      groups.push(g);
+    }
+    g.accounts.push(a);
+  }
+  const nameOf = (a: Account) => displayAccountName(a.label, a.provider);
+  for (const g of groups) {
+    g.accounts.sort((a, b) => {
+      const ra = rank.get(a.id);
+      const rb = rank.get(b.id);
+      if (ra !== undefined && rb !== undefined) return ra - rb;
+      if (ra !== undefined) return -1;
+      if (rb !== undefined) return 1;
+      return nameOf(a).localeCompare(nameOf(b));
+    });
+  }
+  return groups;
+}
+
+/** The fill order sheet: every provider's accounts, draggable within their
+ *  own group. A drop saves the whole flattened order; a refusal puts the
+ *  engine's order back. */
+function FillOrderSheet({
+  accounts,
+  engineOrder,
+  onSave,
+  onClose,
+}: {
+  accounts: Account[];
+  engineOrder: string[];
+  /** Resolves false when the engine refused the order. */
+  onSave: (ids: string[]) => Promise<boolean>;
+  onClose: () => void;
+}) {
+  const [groups, setGroups] = useState<AccountGroup[]>(() => groupAccounts(accounts, engineOrder));
+  // What the next save must send. State alone lags a render, and a second
+  // arrow key can land before the first save comes back, so the ref is the
+  // source of truth and saves run one at a time: the last one sent wins and
+  // matches what is on screen.
+  const groupsRef = useRef(groups);
+  const runningRef = useRef(false);
+  const againRef = useRef(false);
+
+  const commit = async (next: AccountGroup[]) => {
+    groupsRef.current = next;
+    setGroups(next);
+    if (runningRef.current) {
+      againRef.current = true;
+      return;
+    }
+    runningRef.current = true;
+    let ok = true;
+    try {
+      do {
+        againRef.current = false;
+        ok = await onSave(groupsRef.current.flatMap((g) => g.accounts.map((a) => a.id)));
+      } while (ok && againRef.current);
+    } finally {
+      runningRef.current = false;
+    }
+    if (!ok) {
+      const restored = groupAccounts(accounts, engineOrder);
+      groupsRef.current = restored;
+      setGroups(restored);
+    }
+  };
+
+  const moveIn = (provider: string, from: number, to: number) => {
+    const next = groupsRef.current.map((g) => {
+      if (g.provider !== provider) return g;
+      const list = g.accounts.slice();
+      const [moved] = list.splice(from, 1);
+      list.splice(to, 0, moved);
+      return { provider: g.provider, accounts: list };
+    });
+    void commit(next);
+  };
+
+  return (
+    <Sheet title="Fill order" onClose={onClose} closeLabel="Done" label="Fill order">
+      <div className="stack">
+        <p className="text-footnote text-ink-3">Drag to set which account fills first. Each move saves</p>
+        {groups.map((g) => (
+          <FillOrderGroup
+            key={g.provider}
+            provider={g.provider}
+            accounts={g.accounts}
+            onMove={(from, to) => moveIn(g.provider, from, to)}
+          />
+        ))}
+      </div>
+    </Sheet>
+  );
+}
+
+/** One provider's accounts in the fill order sheet, dragged among themselves. */
+function FillOrderGroup({
+  provider,
+  accounts,
+  onMove,
+}: {
+  provider: string;
+  accounts: Account[];
+  onMove: (from: number, to: number) => void;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<{ from: number; to: number; dy: number; startY: number; h: number } | null>(null);
+  const rowRects = useRef<{ top: number; height: number }[]>([]);
+
+  const onHandleDown = (e: ReactPointerEvent<HTMLButtonElement>, index: number) => {
+    e.preventDefault();
+    const els = listRef.current?.querySelectorAll<HTMLElement>("[data-row-id]");
+    if (!els?.length) return;
+    rowRects.current = [...els].map((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, height: r.height };
+    });
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer already gone */
+    }
+    setDrag({ from: index, to: index, dy: 0, startY: e.clientY, h: rowRects.current[index]?.height ?? 0 });
+  };
+  const onHandleMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!drag) return;
+    const origin = rowRects.current[drag.from];
+    if (!origin) return;
+    const dy = e.clientY - drag.startY;
+    // the dragged row's centre picks the row it is nearest to
+    const center = origin.top + origin.height / 2 + dy;
+    let to = drag.from;
+    let best = Infinity;
+    rowRects.current.forEach((r, i) => {
+      if (i === drag.from) return;
+      const d = Math.abs(r.top + r.height / 2 - center);
+      if (d < best) {
+        best = d;
+        to = i;
+      }
+    });
+    setDrag({ ...drag, dy, to });
+  };
+  const onHandleUp = () => {
+    if (!drag) return;
+    const { from, to } = drag;
+    setDrag(null);
+    if (to !== from) onMove(from, to);
+  };
+  /** Where a resting row sits while another one is dragged: in its place,
+   *  or stepped aside for the dragged row's slot. */
+  const restShift = (i: number): string | undefined => {
+    if (!drag || drag.to === drag.from || i === drag.from) return undefined;
+    if (drag.from < drag.to && i > drag.from && i <= drag.to) return `translateY(-${drag.h}px)`;
+    if (drag.from > drag.to && i >= drag.to && i < drag.from) return `translateY(${drag.h}px)`;
+    return undefined;
+  };
+
+  return (
+    <div>
+      <div className="order-group">{providerLabel(provider)}</div>
+      <div className="list" ref={listRef}>
+        {accounts.map((a, i) => {
+          const name = displayAccountName(a.label, a.provider);
+          const dragging = drag !== null && drag.from === i;
+          const orderable = accounts.length > 1;
+          return (
+            <div
+              key={a.id}
+              data-row-id={a.id}
+              className={`row row-account${dragging ? " row--dragging" : ""}`}
+              style={{ transform: dragging ? `translateY(${drag.dy}px)` : restShift(i) }}
+            >
+              {orderable ? (
+                <button
+                  type="button"
+                  className="drag-handle"
+                  aria-label={`Reorder ${name}`}
+                  onPointerDown={(e) => onHandleDown(e, i)}
+                  onPointerMove={onHandleMove}
+                  onPointerUp={onHandleUp}
+                  onPointerCancel={onHandleUp}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowUp" && i > 0) {
+                      e.preventDefault();
+                      onMove(i, i - 1);
+                    } else if (e.key === "ArrowDown" && i < accounts.length - 1) {
+                      e.preventDefault();
+                      onMove(i, i + 1);
+                    }
+                  }}
+                >
+                  <Glyph name="grip" />
+                </button>
+              ) : (
+                // no handle here, but the name keeps the same column
+                <span className="drag-space" aria-hidden />
+              )}
+              <span className="row-main">
+                <span className="row-title">{name}</span>
+              </span>
+              {orderable && i === 0 && <span className="fill-first-mark">First</span>}
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 

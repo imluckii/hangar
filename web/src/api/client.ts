@@ -11,6 +11,7 @@ import type {
   AuthUpdateReply,
   DeviceLoginPoll,
   DeviceLoginStart,
+  EnrollToken,
   Environment,
   ForecastReply,
   InsightsReply,
@@ -342,6 +343,9 @@ export const api = {
   environments: () =>
     get<{ environments: Environment[] }>("/api/admin/environments").then((r) => r.environments),
   deleteEnvironment: (id: number) => del(`/api/admin/environments/${id}`),
+  /** Mints a single-use enroll token for one machine; the plaintext token
+   *  comes back once and the connect script spends it. */
+  mintEnrollToken: (name: string) => post<EnrollToken>("/api/admin/enroll-tokens", { name }),
 
   /** The full catalog reply, including hidden entries the catalog lost. */
   modelsState: () => get<ModelsReply>("/api/admin/models"),

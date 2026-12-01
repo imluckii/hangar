@@ -100,6 +100,17 @@ export interface ApiKey {
   last_used?: string;
   created?: string;
   accounts?: string[];
+  /** The environment that owns this key; absent for a client key. */
+  environment?: string;
+}
+
+/** POST /api/admin/enroll-tokens — `token` is the plaintext enroll token,
+ *  shown once; the engine keeps only its hash. */
+export interface EnrollToken {
+  id: number;
+  name: string;
+  token: string;
+  expires_at: string;
 }
 
 export interface Environment {
