@@ -52,10 +52,10 @@ models:
 		for _, b := range got.Blocks {
 			byPrefix[b.Prefix] = b
 		}
-		if zai := byPrefix["zai-coding-plan/"]; !jsonEq(zai.Hidden, []string{"glm-5.3", "glm-5.3-flashx"}) || zai.Allowed != nil {
+		if zai := byPrefix["zai-coding-plan/"]; !jsonEq(zai.Hidden, []string{"glm-5.3", "glm-5.3-flashx"}) {
 			t.Fatalf("zai block: %+v", zai)
 		}
-		if goBlock := byPrefix["opencode-go-relay/"]; !jsonEq(goBlock.Hidden, []string{"glm-5.3-flashx", "muse-ember-1.0"}) || goBlock.Allowed != nil {
+		if goBlock := byPrefix["opencode-go-relay/"]; !jsonEq(goBlock.Hidden, []string{"glm-5.3-flashx", "muse-ember-1.0"}) {
 			t.Fatalf("opencode-go block: %+v", goBlock)
 		}
 		if tiny := byPrefix["tinygrad/"]; !jsonEq(tiny.Hidden, []string{"glm-5.3-flashx"}) {
@@ -67,18 +67,16 @@ models:
 		}
 	})
 
-	t.Run("loaded catalog becomes the allowed set", func(t *testing.T) {
+	t.Run("a cached catalog never decides", func(t *testing.T) {
+		// One account's listing is not the truth about what hangar serves;
+		// the mirror must ignore it entirely.
 		s := t3TestServer(t, base, provs...)
-		s.modelsCache.put("zai", []provider.Model{{ID: "glm-5.3"}, {ID: "glm-5.3-flash"}, {ID: "glm-5.4"}, {ID: "glm-5.3-flashx"}}, time.Now())
+		s.modelsCache.put("zai", []provider.Model{{ID: "glm-5.3"}}, time.Now())
 		for _, b := range s.t3ModelPreferences()["opencode"].Blocks {
-			if b.Prefix == "zai-coding-plan/" {
-				if !jsonEq(b.Allowed, []string{"glm-5.3-flash", "glm-5.4"}) {
-					t.Fatalf("zai allowed: %v", b.Allowed)
-				}
-				return
+			if b.Prefix == "zai-coding-plan/" && !jsonEq(b.Hidden, []string{"glm-5.3", "glm-5.3-flashx"}) {
+				t.Fatalf("zai block: %+v", b)
 			}
 		}
-		t.Fatal("zai block missing")
 	})
 
 	t.Run("opencode_blocks override and passthrough normalization", func(t *testing.T) {
@@ -105,7 +103,7 @@ models:
 
 func TestComputeT3Hidden(t *testing.T) {
 	opencode := t3InstancePreferences{Blocks: []t3Block{
-		{Prefix: "zai-coding-plan/", Hidden: []string{"glm-5.3"}, Allowed: []string{"glm-5.3-flash", "glm-5.4"}},
+		{Prefix: "zai-coding-plan/", Hidden: []string{"glm-5.3"}},
 		{Prefix: "opencode-go-relay/", Hidden: []string{"muse-ember-1.0"}},
 	}, Passthrough: []string{"ollama/"}}
 	listed := []string{
@@ -119,23 +117,15 @@ func TestComputeT3Hidden(t *testing.T) {
 		"ollama/llama3",                         // passed through
 	}
 	got := computeT3Hidden(opencode, listed)
-	want := []string{"opencode-go-relay/muse-ember-1.0", "opencode-go/glm-5.3", "opencode/zen-free", "zai-coding-plan/glm-5.2-highspeed", "zai-coding-plan/glm-5.3"}
+	want := []string{"opencode-go-relay/muse-ember-1.0", "opencode-go/glm-5.3", "opencode/zen-free", "zai-coding-plan/glm-5.3"}
 	if !jsonEq(got, want) {
 		t.Fatalf("got %v\nwant %v", got, want)
 	}
 
-	t.Run("bare-id driver hides what the CLI lists but hangar does not serve", func(t *testing.T) {
-		codex := t3InstancePreferences{Blocks: []t3Block{{Hidden: []string{"gpt-6.1-sol"}, Allowed: []string{"gpt-6.2-sol", "gpt-6.1-terra"}}}}
+	t.Run("bare-id driver: the whole instance is hangar's, only hidden ids go", func(t *testing.T) {
+		codex := t3InstancePreferences{Blocks: []t3Block{{Hidden: []string{"gpt-6.1-sol"}}}}
 		got := computeT3Hidden(codex, []string{"gpt-5.5", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra"})
-		if !jsonEq(got, []string{"gpt-5.5", "gpt-6.1-sol"}) {
-			t.Fatalf("got %v", got)
-		}
-	})
-
-	t.Run("unknown catalog hides only the hidden list", func(t *testing.T) {
-		oc := t3InstancePreferences{Blocks: []t3Block{{Prefix: "zai-coding-plan/", Hidden: []string{"glm-5.3"}}}}
-		got := computeT3Hidden(oc, []string{"zai-coding-plan/glm-5.3", "zai-coding-plan/glm-5.9"})
-		if !jsonEq(got, []string{"zai-coding-plan/glm-5.3"}) {
+		if !jsonEq(got, []string{"gpt-6.1-sol"}) {
 			t.Fatalf("got %v", got)
 		}
 	})
@@ -267,7 +257,7 @@ t3:
 		if !jsonEq(prefs["opencode"]["modelOrder"], []any{}) {
 			t.Fatalf("opencode modelOrder changed: %v", prefs["opencode"]["modelOrder"])
 		}
-		// codex: catalog not loaded -> only the hidden list decides.
+		// codex: the CLI's built-in leftovers are not hangar's to judge.
 		if !jsonEq(prefs["codex-work"]["hiddenModels"], []any{"gpt-6.1-sol"}) {
 			t.Fatalf("codex hiddenModels: %v", prefs["codex-work"]["hiddenModels"])
 		}
@@ -279,22 +269,16 @@ t3:
 		}
 	})
 
-	t.Run("a loaded catalog hides the CLI's built-in leftovers", func(t *testing.T) {
+	t.Run("a cached catalog never hides a served model", func(t *testing.T) {
+		// Regression: a listing from a limited account once emptied the
+		// picker of the main models. Cache contents must not matter.
 		s, path := newEnv(t, settings, true)
-		s.modelsCache.put("codex", []provider.Model{{ID: "gpt-6.2-sol"}, {ID: "gpt-6.1-sol"}, {ID: "gpt-6.1-terra"}}, time.Now())
-		s.modelsCache.put("opencode-go", []provider.Model{{ID: "deepseek-v4.1-flash"}, {ID: "muse-ember-1.0"}}, time.Now())
-		s.modelsCache.put("zai", []provider.Model{{ID: "glm-5.3"}, {ID: "glm-5.3-flash"}, {ID: "glm-5.4"}}, time.Now())
+		s.modelsCache.put("codex", []provider.Model{{ID: "gpt-6-luna"}}, time.Now())
 		s.syncT3Preferences("test")
 		prefs := readPrefs(t, path)
-		if !jsonEq(prefs["codex-work"]["hiddenModels"], []any{"gpt-5.5", "gpt-6.1-sol"}) {
-			t.Fatalf("codex hiddenModels: %v", prefs["codex-work"]["hiddenModels"])
-		}
-		if !jsonEq(prefs["opencode"]["hiddenModels"], []any{"opencode-go/deepseek-v4.1-flash", "opencode-go/glm-5.3", "zai-coding-plan/glm-5.2-highspeed", "zai-coding-plan/glm-5.3"}) {
-			t.Fatalf("opencode hiddenModels: %v", prefs["opencode"]["hiddenModels"])
-		}
-		for _, slug := range prefs["opencode"]["hiddenModels"].([]any) {
-			if slug == "opencode-go-relay/deepseek-v4.1-flash" {
-				t.Fatalf("a served relay model was hidden: %v", prefs["opencode"]["hiddenModels"])
+		for _, slug := range prefs["codex-work"]["hiddenModels"].([]any) {
+			if slug == "gpt-6.2-sol" || slug == "gpt-6.2-astra" {
+				t.Fatalf("a served model was hidden from a cached catalog: %v", prefs["codex-work"]["hiddenModels"])
 			}
 		}
 	})

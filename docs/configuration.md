@@ -151,9 +151,11 @@ panel; t3's own hide toggles for those instances are overwritten.
 | `t3.opencode_blocks` | map | `zai: zai-coding-plan`, `opencode-go: opencode-go-relay`, others under their own name | hangar provider → the opencode provider block t3 lists it under |
 | `t3.opencode_passthrough` | list | `[]` | slug prefixes of non-hangar opencode blocks to leave visible (a local ollama, say) |
 
-A provider whose catalog has not been loaded yet only contributes its
-hidden ids, so an upstream outage never hides a served model. A t3 machine
-that only reaches Hangar over the API runs
+Under Hangar's own blocks only the hidden list decides; a cached catalog
+is one account's view of a provider and never hides anything. Leftovers a
+CLI lists but Hangar does not serve (a retired model still in the codex
+CLI's built-in list) are hidden on the panel like any other model. A t3
+machine that only reaches Hangar over the API runs
 [`scripts/hangar-t3-sync.py`](../scripts/hangar-t3-sync.py) (same payload
 from `GET /v1/t3-model-preferences`, same rule) right before t3 lists
 models.

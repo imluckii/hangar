@@ -205,7 +205,7 @@ func New(opts Options) *Server {
 	// Proxy faces (consumer API key auth when keys are configured).
 	proxy := auth.ConsumerKeyAuth(s.keys)(http.HandlerFunc(s.handleProxy))
 	mux.Handle("GET /v1/models", xAPIKeyAuth(proxy))
-	mux.Handle("GET /models", xAPIKeyAuth(proxy)) // codex CLI hits {base}/models directly
+	mux.Handle("GET /models", xAPIKeyAuth(proxy))                  // codex CLI hits {base}/models directly
 	mux.Handle("GET /v1/t3-model-preferences", xAPIKeyAuth(proxy)) // the t3 picker payload, see t3_sync.go
 	mux.Handle("POST /v1/chat/completions", proxy)
 	mux.Handle("POST /v1/responses", proxy)
@@ -695,10 +695,6 @@ func (s *Server) fetchProviderModels(ctx context.Context, keyScope []string) []p
 			}
 			s.modelsCache.put(name, res.Value, time.Now())
 			listings[i] = providerListing{provider: name, models: res.Value}
-			// A freshly loaded catalog tells the t3 mirror which ids hangar
-			// serves under this block; off the request path, no-op when
-			// nothing changes.
-			go s.syncT3Preferences("catalog refreshed")
 		}(i, name, scope)
 	}
 	wg.Wait()

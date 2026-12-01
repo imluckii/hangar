@@ -50,12 +50,12 @@ type t3Block struct {
 	// Prefix is the slug prefix t3 lists this block under; "" for a
 	// bare-id driver (codex, grok), whose whole instance is one block.
 	Prefix string `json:"prefix"`
-	// Allowed lists the model ids hangar serves under this block right now
-	// (its catalog minus the hidden list). Null when the catalog is not
-	// loaded: then only Hidden decides and nothing else under the block
-	// is touched, so an upstream outage never hides a model.
-	Allowed []string `json:"allowed"`
-	// Hidden lists the ids the hidden list names for this block.
+	// Hidden lists the ids the hidden list names for this block. Nothing
+	// else under the block is ever hidden: the shared catalog cache is one
+	// account's view of a provider (a limited or cooling account lists
+	// fewer models), and hiding from it once removed the main model from
+	// the picker. Leftovers a CLI lists but hangar does not serve are
+	// hidden on the panel like any other model.
 	Hidden []string `json:"hidden"`
 }
 
@@ -93,9 +93,8 @@ func opencodeBlockFor(cfg *config.Config, providerName string) string {
 }
 
 // t3ModelPreferences derives every managed driver's blocks from the hidden
-// list and the in-process catalog cache. No upstream call is involved, so
-// a provider outage can never hide or reveal anything: a provider whose
-// catalog is not loaded keeps Allowed null and only its hidden ids apply.
+// list alone. No upstream call or cached catalog is involved, so a
+// provider outage or a limited account can never hide or reveal anything.
 // Qualified hidden entries ("zai/glm-5.3") hit one provider; a bare entry
 // hides that id on every provider that has an account.
 func (s *Server) t3ModelPreferences() t3Preferences {
@@ -121,21 +120,7 @@ func (s *Server) t3ModelPreferences() t3Preferences {
 		return t3SortedUniq(append(append([]string(nil), byProvider[p]...), bare...))
 	}
 	blockFor := func(p, prefix string) t3Block {
-		b := t3Block{Prefix: prefix, Hidden: hiddenFor(p)}
-		if models := s.modelsCache.lastGood(p); len(models) > 0 {
-			hidden := make(map[string]bool, len(b.Hidden))
-			for _, id := range b.Hidden {
-				hidden[id] = true
-			}
-			allowed := make([]string, 0, len(models))
-			for _, m := range models {
-				if m.ID != "" && !hidden[m.ID] {
-					allowed = append(allowed, m.ID)
-				}
-			}
-			b.Allowed = t3SortedUniq(allowed)
-		}
-		return b
+		return t3Block{Prefix: prefix, Hidden: hiddenFor(p)}
 	}
 
 	out := t3Preferences{}
@@ -168,28 +153,21 @@ func (w t3InstancePreferences) blockFor(slug string) (t3Block, bool) {
 	return t3Block{}, false
 }
 
-// computeT3Hidden is the ownership rule: hangar's hidden ids are hidden,
-// every listed slug outside hangar's blocks is hidden (unless passed
-// through), and under a block with a loaded catalog every listed id hangar
-// does not serve is hidden too. A block whose catalog is not loaded only
-// contributes its hidden ids - the safe direction.
+// computeT3Hidden is the ownership rule: hangar's hidden ids are hidden
+// and every listed slug outside hangar's blocks is hidden (unless passed
+// through). Under hangar's own blocks nothing but the hidden list decides.
 func computeT3Hidden(want t3InstancePreferences, listed []string) []string {
-	var out []string
+	out := []string{}
 	for _, b := range want.Blocks {
 		for _, id := range b.Hidden {
 			out = append(out, b.Prefix+id)
 		}
 	}
 	for _, slug := range listed {
-		block, fronted := want.blockFor(slug)
-		switch {
-		case !fronted:
-			if !containsString(want.Passthrough, prefixOf(slug)) {
-				out = append(out, slug)
-			}
-		case block.Allowed == nil:
-			// catalog not loaded: the hidden list above already said its part
-		case !containsString(block.Allowed, strings.TrimPrefix(slug, block.Prefix)):
+		if _, fronted := want.blockFor(slug); fronted {
+			continue
+		}
+		if !containsString(want.Passthrough, prefixOf(slug)) {
 			out = append(out, slug)
 		}
 	}

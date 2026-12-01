@@ -40,9 +40,6 @@ func TestT3ModelPreferencesEndpoint(t *testing.T) {
 	if len(codex.Blocks) != 1 || codex.Blocks[0].Prefix != "" || len(codex.Blocks[0].Hidden) != 1 || codex.Blocks[0].Hidden[0] != "gpt-6.1-sol" {
 		t.Fatalf("codex: %s", raw)
 	}
-	if codex.Blocks[0].Allowed != nil {
-		t.Fatalf("allowed must be null until a catalog is loaded: %s", raw)
-	}
 	// The harness wires only a codex account, so opencode fronts nothing
 	// here; the block mapping itself is covered in t3_sync_internal_test.go.
 	if oc, ok := got.Instances["opencode"]; !ok || oc.Blocks == nil {

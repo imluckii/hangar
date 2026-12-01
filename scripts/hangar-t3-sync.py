@@ -9,10 +9,10 @@ machine it runs on; this script is for the t3 machines that only reach
 Hangar through the API. It pulls the same per-driver payload from
 GET /v1/t3-model-preferences, reads what t3 has discovered for each
 instance (t3's own model caches), and applies the same rule: hidden ids
-are hidden, nothing outside Hangar's blocks is shown (except passed-through
-prefixes), and under a block with a loaded catalog only the served ids
-show. modelOrder and every other setting are untouched; an unchanged run
-writes nothing.
+are hidden and nothing outside Hangar's blocks is shown (except
+passed-through prefixes). Under Hangar's own blocks only the hidden list
+decides - a cached catalog is one account's view and never is. modelOrder
+and every other setting are untouched; an unchanged run writes nothing.
 
 Run it whenever t3 is about to list models (the opencode wrapper runs it
 before every spawn):
@@ -136,10 +136,7 @@ def hidden_for(want, listed_slugs, current):
         if not fronted:
             if prefix_of(slug) not in (want.get("passthrough") or []):
                 out.append(slug)
-        elif block.get("allowed") is None:
-            pass  # catalog not loaded: the hidden list already said its part
-        elif slug[len(block["prefix"]):] not in block["allowed"]:
-            out.append(slug)
+        # under a Hangar block only the hidden list decides
     return sorted(set(out))
 
 
