@@ -98,6 +98,23 @@ Consumer keys for the `/v1` faces, minted via the panel or
 | `last_used` | time | *(unset)* | maintained by the engine (debounced write-back) |
 | `created` | time | *(unset)* | set at mint time |
 
+Environment keys (`env-<name>`) are minted only by enrolling a machine
+(`POST /api/connect/enroll`). Each environment owns exactly one key: the
+`env-` prefix is reserved, so `POST /api/admin/keys` refuses it, the key is
+the environment's single secret and covers every account (it cannot be
+scoped through `PATCH /api/admin/keys/{name}`), and `DELETE` refuses it
+while the environment exists (remove the environment instead). `disabled`
+and `rpm` stay editable.
+
+Re-pair a machine with a fresh enroll token minted for the same name: the
+enroll call replaces the key in place (same environment row, same key
+name), the old raw key stops authenticating immediately, and the reply
+carries `"repaired": true`. This is the repair path when a key was deleted
+or re-scoped behind the environment's back. The connect script refuses to
+overwrite an existing `config.toml` without `FORCE=1`, and it checks that
+before enrolling so a refused run never rotates the key or spends the
+token; the panel's re-pair one-liner sets `FORCE=1` for you.
+
 With **zero** keys configured the `/v1` faces accept every request —
 single-user/lab mode. The boot log warns when that combination meets a
 non-loopback bind.

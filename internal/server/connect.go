@@ -135,14 +135,40 @@ func (s *Server) handleConnectEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	keyName := envKeyPrefix + name
+
+	// Re-pair: a token minted for this environment's own name and an existing
+	// environment row mean "rotate", not "collide". That is the repair path
+	// for a key deleted or re-scoped behind the environment's back, and the
+	// only way a machine recovers without deleting its row. A body name that
+	// differs from the token name keeps today's 409.
+	repair := false
+	if name == tok.Name {
+		rows, err := s.envs.ListEnvironments(r.Context())
+		switch {
+		case err != nil:
+			// Fall through to the collision path: a 409 is a safe failure,
+			// an unverified rotation is not.
+			s.logger.Warn("enroll: environment lookup failed", "name", name, "error", err)
+		default:
+			for _, row := range rows {
+				if row.Name == name {
+					repair = true
+					break
+				}
+			}
+		}
+	}
+
 	// The environments table enforces key_name uniqueness, but fail early
 	// with a precise 409 when the key side already owns the name.
-	for _, k := range s.cfg.Current().APIKeys {
-		if k.Name == keyName {
-			writeError(w, http.StatusConflict,
-				"environment name already in use (revoke the existing environment first)",
-				"invalid_request_error")
-			return
+	if !repair {
+		for _, k := range s.cfg.Current().APIKeys {
+			if k.Name == keyName {
+				writeError(w, http.StatusConflict,
+					"environment name already in use (revoke the existing environment first)",
+					"invalid_request_error")
+				return
+			}
 		}
 	}
 
@@ -152,6 +178,44 @@ func (s *Server) handleConnectEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
+	if repair {
+		// One config edit: either the key entry is replaced in place (fresh
+		// hash, everything else reset) or, when it was deleted behind the
+		// environment's back, recreated under the same name. The old raw key
+		// stops authenticating on the hot reload.
+		if _, err := s.cfg.Edit(func(c *config.Config) {
+			found := false
+			for i := range c.APIKeys {
+				if c.APIKeys[i].Name != keyName {
+					continue
+				}
+				found = true
+				c.APIKeys[i].KeyHash = hash
+				c.APIKeys[i].Created = now
+				c.APIKeys[i].Accounts = nil
+				c.APIKeys[i].Disabled = false
+				c.APIKeys[i].RPM = 0
+			}
+			if !found {
+				c.APIKeys = append(c.APIKeys, config.APIKey{Name: keyName, KeyHash: hash, Created: now})
+			}
+		}); err != nil {
+			writeError(w, http.StatusConflict, err.Error(), "invalid_request_error")
+			return
+		}
+		if err := s.envs.TouchEnvironment(r.Context(), keyName, body.Version, body.Platform); err != nil {
+			s.logger.Warn("environment re-pair heartbeat failed", "key", keyName, "error", err)
+		}
+		s.logger.Info("environment re-paired", "name", name, "key", keyName)
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"name":     name,
+			"key":      raw, // plaintext; store it now, it is never shown again
+			"base_url": s.publicBaseURL(r),
+			"repaired": true,
+		})
+		return
+	}
+
 	if _, err := s.cfg.Edit(func(c *config.Config) {
 		c.APIKeys = append(c.APIKeys, config.APIKey{Name: keyName, KeyHash: hash, Created: now})
 	}); err != nil {

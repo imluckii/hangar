@@ -77,6 +77,11 @@ Mint keys before exposing.
 - Per-key optional `rpm` limit (429 with `Retry-After` when exceeded) and
   optional account scoping (`accounts: [...]` restricts which pool members
   the key may use).
+- An enrolled machine's key (`env-<name>`) is its environment's single
+  secret and machine-wide by design: it cannot be account-scoped and cannot
+  be deleted on its own. Removing the environment revokes it; re-pairing
+  with a fresh enroll token replaces it in place and the old raw key stops
+  authenticating at once.
 - Presented as `Authorization: Bearer sk-hangar-…`; hash comparison is
   constant-time.
 - Zero keys configured = open proxy (lab mode). The boot log calls this

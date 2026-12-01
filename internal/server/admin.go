@@ -610,6 +610,9 @@ type keyDTO struct {
 	Accounts []string `json:"accounts,omitempty"`
 	LastUsed *string  `json:"last_used,omitempty"`
 	Created  *string  `json:"created,omitempty"`
+	// Environment names the environment owning this key (key_name join);
+	// empty for a client key, so it is omitted from the JSON.
+	Environment string `json:"environment,omitempty"`
 }
 
 func keyToDTO(k config.APIKey) keyDTO {
@@ -633,11 +636,42 @@ func keyToDTO(k config.APIKey) keyDTO {
 	}
 }
 
+// environmentKeyOwners maps every environment's consumer key name to the
+// environment name. A nil EnvStore means no environments (empty map, no
+// error); a store failure is the caller's to handle.
+func (s *Server) environmentKeyOwners(ctx context.Context) (map[string]string, error) {
+	out := map[string]string{}
+	if s.envs == nil {
+		return out, nil
+	}
+	rows, err := s.envs.ListEnvironments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.KeyName] = row.Name
+	}
+	return out, nil
+}
+
+// envKeyReservedMsg is the create refusal for any env- name: those belong to
+// environments, which own exactly one key each.
+const envKeyReservedMsg = "key names starting with env- are reserved for environments; connect a machine instead"
+
 func (s *Server) handleAdminKeysList(w http.ResponseWriter, r *http.Request) {
 	keys := s.cfg.Current().APIKeys
+	owners, err := s.environmentKeyOwners(r.Context())
+	if err != nil {
+		// The key list is the panel's primary view; a flaky environment read
+		// must not blank it. Serve unjoined and log.
+		s.logger.Warn("key list: environment join failed", "error", err)
+		owners = nil
+	}
 	out := make([]keyDTO, 0, len(keys))
 	for _, k := range keys {
-		out = append(out, keyToDTO(k))
+		dto := keyToDTO(k)
+		dto.Environment = owners[k.Name]
+		out = append(out, dto)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"keys": out})
 }
@@ -653,6 +687,21 @@ func (s *Server) handleAdminKeysCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(in.Name) == "" {
 		writeError(w, http.StatusBadRequest, "name: must not be empty", "invalid_request_error")
+		return
+	}
+	// One key per environment: env- names are minted by enroll only, never by
+	// hand. The prefix check always holds; the join catches a name that is an
+	// environment's key_name without the prefix (never minted that way, but
+	// the store is the truth).
+	if strings.HasPrefix(in.Name, envKeyPrefix) {
+		writeError(w, http.StatusConflict, envKeyReservedMsg, "invalid_request_error")
+		return
+	}
+	owners, err := s.environmentKeyOwners(r.Context())
+	if err != nil {
+		s.logger.Warn("key create: environment join failed", "error", err)
+	} else if _, ok := owners[in.Name]; ok {
+		writeError(w, http.StatusConflict, envKeyReservedMsg, "invalid_request_error")
 		return
 	}
 	raw, hash, err := auth.GenerateKey()
@@ -704,6 +753,29 @@ func (s *Server) handleAdminKeysPatch(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(w, r, io.LimitReader(r.Body, 16<<10), &in); err != nil {
 		return
 	}
+	owners, ownerErr := s.environmentKeyOwners(r.Context())
+	if ownerErr != nil {
+		s.logger.Warn("key patch: environment join failed", "error", ownerErr)
+	}
+	// An environment's key is the machine's single secret and covers every
+	// account by definition: scoping it would silently narrow that machine.
+	// disabled and rpm stay adjustable (off-switch and throttle).
+	if in.Accounts != nil {
+		owned := false
+		if ownerErr != nil {
+			// Fall back to the reserved prefix: every enrolled key carries it,
+			// so a flaky read never opens the scoping leak.
+			owned = strings.HasPrefix(name, envKeyPrefix)
+		} else {
+			_, owned = owners[name]
+		}
+		if owned {
+			writeError(w, http.StatusBadRequest,
+				"an environment key covers every account; scope a client key instead",
+				"invalid_request_error")
+			return
+		}
+	}
 	cfg, err := s.cfg.Edit(func(c *config.Config) {
 		for i := range c.APIKeys {
 			if c.APIKeys[i].Name != name {
@@ -726,7 +798,9 @@ func (s *Server) handleAdminKeysPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, k := range cfg.APIKeys {
 		if k.Name == name {
-			writeJSON(w, http.StatusOK, keyToDTO(k))
+			dto := keyToDTO(k)
+			dto.Environment = owners[k.Name]
+			writeJSON(w, http.StatusOK, dto)
 			return
 		}
 	}
@@ -735,8 +809,23 @@ func (s *Server) handleAdminKeysPatch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminKeysDelete(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	// Resolve the environment set first: an environment's key must be removed
+	// with its environment (the row would otherwise outlive its only secret).
+	// A store error refuses the delete rather than risk that orphan.
+	owners, err := s.environmentKeyOwners(r.Context())
+	if err != nil {
+		s.logger.Warn("key delete: environment lookup failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "could not check environments; retry", "server_error")
+		return
+	}
+	if envName, ok := owners[name]; ok {
+		writeError(w, http.StatusConflict,
+			fmt.Sprintf("this key belongs to the %s environment; remove the environment instead", envName),
+			"invalid_request_error")
+		return
+	}
 	found := false
-	_, err := s.cfg.Edit(func(c *config.Config) {
+	_, err = s.cfg.Edit(func(c *config.Config) {
 		out := c.APIKeys[:0]
 		for _, k := range c.APIKeys {
 			if k.Name == name {

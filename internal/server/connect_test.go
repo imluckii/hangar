@@ -307,11 +307,23 @@ func TestEnrollNameConflict(t *testing.T) {
 	t1, _ := mintEnrollToken(t, base, "dupe")
 	enroll(t, base, t1)
 
-	// Same name again (token carries the name): 409, token burns anyway.
+	// Same name again (token carries the name) re-pairs the environment
+	// rather than colliding; TestEnrollRePairRotatesKey pins the rotation.
 	t2, _ := mintEnrollToken(t, base, "dupe")
+	var repaired struct {
+		Repaired bool `json:"repaired"`
+	}
+	code, body := doJSON(t, http.DefaultClient, "POST", base+"/api/connect/enroll",
+		`{"token":"`+t2+`"}`, &repaired)
+	if code != http.StatusCreated || !repaired.Repaired {
+		t.Fatalf("same-name enroll: %d %s, want 201 repaired", code, body)
+	}
+
+	// A body name that differs from the token name is still a conflict.
+	t3, _ := mintEnrollToken(t, base, "other")
 	if code, _ := doJSON(t, http.DefaultClient, "POST", base+"/api/connect/enroll",
-		`{"token":"`+t2+`"}`, nil); code != http.StatusConflict {
-		t.Fatalf("duplicate name: %d, want 409", code)
+		`{"token":"`+t3+`","name":"dupe"}`, nil); code != http.StatusConflict {
+		t.Fatalf("cross-name enroll: %d, want 409", code)
 	}
 }
 
