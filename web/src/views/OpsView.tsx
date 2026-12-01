@@ -1951,28 +1951,30 @@ function RoutingSection({
         )}
         <div className="row row--top setting">
           <SettingLabel title="Strategy" sub="Fill-first drains one account before using the next. Round-robin spreads every request" />
-          <MenuButton
-            ariaLabel="Strategy"
-            align="right"
-            items={[
-              { value: "fill-first", label: "Use one account until it's full" },
-              { value: "round-robin", label: "Spread requests across accounts" },
-            ]}
-            value={routing.strategy}
-            onChange={(v) => res.set({ ...routing, strategy: v })}
-          />
-        </div>
-        {routing.strategy === "fill-first" && accountList.length >= 2 && (
-          <div className="row row--top setting">
-            <SettingLabel
-              title="Fill order"
-              sub="Fill-first drains the first account of each provider before it moves to the next"
+          <div className="flex items-center gap-2 self-end">
+            <MenuButton
+              ariaLabel="Strategy"
+              align="right"
+              items={[
+                { value: "fill-first", label: "Use one account until it's full" },
+                { value: "round-robin", label: "Spread requests across accounts" },
+              ]}
+              value={routing.strategy}
+              onChange={(v) => res.set({ ...routing, strategy: v })}
             />
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOrderOpen(true)}>
-              Change order
-            </button>
+            {routing.strategy === "fill-first" && accountList.length >= 2 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm btn-icon"
+                aria-label="Change fill order"
+                title="Change fill order"
+                onClick={() => setOrderOpen(true)}
+              >
+                <Glyph name="grip" size={16} />
+              </button>
+            )}
           </div>
-        )}
+        </div>
         <div className="row row--top setting">
           <SettingLabel title="Keep sessions on one account" sub="The same session stays on one account, so a conversation never jumps mid-thread" />
           <Switch
