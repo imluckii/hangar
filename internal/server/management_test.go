@@ -237,12 +237,12 @@ func TestManagementAPICallGating(t *testing.T) {
 	// Not whitelisted -> 403 from hangar, nothing leaves the box.
 	for _, tc := range []struct{ url, method string }{
 		{"https://evil.example/steal", "GET"},
-		{"http://chatgpt.com/backend-api/wham/usage", "GET"},                 // non-https
-		{"https://chatgpt.com/backend-api/wham/usage/extra", "GET"},          // path drift
-		{"https://chatgpt.com/backend-api/wham/usage?x=1", "GET"},            // query surprise
-		{"https://chatgpt.com.evil.example/backend-api/wham/usage", "GET"},   // look-alike host
-		{"https://chatgpt.com/backend-api/codex/responses", "POST"},          // other backend path
-		{"https://chatgpt.com/backend-api/wham/usage", "POST"},               // wrong method
+		{"http://chatgpt.com/backend-api/wham/usage", "GET"},                             // non-https
+		{"https://chatgpt.com/backend-api/wham/usage/extra", "GET"},                      // path drift
+		{"https://chatgpt.com/backend-api/wham/usage?x=1", "GET"},                        // query surprise
+		{"https://chatgpt.com.evil.example/backend-api/wham/usage", "GET"},               // look-alike host
+		{"https://chatgpt.com/backend-api/codex/responses", "POST"},                      // other backend path
+		{"https://chatgpt.com/backend-api/wham/usage", "POST"},                           // wrong method
 		{"https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume", "GET"}, // wrong method
 	} {
 		if code, body := call(tc.url, tc.method, "codex-1"); code != http.StatusForbidden {

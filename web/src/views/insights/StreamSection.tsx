@@ -50,10 +50,12 @@ export function StreamSection({ streams }: { streams: StreamInsight[] }) {
             {fmtMs(p50)} <span className="text-ink-3" aria-hidden>→</span> {fmtMs(p95)}
           </span>
         </div>
-        <div className="gapbar" style={{ "--bar": color } as CSSProperties} aria-hidden>
-          <i className="p95" style={{ transform: `scaleX(${p95 / scale})` }} />
-          <i className="p50" style={{ transform: `scaleX(${p50 / scale})` }} />
-        </div>
+        {p95 > 0 && (
+          <div className="gapbar" style={{ "--bar": color } as CSSProperties} aria-hidden>
+            <i className="p95" style={{ transform: `scaleX(${p95 / scale})` }} />
+            <i className="p50" style={{ transform: `scaleX(${p50 / scale})` }} />
+          </div>
+        )}
       </div>
     );
   };

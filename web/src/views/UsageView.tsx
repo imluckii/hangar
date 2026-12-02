@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ApiError, api } from "../api/client";
 import { BOARD_FOLD_TOKENS, BOARD_PEEK_PX, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
-import { RANGES, resolveWindow, sumRows, type RangeId, type Window } from "../lib/ranges";
+import { isAll, periodName, rangeKey, resolveWindow, sumRows, type Range, type Window } from "../lib/ranges";
 import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
@@ -10,7 +10,8 @@ import { useBox } from "../charts/useMeasure";
 import { useOverlayInterval } from "../charts/overlay";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
-import { Empty, Figure, Fold, Glyph, MenuButton, ProviderIcon, QuotaWindowRow, RankRow, Segmented, StatStrip, Switch } from "../components/ui";
+import { Empty, Figure, Fold, Glyph, ProviderIcon, QuotaWindowRow, RankRow, Segmented, StatStrip, Switch } from "../components/ui";
+import { RangePicker } from "../components/RangePicker";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
 
@@ -47,15 +48,6 @@ type SummaryX = Summary & {
 };
 
 type UsageArgs = Parameters<typeof api.usage>[0];
-
-/** The delta caption's period name for each range. "All" has none — there
- *  is nothing upstream of the whole store to compare against. */
-const PERIOD_NAME: Record<RangeId, string> = {
-  "24h": "last 24 hours",
-  "7d": "last 7 days",
-  "30d": "last 30 days",
-  all: "",
-};
 
 /** Quota window label in people words. */
 function windowLabel(seconds: number): string {
@@ -147,7 +139,7 @@ const KIND_BUCKET: Record<string, string> = {
   transient: "transient",
 };
 
-export default function UsageView({ range, setRange }: { range: RangeId; setRange: (r: RangeId) => void }) {
+export default function UsageView({ range, setRange }: { range: Range; setRange: (r: Range) => void }) {
   // the clock ticks: a panel left open must not report yesterday's window.
   // It stops while a menu or a sheet covers the page and ticks once that
   // closes (useOverlayInterval): nothing re-renders under a fixed card.
@@ -224,7 +216,7 @@ export default function UsageView({ range, setRange }: { range: RangeId; setRang
     let dead = false;
     // A minute tick moves `to` but not the period: refresh quietly instead of
     // flashing a skeleton every 60 seconds.
-    const periodKey = `${range}|${win.from.getTime()}`;
+    const periodKey = `${rangeKey(range)}|${win.from.getTime()}`;
     if (periodRef.current !== periodKey) setLoading(true);
     setError(null);
     const q = { from: win.from, to: win.to, bucket: "hour" as const };
@@ -284,7 +276,7 @@ export default function UsageView({ range, setRange }: { range: RangeId; setRang
   // and it held traffic — otherwise the line is omitted, never guessed.
   useEffect(() => {
     setPrev(null);
-    if (range === "all") return; // nothing upstream of "All" to compare with
+    if (isAll(range)) return; // nothing upstream of "All" to compare with
     const end = win.from.getTime();
     const start = end - (win.to.getTime() - end);
     if (dataStart > 0 && dataStart > start) return;
@@ -297,7 +289,7 @@ export default function UsageView({ range, setRange }: { range: RangeId; setRang
         setPrev({
           tokens: t.in + t.out,
           speed: t.latencySum > 0 ? t.out / (t.latencySum / 1000) : null,
-          period: PERIOD_NAME[range],
+          period: periodName(range, now),
         });
       })
       .catch(() => {
@@ -306,7 +298,7 @@ export default function UsageView({ range, setRange }: { range: RangeId; setRang
     return () => {
       dead = true;
     };
-  }, [win, range, dataStart, nonce]);
+  }, [win, range, dataStart, now, nonce]);
 
   return (
     <div className="view">
@@ -320,12 +312,7 @@ export default function UsageView({ range, setRange }: { range: RangeId; setRang
               Partial data
             </span>
           )}
-          <MenuButton
-            ariaLabel="Range"
-            items={RANGES.map(({ id }) => ({ value: id, label: id === "all" ? "All" : id }))}
-            value={range}
-            onChange={(v) => setRange(v as RangeId)}
-          />
+          <RangePicker range={range} onChange={setRange} />
         </div>
       </div>
 
@@ -425,7 +412,7 @@ function Body({
   prev,
 }: {
   win: Window;
-  range: RangeId;
+  range: Range;
   dataStart: number;
   metric: Metric;
   setMetric: (m: Metric) => void;
@@ -676,7 +663,7 @@ function Body({
   let groups = bucketGroups(win);
   // All reads the whole store: the axis starts where the data starts, not at
   // two empty retention days
-  if (range === "all" && dataStart > 0) {
+  if (isAll(range) && dataStart > 0) {
     const first = localDayKey(new Date(dataStart));
     groups = groups.filter((g) => g.key >= first);
   }
@@ -835,6 +822,13 @@ function Body({
       <section className="sec card-in" style={{ animationDelay: "40ms" }}>
         <div className="sec-head flex-wrap">
           <h2 className="sec-title">Usage</h2>
+          {/* the cumulative toggle: beside the selectors on a desk, and on a
+              phone up on the title line so the wide segmented controls keep
+              the row below to themselves */}
+          <div className="cum-toggle text-footnote text-ink-2">
+            Cumulative
+            <Switch checked={cumulative} onChange={setCumulative} label="Cumulative graph" />
+          </div>
           <div className="head-tools flex-wrap">
             <div className="seg-row">
               <Segmented
@@ -855,10 +849,6 @@ function Body({
                 value={metric}
                 onChange={setMetric}
               />
-            </div>
-            <div className="flex items-center gap-2 text-footnote text-ink-2">
-              Cumulative
-              <Switch checked={cumulative} onChange={setCumulative} label="Cumulative graph" />
             </div>
           </div>
         </div>

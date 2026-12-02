@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -81,6 +82,40 @@ func TestAdminInsightsEmptyDB(t *testing.T) {
 	// A value that is not a duration is a client error, not a silent 24h.
 	if code, _ := doJSON(t, http.DefaultClient, "GET", h.srv.URL+"/api/admin/insights?window=yesterday", "", &out); code != 400 {
 		t.Errorf("bad window status = %d, want 400", code)
+	}
+}
+
+// A custom span is read by its two ends, and an incomplete or inverted one is
+// a client error — the panel's calendar filter sends exactly this shape.
+func TestAdminInsightsCustomRange(t *testing.T) {
+	h := newHarnessN(t, []string{"a"}, nil, true)
+	now := time.Now().UTC()
+	from := now.Add(-49 * time.Hour).Unix()
+	to := now.Add(-time.Hour).Unix()
+
+	var out insightsReply
+	url := fmt.Sprintf("%s/api/admin/insights?from=%d&to=%d", h.srv.URL, from, to)
+	if code, body := doJSON(t, http.DefaultClient, "GET", url, "", &out); code != 200 {
+		t.Fatalf("custom range: %d %s", code, body)
+	}
+	if out.Window != "2d" {
+		t.Errorf("window = %q, want 2d", out.Window)
+	}
+	if out.From == "" {
+		t.Error("from is empty, want the custom start")
+	}
+	if got, err := time.Parse(time.RFC3339, out.To); err != nil || got.Unix() != to {
+		t.Errorf("to = %q (%v), want %s", out.To, err, time.Unix(to, 0).UTC().Format(time.RFC3339))
+	}
+
+	for _, u := range []string{
+		fmt.Sprintf("%s/api/admin/insights?from=%d", h.srv.URL, from),
+		fmt.Sprintf("%s/api/admin/insights?to=%d", h.srv.URL, to),
+		fmt.Sprintf("%s/api/admin/insights?from=%d&to=%d", h.srv.URL, to, from),
+	} {
+		if code, body := doJSON(t, http.DefaultClient, "GET", u, "", &out); code != 400 {
+			t.Errorf("%s status = %d, want 400 (%s)", u, code, body)
+		}
 	}
 }
 

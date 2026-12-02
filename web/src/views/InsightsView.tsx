@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { ApiError, api } from "../api/client";
 import type { Account, ForecastWindow } from "../api/types";
-import { RANGES, type RangeId } from "../lib/ranges";
+import { rangeKey, type Range } from "../lib/ranges";
 import { normalizeInsights, type TrackingDepth } from "../lib/insights";
-import { Empty, Glyph, MenuButton } from "../components/ui";
+import { Empty, Glyph } from "../components/ui";
+import { RangePicker } from "../components/RangePicker";
 import { overlayOpen, useOverlayInterval } from "../charts/overlay";
 import { StreamSection } from "./insights/StreamSection";
 import { ToolsSection } from "./insights/ToolsSection";
@@ -23,7 +24,7 @@ const REFRESH_MS = 5 * 60_000;
 
 /** One reply, tagged with the range it answers. */
 interface Loaded {
-  range: RangeId;
+  range: string;
   data: TrackingDepth;
   /** The configured accounts, for display names; null when that read failed. */
   accounts: Account[] | null;
@@ -38,8 +39,8 @@ export default function InsightsView({
 }: {
   /** Whether this view is the one on screen. */
   active: boolean;
-  range: RangeId;
-  setRange: (r: RangeId) => void;
+  range: Range;
+  setRange: (r: Range) => void;
 }) {
   // the clock ticks: reset countdowns and reading ages must not go stale.
   // It stops while a menu or a sheet covers the page (useOverlayInterval).
@@ -66,7 +67,7 @@ export default function InsightsView({
       ])
         .then(([reply, accounts, forecast]) => {
           if (dead) return;
-          setLoaded({ range, data: normalizeInsights(reply), accounts, forecast });
+          setLoaded({ range: rangeKey(range), data: normalizeInsights(reply), accounts, forecast });
           setError(null);
         })
         .catch((err) => {
@@ -96,18 +97,13 @@ export default function InsightsView({
   // the skeletons until that range's reply lands, so one range's numbers
   // never sit under another range's title. A same-range refresh keeps the
   // data on screen, and a failed one keeps the last good reply and says so.
-  const current = loaded && loaded.range === range ? loaded : null;
+  const current = loaded && loaded.range === rangeKey(range) ? loaded : null;
 
   return (
     <div className="view">
       <div className="page-head">
         <h1 className="page-title">Insights</h1>
-        <MenuButton
-          ariaLabel="Range"
-          items={RANGES.map(({ id }) => ({ value: id, label: id === "all" ? "All" : id }))}
-          value={range}
-          onChange={(v) => setRange(v as RangeId)}
-        />
+        <RangePicker range={range} onChange={setRange} />
       </div>
 
       {current ? (

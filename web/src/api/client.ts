@@ -28,7 +28,8 @@ import type {
   UsageReply,
   VisibilityUpdate,
 } from "./types";
-import type { Bucket, RangeId } from "../lib/ranges";
+import type { Bucket, Range } from "../lib/ranges";
+import { resolveWindow } from "../lib/ranges";
 
 export class ApiError extends Error {
   status: number;
@@ -392,8 +393,19 @@ export const api = {
    *  limits always cover the retention horizon). One store scan — the
    *  usage budget, not the default. The same admin guard as every other
    *  /api/admin route protects it. */
-  insights: (window: RangeId) =>
-    get<InsightsReply>(`/api/admin/insights?window=${encodeURIComponent(window)}`, USAGE_TIMEOUT_MS),
+  insights: (range: Range) => {
+    const p = new URLSearchParams();
+    if (range.kind === "preset") {
+      p.set("window", range.id);
+    } else {
+      // custom days resolve against the clock at request time, so a window
+      // ending today keeps gathering traffic while the panel is open
+      const win = resolveWindow(range, new Date());
+      p.set("from", String(Math.floor(win.from.getTime() / 1000)));
+      p.set("to", String(Math.floor(win.to.getTime() / 1000)));
+    }
+    return get<InsightsReply>(`/api/admin/insights?${p.toString()}`, USAGE_TIMEOUT_MS);
+  },
 
   /** Quota burn projection for every polled window; `account` narrows it. */
   forecast: (account?: string) =>

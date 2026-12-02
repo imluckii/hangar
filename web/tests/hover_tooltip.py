@@ -105,11 +105,11 @@ async def main():
         # The range menu dismisses on any scroll event, and a click that
         # scrolls its trigger into view can land one just after it opens:
         # open it on a still page, and open it again if that happened.
-        await expect(page.get_by_role("button", name="Range", exact=True)).to_be_visible()
+        await expect(page.locator(".range-btn:visible").first).to_be_visible()
         await page.evaluate("window.scrollTo(0, 0)")
         await page.wait_for_timeout(500)
-        range_button = page.get_by_role("button", name="Range", exact=True)
-        seven_days = page.locator(".menu-item", has_text="7d").first
+        range_button = page.locator(".range-btn:visible").first
+        seven_days = page.locator(".range-option", has_text="Last 7 days").first
         for _ in range(3):
             if await range_button.get_attribute("aria-expanded") != "true":
                 await range_button.click()

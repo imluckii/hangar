@@ -201,7 +201,9 @@ export function RankRow({
   pct?: number;
   className?: string;
 }) {
-  const shareBar = bar && (
+  // a zero share draws nothing: an empty rail under a row reads as a broken
+  // chart, while no rail simply says this row has no share to show
+  const shareBar = bar && share > 0 && (
     <div className="sharebar">
       <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: barColor ?? color ?? "var(--color-ink-3)" }} />
     </div>

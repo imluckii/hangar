@@ -5,7 +5,7 @@ import { ToastHost } from "./components/Toast";
 import { BrandMark, Glyph, type IconName } from "./components/ui";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
 import { EASE_OUT, canAnimate, reducedMotion, useFlowPresence } from "./lib/motion";
-import type { RangeId } from "./lib/ranges";
+import { DEFAULT_RANGE, type Range } from "./lib/ranges";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
 import InsightsView from "./views/InsightsView";
@@ -125,7 +125,7 @@ export default function App() {
 
   // One range for the two analytics views: Usage and Insights read the same
   // window, so switching between them never changes the story under it.
-  const [range, setRange] = useState<RangeId>("30d");
+  const [range, setRange] = useState<Range>(DEFAULT_RANGE);
 
   // Entrances retire themselves the moment they finish (see retireEntrance).
   useEffect(() => {

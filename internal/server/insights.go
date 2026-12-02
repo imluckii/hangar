@@ -14,6 +14,7 @@ import (
 // boards consume:
 //
 //	GET /api/admin/insights?window=24h|7d|30d|all
+//	GET /api/admin/insights?from=<unix|RFC3339>&to=<unix|RFC3339>
 //	  { window, from, to, data_start,
 //	    models:       [{provider, model, requests, errors, input_tokens,
 //	                    output_tokens, latency_p50_ms, latency_p95_ms,
@@ -45,20 +46,17 @@ func (s *Server) handleAdminInsights(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "usage store not configured", "server_error")
 		return
 	}
-	window, all, err := parseInsightsWindow(r.URL.Query().Get("window"))
+	q := r.URL.Query()
+	now := time.Now().UTC()
+	since, until, label, err := insightsBounds(q.Get("from"), q.Get("to"), q.Get("window"), now)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 		return
 	}
-	now := time.Now().UTC()
-	var since time.Time
-	if !all {
-		since = now.Add(-window)
-	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), usageQueryTimeout)
 	defer cancel()
-	ins, err := s.usageQ.Insights(ctx, usage.InsightsQuery{Since: since, Until: now})
+	ins, err := s.usageQ.Insights(ctx, usage.InsightsQuery{Since: since, Until: until})
 	if err != nil {
 		if ctx.Err() != nil {
 			writeError(w, http.StatusGatewayTimeout, "insights query timed out; use a narrower window", "server_error")
@@ -69,16 +67,14 @@ func (s *Server) handleAdminInsights(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	label := "all"
 	from := ""
-	if !all {
-		label = quotaWindowLabel(window)
+	if !since.IsZero() {
 		from = since.UTC().Format(time.RFC3339)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"window":             label,
 		"from":               from,
-		"to":                 now.Format(time.RFC3339),
+		"to":                 until.Format(time.RFC3339),
 		"data_start":         s.usageDataStartMS(ctx),
 		"models":             ins.Models,
 		"sessions":           ins.Sessions,
@@ -90,6 +86,55 @@ func (s *Server) handleAdminInsights(w http.ResponseWriter, r *http.Request) {
 		"tools":              ins.Tools,
 		"plan_limits":        ins.PlanLimits,
 	})
+}
+
+// insightsBounds resolves the requested window. from/to (unix seconds or
+// RFC3339, both together) name a custom span; otherwise window takes a preset.
+// The clamps match /usage: a future `to` is now, and a range wider than the
+// engine's horizon is truncated at its own end rather than refused.
+func insightsBounds(fromRaw, toRaw, windowRaw string, now time.Time) (since, until time.Time, label string, err error) {
+	fromRaw = strings.TrimSpace(fromRaw)
+	toRaw = strings.TrimSpace(toRaw)
+	if fromRaw != "" || toRaw != "" {
+		if fromRaw == "" || toRaw == "" {
+			return time.Time{}, time.Time{}, "", fmt.Errorf("from and to: give both ends of a custom range")
+		}
+		since, err = parseTimeParam(fromRaw)
+		if err != nil {
+			return time.Time{}, time.Time{}, "", fmt.Errorf("from: must be unix seconds or RFC3339")
+		}
+		if _, msg := plausibleTime("from", since); msg != "" {
+			return time.Time{}, time.Time{}, "", fmt.Errorf("%s", msg)
+		}
+		until, err = parseTimeParam(toRaw)
+		if err != nil {
+			return time.Time{}, time.Time{}, "", fmt.Errorf("to: must be unix seconds or RFC3339")
+		}
+		if _, msg := plausibleTime("to", until); msg != "" {
+			return time.Time{}, time.Time{}, "", fmt.Errorf("%s", msg)
+		}
+		if until.After(now) {
+			until = now
+		}
+		if !since.Before(until) {
+			return time.Time{}, time.Time{}, "", fmt.Errorf("empty range: from must be before to")
+		}
+		if until.Sub(since) > 366*24*time.Hour {
+			since = until.Add(-366 * 24 * time.Hour)
+		}
+		return since, until, quotaWindowLabel(until.Sub(since)), nil
+	}
+
+	window, all, err := parseInsightsWindow(windowRaw)
+	if err != nil {
+		return time.Time{}, time.Time{}, "", err
+	}
+	until = now
+	if all {
+		return time.Time{}, until, "all", nil
+	}
+	since = now.Add(-window)
+	return since, until, quotaWindowLabel(window), nil
 }
 
 // parseInsightsWindow accepts the four named ranges (24h/7d/30d/all) plus any
