@@ -1,38 +1,34 @@
 @import "tailwindcss";
 
 /*
-   Hangar panel — the night desk.
+   Hangar panel — preview re-skin in the Cloudflare-analytics language.
 
-   Direction: steady, exact, sodium-warm. A hangar and its tower after dark:
-   anodised panels, off-white markings, and one amber lamp that only lights
-   when something needs a look. The chrome is neutral so the data carries
-   the color; every hue on screen means something.
+   Direction: cool, exact, instrument-like. A true near-black page, cards as
+   hairline panels, and one signal blue: it is the line, the bar, the active
+   state and the lit lamp. Every other hue on screen means something — green
+   is live and healthy, red is a failure, and a provider's own color is its
+   series.
 
-   - One warm graphite ramp: canvas, page, card, raised, float. Three text
-     roles: ink, ink-2, ink-3.
-   - Amber (the favicon's bar) is the brand hue and means "attention": it is
-     never a button or a link. Primary actions are the ramp's own ink.
-   - Green is on / live / healthy, red is a failure.
-   - Provider hues live in charts and row marks only; they are series, never chrome.
-   - Type: Plex Sans for the interface, Plex Mono for ids, stamps and tail codes.
-   - Signature: the tail code. Every model has one (4.1 FLASH, 6.1 SOL) and it
-     is what the charts and the live ledger call a model by.
+   - One cool ramp: page (the canvas and the top bar), card, raised, float.
+     Three text roles: ink, ink-2, ink-3.
+   - The accent is the one blue. As a graphic it is `accent`; as text on a
+     card it is `accent-ink`, which clears 4.5:1.
+   - Series colors live in lib/palette.ts — the one table charts, dots,
+     badges and legends read — and are series, never chrome.
+   - Type: Inter for everything that is read, labels, legends and axis text
+     included, with tabular numerals on every figure. Plex Mono only for
+     literal identifiers: key prefixes, file paths, raw ids.
+   - Signature: the KPI strip — five figures, each over its own sparkline.
 */
 
-/* Plex Sans + Plex Mono, latin subset, self-hosted (SIL OFL, see assets/fonts/OFL.txt). */
+/* Inter (latin, variable 400-600) + Plex Mono (latin), self-hosted (SIL OFL,
+   see INTER-OFL.txt and OFL.txt beside the files). */
 @font-face {
-  font-family: "Plex Sans";
+  font-family: "Inter";
   font-style: normal;
-  font-weight: 400;
+  font-weight: 400 600;
   font-display: swap;
-  src: url("/assets/fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2");
-}
-@font-face {
-  font-family: "Plex Sans";
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url("/assets/fonts/ibm-plex-sans-latin-500-normal.woff2") format("woff2");
+  src: url("/assets/fonts/inter-latin-400-600-normal.woff2") format("woff2");
 }
 @font-face {
   font-family: "Plex Mono";
@@ -50,54 +46,71 @@
 }
 
 @theme {
-  --font-sans: "Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 
-  /* the ramp: deepest to lightest */
-  --color-canvas: #100f0d; /* sidebar, dock, strips */
-  --color-page: #161412;
-  --color-card: #1d1b18;
-  --color-raised: #26231f; /* hover, selected segment, secondary button */
-  --color-float: #282420; /* menus, sheets, tooltips, toasts */
+  /* the ramp: page (and the top bar), card, raised, float */
+  --color-canvas: #0c0c0c;
+  --color-page: #0c0c0c;
+  --color-card: #151515;
+  --color-raised: #1e1e1e; /* active tab, active segment, hovered row, secondary button */
+  --color-float: #1a1a1a; /* menus, sheets, tooltips, toasts */
 
-  /* hairlines: the ink of the ramp at two strengths */
-  --color-line: rgb(241 236 227 / 0.08);
-  --color-line-2: rgb(241 236 227 / 0.14);
+  /* hairlines: white at two strengths */
+  --color-line: rgb(255 255 255 / 0.08);
+  --color-line-2: rgb(255 255 255 / 0.14);
   /* quiet fills: field tracks, segmented tracks, chips */
-  --color-fill: rgb(241 236 227 / 0.06);
-  --color-fill-2: rgb(241 236 227 / 0.1);
+  --color-fill: rgb(255 255 255 / 0.05);
+  --color-fill-2: rgb(255 255 255 / 0.09);
 
   /* three text roles */
-  --color-ink: #f1ece3;
-  --color-ink-2: #aaa398;
-  --color-ink-3: #8e877b;
+  --color-ink: #f3f3f3;
+  --color-ink-2: #b5b5b5;
+  --color-ink-3: #8a8a8a;
 
-  /* the brand hue, and what colors mean */
-  --color-accent: #e9a23b;
+  /* the one blue, and what colors mean */
+  --color-accent: #4d8df5;
+  --color-accent-ink: #7fb0f9; /* the blue as text on a card or a raised surface */
+  --color-on-accent: #0c0c0c; /* text on the accent: 6.0:1 */
   --color-ok: #4fbf8a;
-  --color-warn: #e9a23b;
+  --color-warn: #f2c14e;
   --color-bad: #ea6056;
-  --color-bad-ink: #f0706a; /* red as text on a card or a raised surface */
+  --color-bad-ink: #f0706a; /* red as text */
+
+  /* the categorical series palette (lib/palette.ts is the source) */
+  --color-series-blue: #4d8df5;
+  --color-series-yellow: #f2c14e;
+  --color-series-pink: #e8619f;
+  --color-series-purple: #8f6fe8;
+  --color-series-teal: #3fbfb2;
+  --color-series-slate: #7d94a6;
 
   /* the type scale */
-  --text-caption: 0.75rem; /* 12 */
+  --text-tick: 0.6875rem; /* 11: non-content ticks only */
+  --text-tick--line-height: 1rem; /* 16 */
+  --text-caption: 0.75rem; /* 12: captions, labels, legends, axis */
   --text-caption--line-height: 1rem; /* 16 */
   --text-footnote: 0.8125rem; /* 13 */
   --text-footnote--line-height: 1.25rem; /* 20 */
-  --text-body: 0.875rem; /* 14 */
+  --text-body: 0.8125rem; /* 13: body, rows, tabs, card titles */
   --text-body--line-height: 1.25rem; /* 20 */
-  --text-lead: 0.9375rem; /* 15 */
+  --text-lead: 0.9375rem; /* 15: section titles */
   --text-lead--line-height: 1.25rem; /* 20 */
   --text-title: 1rem; /* 16 */
   --text-title--line-height: 1.5rem; /* 24 */
-  --text-display: 1.25rem; /* 20 */
-  --text-display--line-height: 1.5rem; /* 24 */
+  --text-display: 1.25rem; /* 20: the page wordmark */
+  --text-display--line-height: 1.75rem; /* 28 */
+  --text-kpi: 1.375rem; /* 22: KPI figures */
+  --text-kpi--line-height: 1.75rem; /* 28 */
+  --text-hero: 1.625rem; /* 26: hero figures */
+  --text-hero--line-height: 2rem; /* 32 */
 
-  --radius-ctrl: 8px;
-  --radius-card: 12px;
-  --radius-panel: 16px;
-  --radius-menu: 10px;
+  --radius-ctrl: 6px;
+  --radius-card: 8px;
+  --radius-panel: 10px;
+  --radius-menu: 8px;
   --radius-tag: 6px;
+  --radius-pill: 999px;
 
   /* one curve for everything */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -115,14 +128,17 @@
     color-scheme: dark;
     -webkit-text-size-adjust: 100%;
     scrollbar-width: thin;
-    scrollbar-color: rgb(241 236 227 / 0.18) transparent;
+    scrollbar-color: rgb(255 255 255 / 0.18) transparent;
+    /* the top bar and the tab strip stay pinned: anything scrolled into view
+       by the browser (a focused control) must clear them */
+    scroll-padding-top: calc(92px + env(safe-area-inset-top, 0px));
   }
   body {
     @apply bg-page text-ink font-sans text-body antialiased;
     -webkit-tap-highlight-color: transparent;
   }
   ::selection {
-    background: rgb(241 236 227 / 0.22);
+    background: rgb(77 141 245 / 0.34);
   }
   *:focus-visible {
     outline: 2px solid var(--color-ink);
@@ -166,6 +182,12 @@
       font-size: 16px; /* Safari never zooms a 16px field */
     }
   }
+  /* a phone's tab strip carries its controls on a second row */
+  @media (max-width: 531px) {
+    html {
+      scroll-padding-top: calc(144px + env(safe-area-inset-top, 0px));
+    }
+  }
 }
 
 @layer components {
@@ -173,48 +195,20 @@
   /* page                                                                */
   /* ------------------------------------------------------------------ */
   /* One view is one container: its layouts read the width they actually
-     have (after the sidebar, inside their own max-width), not the viewport. */
+     have (inside their own max-width), not the viewport. */
   .view {
     container: view / inline-size;
     width: 100%;
-    max-width: 1200px;
+    max-width: 1240px;
     margin-inline: auto;
-    padding: 24px 32px 64px;
+    padding: 20px 20px 64px;
   }
   .view--narrow {
     max-width: 920px;
   }
-  .page-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    min-height: 36px;
-    margin-bottom: 24px;
-  }
-  .page-title {
-    font-size: 28px;
-    line-height: 32px;
-    font-weight: 400;
-    letter-spacing: -0.01em;
-    color: var(--color-ink);
-    min-width: 0;
-  }
-  .head-tools {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 0 1 auto; /* may shrink and wrap; never widens the page */
-    min-width: 0;
-  }
-  .head-meta {
-    font-size: 13px;
-    line-height: 20px;
-    color: var(--color-ink-2);
-  }
 
   .sec {
-    margin-top: 40px;
+    margin-top: 20px;
   }
   .view > .sec:first-child,
   .duo > .sec {
@@ -223,11 +217,8 @@
   .duo {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 32px 24px;
-    margin-top: 40px;
-  }
-  .duo > .sec + .sec {
-    margin-top: 0;
+    gap: 20px 12px;
+    margin-top: 20px;
   }
   .duo--flush {
     align-items: start;
@@ -236,9 +227,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px 16px;
-    min-height: 32px;
-    margin-bottom: 12px;
+    gap: 8px 12px;
+    min-height: 28px;
+    margin-bottom: 8px;
   }
   .sec-title {
     font-size: 15px;
@@ -258,7 +249,7 @@
     line-height: 20px;
     color: var(--color-ink-2);
     max-width: 72ch;
-    margin: -4px 0 12px;
+    margin: 0 0 12px;
   }
   .stack {
     display: flex;
@@ -273,6 +264,7 @@
   @container view (width >= 1056px) {
     .duo {
       grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 12px;
     }
     /* a narrow column stacks its meters; two across would squeeze the bars */
     .span-5 .quota-grid--pair,
@@ -280,26 +272,11 @@
       grid-template-columns: minmax(0, 1fr);
     }
     /* four figures in a narrow column read as a 2x2 */
-    .span-4 .stat-grid {
+    .span-4.kpi-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     .duo--flush {
       margin-top: 0;
-    }
-    /* beside a taller column, a chart fills the row instead of leaving a hole */
-    .sec--fill {
-      display: flex;
-      flex-direction: column;
-    }
-    .sec--fill > .body-pad {
-      flex: 1 1 auto;
-      display: flex;
-      flex-direction: column;
-    }
-    .sec--fill .chart-fill {
-      flex: 1 1 auto;
-      height: auto;
-      min-height: 200px;
     }
     .span-4 {
       grid-column: span 4;
@@ -318,7 +295,10 @@
   /* ------------------------------------------------------------------ */
   /* cards and rows                                                      */
   /* ------------------------------------------------------------------ */
+  /* `--pad` is a card's own padding; what must reach its edge inside the
+     card (a hovered row, a chart) measures against it. */
   .card {
+    --pad: 16px;
     position: relative;
     background: var(--color-card);
     border: 1px solid var(--color-line);
@@ -326,31 +306,34 @@
     min-width: 0;
   }
   .body-pad {
-    padding: 20px;
+    padding: var(--pad);
   }
+  /* the head of a list card: its title, and what sums the rows under it */
   .list-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 12px;
+    min-width: 0;
     min-height: 40px;
-    padding: 8px 16px;
+    padding: 6px var(--pad);
     font-size: 13px;
     line-height: 20px;
-    font-weight: 500;
-    color: var(--color-ink);
+    color: var(--color-ink-2);
   }
   .list-head-meta {
     display: flex;
     align-items: center;
     gap: 12px;
-    font-weight: 400;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 16px;
     color: var(--color-ink-3);
   }
   .list-foot {
-    padding: 10px 16px;
-    font-size: 13px;
-    line-height: 20px;
+    padding: 10px var(--pad);
+    font-size: 12px;
+    line-height: 16px;
     color: var(--color-ink-3);
   }
   .list-foot--line,
@@ -365,14 +348,14 @@
     align-items: center;
     gap: 12px;
     min-height: 40px;
-    padding: 8px 16px;
+    padding: 2px var(--pad, 16px);
     min-width: 0;
   }
   .row:not(:first-child)::before,
   .hairtop::before {
     content: "";
     position: absolute;
-    left: 16px;
+    left: var(--pad, 16px);
     right: 0;
     top: 0;
     height: 1px;
@@ -395,7 +378,7 @@
     }
   }
   .row-btn:active {
-    background: var(--color-fill-2);
+    background: var(--color-fill);
   }
   .row-btn:focus-visible {
     outline-offset: -2px;
@@ -405,23 +388,21 @@
     flex: 1 1 0;
     min-width: 0;
   }
+  /* a name wraps, it is never cut: a phone has no hover to reveal what an
+     ellipsis hid */
   .row-title {
     display: block;
-    font-size: 15px;
+    font-size: 13px;
     line-height: 20px;
     color: var(--color-ink);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .row-sub {
     display: block;
     font-size: 13px;
     line-height: 20px;
     color: var(--color-ink-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .row-end {
     display: flex;
@@ -443,7 +424,7 @@
     justify-content: center;
     width: 100%;
     min-height: 40px;
-    padding: 8px 16px;
+    padding: 8px var(--pad, 16px);
     font-size: 13px;
     line-height: 20px;
     font-weight: 500;
@@ -459,24 +440,116 @@
   }
   .link-btn:active {
     color: var(--color-ink);
-    background: var(--color-fill-2);
+    background: var(--color-fill);
+  }
+
+  /* the head of a chart card: its title, and the controls that shape it */
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    min-width: 0;
+    min-height: 28px;
+  }
+  .card-title {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    min-width: 0;
+  }
+  .card-tools {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-left: auto;
+  }
+  /* a card head's controls are one height: 28px, like the segmented control
+     beside them */
+  .card-tools .menu-btn {
+    height: 28px;
+    padding: 0 8px 0 10px;
+  }
+  .groupby {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+  }
+  /* the select-like box after "Group by": its value on the left, the
+     two-way caret on the right */
+  .groupby > .menu-btn {
+    min-width: 120px;
+    justify-content: space-between;
+  }
+  /* a chart's key: dot, name, value — chips at the top of the card, never a
+     column beside the plot (the owner's rule) */
+  .legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    min-width: 0;
+    margin-top: 8px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+  }
+  .legend > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .legend .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+  }
+  .legend-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .legend-value {
+    flex: none;
+  }
+  .legend-note {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    margin-top: 4px;
   }
 
   /* ------------------------------------------------------------------ */
   /* type helpers                                                        */
   /* ------------------------------------------------------------------ */
+  /* A model's tail code is a label (it names a series, a legend entry, a
+     ledger row), so it is set in the interface face. */
   .tail {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 16px;
+    font-size: 13px;
+    line-height: 20px;
     font-weight: 400;
     color: var(--color-ink-2);
     white-space: nowrap;
     flex: none;
+    font-variant-numeric: tabular-nums;
   }
   .mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+  }
+  /* inside a card: out to its edges, and back in to its text edge */
+  .bleed {
+    margin-inline: calc(-1 * var(--pad, 16px));
+  }
+  .px-pad {
+    padding-inline: var(--pad, 16px);
   }
 
   /* ------------------------------------------------------------------ */
@@ -486,44 +559,31 @@
     min-width: 0;
   }
   .stat-label {
-    font-size: 13px;
-    line-height: 20px;
+    font-size: 12px;
+    line-height: 16px;
     color: var(--color-ink-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .stat-figure {
-    font-size: 20px;
-    line-height: 24px;
+    font-size: 22px;
+    line-height: 28px;
     font-weight: 500;
     color: var(--color-ink);
     font-variant-numeric: tabular-nums;
     margin-top: 4px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .stat-figure--hero {
-    font-size: 32px;
-    line-height: 36px;
-    font-weight: 400;
-    letter-spacing: -0.01em;
+    font-size: 26px;
+    line-height: 32px;
   }
   .stat-sub {
-    font-size: 13px;
-    line-height: 20px;
-    color: var(--color-ink-2);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
     margin-top: 4px;
     min-width: 0;
-  }
-  /* a sub-line that cannot wrap (a phrase) is cut with an ellipsis instead
-     of pushing past its column */
-  .stat-sub > span,
-  .stat-sub > .whitespace-nowrap {
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
   .stat-grid {
     display: grid;
@@ -546,84 +606,130 @@
       grid-template-columns: repeat(4, minmax(0, 1fr));
     }
   }
-  /* a labelled strip of figures: "Today" over four numbers */
+  /* a labelled row of figures: the label over its cards */
   .stat-strip {
-    padding: 12px 16px 16px;
-  }
-  .stat-strip--bare {
-    padding: 0;
-  }
-  /* inside the overview card, today's four stay on one line; a view too
-     narrow for four whole labels reads them two by two */
-  .stat-strip--bare .stat-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 16px 12px;
-  }
-  @container view (width < 344px) {
-    .stat-strip--bare .stat-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
-  /* the overview: the range's two figures, then today's four */
-  .overview {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-    padding: 16px 20px;
-  }
-  .overview-hero {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-  }
-  /* between phone and desk the two figures hug their content: two equal
-     1fr columns spread them across a card twice their width and the card
-     reads as three sparse bands in a tall box */
-  @container view (width >= 560px) and (width < 880px) {
-    .overview-hero {
-      grid-template-columns: repeat(2, max-content);
-      gap: 16px 48px;
-    }
-  }
-  @container view (width >= 880px) {
-    .overview {
-      grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
-      align-items: center;
-    }
-    .overview-today {
-      border-left: 1px solid var(--color-line);
-      padding-left: 20px;
-    }
-  }
-
-  /* the failures ledger: a kind, its count, its share of the worst kind */
-  .err-row {
-    display: grid;
-    grid-template-columns: minmax(96px, max-content) 64px minmax(48px, 1fr);
-    align-items: center;
-    column-gap: 16px;
-    min-height: 32px;
-  }
-  .err-label {
-    font-size: 13px;
-    line-height: 20px;
-    color: var(--color-ink-2);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .err-count {
-    font-size: 13px;
-    line-height: 20px;
-    color: var(--color-ink);
-    text-align: right;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
   }
   .stat-strip-label {
     font-size: 13px;
     line-height: 20px;
     color: var(--color-ink-2);
-    margin-bottom: 4px;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* KPI strip: the signature                                            */
+  /* ------------------------------------------------------------------ */
+  /* Five cards in one row on a desk. Narrower, a 2x2 grid under the lead
+     card, which spans both columns — on a phone the strip must never push
+     the main chart below the first screen. */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    min-width: 0;
+  }
+  /* its skeleton: a card of one caption line (two on a desk, where the
+     Tokens card's facts wrap) */
+  .kpi-skel {
+    height: 128px;
+  }
+  @container view (width >= 860px) {
+    .kpi-skel {
+      height: 144px;
+    }
+  }
+  .kpi-grid > .kpi--lead {
+    grid-column: 1 / -1;
+  }
+  @container view (width >= 860px) {
+    .kpi-grid {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+    .kpi-grid > .kpi--lead {
+      grid-column: auto;
+    }
+  }
+  .kpi {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: var(--pad) var(--pad) 0;
+    overflow: hidden;
+  }
+  .kpi-label {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-2);
+    overflow-wrap: anywhere;
+  }
+  .kpi-line {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    margin-top: 4px;
+    min-width: 0;
+  }
+  .kpi-figure {
+    font-size: 22px;
+    line-height: 28px;
+    font-weight: 500;
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  /* the delta: an arrow and a share, in the muted ink; what it compares
+     against is its tooltip */
+  .kpi-delta {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .kpi-delta > svg {
+    margin-bottom: 1px;
+  }
+  .kpi-cap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 10px;
+    margin: 4px 0 8px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+  }
+  .kpi-cap > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  /* the sparkline runs along the card's whole bottom edge, corner to corner */
+  .kpi-spark {
+    display: block;
+    flex: none;
+    height: 36px;
+    margin: auto calc(-1 * var(--pad)) 0;
+  }
+  .kpi-spark svg {
+    display: block;
+  }
+  /* a KPI card with no sparkline keeps the padding all round */
+  .kpi--bare {
+    padding-bottom: var(--pad);
+  }
+
+  /* a chart card: its head, its key, its plot, all on one padding */
+  .chart-card {
+    padding: var(--pad);
   }
 
   /* ------------------------------------------------------------------ */
@@ -635,15 +741,16 @@
     justify-content: center;
     gap: 8px;
     height: 36px;
-    padding: 0 16px;
+    padding: 0 14px;
     border-radius: var(--radius-ctrl);
-    font-size: 14px;
+    font-size: 13px;
     line-height: 20px;
     font-weight: 500;
     white-space: nowrap;
     flex: none;
     transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out),
-      opacity var(--motion-fast) var(--ease-out), transform 100ms var(--ease-out);
+      box-shadow var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out),
+      transform 100ms var(--ease-out);
   }
   .btn:active:not(:disabled) {
     transform: scale(0.98);
@@ -651,46 +758,51 @@
   .btn:disabled {
     opacity: 0.4;
   }
-  /* the ramp's own ink is the primary action */
+  /* the one primary action on a surface: the accent, near-black text on it */
   .btn-primary {
-    background: var(--color-ink);
-    color: var(--color-page);
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+  }
+  /* every other button is bordered: the card's surface behind a hairline,
+     with a 1px light along its top edge */
+  .btn-secondary,
+  .btn-quiet-danger {
+    background: var(--color-card);
+    color: var(--color-ink);
+    box-shadow: inset 0 0 0 1px var(--color-line-2), inset 0 1px 0 rgb(255 255 255 / 0.06);
+  }
+  /* destructive stays quiet: red only on hover and focus, filled only
+     inside a confirm */
+  .btn-quiet-danger:focus-visible {
+    box-shadow: inset 0 0 0 1px var(--color-bad), inset 0 1px 0 rgb(255 255 255 / 0.06);
   }
   @media (hover: hover) {
     .btn-primary:hover:not(:disabled) {
-      background: #ffffff;
+      background: #6b9ff7;
     }
     .btn-secondary:hover:not(:disabled),
     .btn-quiet-danger:hover:not(:disabled) {
-      background: #2e2a25;
+      background: var(--color-raised);
     }
-  }
-  .btn-secondary {
-    background: var(--color-raised);
-    color: var(--color-ink);
-    box-shadow: inset 0 0 0 1px var(--color-line);
-  }
-  /* destructive is red text on gray in the open; red filled only inside a confirm */
-  .btn-quiet-danger {
-    background: var(--color-raised);
-    color: var(--color-bad-ink);
-    box-shadow: inset 0 0 0 1px var(--color-line);
+    .btn-quiet-danger:hover:not(:disabled) {
+      color: var(--color-bad-ink);
+      box-shadow: inset 0 0 0 1px var(--color-bad), inset 0 1px 0 rgb(255 255 255 / 0.06);
+    }
   }
   .btn-confirm-danger {
     background: var(--color-bad);
-    color: #140f0e;
+    color: var(--color-on-accent);
   }
   .btn-sm {
-    height: 32px;
-    padding: 0 12px;
-    font-size: 13px;
+    height: 28px;
+    padding: 0 10px;
   }
   .btn-icon {
     width: 36px;
     padding: 0;
   }
   .btn-icon.btn-sm {
-    width: 32px;
+    width: 28px;
   }
   .btn-full {
     width: 100%;
@@ -704,17 +816,18 @@
     display: inline-flex;
     align-items: stretch;
     gap: 2px;
-    height: 32px;
+    height: 28px;
     padding: 2px;
     border-radius: var(--radius-ctrl);
-    background: var(--color-fill);
+    background: var(--color-card);
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
     flex: none;
   }
   .seg > button {
     position: relative;
     z-index: 1;
-    padding: 0 12px;
-    border-radius: 6px; /* the track's radius less its padding */
+    padding: 0 10px;
+    border-radius: 4px; /* the container's radius less its padding */
     font-size: 13px;
     line-height: 20px;
     font-weight: 400;
@@ -733,7 +846,7 @@
     font-weight: 500;
   }
   .seg > button:active {
-    background: var(--color-fill-2);
+    background: var(--color-fill);
   }
   /* the selection is one object that travels between the options, not a
      background each option switches on; Segmented places it by measurement */
@@ -742,71 +855,18 @@
     top: 2px;
     left: 0;
     height: calc(100% - 4px);
-    border-radius: 6px;
+    border-radius: 4px;
     background: var(--color-raised);
-    box-shadow: inset 0 0 0 1px var(--color-line);
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
     pointer-events: none;
     transition: transform 300ms var(--ease-out), width 300ms var(--ease-out);
-  }
-  /* two selectors side by side: natural widths on a desk; on a narrow view
-     they share one full-width row and their buttons stretch */
-  .seg-row {
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-    min-width: 0;
-  }
-  /* the chart's cumulative toggle: it rides last on the selector line, so the
-     desk reads "selectors, then a switch for how the series are drawn" */
-  .cum-toggle {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: none;
-    order: 2;
-    margin-left: 4px;
-  }
-  .sec-head > .head-tools {
-    order: 1;
-    margin-left: auto;
-  }
-  @container view (width < 640px) {
-    /* the controls take their own lines under the title, never a squeezed
-       block beside it */
-    .sec-head > .head-tools {
-      flex: 1 1 100%;
-      order: 2;
-    }
-    /* the toggle moves up to the title line instead of orphaning a third
-       line under the two full-width selectors */
-    .sec-head > .cum-toggle {
-      order: 1;
-      gap: 6px;
-      margin-left: auto;
-      margin-right: -2px;
-    }
-    .head-tools > .seg-row {
-      flex: 1 1 100%;
-    }
-    .seg-row > .seg {
-      display: flex;
-      flex: 1 1 0;
-      min-width: 0;
-    }
-    .seg-row > .seg > button {
-      flex: 1 1 0;
-      min-width: 0;
-      padding: 0 8px;
-    }
   }
 
   /* ------------------------------------------------------------------ */
   /* switch                                                              */
   /* ------------------------------------------------------------------ */
-  /* A quiet track and one knob that travels: the same lamp the rail uses to
-     mark where you stand. Not an iOS switch with its saturated fill — the
-     state is the knob's side and its colour, so a column of them reads as a
-     column of lamps. 36x20 track inside a 44-wide hit area. */
+  /* A pill track and one knob that travels. Neutral while off, the accent
+     while on. 36x20 track inside a 44-wide hit area. */
   .switch {
     display: flex;
     align-items: center;
@@ -824,21 +884,22 @@
     flex: none;
     width: 36px;
     height: 20px;
-    border-radius: 6px;
+    border-radius: var(--radius-pill);
     background: var(--color-fill);
     box-shadow: inset 0 0 0 1px var(--color-line-2);
-    transition: background-color var(--motion-base) var(--ease-out);
+    transition: background-color var(--motion-base) var(--ease-out), box-shadow var(--motion-base) var(--ease-out);
   }
   .switch[aria-checked="true"] .track {
-    background: var(--color-fill-2);
+    background: var(--color-accent);
+    box-shadow: inset 0 0 0 1px transparent;
   }
   .switch .knob {
     position: absolute;
-    top: 4px;
-    left: 4px;
-    width: 12px;
-    height: 12px;
-    border-radius: 3px;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: var(--radius-pill);
     background: var(--color-ink-3);
     transition:
       transform var(--motion-base) var(--ease-out),
@@ -846,11 +907,14 @@
   }
   .switch[aria-checked="true"] .knob {
     transform: translateX(16px);
-    background: var(--color-ok);
+    background: var(--color-on-accent);
   }
   @media (hover: hover) {
     .switch:hover:not(:disabled) .track {
       background: var(--color-fill-2);
+    }
+    .switch[aria-checked="true"]:hover:not(:disabled) .track {
+      background: #6b9ff7;
     }
   }
   .switch:focus-visible {
@@ -864,7 +928,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* chips (filters, tabs)                                               */
+  /* chips (filter tabs)                                                 */
   /* ------------------------------------------------------------------ */
   .chip {
     display: inline-flex;
@@ -890,10 +954,10 @@
   .chip.on {
     background: var(--color-raised);
     color: var(--color-ink);
-    box-shadow: inset 0 0 0 1px var(--color-line);
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
   }
   .chip:active {
-    background: var(--color-fill-2);
+    background: var(--color-fill);
     transform: scale(0.97);
   }
 
@@ -905,19 +969,19 @@
     border-radius: var(--radius-ctrl);
     padding: 0 12px;
     height: 36px;
-    font-size: 14px;
+    font-size: 13px;
     line-height: 20px;
     color: var(--color-ink);
     min-width: 0;
-    box-shadow: inset 0 0 0 1px transparent;
+    box-shadow: inset 0 0 0 1px var(--color-line);
     transition: background-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
   }
   .field::placeholder {
     color: var(--color-ink-3);
   }
   .field:focus {
-    background: var(--color-fill-2);
-    /* the one focus indicator a field has: a clear, quiet line */
+    /* the one focus indicator a field has: a clear, quiet line (the track
+       keeps its own fill: a brighter one took the placeholder under 4.5:1) */
     box-shadow: inset 0 0 0 1px var(--color-ink-3);
   }
   .field:focus-visible {
@@ -971,6 +1035,7 @@
   /* ------------------------------------------------------------------ */
   /* menu (pull-down)                                                    */
   /* ------------------------------------------------------------------ */
+  /* The trigger is a bordered control: the card's surface behind a hairline. */
   .menu-btn {
     display: inline-flex;
     align-items: center;
@@ -978,7 +1043,8 @@
     height: 32px;
     padding: 0 8px 0 12px;
     border-radius: var(--radius-ctrl);
-    background: var(--color-fill);
+    background: var(--color-card);
+    box-shadow: inset 0 0 0 1px var(--color-line-2), inset 0 1px 0 rgb(255 255 255 / 0.06);
     font-size: 13px;
     line-height: 20px;
     font-weight: 500;
@@ -989,7 +1055,7 @@
   }
   @media (hover: hover) {
     .menu-btn:hover:not(:disabled) {
-      background: var(--color-fill-2);
+      background: var(--color-raised);
     }
   }
   .menu-btn:active:not(:disabled) {
@@ -998,11 +1064,13 @@
   .menu-btn:disabled {
     opacity: 0.4;
   }
-  /* the trigger's chevron follows the menu: closed it points down, open up */
+  /* the trigger's chevron follows the menu: closed it points down, open up
+     (a select's two-way caret and a bare glyph stay as they are) */
   .menu-btn > span[aria-hidden] {
+    display: flex;
     transition: transform var(--motion-base) var(--ease-out);
   }
-  .menu-btn[aria-expanded="true"] > span[aria-hidden] {
+  .menu-btn[aria-expanded="true"] > span[aria-hidden].mi-caret {
     transform: rotate(180deg);
   }
   .menu-card {
@@ -1015,7 +1083,7 @@
     padding: 4px;
     border-radius: var(--radius-menu);
     background: var(--color-float);
-    box-shadow: 0 0 0 1px var(--color-line-2), 0 16px 40px rgb(0 0 0 / 0.5);
+    box-shadow: 0 0 0 1px var(--color-line-2);
     /* its entrance and exit run via Web Animations in MenuButton, from the
        trigger's own corner (transform-origin is set there) */
   }
@@ -1028,10 +1096,11 @@
     min-height: 32px;
     padding: 6px 10px;
     border-radius: 6px;
-    font-size: 14px;
+    font-size: 13px;
     line-height: 20px;
     color: var(--color-ink);
     text-align: left;
+    transition: background-color var(--motion-fast) var(--ease-out);
   }
   @media (hover: hover) {
     .menu-item:hover {
@@ -1066,6 +1135,21 @@
     margin: 4px 8px;
     background: var(--color-line-2);
   }
+  /* the "..." card: a few standing controls, not a list of options */
+  .kebab-card {
+    padding: 6px;
+  }
+  .kebab-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    min-height: 36px;
+    padding: 0 4px 0 10px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+  }
 
   /* ------------------------------------------------------------------ */
   /* time range (presets + custom days)                                  */
@@ -1074,21 +1158,22 @@
     display: flex;
     color: var(--color-ink-2);
   }
-  /* only the chevron flips; the clock is not a disclosure arrow */
-  .range-btn[aria-expanded="true"] > .range-glyph {
-    transform: none;
+  /* the trigger stays raised while its card is open: the calendar glyph is
+     not a disclosure arrow, so the surface is what says the card is out */
+  .menu-btn.range-btn[aria-expanded="true"] {
+    background: var(--color-raised);
   }
   .range-card {
     width: 344px;
     max-width: min(92vw, 372px);
-    padding: 7px;
+    padding: 6px;
   }
   .range-head {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
     gap: 12px;
-    padding: 7px 10px 8px;
+    padding: 8px 10px 8px;
   }
   .range-title {
     font-size: 13px;
@@ -1096,11 +1181,14 @@
     font-weight: 500;
     color: var(--color-ink);
   }
+  /* the one caption the reference sets in caps: the exact days on screen */
   .range-note {
     font-size: 12px;
     line-height: 16px;
     color: var(--color-ink-3);
     white-space: nowrap;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
   }
   .range-list {
     display: flex;
@@ -1114,22 +1202,24 @@
     width: 100%;
     min-height: 36px;
     padding: 7px 10px;
-    border-radius: 7px;
-    font-size: 14px;
+    border-radius: 6px;
+    font-size: 13px;
     line-height: 20px;
     text-align: left;
     transition: background-color var(--motion-fast) var(--ease-out);
   }
+  /* the pressed row and its hovered kin keep the muted notes past 4.5:1:
+     a 9% wash took them under it */
   .range-option[aria-pressed="true"] {
-    background: var(--color-fill);
+    background: rgb(255 255 255 / 0.035);
   }
   @media (hover: hover) {
     .range-option:hover {
-      background: var(--color-fill-2);
+      background: var(--color-raised);
     }
   }
   .range-option:focus-visible {
-    background: var(--color-fill-2);
+    background: var(--color-raised);
     box-shadow: inset 0 0 0 1px var(--color-line-2);
     outline: none;
   }
@@ -1214,10 +1304,10 @@
     margin-bottom: 4px;
   }
   .rcal-month {
-    font-size: 12px;
+    font-size: 13px;
     line-height: 18px;
     font-weight: 500;
-    color: var(--color-ink-2);
+    color: var(--color-ink);
   }
   .rcal-nav {
     display: grid;
@@ -1230,7 +1320,7 @@
   }
   @media (hover: hover) {
     .rcal-nav:hover:not(:disabled) {
-      background: var(--color-fill-2);
+      background: var(--color-raised);
       color: var(--color-ink);
     }
   }
@@ -1274,7 +1364,7 @@
     display: grid;
     place-items: center;
     border-radius: 6px;
-    font-size: 12.5px;
+    font-size: 13px;
     line-height: 1;
     font-variant-numeric: tabular-nums;
     color: var(--color-ink-2);
@@ -1282,7 +1372,7 @@
   }
   @media (hover: hover) {
     .rcal-day:hover:not(:disabled):not(.is-start):not(.is-end) {
-      background: var(--color-fill-2);
+      background: var(--color-raised);
       color: var(--color-ink);
     }
   }
@@ -1297,13 +1387,13 @@
   }
   .rcal-day.is-in {
     border-radius: 0;
-    background: var(--color-fill);
+    background: rgb(77 141 245 / 0.16);
     color: var(--color-ink);
   }
   .rcal-day.is-start,
   .rcal-day.is-end {
-    background: var(--color-ink);
-    color: var(--color-canvas);
+    background: var(--color-accent);
+    color: var(--color-on-accent);
     font-weight: 600;
   }
   .rcal-day.is-start {
@@ -1325,12 +1415,12 @@
     border-top: 1px solid var(--color-line);
   }
   .rcal-span {
-    font-size: 11.5px;
+    font-size: 12px;
     line-height: 16px;
     color: var(--color-ink-2);
   }
   .rcal-count {
-    font-size: 11px;
+    font-size: 12px;
     line-height: 16px;
     color: var(--color-ink-3);
     white-space: nowrap;
@@ -1366,7 +1456,7 @@
     display: flex;
     flex-direction: column;
     background: var(--color-float);
-    box-shadow: 0 0 0 1px var(--color-line-2), 0 24px 64px rgb(0 0 0 / 0.55);
+    box-shadow: 0 0 0 1px var(--color-line-2);
     transition: transform 340ms var(--ease-out);
   }
   /* a sheet with another sheet over it steps back: a card in a stack. The
@@ -1378,7 +1468,7 @@
     inset: 0;
     z-index: 10;
     border-radius: inherit;
-    background: rgb(10 9 8 / 0.42);
+    background: rgb(12 12 12 / 0.42);
     opacity: 0;
     pointer-events: none;
     transition: opacity 340ms var(--ease-out);
@@ -1414,13 +1504,12 @@
   }
   @media (min-width: 768px) {
     .sheet-panel {
-      /* centred on the content column, which sits 124px (half the sidebar)
-         right of the viewport's middle. The centring is the `translate`
-         property, NOT `transform`: the entrance and exit animate `transform`
-         and a keyframe of `transform: none` used to drop the centring for
-         the length of the animation, opening every dialog 230px off-centre
-         and snapping it to the middle when the animation ended. */
-      left: calc(50% + 124px);
+      /* centred on the viewport. The centring is the `translate` property,
+         NOT `transform`: the entrance and exit animate `transform` and a
+         keyframe of `transform: none` used to drop the centring for the
+         length of the animation, opening every dialog off-centre and
+         snapping it to the middle when the animation ended. */
+      left: 50%;
       top: 50%;
       translate: -50% -50%;
       width: min(92vw, 460px);
@@ -1429,10 +1518,6 @@
     }
     .sheet-panel.wide {
       width: min(94vw, 680px);
-      /* as far right as the content column's middle, never closer than 40px
-         to the viewport's edge (a landscape tablet is narrower than the
-         column's middle plus half the dialog) */
-      left: min(calc(50% + 124px), calc(50% + (100vw - 760px) / 2));
     }
   }
   /* the drag handle: the grabber and the header row around it */
@@ -1443,7 +1528,7 @@
     width: 32px;
     height: 4px;
     border-radius: 2px;
-    background: rgb(241 236 227 / 0.25);
+    background: rgb(255 255 255 / 0.25);
     margin: 8px auto 0;
   }
   @media (min-width: 768px) {
@@ -1489,7 +1574,7 @@
     height: 40px;
     padding: 0 12px;
     border-radius: var(--radius-ctrl);
-    font-size: 14px;
+    font-size: 13px;
     line-height: 20px;
     white-space: nowrap;
     transition: color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
@@ -1551,7 +1636,6 @@
       min-width: 160px;
     }
   }
-
 
   .sheet-body > .row:first-child::before,
   .sheet-body > .list:first-child > .row:first-child::before {
@@ -1662,8 +1746,8 @@
   }
   .banner--warn {
     color: var(--color-warn);
-    background: rgb(233 162 59 / 0.08);
-    border-color: rgb(233 162 59 / 0.28);
+    background: rgb(242 193 78 / 0.08);
+    border-color: rgb(242 193 78 / 0.28);
   }
   .banner--bad {
     color: var(--color-bad-ink);
@@ -1672,6 +1756,7 @@
   }
   .banner > span {
     min-width: 0;
+    overflow-wrap: anywhere;
   }
   .empty {
     display: flex;
@@ -1681,7 +1766,7 @@
     gap: 12px;
     padding: 32px 24px;
     text-align: center;
-    font-size: 14px;
+    font-size: 13px;
     line-height: 20px;
     color: var(--color-ink-2);
     min-width: 0;
@@ -1694,7 +1779,7 @@
     font-family: var(--font-mono);
     font-size: 13px;
     line-height: 20px;
-    color: var(--color-ok);
+    color: var(--color-ink);
     word-break: break-all;
     user-select: all;
     padding: 12px;
@@ -1703,19 +1788,19 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* data: meters, share bars, gap bars                                  */
+  /* data: meters                                                         */
   /* ------------------------------------------------------------------ */
   .pctbar {
-    height: 6px;
-    border-radius: 3px;
-    background: rgb(241 236 227 / 0.1);
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-fill-2);
     overflow: hidden;
     flex: 1;
     min-width: 40px;
   }
   .pctbar > i,
-  .sharebar > i,
-  .gapbar > i {
+  .gapbar > i,
+  .rk-track > i {
     display: block;
     height: 100%;
     border-radius: inherit;
@@ -1727,26 +1812,20 @@
   .tip {
     background: var(--color-float);
     border: 1px solid var(--color-line-2);
-    border-radius: 10px;
+    border-radius: var(--radius-menu);
     padding: 8px 12px;
     pointer-events: none;
     z-index: 10;
   }
-  .sharebar {
-    height: 4px;
-    border-radius: 2px;
-    background: rgb(241 236 227 / 0.07);
-    overflow: hidden;
-    margin-top: 8px;
-  }
   /* streaming gaps: p50 solid to the median, light on to p95 */
   .gapbar {
     position: relative;
-    height: 8px;
+    display: block;
+    height: 4px;
     border-radius: 2px;
-    background: rgb(241 236 227 / 0.07);
+    background: var(--color-fill-2);
     overflow: hidden;
-    margin-top: 8px;
+    margin-top: 6px;
   }
   .gapbar > i {
     position: absolute;
@@ -1760,15 +1839,25 @@
   .gapbar > .p50 {
     background: var(--bar);
   }
+  /* in a wide ranked row the gap bar takes the track's column */
+  .rk-wide .gapbar {
+    flex: 0 1 150px;
+    min-width: 48px;
+    margin-top: 0;
+  }
+  .rk-narrow .gapbar {
+    display: block;
+    margin-top: 6px;
+  }
   .swatch {
     width: 12px;
     height: 6px;
     border-radius: 2px;
-    background: rgb(241 236 227 / 0.92);
+    background: rgb(255 255 255 / 0.92);
     flex: none;
   }
   .swatch.light {
-    background: rgb(241 236 227 / 0.32);
+    background: rgb(255 255 255 / 0.32);
   }
   .dot {
     width: 8px;
@@ -1777,58 +1866,150 @@
     flex: none;
   }
 
-  /* ranked rows (boards, leaderboards): one line when there is room, two when not */
-  .rk-line {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    min-width: 0;
+  /* ------------------------------------------------------------------ */
+  /* bar lists: leaderboards and rankings                                */
+  /* ------------------------------------------------------------------ */
+  /* A bar list card has no padding of its own: its rows run edge to edge,
+     so a hovered row lights the card's whole width, and its title sits on
+     the same inner edge as the rows' text. */
+  .barlist .list-head {
+    min-height: 0;
+    padding: 12px var(--pad) 6px;
   }
+  .barlist .row {
+    padding: 4px var(--pad);
+  }
+  /* ranked rows read as one list: no hairline between them, the hover says
+     which row is under the pointer */
+  .barlist .row::before {
+    content: none;
+  }
+  .barlist .list-foot {
+    padding: 10px var(--pad);
+  }
+  /* one row component, two idioms: `.rk-wide` and `.rk-narrow`; the
+     `.list-cq` container picks by the card's own width */
   .rank-row {
     display: block;
+    min-height: 28px;
+  }
+  .rank-row:last-child {
+    border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+  }
+  /* a row that no longer takes traffic (a revoked key) steps back a role,
+     and stays readable: dimming by opacity would take it under 4.5:1 */
+  .rank-row--muted .rk-title,
+  .rank-row--muted .rk-value {
+    color: var(--color-ink-2);
+  }
+  @media (hover: hover) {
+    .barlist .rank-row:hover {
+      background: var(--color-raised);
+    }
+    .barlist .rank-row:hover::before {
+      background: transparent;
+    }
+  }
+  /* wide (the `.list-cq` container decides): the name, its quiet detail, the
+     track, the figure. The track takes its full width first and gives it up
+     before the name is squeezed under its floor. */
+  .rk-wide {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-width: 0;
   }
   .rk-title {
     flex: 1 1 0;
+    min-width: 112px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink);
+    min-height: 20px;
+  }
+  /* the name itself (and whatever is written under it) */
+  .rk-text {
+    display: block;
+    flex: 1 1 0;
     min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .rk-extra {
+    flex: none;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    /* as wide as the card can spare: a wide card keeps a long detail on one
+       line, a narrow one lets it fold under itself */
+    max-width: clamp(160px, 30cqw, 280px);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
   }
   .rk-meta,
   .rk-pct {
     font-size: 12px;
     line-height: 16px;
     color: var(--color-ink-3);
-    white-space: nowrap;
-    flex: none;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .rk-value {
+    flex: none;
+    min-width: 48px;
     font-size: 13px;
     line-height: 20px;
     font-weight: 500;
     color: var(--color-ink);
-    white-space: nowrap;
-    flex: none;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
   }
-  .rk-check {
-    width: 16px;
-    height: 16px;
-    flex: none;
-    align-self: center;
-    border-radius: 4px;
-    box-shadow: inset 0 0 0 1px var(--color-line-2);
+  /* the track: a 4px rounded rail with a fill proportional to the value */
+  .rk-track {
+    flex: 0 1 150px;
+    display: block;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-fill-2);
+    overflow: hidden;
+    min-width: 48px;
+  }
+  .rk-track > i {
+    background: var(--color-accent);
+  }
+  /* a sub-line under the name (a key's last use and scope) */
+  .rk-sub {
+    display: block;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+  .rk-line {
     display: flex;
-    align-items: center;
-    justify-content: center;
-    color: transparent;
-    transition: background-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    width: 100%;
+    min-width: 0;
   }
-  .rank-row[aria-checked="true"] .rk-check {
-    background: var(--color-ink);
-    box-shadow: inset 0 0 0 1px var(--color-ink);
-    color: var(--color-page);
+  .rk-line .rk-title {
+    flex: 1 1 0;
+    min-width: 0;
   }
-  @media (hover: hover) {
-    .rank-row:hover .rk-check {
-      box-shadow: inset 0 0 0 1px var(--color-ink-3);
-    }
+  /* narrow: the identity and the figure, then the detail, then the track */
+  .rk-narrow .rk-extra {
+    max-width: none;
+  }
+  .rk-narrow .rk-track {
+    flex: none;
+    display: block;
+    width: 100%;
+    margin-top: 6px;
   }
   .list-cq {
     container-type: inline-size;
@@ -1839,24 +2020,16 @@
   .rk-narrow {
     display: block;
   }
-  .rk-wide .rk-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .rk-narrow .rk-title {
-    overflow-wrap: anywhere;
-  }
   @container (width >= 420px) {
     .rk-wide {
-      display: block;
+      display: flex;
     }
     .rk-narrow {
       display: none;
     }
   }
 
-  /* a model's identity line: the provider mark, the id, and (only where the
+  /* a model's identity line: the provider dot, the id, and (only where the
      id cannot fit) its tail code. The line measures the room it actually has. */
   .model-title {
     container-type: inline-size;
@@ -1865,6 +2038,7 @@
     align-items: baseline;
     gap: 8px;
     min-width: 0;
+    overflow-wrap: anywhere;
   }
   .model-title-mark {
     display: none;
@@ -1896,7 +2070,7 @@
     }
   }
   .quota-card {
-    padding: 12px 16px 8px;
+    padding: 12px var(--pad) 8px;
     /* its rows (a window's cycles) pick their idiom by the card's own width,
        not the view's: a card in a three-column grid is narrow on a wide view */
     container-type: inline-size;
@@ -1912,16 +2086,14 @@
   }
   .quota-card-title {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
     min-width: 0;
   }
   .quota-card-name {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 14px;
+    overflow-wrap: anywhere;
+    font-size: 13px;
     line-height: 20px;
     font-weight: 500;
     color: var(--color-ink);
@@ -1949,9 +2121,7 @@
   }
   .quota-row-label {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
     font-size: 13px;
     line-height: 20px;
     color: var(--color-ink-2);
@@ -1966,9 +2136,9 @@
   }
   .quota-row-reset {
     text-align: right;
-    font-family: var(--font-mono);
     font-size: 12px;
     line-height: 16px;
+    font-variant-numeric: tabular-nums;
     color: var(--color-ink-3);
     white-space: nowrap;
   }
@@ -1998,7 +2168,7 @@
   }
   .quota-fc-nums > span,
   .quota-fc-meta > span {
-    white-space: nowrap;
+    min-width: 0;
   }
   .quota-fc-meta > .stale {
     color: var(--color-warn);
@@ -2039,14 +2209,14 @@
   .board-fold::before {
     content: "";
     position: absolute;
-    left: 16px;
+    left: var(--pad, 16px);
     right: 0;
     top: 0;
     height: 1px;
     background: var(--color-line);
   }
 
-  /* disclosure rows (Live filters, a window's cycles) */
+  /* disclosure rows (a window's cycles) */
   .disclosure {
     display: flex;
     align-items: center;
@@ -2086,7 +2256,7 @@
     grid-template-columns: max-content 16px minmax(0, 1fr);
     column-gap: 12px;
     align-items: start;
-    padding: 10px 16px;
+    padding: 10px var(--pad, 16px);
   }
   .tl-rail {
     position: relative;
@@ -2136,254 +2306,261 @@
       display: none;
     }
   }
+  /* time, the model (its provider dot and tail code), the key it came in
+     on, tokens, TTFT, latency, the status */
   .feed-cols {
-    grid-template-columns: 64px minmax(0, 1.8fr) minmax(0, 1fr) minmax(0, 1.2fr) 72px 64px 72px 84px;
+    grid-template-columns: 56px minmax(0, 2fr) minmax(0, 1.2fr) 64px 64px 72px 88px;
     gap: 16px;
     align-items: center;
   }
   .ledger-head {
     min-height: 36px;
-    padding: 8px 16px;
+    padding: 8px var(--pad);
     font-size: 12px;
     line-height: 16px;
     color: var(--color-ink-3);
   }
+  .ledger-head > span:not(:first-child):not(.min0) {
+    text-align: right;
+  }
   .ledger-row {
-    min-height: 36px;
-    padding-top: 4px;
-    padding-bottom: 4px;
+    min-height: 40px;
   }
   .ledger-sep {
     justify-content: flex-start;
-    min-height: 20px;
-    padding-top: 2px;
-    padding-bottom: 2px;
-    font-family: var(--font-mono);
+    min-height: 28px;
+    padding-top: 4px;
+    padding-bottom: 4px;
     font-size: 12px;
     line-height: 16px;
     color: var(--color-ink-3);
   }
+  /* a quiet status pill: its ink says what class of answer it was */
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--color-line-2);
+    font-size: 12px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--color-ink-2);
+  }
+  .pill--warn {
+    color: var(--color-warn);
+    border-color: rgb(242 193 78 / 0.3);
+  }
+  .pill--bad {
+    color: var(--color-bad-ink);
+    border-color: rgb(234 96 86 / 0.35);
+  }
+  .pill--mute {
+    color: var(--color-ink-3);
+  }
+  .live-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  /* the filters: bordered icon-and-text buttons in a row, each opening its
+     list. A name wraps inside its button; it is never cut. */
+  .live-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    min-width: 0;
+  }
+  .live-filters > div {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .live-filters .menu-btn {
+    height: auto;
+    min-height: 32px;
+    max-width: 100%;
+    padding: 6px 8px 6px 10px;
+    white-space: normal;
+    text-align: left;
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
+  .live-filters .menu-btn > .mi-caret {
+    margin-left: auto;
+  }
 
   /* ------------------------------------------------------------------ */
-  /* shell: sidebar, dock, strips, toasts                                */
+  /* shell: top bar, tab strip, strips, toasts                           */
   /* ------------------------------------------------------------------ */
-  .sidebar {
+  /* The top bar and the tab strip each pin to the top edge. They are
+     siblings of the views (not wrapped): a sticky element only sticks for
+     as long as its parent is on screen, and their parent is the whole page. */
+  /* The chrome's own background and hairline run the full width; what
+     stands on it sits on the content's own column (1240 and its 20px edge),
+     so the tabs line up with the first card's edge and the range with the
+     last one's, at every width: 20px from the edge until the column is
+     narrower than the viewport, then the column's own edge. */
+  .shell-row {
+    --edge: max(20px, calc((100% - 1200px) / 2));
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 12px;
+    width: 100%;
+    min-height: 44px;
+    padding-inline: var(--edge);
+  }
+  .topbar {
     position: sticky;
     top: 0;
-    height: 100vh;
-    display: flex;
-    flex-direction: column;
-    flex: none;
-    width: 248px;
-    padding: 16px 12px;
+    z-index: 40;
+    height: calc(48px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 0 0;
     background: var(--color-canvas);
-    border-right: 1px solid var(--color-line);
+    border-bottom: 1px solid var(--color-line);
+  }
+  .topbar > .shell-row {
+    min-height: 48px;
   }
   .brand {
     display: flex;
     align-items: center;
-    gap: 10px;
-    height: 32px;
-    padding: 0 10px;
+    gap: 8px;
+    min-width: 0;
     color: var(--color-ink);
   }
   .brand-name {
-    font-size: 16px;
-    line-height: 24px;
-    font-weight: 500;
+    font-size: 20px;
+    line-height: 28px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
     color: var(--color-ink);
   }
-  .side-nav {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    margin-top: 20px;
-  }
-  .nav-row {
-    position: relative;
-    display: flex;
+  /* the preview pill: nobody mistakes this build for the live panel */
+  .preview-pill {
+    display: inline-flex;
     align-items: center;
-    gap: 10px;
-    height: 38px;
-    padding: 0 10px;
-    border-radius: var(--radius-ctrl);
-    font-size: 14px;
-    line-height: 20px;
-    color: var(--color-ink-2);
-    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out),
-      transform var(--motion-fast) var(--ease-out);
-  }
-  .nav-row:active {
-    transform: scale(0.985);
-  }
-  /* the bay lamp: one object that lights the bay you are in. It is a single
-     element the Sidebar moves between rows, so switching views carries the
-     lamp down the rail instead of putting one out and lighting another. */
-  .nav-lamp {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 2px;
-    border-radius: 1px;
-    background: var(--color-accent);
-    box-shadow: 0 0 10px rgb(233 162 59 / 0.45);
-    pointer-events: none;
-    transition: transform 420ms var(--ease-out), height var(--motion-base) var(--ease-out);
-  }
-  .nav-bay {
-    flex: none;
-    width: 20px;
-    font-family: var(--font-mono);
-    font-size: 11px;
-    line-height: 16px;
-    color: var(--color-ink-3);
-    transition: color var(--motion-fast) var(--ease-out);
-  }
-  .nav-row > svg {
-    color: var(--color-ink-3);
-    transition: color var(--motion-fast) var(--ease-out);
-  }
-  @media (hover: hover) {
-    .nav-row:hover {
-      background: var(--color-raised);
-      color: var(--color-ink);
-    }
-    .nav-row:hover > svg {
-      color: var(--color-ink-2);
-    }
-  }
-  .nav-row.on {
-    background: var(--color-raised);
-    color: var(--color-ink);
-    font-weight: 500;
-  }
-  .nav-row.on > svg {
-    color: var(--color-ink);
-  }
-  .nav-row.on .nav-bay {
-    color: var(--color-accent);
-  }
-  /* the stencil down the rail's foot: the panel's signature, not a label */
-  .rail-foot {
-    margin-top: auto;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-    padding: 12px 0 4px;
-  }
-  .rail-tick {
-    width: 12px;
-    height: 2px;
-    border-radius: 1px;
-    background: var(--color-accent);
-  }
-  .rail-word {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    line-height: 16px;
-    letter-spacing: 0.32em;
-    text-transform: uppercase;
-    color: var(--color-ink-3);
-    writing-mode: vertical-rl;
-    transform: rotate(180deg);
-  }
-
-  /* Phones: the dock floats off the bottom edge, a pill with its own
-     hairline and shadow. The active bay lights its lamp over the icon. */
-  .tabbar {
-    position: fixed;
-    left: 10px;
-    right: 10px;
-    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-    z-index: 40;
-    display: flex;
-    align-items: stretch;
-    height: 60px;
-    border-radius: 20px;
-    background: rgb(29 27 24 / 0.97);
+    height: 20px;
+    margin-left: 4px;
+    padding: 0 8px;
+    border-radius: var(--radius-pill);
     border: 1px solid var(--color-line-2);
-    box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
-    overflow: hidden;
-    /* its rise is Web Animations in TabBar (a CSS keyframe with fill both
-       froze off-screen on some Android compositors) */
-    transition: transform var(--motion-base) var(--ease-out), opacity var(--motion-base) var(--ease-out);
-  }
-  .tabbar.closing {
-    transform: translateY(110%);
-    opacity: 0.4;
-    pointer-events: none;
-  }
-  /* the lamp over the active bay: one dot the TabBar slides between items */
-  .dock-lamp {
-    position: absolute;
-    top: 3px;
-    left: 0;
-    width: 4px;
-    height: 4px;
-    border-radius: 999px;
-    background: var(--color-accent);
-    box-shadow: 0 0 8px rgb(233 162 59 / 0.55);
-    pointer-events: none;
-    transition: transform 420ms var(--ease-out);
-  }
-  .dock-item {
-    position: relative;
-    flex: 1 1 0;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    color: var(--color-ink-3);
     font-size: 12px;
     line-height: 16px;
-    transition: color var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out);
+    color: var(--color-ink-2);
   }
-  .dock-item > svg {
-    transition: transform var(--motion-base) var(--ease-out);
+  /* the lamp: a dot and a word for the live feed's state */
+  .live-lamp {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    white-space: nowrap;
   }
-  .dock-item.on {
-    color: var(--color-ink);
+  .tabstrip {
+    position: sticky;
+    top: calc(48px + env(safe-area-inset-top, 0px));
+    z-index: 40;
+    background: var(--color-canvas);
+    border-bottom: 1px solid var(--color-line);
+  }
+  .tabstrip-row {
+    flex-wrap: wrap;
+    align-content: center;
+  }
+  /* the views: one bordered group of transparent tabs; the active tab is
+     the raised surface. The group scrolls sideways before it ever clips. */
+  .tab-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 1 auto;
+    min-width: 0;
+    margin: 3px 0;
+    padding: 2px;
+    border: 1px solid var(--color-line-2);
+    border-radius: var(--radius-menu);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tab-group::-webkit-scrollbar {
+    display: none;
+  }
+  .tab {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--radius-ctrl);
+    font-size: 13px;
+    line-height: 20px;
     font-weight: 500;
+    color: var(--color-ink-2);
+    white-space: nowrap;
+    flex: none;
+    transition: color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
   }
-  .dock-item.on > svg {
-    transform: translateY(-1px);
-  }
-  .dock-item:active {
-    color: var(--color-ink);
-    transform: scale(0.94);
-  }
-  @media (hover: none) {
-    .dock-item:active {
+  @media (hover: hover) {
+    .tab:not(.on):hover {
+      color: var(--color-ink);
       background: var(--color-fill);
     }
   }
-  .dock-hide {
-    flex: none;
-    width: 44px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--color-ink-3);
+  .tab:active:not(.on) {
+    background: var(--color-fill);
   }
-  .dock-show {
-    position: fixed;
-    z-index: 40;
-    right: calc(16px + env(safe-area-inset-right, 0px));
-    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-    width: 44px;
-    height: 44px;
-    /* its appearance is Web Animations in TabBar */
+  /* the ring sits inside the tab: outside it would land on the group's border */
+  .tab:focus-visible {
+    outline-offset: -2px;
+  }
+  .tab.on {
+    background: var(--color-raised);
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
+    color: var(--color-ink);
+  }
+  /* the strip's right side: the range and whatever else shapes the view.
+     Narrower than both together, the controls take a second row. */
+  .tab-tools {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 44px;
+    margin-left: auto;
+  }
+  .strip-btn {
+    height: 32px;
+  }
+  .strip-btn--icon {
+    width: 32px;
+    padding: 0;
     justify-content: center;
-    border-radius: var(--radius-card);
-    background: var(--color-float);
-    color: var(--color-ink-2);
-    box-shadow: 0 0 0 1px var(--color-line-2), 0 8px 24px rgb(0 0 0 / 0.45);
+  }
+  .tab-tools > .range-btn {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  @media (max-width: 767px) {
+    .shell-row {
+      --edge: 16px;
+    }
+  }
+  /* narrower than the tabs and the controls together: the controls take
+     their own row, and the range button fills it */
+  @media (max-width: 531px) {
+    .tab-tools > .range-btn {
+      flex: 1 1 auto;
+    }
   }
 
   .strip {
@@ -2391,7 +2568,7 @@
     align-items: center;
     gap: 12px;
     min-height: 40px;
-    padding: 8px 32px;
+    padding: 8px var(--edge, max(20px, calc((100vw - 1200px) / 2)));
     background: var(--color-canvas);
     border-bottom: 1px solid var(--color-line);
     font-size: 13px;
@@ -2400,9 +2577,7 @@
   }
   .strip > span {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .toast {
@@ -2414,9 +2589,9 @@
     border-radius: var(--radius-menu);
     background: var(--color-float);
     color: var(--color-ink);
-    font-size: 14px;
+    font-size: 13px;
     line-height: 20px;
-    box-shadow: 0 0 0 1px var(--color-line-2), 0 12px 32px rgb(0 0 0 / 0.5);
+    box-shadow: 0 0 0 1px var(--color-line-2);
     animation: toast-in var(--motion-base) var(--ease-out) both;
     pointer-events: auto;
   }
@@ -2427,7 +2602,7 @@
     margin: -4px -4px -4px 0;
     display: grid;
     place-items: center;
-    border-radius: 9px;
+    border-radius: 8px;
     color: var(--color-ink-3);
     transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out),
       transform var(--motion-fast) var(--ease-out);
@@ -2473,26 +2648,35 @@
   /* ------------------------------------------------------------------ */
   /* motion                                                              */
   /* ------------------------------------------------------------------ */
-  /* The one entrance: each section rises once, a few dozen ms apart, top
-     to bottom. Nothing else moves on load. */
-  .card-in {
-    animation: card-in var(--motion-slow) var(--ease-out) both;
+  /* One entrance on load, in two parts that start together: the KPI
+     figures fade in (below) and the main chart's line draws in
+     (.chart-draw). Nothing else moves on load. */
+  .kpi-in {
+    animation: kpi-in 420ms var(--ease-out) both;
   }
   .feed-arrival {
     animation: feed-enter var(--motion-base) var(--ease-out) both;
   }
 }
 
-/* Chart draw-in: each graph reveals left-to-right as it loads. */
-.chart-in {
-  animation: chart-in var(--motion-slow) var(--ease-out) both;
+/* The main chart's line draws in once, left to right. `pathLength="1"` on
+   the path normalises its length, so a dash of 1 is the whole line and the
+   offset is the share still hidden. The gap is three dashes long: at the
+   first frame neither end of the line shows a cap or a sliver. */
+.chart-draw {
+  stroke-dasharray: 1 3;
+  animation: chart-draw 600ms var(--ease-out) both;
+}
+/* the washes under the drawing line arrive with it, out of nothing */
+.chart-draw-fill {
+  animation: chart-draw-fill 600ms var(--ease-out) both;
 }
 
 /* One chart layer (a stacked area, a bar group, a line) arriving into a
    chart that is already on screen: a Provider → Model toggle swaps the set
    of layers, and the new ones rise into place while the paths that stayed
-   morph to their new shape (the `d` transition lives on the paths). Like the
-   entrances above it plays once per element and App.tsx retires it. */
+   morph to their new shape (the `d` transition lives on the paths). Like
+   the entrances above it plays once per element and App.tsx retires it. */
 .chart-layer {
   animation: layer-in 380ms var(--ease-out) backwards;
 }
@@ -2504,15 +2688,14 @@
    it out over the new one. It does this by hand rather than through the
    View Transitions API, whose one build never reached the panel (the
    served asset hash did not change) and which is unproven on Brave for
-   Android. Nothing to style here beyond keeping the pinned view under
-   the dock (z 40) and above the view arriving beneath it. */
+   Android. Nothing to style here beyond keeping the pinned view above the
+   page and under the pinned chrome (z 40) and the sheets (z 90). */
 
 /* Entrances are one-shot per element. A CSS animation restarts whenever
-   its view comes back from display: none, which replayed every card-in
-   and chart-in on each tab switch: the whole view dropped to opacity 0
-   and faded back in, so every re-show began on a blank view. App.tsx
-   takes each entrance off its element as soon as it ends, so a re-show
-   has nothing to replay. */
+   its view comes back from display: none, which replayed every entrance
+   on each tab switch: the whole view dropped to opacity 0 and faded back
+   in, so every re-show began on a blank view. App.tsx takes each entrance
+   off its element as soon as it ends, so a re-show has nothing to replay. */
 
 @keyframes skeleton {
   from {
@@ -2522,13 +2705,7 @@
     opacity: 1;
   }
 }
-@keyframes card-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-}
-@keyframes card-fade {
+@keyframes kpi-in {
   from {
     opacity: 0;
   }
@@ -2541,14 +2718,17 @@
     opacity: 0.5;
   }
 }
-@keyframes chart-in {
+@keyframes chart-draw {
   from {
-    opacity: 0;
-    clip-path: inset(0 100% 0 0);
+    stroke-dashoffset: 1.02;
   }
   to {
-    opacity: 1;
-    clip-path: inset(0 0 0 0);
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes chart-draw-fill {
+  from {
+    opacity: 0;
   }
 }
 /* a request arrives at the top of the ledger; the rows under it slide down
@@ -2575,8 +2755,9 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  .card-in,
-  .chart-in,
+  .kpi-in,
+  .chart-draw,
+  .chart-draw-fill,
   .chart-layer,
   .feed-arrival,
   .step-in,
@@ -2585,13 +2766,14 @@
     animation: none !important;
     transform: none !important;
   }
+  .chart-draw {
+    stroke-dasharray: none !important;
+  }
   .expandable,
   .fold-fade,
   .pctbar > i,
-  .sharebar > i,
   .gapbar > i,
-  .nav-lamp,
-  .dock-lamp,
+  .rk-track > i,
   .seg-thumb,
   .sheet-panel,
   .sheet-panel::after {
@@ -2600,47 +2782,17 @@
 }
 
 /*
-   Phones: a narrower page edge, the dock's clearance, the notch's safe area.
+   Phones: a narrower page edge, the notch's safe area, a card 2px tighter.
 */
 @media (max-width: 767px) {
   .view {
-    padding: max(12px, env(safe-area-inset-top, 0px)) 16px calc(88px + env(safe-area-inset-bottom, 0px));
+    padding: 16px 16px calc(32px + env(safe-area-inset-bottom, 0px));
   }
-  .page-head {
-    min-height: 44px;
-    margin-bottom: 16px;
-  }
-  .page-title {
-    font-size: 24px;
-    line-height: 28px;
-  }
-  .sec,
-  .duo {
-    margin-top: 32px;
-  }
-  .sec-intro {
-    margin-top: -2px;
-  }
-  .body-pad {
-    padding: 16px;
-  }
-  .stat-figure--hero {
-    font-size: 28px;
-    line-height: 32px;
-  }
-  .stat-strip--bare {
-    padding-top: 4px;
-  }
-  /* the live header: search, status and pause share one 48px line */
-  .live-bar > .search .field,
-  .live-bar > .btn {
-    height: 48px;
-  }
-  .strip {
-    padding: 8px 16px;
+  .card {
+    --pad: 14px;
   }
   .quota-card {
-    padding: 12px 16px 8px;
+    padding: 12px var(--pad) 8px;
   }
   .quota-row {
     grid-template-columns: 88px minmax(40px, 1fr) 40px 60px;
@@ -2663,10 +2815,6 @@
   .sheet-head {
     padding: 4px 4px 4px 4px;
   }
-  /* a notch: the page, and anything pinned to the top edge, start below it */
-  .strip {
-    padding-top: max(8px, env(safe-area-inset-top, 0px));
-  }
   .sheet-body {
     padding: 0 16px 16px;
   }
@@ -2688,7 +2836,7 @@
   }
   /* a time separator is a label, not a control — it stays tight */
   .row.ledger-sep {
-    min-height: 20px;
+    min-height: 28px;
   }
   /* a request on a phone is two lines: they hug, and the 6px lets one
      request part from the next across the hairline */
@@ -2715,9 +2863,24 @@
     min-height: 44px;
     min-width: 44px;
   }
-  .menu-btn {
+  .menu-btn,
+  .strip-btn,
+  .strip-btn--icon,
+  .card-tools .menu-btn {
     height: 44px;
     min-width: 44px;
+  }
+  .strip-btn--icon {
+    width: 44px;
+  }
+  .live-filters .menu-btn {
+    min-height: 44px;
+  }
+  .tab {
+    height: 44px;
+  }
+  .tab-group {
+    margin: 0;
   }
   .menu-item {
     min-height: 44px;
@@ -2751,13 +2914,6 @@
   }
   .sheet-head {
     min-height: 56px;
-  }
-  .dock-show {
-    width: 44px;
-    height: 44px;
-  }
-  .nav-row {
-    height: 44px;
   }
 }
 
@@ -2806,7 +2962,7 @@
   transition: none;
   z-index: 2;
   background: var(--color-raised);
-  box-shadow: 0 0 0 1px var(--color-line-2), 0 8px 24px rgb(0 0 0 / 0.4);
+  box-shadow: 0 0 0 1px var(--color-line-2);
 }
 .drag-handle {
   flex: none;
@@ -2858,7 +3014,7 @@
   gap: 12px;
   min-height: 44px;
   padding-left: 36px;
-  font-size: 15px;
+  font-size: 13px;
   line-height: 20px;
   color: var(--color-ink);
 }
