@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
+import { Sparkline } from "../charts/Sparkline";
 import { EASE_IN, EASE_OUT, canAnimate, cancelScripts, currentPose, currentTranslateY, reducedMotion } from "../lib/motion";
 
 /*
@@ -39,6 +40,13 @@ const ICONS = {
   copy: "M9 9h10v12H9Z M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
   pin: "M9 4h6 M12 4v6 M8 10h8l-1 4v3l2 3H7l2-3v-3Z",
   external: "M7 17 17 7 M9.5 7H17v7.5",
+  calendar: "M8 3.5v4 M16 3.5v4 M4.5 9.5h15 M7 5h10a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3Z",
+  select: "M8.5 9.5 12 6l3.5 3.5 M8.5 14.5 12 18l3.5-3.5",
+  filter: "M4 5h16l-6 7v5.5l-4 2V12Z",
+  arrowUpRight: "M6 18 18 6 M9 6h9v9",
+  arrowDownRight: "M6 6l12 12 M18 9v9H9",
+  // three dots: drawn with a heavy stroke they read solid (a "..." button)
+  more: "M5.5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M18.5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0",
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -54,7 +62,7 @@ export function Glyph({ name, size = 16, strokeWidth = 1.5 }: { name: IconName; 
 
 /**
  * The product's own mark, redrawn from the favicon: a hangar with its door
- * slats, the lower one in the brand amber. Flat, two inks, no tile.
+ * slats, the lower one in the accent. Flat, two inks, no tile.
  */
 export function BrandMark({ size = 22 }: { size?: number }) {
   return (
@@ -66,6 +74,31 @@ export function BrandMark({ size = 22 }: { size?: number }) {
     </svg>
   );
 }
+
+/** The lockup: the mark, the wordmark, and the pill that says this build is
+ * the preview, so nobody takes it for the live panel. */
+export function Brand({ size = 22 }: { size?: number }) {
+  return (
+    <span className="brand">
+      <BrandMark size={size} />
+      <span className="brand-name">hangar</span>
+      <span className="preview-pill">preview</span>
+    </span>
+  );
+}
+
+/* ---------- provider dots ---------- */
+
+/**
+ * A provider as its dot. One table (lib/palette.ts) colors every chart
+ * series, legend, badge and row mark, so a provider is the same hue wherever
+ * it appears; the shape carries nothing the color does not.
+ */
+export function Dot({ color, className = "" }: { color: string; className?: string }) {
+  return <i className={`dot ${className}`} style={{ background: color }} aria-hidden="true" />;
+}
+
+/* ---------- provider marks (kept until the last views move to dots) ---------- */
 
 /* ---------- provider marks ---------- */
 
@@ -117,9 +150,9 @@ export function ProviderIcon({
 /* ---------- type helpers ---------- */
 
 /**
- * The signature: a model's tail code, the id compressed to its distinctive
- * part (gpt-6.1-sol -> 6.1 SOL). It is what a chart series or a ledger row
- * calls a model by when the full id does not fit; quiet mono, never a pill.
+ * A model's tail code, the id compressed to its distinctive part
+ * (gpt-6.1-sol -> 6.1 SOL). It is what a chart series or a ledger row calls
+ * a model by when the full id does not fit; a plain label, never a pill.
  */
 export function TailCode({ children, className = "" }: { children: ReactNode; className?: string }) {
   return <code className={`tail ${className}`}>{children}</code>;
@@ -171,17 +204,25 @@ export function Figure({
   );
 }
 
-/** Ranked row for the boards: mark and name on the left, the figures on the
- *  right, a share bar under. Two idioms share one row: wide (a single line)
- *  and narrow (two lines) — the `.list-cq` container picks by content width.
- *  `className` is appended to the row (an indent for rows nested under a
- *  group header); `barColor` colors the share bar on its own, for a meter
- *  that is not a provider. */
+/**
+ * One row of a bar list: the name on the left (it wraps, it is never cut),
+ * its quiet detail, a 4px track whose fill is proportional to the value, and
+ * the figure, right-aligned. The track is the accent — or the provider's own
+ * color when the row is a provider.
+ *
+ * Two idioms share one row: wide (one line) and narrow (the identity and the
+ * figure, then the detail, then the track) — the `.list-cq` container picks
+ * by content width. `className` is appended to the row (an indent for rows
+ * nested under a group header); `barColor` colors the track on its own, for
+ * a meter that is not a provider. `meta` and `pct` are the quiet detail
+ * beside the name; `sub` is a line written under it.
+ */
 export function RankRow({
   color,
   barColor,
   icon,
   title,
+  sub,
   meta,
   value,
   share,
@@ -191,9 +232,11 @@ export function RankRow({
 }: {
   color?: string;
   barColor?: string;
-  /** A provider id: renders its mark in place of the plain color dot. */
+  /** A provider id: its dot leads the row, in its series color. */
   icon?: string;
   title: ReactNode;
+  /** A line under the name. */
+  sub?: ReactNode;
   meta?: ReactNode;
   value?: ReactNode;
   share: number;
@@ -203,53 +246,63 @@ export function RankRow({
 }) {
   // a zero share draws nothing: an empty rail under a row reads as a broken
   // chart, while no rail simply says this row has no share to show
-  const shareBar = bar && share > 0 && (
-    <div className="sharebar">
-      <i style={{ transform: `scaleX(${Math.max(0, Math.min(share, 1))})`, background: barColor ?? color ?? "var(--color-ink-3)" }} />
-    </div>
-  );
-  const mark =
-    icon || color ? (
-      <span className="self-center flex items-center">
-        {icon ? <ProviderIcon provider={icon} /> : <i className="dot" style={{ background: color }} />}
+  const track =
+    bar &&
+    share > 0 && (
+      <span className="rk-track" aria-hidden>
+        <i
+          style={{
+            transform: `scaleX(${Math.max(0, Math.min(share, 1))})`,
+            background: barColor ?? color ?? "var(--color-accent)",
+          }}
+        />
       </span>
+    );
+  const mark =
+    icon || color ? <Dot color={icon ? providerColor(icon) : (color as string)} className="self-center" /> : null;
+  const pctText =
+    pct != null ? (
+      <span className="rk-pct tnum">{pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%</span>
     ) : null;
-  const body = (
-    <>
+  const hasExtra = Boolean(meta) || pctText != null;
+  const text = (
+    <span className="rk-text">
+      {title}
+      {sub && <span className="rk-sub">{sub}</span>}
+    </span>
+  );
+  return (
+    <div className={`row rank-row ${className}`}>
       <div className="rk-wide">
-        <div className="rk-line">
+        <span className="rk-title">
           {mark}
-          <span className="rk-title">{title}</span>
-          {meta && <span className="rk-meta tnum">{meta}</span>}
-          {pct != null && (
-            <span className="rk-pct tnum">
-              {pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%
-            </span>
-          )}
-          {value != null && <span className="rk-value tnum">{value}</span>}
-        </div>
-        {shareBar}
+          {text}
+        </span>
+        {hasExtra && (
+          <span className="rk-extra">
+            {meta && <span className="rk-meta">{meta}</span>}
+            {pctText}
+          </span>
+        )}
+        {track}
+        {value != null && <span className="rk-value tnum">{value}</span>}
       </div>
       <div className="rk-narrow">
-        {/* two lines: line 1 the identity and the figure, line 2 the rest */}
         <div className="rk-line">
           {mark}
-          <span className="rk-title">{title}</span>
+          <span className="rk-title">{text}</span>
           {value != null && <span className="rk-value tnum">{value}</span>}
         </div>
-        <div className="rk-line mt-1">
-          {meta && <span className="rk-meta tnum">{meta}</span>}
-          {pct != null && (
-            <span className="rk-pct tnum">
-              {pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%
-            </span>
-          )}
-        </div>
-        {shareBar}
+        {hasExtra && (
+          <div className="rk-line">
+            {meta && <span className="rk-meta">{meta}</span>}
+            {pctText}
+          </div>
+        )}
+        {track}
       </div>
-    </>
+    </div>
   );
-  return <div className={`row rank-row ${className}`}>{body}</div>;
 }
 
 /* ---------- fold ---------- */
@@ -378,35 +431,113 @@ export function statusColor(state: string): string {
 
 /* ---------- stat strip ---------- */
 
-/** A labelled strip of figures: a quiet caption over a row of numbers. */
+/** A labelled row of figures, each on its own card: "Tool calls" over four
+ *  numbers. No sparkline: these are totals, not series. */
 export function StatStrip({
   label,
   cells,
-  bare = false,
+  bare,
 }: {
   label: ReactNode;
   cells: { label: string; value: ReactNode; tone?: string }[];
-  /** No card of its own: the strip sits inside another card. */
+  /** Still passed by the Usage view's Today strip until that view moves
+   *  onto the KPI cards; the strip has no bare form any more. */
   bare?: boolean;
 }) {
-  const strip = (
-    <>
+  void bare;
+  return (
+    <div className="stat-strip">
       <div className="stat-strip-label">{label}</div>
-      <div className="stat-grid p-0! gap-y-2">
+      <div className="kpi-grid">
         {cells.map((c) => (
-          <div key={c.label} className="stat">
-            <div className="stat-figure" style={c.tone ? { color: c.tone } : undefined}>{c.value}</div>
-            <div className="stat-label mt-0!">{c.label}</div>
+          <div key={c.label} className="card kpi kpi--bare">
+            <div className="kpi-label">{c.label}</div>
+            <div className="kpi-line">
+              <div className="kpi-figure" style={c.tone ? { color: c.tone } : undefined}>
+                {c.value}
+              </div>
+            </div>
           </div>
         ))}
       </div>
-    </>
+    </div>
   );
-  return bare ? (
-    <div className="stat-strip stat-strip--bare">{strip}</div>
-  ) : (
-    <div className="card">
-      <div className="stat-strip">{strip}</div>
+}
+
+/* ---------- KPI card ---------- */
+
+/**
+ * One KPI, the signature of the Usage page: a label, the figure with its
+ * delta beside it, a line of quiet facts, and the metric's own series as a
+ * sparkline along the card's bottom edge.
+ *
+ * The figure fades in once, when it mounts (the page's one reveal). When its
+ * value changes later it lifts out of the muted ink instead: the number
+ * itself never tweens, and colour, never opacity, because an opacity
+ * animation promotes text to its own composited layer and text that changes
+ * in the same frame showed old and new digits doubled on the owner's
+ * Android (see Figure).
+ */
+export function KpiCard({
+  label,
+  figure,
+  delta,
+  caption,
+  series,
+  partial = 0,
+  tone,
+  lead = false,
+}: {
+  label: string;
+  figure: ReactNode;
+  /** The change against the previous equal window: the share on show, what
+   *  it compares against as its tooltip. Absent when there is nothing real
+   *  to compare with. */
+  delta?: { pct: number; text: string } | null;
+  /** Quiet facts under the figure, in the muted ink. */
+  caption?: ReactNode;
+  /** The metric's own series over the range; a card without it has no
+   *  sparkline. */
+  series?: (number | null)[];
+  /** How many of the trailing buckets are still filling in (0 or 1). */
+  partial?: number;
+  tone?: string;
+  /** The lead card spans the full row of a phone's two-column grid. */
+  lead?: boolean;
+}) {
+  const figureRef = useRef<HTMLDivElement>(null);
+  const lastText = useRef<string | null>(null);
+  useEffect(() => {
+    const el = figureRef.current;
+    if (!el) return;
+    const text = el.textContent ?? "";
+    const previous = lastText.current;
+    lastText.current = text;
+    if (previous === null || previous === text || reducedMotion() || !canAnimate(el)) return;
+    cancelScripts(el);
+    const ink = getComputedStyle(el).color;
+    el.animate([{ color: "var(--color-ink-3)" }, { color: ink }], { duration: 360, easing: EASE_OUT });
+  });
+  return (
+    <div className={`card kpi${lead ? " kpi--lead" : ""}${series ? "" : " kpi--bare"}`}>
+      <div className="kpi-label">{label}</div>
+      <div className="kpi-line">
+        <div ref={figureRef} className="kpi-figure tnum kpi-in" style={tone ? { color: tone } : undefined}>
+          {figure}
+        </div>
+        {delta && (
+          <span className="kpi-delta" title={delta.text}>
+            {delta.pct > 0 ? (
+              <Glyph name="arrowUpRight" size={14} strokeWidth={2} />
+            ) : delta.pct < 0 ? (
+              <Glyph name="arrowDownRight" size={14} strokeWidth={2} />
+            ) : null}
+            {Math.abs(delta.pct)}%
+          </span>
+        )}
+      </div>
+      {caption && <div className="kpi-cap">{caption}</div>}
+      {series && <Sparkline values={series} partial={partial} />}
     </div>
   );
 }
@@ -542,6 +673,8 @@ export function MenuButton({
   className = "",
   align = "left",
   width,
+  lead,
+  caret = "chevron",
 }: {
   items: MenuItem[];
   value: string;
@@ -552,6 +685,11 @@ export function MenuButton({
   className?: string;
   align?: "left" | "right";
   width?: number;
+  /** Something before the label: an icon, a provider's dot. */
+  lead?: ReactNode;
+  /** `chevron` flips while open; `select` is the two-way caret of a
+   *  "Group by" box, which stays as it is. */
+  caret?: "chevron" | "select";
 }) {
   /** The card is mounted while `open`; a closing card stays mounted for its exit. */
   const [open, setOpen] = useState(false);
@@ -736,9 +874,10 @@ export function MenuButton({
             }
           }}
         >
-          <span className="truncate">{faceLabel ?? current?.label ?? value}</span>
-          <span className="text-ink-3 flex" aria-hidden>
-            <Glyph name="chevron" />
+          {lead}
+          <span className="min-w-0">{faceLabel ?? current?.label ?? value}</span>
+          <span className="text-ink-3 flex mi-caret" aria-hidden>
+            <Glyph name={caret === "select" ? "select" : "chevron"} />
           </span>
         </button>
       </div>
@@ -781,7 +920,7 @@ export function MenuButton({
                 <Glyph name="check" />
               </span>
               {it.icon && <Glyph name={it.icon} />}
-              <span className="min-w-0 truncate">{it.label}</span>
+              <span className="min-w-0">{it.label}</span>
               {it.note && <span className="mi-note shrink-0">{it.note}</span>}
               {it.sepAfter && <span className="menu-sep absolute left-2 right-2 -bottom-[5px]" aria-hidden />}
             </button>
@@ -792,6 +931,186 @@ export function MenuButton({
     </>
   );
 }
+/**
+ * A square "..." button that opens a small card from its own corner and
+ * STAYS open while its controls are used (the strip's Cumulative toggle). The
+ * card is placed, enters and leaves exactly like MenuButton's: fixed off the
+ * trigger's rect, every way of closing runs the same exit from wherever the
+ * card is, and a press on the trigger mid-exit turns it around in place.
+ */
+export function KebabMenu({ label, children }: { label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const closing = useRef(false);
+  const entered = useRef(false);
+  const exitTimer = useRef(0);
+  const id = useId();
+
+  const close = useCallback(() => {
+    const card = cardRef.current;
+    if (!card || reducedMotion() || !canAnimate(card)) {
+      setOpen(false);
+      return;
+    }
+    if (closing.current) return;
+    closing.current = true;
+    // a ghost takes no focus and no taps from the first frame of its exit
+    card.inert = true;
+    card.setAttribute("aria-hidden", "true");
+    const from = currentPose(card);
+    cancelScripts(card);
+    const anim = card.animate([from, { opacity: 0, transform: "scale(0.94)" }], {
+      duration: 140,
+      easing: EASE_IN,
+      fill: "forwards",
+    });
+    anim.onfinish = () => {
+      if (closing.current) setOpen(false);
+    };
+    window.clearTimeout(exitTimer.current);
+    exitTimer.current = window.setTimeout(() => {
+      if (closing.current) setOpen(false);
+    }, 1000);
+  }, []);
+
+  const openCard = () => {
+    if (!closing.current) {
+      setOpen(true);
+      return;
+    }
+    // reopened during its exit: the card turns around where it is
+    closing.current = false;
+    window.clearTimeout(exitTimer.current);
+    const card = cardRef.current;
+    if (!card) return;
+    const from = currentPose(card);
+    cancelScripts(card);
+    card.inert = false;
+    card.removeAttribute("aria-hidden");
+    if (canAnimate(card)) {
+      card.animate([from, { opacity: 1, transform: "none" }], { duration: 180, easing: EASE_OUT });
+    }
+  };
+
+  // the next mount is a fresh entrance
+  useEffect(() => {
+    if (!open) {
+      entered.current = false;
+      closing.current = false;
+    }
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    const btn = btnRef.current;
+    if (btn) {
+      const r = btn.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const w = Math.max(220, r.width);
+      const left = Math.min(Math.max(8, r.right - w), vw - w - 8);
+      let top = r.bottom + 6;
+      if (top + 120 > vh - 8) top = Math.max(8, r.top - 120 - 6);
+      setPos({ left, top });
+    }
+    const dismiss = () => close();
+    window.addEventListener("resize", dismiss);
+    window.addEventListener("scroll", dismiss, { passive: true });
+    return () => {
+      window.removeEventListener("resize", dismiss);
+      window.removeEventListener("scroll", dismiss);
+      window.clearTimeout(exitTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, close]);
+
+  // once measured, keep the card inside the viewport and unfold it from the
+  // trigger's corner; focus lands on its first control
+  useLayoutEffect(() => {
+    if (!open || !pos || !cardRef.current || !btnRef.current) return;
+    const card = cardRef.current;
+    const trigger = btnRef.current.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    const gap = 6;
+    const margin = 8;
+    const below = Math.max(0, vh - trigger.bottom - gap - margin);
+    const w = card.offsetWidth;
+    const h = card.offsetHeight;
+    const left = Math.min(Math.max(margin, pos.left), Math.max(margin, vw - w - margin));
+    const top = Math.min(
+      Math.max(margin, below >= h + gap ? trigger.bottom + gap : trigger.top - h - gap),
+      Math.max(margin, vh - h - margin),
+    );
+    if (Math.abs(left - pos.left) > 0.5 || Math.abs(top - pos.top) > 0.5) setPos({ left, top });
+    card.style.transformOrigin = `right ${below >= h + gap ? "top" : "bottom"}`;
+    // the keyboard lands on the card's first control the moment it is there
+    card.querySelector<HTMLElement>("button, input, select, textarea, [tabindex]")?.focus({ preventScroll: true });
+    if (entered.current || reducedMotion() || !canAnimate(card)) return;
+    entered.current = true;
+    cancelScripts(card);
+    card.animate([{ opacity: 0, transform: "scale(0.94)" }, { opacity: 1, transform: "none" }], {
+      duration: 200,
+      easing: EASE_OUT,
+    });
+  }, [open, pos]);
+
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (rootRef.current?.contains(target) || cardRef.current?.contains(target)) return;
+      close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        close();
+        btnRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, close]);
+
+  return (
+    <>
+      <div ref={rootRef}>
+        <button
+          ref={btnRef}
+          type="button"
+          className="menu-btn strip-btn strip-btn--icon"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-controls={open ? id : undefined}
+          aria-label={label}
+          title={label}
+          onClick={() => (open && !closing.current ? close() : openCard())}
+        >
+          <Glyph name="more" strokeWidth={2.5} />
+        </button>
+      </div>
+      {open &&
+        pos &&
+        createPortal(
+          <div ref={cardRef} id={id} className="menu-card kebab-card" role="group" aria-label={label} style={{ left: pos.left, top: pos.top }}>
+            {children}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
 /* ---------- sheet: bottom sheet on phone, dialog on desktop ---------- */
 
 let activeSheetLocks = 0;

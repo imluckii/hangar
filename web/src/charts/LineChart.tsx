@@ -1,12 +1,12 @@
 import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, clampHover } from "./scale";
-import { runPath, type Point } from "./smooth";
-import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, axisLeft, MORPH_MS } from "./theme";
+import { areaPath, runPath, type Point } from "./smooth";
+import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, axisLeft, MORPH_MS, gidSlug } from "./theme";
 import { GRID_LINES } from "./theme";
 import { useMeasure } from "./useMeasure";
 import { useOwnedTouch, useScrubDismiss } from "./scrub";
-import { ProviderIcon } from "../components/ui";
+import { Dot } from "../components/ui";
 
 export interface Line {
   key: string;
@@ -24,6 +24,9 @@ interface Props {
   height?: number;
   valueFmt: (n: number) => string;
   ariaLabel?: string;
+  /** How many of the trailing buckets are still filling in (0 or 1): the
+   *  line continues into them as a dash. */
+  partial?: number;
 }
 
 /** A measured bucket value. Anything else (null, NaN) is "no data": the
@@ -32,15 +35,19 @@ const hasValue = (v: number | null | undefined): v is number =>
   typeof v === "number" && Number.isFinite(v);
 
 /**
- * Multi-line chart: one 2px line per series. The plot takes the whole width
- * — names live in the legend row the caller renders above it (same key as
- * the stacked chart), never in a column that eats the plot.
+ * Multi-line chart: one 1.5px line per series, in its provider's color. One
+ * series alone gets the soft wash under it; several are lines only, so they
+ * stay legible where they cross. The plot takes the whole width — names live
+ * in the legend row the caller renders above it (same key as the stacked
+ * chart), never in a column that eats the plot.
  */
-export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: Props) {
+export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, partial = 0 }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
   const hitRef = useRef<SVGRectElement>(null);
   const hintId = useId();
+  const grad = gidSlug("line", useId());
   useOwnedTouch(hitRef, width > 0);
+  const single = lines.length === 1;
 
   const yMax = useMemo(
     () => axisMax(lines.flatMap((l) => l.values.filter((v): v is number => v != null))),
@@ -76,9 +83,24 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
         run.push({ x: xa(i), y: yy(v) });
       }
       if (run.length) runs.push(run);
-      return { key: l.key, color: seriesColor(l.color), runs };
+      // a trailing bucket that is still filling in leaves its run as a dash
+      // (only the last run can reach the last bucket)
+      let rest: Point[][] = [];
+      const lastRun = runs[runs.length - 1];
+      if (partial > 0 && groups.length >= 2 && lastRun && Math.abs(lastRun[lastRun.length - 1].x - xa(groups.length - 1)) < 0.01) {
+        if (lastRun.length >= 2) {
+          rest = [lastRun.slice(-2)];
+          runs[runs.length - 1] = lastRun.slice(0, -1);
+        } else {
+          rest = [lastRun];
+          runs.pop();
+        }
+      }
+      return { key: l.key, color: seriesColor(l.color), runs, rest };
     });
-  }, [lines, groups.length, band, yMax, plotH, m.left, m.top]);
+  }, [lines, groups.length, band, yMax, plotH, m.left, m.top, partial]);
+  // the wash under a lone line: its runs closed on the baseline
+  const floor = (run: Point[]) => run.map((p) => ({ x: p.x, y: m.top + plotH }));
 
   // stale hover after a data change (31 → 30 buckets) would point off-canvas,
   // so the index is tagged with the bucket signature and discarded on change
@@ -160,21 +182,47 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
       onBlur={() => setHover(null)}
     >
       {width > 0 && (
-        <svg width={width} height={height} aria-hidden="true" focusable="false" className="chart-in">
+        <svg width={width} height={height} aria-hidden="true" focusable="false">
+          {single && (
+            <defs>
+              <linearGradient id={grad} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stopColor={series[0].color} stopOpacity="0.12" />
+                <stop offset="1" stopColor={series[0].color} stopOpacity="0" />
+              </linearGradient>
+            </defs>
+          )}
           <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} />
 
           {series.map((l) => (
             <g key={l.key} className="chart-layer">
+              {single &&
+                l.runs.map((run, ri) => (
+                  <path key={`a${ri}`} d={areaPath(run, floor(run))} fill={`url(#${grad})`} style={{ transition: `d ${MORPH_MS}ms var(--ease-out)` }} />
+                ))}
               {l.runs.map((run, ri) => (
                 <path
                   key={ri}
                   d={runPath(run)}
                   fill="none"
                   stroke={l.color}
-                  strokeWidth={2}
+                  strokeWidth={1.5}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   opacity={active != null ? 0.35 : 1}
+                  style={{ transition: `d ${MORPH_MS}ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)` }}
+                />
+              ))}
+              {l.rest.map((run, ri) => (
+                <path
+                  key={`r${ri}`}
+                  d={runPath(run)}
+                  fill="none"
+                  stroke={l.color}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity={active != null ? 0.35 : 0.8}
                   style={{ transition: `d ${MORPH_MS}ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)` }}
                 />
               ))}
@@ -240,12 +288,8 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel }: 
           {scrubbed.map(({ line, value }) => (
             <div key={line.key} className="flex items-center justify-between gap-5 leading-5">
               <span className="flex items-center gap-2 text-footnote text-ink-2 min-w-0">
-                {line.icon ? (
-                  <ProviderIcon provider={line.icon} size={12} color={seriesColor(line.color)} />
-                ) : (
-                  <i className="dot" style={{ width: 8, height: 8, background: seriesColor(line.color) }} />
-                )}
-                <span className="truncate">{line.label}</span>
+                <Dot color={seriesColor(line.color)} />
+                <span className="min-w-0">{line.label}</span>
               </span>
               <span className="tnum font-medium text-ink text-footnote shrink-0">{valueFmt(value)}</span>
             </div>

@@ -1,18 +1,18 @@
-import { useCallback, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, axisTop, clampHover } from "./scale";
 import { areaPath, smoothPath } from "./smooth";
-import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, axisLeft } from "./theme";
+import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, axisLeft, gidSlug } from "./theme";
 import { GRID_LINES, MORPH_MS } from "./theme";
 import { useMeasure } from "./useMeasure";
 import { useOwnedTouch, useScrubDismiss } from "./scrub";
-import { ProviderIcon } from "../components/ui";
+import { Dot } from "../components/ui";
 
 export interface Stack {
   key: string;
   label: string;
   color: string;
-  /** Provider id — the tooltip row names the series with its mark. */
+  /** Provider id — the tooltip row names the series with its dot. */
   icon?: string;
   values: (number | null)[];
 }
@@ -23,9 +23,18 @@ interface Props {
   stacks: Stack[];
   height?: number;
   valueFmt: (n: number) => string;
-  /** "stack" = smooth stacked area; "bars" = stacked bars; "compare" = two series side by side */
+  /** "stack" = stacked area; "bars" = stacked bars; "compare" = two series side by side */
   mode?: "stack" | "bars" | "compare";
   ariaLabel?: string;
+  /** How many of the trailing buckets are still filling in (0 or 1): they
+   *  continue as a dashed line at half wash, the reference's projection
+   *  segment. */
+  partial?: number;
+  /** True while this is the page's one reveal: every layer's line draws
+   *  itself in, left to right, once. */
+  draw?: boolean;
+  /** The draw-in has finished (once per chart). */
+  onDrawn?: () => void;
 }
 
 /** A finite, non-negative bucket value; anything else counts as empty. */
@@ -40,15 +49,20 @@ function barPath(x: number, y: number, w: number, h: number, r: number): string 
   return `M${x},${yb} L${x},${y + rr} Q${x},${y} ${x + rr},${y} L${x2 - rr},${y} Q${x2},${y} ${x2},${y + rr} L${x2},${yb} Z`;
 }
 
+/** Stacked bars: a 2px gap between neighbours and between the segments of
+ *  one bar, a 2px radius on the top segment alone. */
+const BAR_GAP = 2;
+const BAR_RADIUS = 2;
+
 /** The paths' shape change, where the browser can interpolate it. */
 const MORPH = { transition: `d ${MORPH_MS}ms var(--ease-out)` };
 const MORPH_FADE = { transition: `d ${MORPH_MS}ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)` };
 
 /**
- * The Usage chart: smooth stacked areas, one layer per series, the lead
- * series at the base. Every color is a provider or a model, so every layer
- * is legible without a legend; each layer carries its own hue as a quiet
- * wash with a crisp top edge, and nothing glows.
+ * The Usage chart: stacked areas, one layer per series, the lead series at
+ * the base. Every color is a provider or a model, so every layer is legible
+ * without a legend; each layer is its own hue as a soft wash under a crisp
+ * 1.5px top line, and nothing glows.
  *
  * A data change (another range, Tokens ↔ Requests, Cumulative) morphs the
  * shapes in place: the paths carry a CSS transition on `d`, which browsers
@@ -64,10 +78,14 @@ export function StackChart({
   valueFmt,
   mode = "stack",
   ariaLabel,
+  partial = 0,
+  draw = false,
+  onDrawn,
 }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
   const hitRef = useRef<SVGRectElement>(null);
   const hintId = useId();
+  const uid = useId();
   useOwnedTouch(hitRef, width > 0);
 
   // a single bucket, or bar modes, always draw bars — a lone area has no width
@@ -96,7 +114,6 @@ export function StackChart({
   const y = (v: number | null) => m.top + plotH - (pos(v) / yMax) * plotH;
   const xAt = (i: number) => m.left + band * (i + 0.5);
   const pairWidth = mode === "compare" ? Math.min(band * 0.36, 16) : Math.min(band * 0.66, 34);
-  const barGap = Math.min(2, pairWidth * 0.15);
 
   // in stack mode the lead series carries the chart; the rest step back
   const leadKey = useMemo(() => {
@@ -138,7 +155,19 @@ export function StackChart({
     const cum = new Array<number>(groups.length).fill(0);
     const yy = (v: number) => m.top + plotH - (v / yMax) * plotH;
     const xa = (i: number) => m.left + band * (i + 0.5);
-    const out: { key: string; color: string; d: string; topD: string }[] = [];
+    // the solid part stops at the last complete bucket; a trailing bucket
+    // that is still filling in is drawn on its own, dashed
+    const n = groups.length;
+    const cut = partial > 0 && n >= 2 ? n - 1 : n;
+    const out: {
+      key: string;
+      color: string;
+      grad: string;
+      d: string;
+      topD: string;
+      restD: string;
+      restTopD: string;
+    }[] = [];
     for (const st of ordered) {
       // base is read before adding this layer, so it is bit-for-bit the
       // previous layer's top curve — the shared boundary cannot drift
@@ -147,10 +176,21 @@ export function StackChart({
         cum[gi] += pos(st.values[gi]);
         return { x: xa(gi), y: yy(cum[gi]) };
       });
-      out.push({ key: st.key, color: seriesColor(st.color), d: areaPath(top, base), topD: smoothPath(top) });
+      out.push({
+        key: st.key,
+        color: seriesColor(st.color),
+        grad: gidSlug("area", uid, st.key),
+        d: areaPath(top.slice(0, cut), base.slice(0, cut)),
+        topD: smoothPath(top.slice(0, cut)),
+        // the open bucket shares its first point with the solid part's last
+        restD: cut < n ? areaPath(top.slice(cut - 1), base.slice(cut - 1)) : "",
+        restTopD: cut < n ? smoothPath(top.slice(cut - 1)) : "",
+      });
     }
     return out;
-  }, [asBars, stacks, groups, leadKey, yMax, plotH, band, m.left, m.top]);
+    // uid is stable for the life of this chart
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asBars, stacks, groups, leadKey, yMax, plotH, band, m.left, m.top, partial]);
 
   const pick = (e: React.PointerEvent<SVGRectElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -195,6 +235,16 @@ export function StackChart({
   const singleSeries = Boolean(s0) !== Boolean(s1);
   const barHeight = (v: number | null) => Math.max(0, y(0) - y(v));
 
+  // the draw-in is over once a stroke has landed (the washes fade on their
+  // own count); read through a ref, so the handler never re-binds
+  const drawn = useRef(onDrawn);
+  useLayoutEffect(() => {
+    drawn.current = onDrawn;
+  });
+  const onLayerEnd = (e: React.AnimationEvent<SVGGElement>) => {
+    if ((e.target as Element).classList?.contains("chart-draw")) drawn.current?.();
+  };
+
   return (
     <div
       ref={wrapRef}
@@ -210,14 +260,24 @@ export function StackChart({
       onBlur={() => setHover(null)}
     >
       {width > 0 && (
-        <svg width={width} height={height} aria-hidden="true" focusable="false" className="chart-in">
+        <svg width={width} height={height} aria-hidden="true" focusable="false">
+          <defs>
+            {layers.map((l) => (
+              <linearGradient key={l.grad} id={l.grad} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stopColor={l.color} stopOpacity="0.12" />
+                <stop offset="1" stopColor={l.color} stopOpacity="0" />
+              </linearGradient>
+            ))}
+          </defs>
           <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} />
 
-          {/* bars (compare / single bucket) or smooth stacked area (stack) */}
+          {/* bars (compare / single bucket) or stacked area (stack) */}
           {asBars ? (
             groups.map((g, gi) => {
               const cx = xAt(gi);
               const dimmed = active != null && active !== gi;
+              // a bucket still filling in is drawn at half strength
+              const open = partial > 0 && gi === groups.length - 1 ? 0.5 : 1;
               return (
                 <g key={g.key} className="chart-layer">
                   {mode === "compare" ? (
@@ -225,28 +285,28 @@ export function StackChart({
                       {s0 && (
                         <path
                           d={barPath(
-                            singleSeries ? cx - pairWidth / 2 : cx - barGap / 2 - pairWidth,
+                            singleSeries ? cx - pairWidth / 2 : cx - BAR_GAP / 2 - pairWidth,
                             y(s0.values[gi]),
                             pairWidth,
                             barHeight(s0.values[gi]),
-                            3,
+                            BAR_RADIUS,
                           )}
                           fill={seriesColor(s0.color)}
-                          opacity={dimmed ? 0.35 : 0.92}
+                          opacity={(dimmed ? 0.35 : 0.92) * open}
                           style={MORPH_FADE}
                         />
                       )}
                       {s1 && (
                         <path
                           d={barPath(
-                            singleSeries ? cx - pairWidth / 2 : cx + barGap / 2,
+                            singleSeries ? cx - pairWidth / 2 : cx + BAR_GAP / 2,
                             y(s1.values[gi]),
                             pairWidth,
                             barHeight(s1.values[gi]),
-                            3,
+                            BAR_RADIUS,
                           )}
                           fill={seriesColor(s1.color)}
-                          opacity={dimmed ? 0.35 : 0.92}
+                          opacity={(dimmed ? 0.35 : 0.92) * open}
                           style={MORPH_FADE}
                         />
                       )}
@@ -266,13 +326,13 @@ export function StackChart({
                         const y1 = y(acc);
                         const hgt = y0 - y1;
                         const isTop = si === segs.length - 1;
-                        const gap = si > 0 ? 1.5 : 0;
+                        const gap = si > 0 ? BAR_GAP : 0;
                         return (
                           <path
                             key={s.st.key}
-                            d={barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), isTop ? 3 : 0)}
+                            d={barPath(cx - pairWidth / 2, y1 + gap, pairWidth, Math.max(0, hgt - gap), isTop ? BAR_RADIUS : 0)}
                             fill={seriesColor(s.st.color)}
-                            opacity={active != null && active !== gi ? 0.35 : 0.92}
+                            opacity={(active != null && active !== gi ? 0.35 : 1) * open}
                             style={MORPH_FADE}
                           />
                         );
@@ -283,20 +343,45 @@ export function StackChart({
               );
             })
           ) : (
-            /* smooth stacked areas, lead series at the base */
-            <g>
+            /* stacked areas, lead series at the base: each layer's own wash
+               under its own line */
+            <g onAnimationEnd={draw ? onLayerEnd : undefined}>
               {layers.map((l) => (
-                <g key={l.key} className="chart-layer">
-                  <path d={l.d} fill={l.color} opacity={0.52} style={MORPH} />
+                // on the page's one reveal the draw-in is the entrance; any
+                // other time a layer arriving into a chart already on screen
+                // rises through .chart-layer
+                <g key={l.key} className={draw ? undefined : "chart-layer"}>
+                  <path
+                    d={l.d}
+                    fill={`url(#${l.grad})`}
+                    className={draw ? "chart-draw-fill" : undefined}
+                    style={MORPH}
+                  />
+                  {l.restD && <path d={l.restD} fill={`url(#${l.grad})`} opacity={0.5} style={MORPH} />}
                   <path
                     d={l.topD}
                     fill="none"
                     stroke={l.color}
                     strokeWidth={1.5}
                     strokeLinecap="round"
+                    strokeLinejoin="round"
                     opacity={active == null ? 0.95 : 0.4}
+                    pathLength={draw ? 1 : undefined}
+                    className={draw ? "chart-draw" : undefined}
                     style={MORPH_FADE}
                   />
+                  {l.restTopD && (
+                    <path
+                      d={l.restTopD}
+                      fill="none"
+                      stroke={l.color}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 4"
+                      strokeLinecap="round"
+                      opacity={active == null ? 0.8 : 0.4}
+                      style={MORPH_FADE}
+                    />
+                  )}
                 </g>
               ))}
             </g>
@@ -352,12 +437,12 @@ export function StackChart({
         >
           <div className="flex items-baseline justify-between gap-5 mb-1">
             <span className="text-caption text-ink-3">{groups[active].label}</span>
-            {mode !== "compare" && <span className="tnum font-medium text-body text-ink">{valueFmt(totals[active] ?? 0)}</span>}
+            {mode !== "compare" && <span className="tnum font-medium text-footnote text-ink">{valueFmt(totals[active] ?? 0)}</span>}
           </div>
           {mode === "compare" ? (
             <>
-              {s0 && <TipRow color={seriesColor(s0.color)} icon={s0.icon} label={s0.label} value={s0.values[active] ?? null} fmt={valueFmt} />}
-              {s1 && <TipRow color={seriesColor(s1.color)} icon={s1.icon} label={s1.label} value={s1.values[active] ?? null} fmt={valueFmt} />}
+              {s0 && <TipRow color={seriesColor(s0.color)} label={s0.label} value={s0.values[active] ?? null} fmt={valueFmt} />}
+              {s1 && <TipRow color={seriesColor(s1.color)} label={s1.label} value={s1.values[active] ?? null} fmt={valueFmt} />}
             </>
           ) : (
             [...stacks]
@@ -365,7 +450,7 @@ export function StackChart({
               .filter((s) => s.v > 0)
               .sort((a, b) => b.v - a.v)
               .map(({ st, v }) => (
-                <TipRow key={st.key} color={seriesColor(st.color)} icon={st.icon} label={st.label} value={v} fmt={valueFmt} />
+                <TipRow key={st.key} color={seriesColor(st.color)} label={st.label} value={v} fmt={valueFmt} />
               ))
           )}
         </div>
@@ -411,13 +496,11 @@ function tableCols(mode: string, s0: Stack | undefined, s1: Stack | undefined, s
 
 function TipRow({
   color,
-  icon,
   label,
   value,
   fmt,
 }: {
   color: string;
-  icon?: string;
   label: string;
   value: number | null;
   fmt: (n: number) => string;
@@ -425,12 +508,8 @@ function TipRow({
   return (
     <div className="flex items-center justify-between gap-5 leading-5">
       <span className="flex items-center gap-2 text-footnote text-ink-2 min-w-0">
-        {icon ? (
-          <ProviderIcon provider={icon} size={12} color={color} />
-        ) : (
-          <i className="dot" style={{ width: 8, height: 8, background: color }} />
-        )}
-        <span className="truncate">{label}</span>
+        <Dot color={color} />
+        <span className="min-w-0">{label}</span>
       </span>
       <span className="tnum font-medium text-footnote text-ink shrink-0">{value == null ? "Unavailable" : fmt(value)}</span>
     </div>
