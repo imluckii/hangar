@@ -469,8 +469,8 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
         <div ref={feedRef} className="card list-cq" aria-live="polite" aria-relevant="additions">
           <div className="feed-grid feed-cols ledger-head" role="row">
             <span role="columnheader">Time</span>
-            <span role="columnheader" className="min-w-0">Model</span>
-            <span role="columnheader" className="min-w-0">Environment</span>
+            <span role="columnheader" className="min-w-0 text-left">Model</span>
+            <span role="columnheader" className="min-w-0 text-left">Environment</span>
             <span role="columnheader" className="text-right">Tokens</span>
             <span role="columnheader" className="text-right">TTFT</span>
             <span role="columnheader" className="text-right">Latency</span>

@@ -2320,7 +2320,9 @@
     line-height: 16px;
     color: var(--color-ink-3);
   }
-  .ledger-head > span:not(:first-child):not(.min0) {
+  /* a header sits over its column's figures: the left-aligned ones say so
+     themselves (text-left), the rest line up with their numbers */
+  .ledger-head > span:not(:first-child) {
     text-align: right;
   }
   .ledger-row {
@@ -2551,7 +2553,8 @@
     min-width: 0;
   }
   @media (max-width: 767px) {
-    .shell-row {
+    .shell-row,
+    .strip {
       --edge: 16px;
     }
   }
@@ -2568,7 +2571,8 @@
     align-items: center;
     gap: 12px;
     min-height: 40px;
-    padding: 8px var(--edge, max(20px, calc((100vw - 1200px) / 2)));
+    --edge: max(20px, calc((100vw - 1200px) / 2));
+    padding: 8px var(--edge);
     background: var(--color-canvas);
     border-bottom: 1px solid var(--color-line);
     font-size: 13px;
