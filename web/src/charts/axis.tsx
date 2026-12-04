@@ -1,5 +1,5 @@
 import { axisTicks, tickEvery } from "./scale";
-import { AXIS_FONT, AXIS_FONT_SIZE, AXIS_CHAR_W, GRID_LINES, GRID_STROKE, BASELINE_STROKE, axisLabel } from "./theme";
+import { AXIS_FONT, AXIS_FONT_SIZE, AXIS_CHAR_W, GRID_LINES, GRID_STROKE, GRID_DASH, BASELINE_STROKE, TICK_STROKE, axisLabel } from "./theme";
 import { useDip } from "./useDip";
 import type { ReactNode } from "react";
 
@@ -11,10 +11,12 @@ interface YGridProps {
   y: (v: number) => number;
 }
 
-/** The grid: a few faint horizontal hairlines, no verticals. The baseline is
- *  the one brighter line. Labels are mono, muted, and always compact — never
- *  a raw float off the tick division. A scale change moves the labels
- *  through a dip (useDip): the lines keep their places, the words do not. */
+/** The grid: three dashed hairlines in the card's own line color, no
+ *  verticals; the baseline is the one solid, brighter line. Each label is
+ *  right-aligned against a small tick dash, in the interface face, muted and
+ *  always compact — never a raw float off the tick division. A scale change
+ *  moves the labels through a dip (useDip): the lines keep their places, the
+ *  words do not. */
 export function YGrid({ width, left, right, yMax, y }: YGridProps) {
   const x2 = Math.max(left, width - right);
   const ticks = axisTicks(yMax, GRID_LINES);
@@ -25,13 +27,28 @@ export function YGrid({ width, left, right, yMax, y }: YGridProps) {
       {ticks.map((v, i) => {
         const yy = y(v);
         const baseline = v <= 0;
-        return <line key={i} x1={left} x2={x2} y1={yy} y2={yy} stroke={baseline ? BASELINE_STROKE : GRID_STROKE} strokeWidth={1} />;
+        return (
+          <line
+            key={i}
+            x1={baseline ? left : left + 4}
+            x2={x2}
+            y1={yy}
+            y2={yy}
+            stroke={baseline ? BASELINE_STROKE : GRID_STROKE}
+            strokeWidth={1}
+            strokeDasharray={baseline ? undefined : GRID_DASH}
+          />
+        );
       })}
-      <g ref={ref}>
+      <g ref={ref} style={{ fontVariantNumeric: "tabular-nums" }}>
         {ticks.map((v, i) => (
-          <text key={i} x={left - 8} y={y(v) + 4} textAnchor="end" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT} fill="var(--color-ink-3)">
-            {labels[i] <= 0 ? "0" : axisLabel(labels[i])}
-          </text>
+          <g key={i}>
+            {/* the tick dash beside its label */}
+            <line x1={left - 7} x2={left - 3} y1={y(v)} y2={y(v)} stroke={TICK_STROKE} strokeWidth={1} />
+            <text x={left - 11} y={y(v) + 4} textAnchor="end" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT} fill="var(--color-ink-3)">
+              {labels[i] <= 0 ? "0" : axisLabel(labels[i])}
+            </text>
+          </g>
         ))}
       </g>
     </>
@@ -49,8 +66,9 @@ interface XLabelsProps {
 
 const PAD = 8;
 
-/** X labels at a pixel-aware density: the spacing adapts to the widest label,
- *  the last bucket is always labelled and its stamp never clips the edge. */
+/** X labels under the plot, at a pixel-aware density: the spacing adapts to
+ *  the widest label, the last bucket is always labelled and its stamp never
+ *  clips the edge. */
 export function XLabels({ groups, band, left, y, width }: XLabelsProps) {
   const n = groups.length;
   if (n === 0) return null;
@@ -68,7 +86,7 @@ export function XLabels({ groups, band, left, y, width }: XLabelsProps) {
       if (Math.abs(xOf(i) - lastX) < widest + PAD) continue;
       out.push(
         <text key={groups[i].key} x={xOf(i)} y={y} textAnchor="middle" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT}
-          fill="var(--color-ink-3)">
+          fill="var(--color-ink-3)" style={{ fontVariantNumeric: "tabular-nums" }}>
           {groups[i].label}
         </text>,
       );
@@ -76,7 +94,7 @@ export function XLabels({ groups, band, left, y, width }: XLabelsProps) {
   }
   out.push(
     <text key={groups[last].key} x={lastX} y={y} textAnchor="middle" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT}
-      fill="var(--color-ink-3)">
+      fill="var(--color-ink-3)" style={{ fontVariantNumeric: "tabular-nums" }}>
       {groups[last].label}
     </text>,
   );

@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#0a0c10"/>
+  <rect width="512" height="512" rx="112" fill="#0c0c0c"/>
   <g transform="translate(56.3 56.3) scale(0.78)">
     <path d="M56 200 256 64 456 200V448H392V224H120V448H56Z" fill="#dbe2ec"/>
     <path d="M136 240H376V288H136Z" fill="#8b96a5"/>
     <path d="M136 304H376V352H136Z" fill="#8b96a5"/>
-    <path d="M136 368H376V432H136Z" fill="#e8a33d"/>
+    <path d="M136 368H376V432H136Z" fill="#4d8df5"/>
   </g>
 </svg>

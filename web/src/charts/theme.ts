@@ -1,13 +1,14 @@
 /** Plot margins — shared so StackChart and LineChart share one axis frame. */
 export const CHART_MARGIN = { left: 48, right: 8, top: 16, bottom: 28 } as const;
 
-/** Axis text: 12px Plex Mono, muted ink. */
+/** Axis text: the interface face at 12px, muted ink, tabular. */
 export const AXIS_FONT_SIZE = 12;
-/** Plex Mono's advance at 12px, for sizing gutters and label spacing. */
-export const AXIS_CHAR_W = 7.2;
-export const AXIS_FONT = "var(--font-mono)";
+/** Inter's advance at 12px for the widest kind of tick label (a day stamp
+ *  like "Nov 22"), for sizing gutters and label spacing. */
+export const AXIS_CHAR_W = 7.6;
+export const AXIS_FONT = "var(--font-sans)";
 
-/** At most 3 faint hairlines above the baseline; no vertical grid. */
+/** Three dashed hairlines above the baseline; no vertical grid. */
 export const GRID_LINES = 3;
 
 /** How long a data change takes to morph the paths' shape (the `d`
@@ -15,19 +16,24 @@ export const GRID_LINES = 3;
  *  labels dip through the same span (useDip). */
 export const MORPH_MS = 480;
 
-/** The scrub crosshair: the ink of the ramp, faint. */
-export const SCRUB_COLOR = "rgb(241 236 227 / 0.5)";
+/** The scrub crosshair: white, faint, still past the 3:1 graphics floor. */
+export const SCRUB_COLOR = "rgb(255 255 255 / 0.45)";
 
 /** Dots sit on the card surface; their ring matches it. */
 export const DOT_RING = "var(--color-card)";
 
-/** Hairline grid stroke over the card; the baseline is the one brighter line. */
-export const GRID_STROKE = "rgb(241 236 227 / 0.07)";
-export const BASELINE_STROKE = "rgb(241 236 227 / 0.16)";
+/** The grid is the card's own hairline, dashed; the baseline is the one
+ *  solid line, a step brighter (3.1:1 on the card). */
+export const GRID_STROKE = "var(--color-line)";
+export const GRID_DASH = "2 4";
+export const BASELINE_STROKE = "rgb(255 255 255 / 0.34)";
+/** The short solid dash beside each y label. */
+export const TICK_STROKE = "var(--color-line-2)";
 
-/** Previous-period series as passed by UsageView (#3c5262 = 2.24:1 on the
- *  card) read as a ghost next to the current series. Lifted to a slate that
- *  clears the 3:1 graphics floor; the view keeps passing the old value. */
+/** A previous-period series as passed by UsageView (#3c5262 = 2.24:1 on the
+ *  card) reads as a ghost next to the current series. Lifted to the palette's
+ *  slate, which clears the 3:1 graphics floor; the view keeps passing the old
+ *  value. */
 const LEGACY_GHOST = "#3c5262";
 export const PREV_SERIES_COLOR = "#7d94a6";
 
@@ -73,7 +79,7 @@ export function axisLeft(yMax: number, lines: number): number {
   return Math.max(CHART_MARGIN.left, 12 + widest * AXIS_CHAR_W);
 }
 
-/** A mono label's width on the chart, at the axis font. */
+/** An axis label's width on the chart, at the axis font. */
 export function monoWidth(text: string): number {
   return text.length * AXIS_CHAR_W;
 }

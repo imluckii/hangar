@@ -1,18 +1,34 @@
 /**
- * Provider identities and the tail-number code a model id renders as.
- * The pool providers each own one hue; everything else is slate.
+ * Provider identities, the series palette and the tail-number code a model id
+ * renders as.
+ *
+ * This is the panel's ONE color table. Charts, dots, badges and legends all
+ * read it, so a provider is the same hue everywhere it appears.
  */
 
 export type ProviderId = "codex" | "opencode-go" | "zai" | "grok" | "tinygrad" | "other";
 
-export const PROVIDERS: { id: ProviderId; label: string; color: string }[] = [
-  { id: "codex", label: "Codex", color: "#3fcf8e" },
-  { id: "opencode-go", label: "OpenCode", color: "#5b9cf6" },
-  { id: "zai", label: "Zai", color: "#a78bfa" },
-  { id: "grok", label: "Grok", color: "#e8875a" },
-  { id: "tinygrad", label: "Tinygrad", color: "#7d94a6" },
-  // truly unknown providers only — light slate, 6.3:1 on the panel ink
-  { id: "other", label: "Other", color: "#7d94a6" },
+/** The categorical palette, in its standing order. */
+export const SERIES = {
+  blue: "#4d8df5",
+  yellow: "#f2c14e",
+  pink: "#e8619f",
+  purple: "#8f6fe8",
+  teal: "#3fbfb2",
+  slate: "#7d94a6",
+} as const;
+
+export type SeriesColor = (typeof SERIES)[keyof typeof SERIES];
+
+/** Every provider series clears 3:1 on the card surface (#151515). */
+export const PROVIDERS: { id: ProviderId; label: string; color: SeriesColor }[] = [
+  { id: "codex", label: "Codex", color: SERIES.blue },
+  { id: "opencode-go", label: "OpenCode", color: SERIES.yellow },
+  { id: "zai", label: "Zai", color: SERIES.purple },
+  { id: "grok", label: "Grok", color: SERIES.pink },
+  { id: "tinygrad", label: "Tinygrad", color: SERIES.teal },
+  // truly unknown providers only — slate, 5.8:1 on the card
+  { id: "other", label: "Other", color: SERIES.slate },
 ];
 
 const BY_ID = new Map(PROVIDERS.map((p) => [p.id, p]));
@@ -43,10 +59,11 @@ export function quotaLamp(percentUsed: number): Lamp {
   return "ok";
 }
 
-/** A meter's fill by level: neutral while there is nothing to watch, amber
- *  and red when there is. Named by token, so the meters follow the theme. */
+/** A meter's fill by level: the one blue while there is nothing to watch,
+ *  yellow and red when there is. Named by token, so the meters follow the
+ *  theme. */
 export const lampBar: Record<Lamp, string> = {
-  ok: "rgb(241 236 227 / 0.55)",
+  ok: "var(--color-accent)",
   warn: "var(--color-warn)",
   bad: "var(--color-bad)",
 };
@@ -55,7 +72,7 @@ export const lampBar: Record<Lamp, string> = {
 export const lampInk: Record<Lamp, string> = {
   ok: "var(--color-ink)",
   warn: "var(--color-warn)",
-  bad: "var(--color-bad)",
+  bad: "var(--color-bad-ink)",
 };
 
 /**
