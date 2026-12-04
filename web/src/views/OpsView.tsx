@@ -4,7 +4,7 @@ import { displayAccountName, displayAccountScope, displayEnvironmentName, displa
 import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings, UsageWindow } from "../api/types";
 import { fmtCompact, fmtInt, fmtStamp, resetSpan, shortDuration } from "../lib/format";
 import { providerColor, providerLabel } from "../lib/palette";
-import { ConfirmSheet, Empty, Glyph, MenuButton, ProviderIcon, QuotaWindowRow, SearchField, Sheet, Skeleton, Switch, statusColor } from "../components/ui";
+import { ConfirmSheet, Dot, Empty, Glyph, MenuButton, QuotaWindowRow, SearchField, Sheet, Skeleton, Switch, statusColor } from "../components/ui";
 import { useToast } from "../components/Toast";
 
 /**
@@ -95,27 +95,26 @@ export default function OpsView() {
   // No navigation header: the page is the sections, in reading order.
   return (
     <div className="view view--narrow">
-      <h1 className="page-title mb-6">Settings</h1>
-
-      <section className="card-in">
+      <h1 className="sr-only">Settings</h1>
+      <section>
         <AccountsSection res={accounts} reload={loadAccounts} />
       </section>
-      <section className="sec card-in" style={{ animationDelay: "40ms" }}>
+      <section className="sec">
         <KeysSection res={keys} reload={loadKeys} accounts={accounts} />
       </section>
-      <section className="sec card-in" style={{ animationDelay: "80ms" }}>
+      <section className="sec">
         <ModelsSection res={models} />
       </section>
-      <section className="sec card-in" style={{ animationDelay: "80ms" }}>
+      <section className="sec">
         <RoutingSection res={routing} accounts={accounts} reloadAccounts={loadAccounts} />
       </section>
-      <section className="sec card-in" style={{ animationDelay: "120ms" }}>
+      <section className="sec">
         <AccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
       </section>
-      <section className="sec card-in" style={{ animationDelay: "120ms" }}>
+      <section className="sec">
         <ConfigSection res={settings} onSaved={() => void loadRouting()} />
       </section>
-      <section className="sec card-in" style={{ animationDelay: "160ms" }}>
+      <section className="sec">
         <EnvironmentsSection
           res={envs}
           reloadKeys={loadKeys}
@@ -125,7 +124,7 @@ export default function OpsView() {
           }}
         />
       </section>
-      <div className="mt-8">
+      <div className="sec">
         <button className="btn btn-secondary btn-full" disabled={signingOut} onClick={() => void signOut()}>
           {signingOut ? "Signing out…" : "Sign out"}
         </button>
@@ -367,7 +366,7 @@ function AccountsSection({
               aria-label={`Rename ${displayAccountName(detail.label, detail.provider)}`}
             >
               <span className="row-sub flex-1">Name</span>
-              <span className="text-footnote text-ink truncate">
+              <span className="text-footnote text-ink min-w-0 text-right">
                 {displayAccountName(detail.label, detail.provider)}
               </span>
               <span className="chev flex flex-none" aria-hidden>
@@ -806,7 +805,7 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
         <div key={provider} ref={stepRef} tabIndex={-1} className="flex flex-col gap-4">
           <div className="row">
             <span className="w-4 flex-none flex">
-              <ProviderIcon provider={provider} size={16} />
+              <Dot color={providerColor(provider)} />
             </span>
             <span className="row-main">
               <span className="row-title">{providerLabel(provider)}</span>
@@ -883,7 +882,7 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
           {LOGIN_PROVIDERS.map((p) => (
             <button key={p.value} type="button" className="row row-btn" onClick={() => pick(p.value)}>
               <span className="w-4 flex-none flex">
-                <ProviderIcon provider={p.value} size={16} />
+                <Dot color={providerColor(p.value)} />
               </span>
               <span className="row-main">
                 <span className="row-title">{providerLabel(p.value)}</span>
@@ -1129,13 +1128,13 @@ function KeysSection(
             <div className="list">
               <div className="row">
                 <span className="row-sub flex-1">Key</span>
-                <span className="mono text-footnote text-ink truncate" title={`sha256:${detail.key_hash}`}>
+                <span className="mono text-footnote text-ink min-w-0 text-right break-all" title={`sha256:${detail.key_hash}`}>
                   {detail.key_hash ? `${detail.key_hash.slice(0, 10)}…${detail.key_hash.slice(-4)}` : "—"}
                 </span>
               </div>
               <div className="row">
                 <span className="row-sub flex-1">Scope</span>
-                <span className="text-footnote text-ink text-right min-w-0 truncate" title={scopeText(detail, accountLabel)}>
+                <span className="text-footnote text-ink text-right min-w-0" title={scopeText(detail, accountLabel)}>
                   {scopeText(detail, accountLabel)}
                 </span>
               </div>
@@ -1347,7 +1346,7 @@ function EnvironmentsSection({
           <div className="list">
             <div className="row">
               <span className="row-sub flex-1">Key</span>
-              <span className="mono text-footnote text-ink truncate">{detail.key_name}</span>
+              <span className="mono text-footnote text-ink min-w-0 text-right break-all">{detail.key_name}</span>
             </div>
             <div className="row">
               <span className="row-sub flex-1">Platform</span>
@@ -1753,7 +1752,7 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
                 <span className="block mt-3">
                   {unknownHidden.map((id) => (
                     <span key={id} className="flex items-center justify-between gap-4 py-1">
-                      <span className="mono text-footnote text-ink-2 truncate min-w-0">{id}</span>
+                      <span className="mono text-footnote text-ink-2 min-w-0 break-all">{id}</span>
                       <button className="btn btn-secondary btn-sm shrink-0" onClick={() => void unhide(id)} disabled={saving}>
                         Show
                       </button>
@@ -1807,14 +1806,14 @@ function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
               return (
                 <div key={prov}>
                   <div className="flex items-center gap-2 h-8 text-footnote text-ink-3">
-                    <ProviderIcon provider={prov} size={12} color={providerColor(prov)} />
+                    <Dot color={providerColor(prov)} />
                     {providerLabel(prov)}
                   </div>
                   <div>
                     {list.map((m) => (
                       <label key={qualified(m)} className="row cursor-pointer">
                         <span className="row-main">
-                          <span className="mono text-footnote text-ink truncate block" title={qualified(m)}>{qualified(m)}</span>
+                          <span className="mono text-footnote text-ink break-all block" title={qualified(m)}>{qualified(m)}</span>
                         </span>
                         <Switch label={`Enable ${qualified(m)}`} checked={visibleOf(m)} onChange={() => toggle(qualified(m), visibleOf(m))} />
                       </label>
@@ -2357,7 +2356,7 @@ function NumField({
         if (Number.isFinite(n) && n >= min) onChange(Math.floor(n));
       }}
       onBlur={() => setEdit(null)} // snap back to the value that will be saved
-      className="field w-20 mono text-right"
+      className="field w-20 text-right"
     />
   );
 }
@@ -2391,7 +2390,7 @@ function AccessSection({
           ].map(([label, value]) => (
             <div key={label} className="row">
               <span className="row-sub flex-1">{label}</span>
-              <span className="text-footnote text-ink tnum truncate" title={value}>
+              <span className="text-footnote text-ink tnum min-w-0 text-right" title={value}>
                 {value}
               </span>
             </div>

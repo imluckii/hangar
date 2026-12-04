@@ -143,7 +143,7 @@ export function ToolsSection({ tools }: { tools: ToolInsight[] }) {
 
       {/* the leaderboard beside the breakdown: the same calls, ranked two ways */}
       <div className="duo duo--flush">
-        <div className="card list-cq span-5">
+        <div className="card barlist list-cq span-5">
           <div className="list-head">
             <span>Top tools</span>
             <span className="list-head-meta">Calls · requests using each</span>

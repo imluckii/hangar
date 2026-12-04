@@ -99,31 +99,40 @@ directory (`go:embed`) and `internal/server/static.go` serves it:
 Vite 8 · React 19 · TypeScript · Tailwind CSS 4 (CSS-first tokens in
 `src/index.css`) · hand-rolled SVG charts (no chart lib) · a hand-drawn
 line-icon set (`Glyph` in `src/components/ui.tsx`). Fonts are self-hosted
-(IBM Plex Sans + Plex Mono, SIL OFL, in `public/assets/fonts`) so the
-embedded build makes zero external requests.
+(Inter + IBM Plex Mono, SIL OFL, in `public/assets/fonts`) so the embedded
+build makes zero external requests.
 
 ## Design
 
-The direction is written at the top of `src/index.css`: the night desk.
-One warm graphite ramp (canvas, page, card, raised, float) and three text
-roles (ink, ink-2, ink-3); Plex Sans for the interface, Plex Mono for ids,
-stamps and tail codes; every size on a 4px step; one easing curve.
+The direction is written at the top of `src/index.css`: cool, exact,
+instrument-like, in the Cloudflare-analytics language. A true near-black
+page (`canvas`), cards as hairline panels (`card`, `raised`, `float`) and
+three text roles (ink, ink-2, ink-3); Inter for everything that is read,
+labels, legends and axis text included, with tabular numerals on every
+figure; Plex Mono only for literal identifiers (key prefixes, file paths,
+raw ids); every size on a 4px step; one easing curve. `tests/contrast.test.ts`
+holds the floor: every text token clears 4.5:1 on the card, the raised
+surface and the float surface, every series color 3:1.
 
-Color means something and nothing else. Amber, the favicon's bar, is the
-brand hue and marks attention (a tight quota, a stale reading, a paused
-feed); it is never a button or a link. Green is on, live or healthy; red is
-a failure. Primary actions are the ramp's own ink. Provider hues appear only
-in charts and row marks, where they are series.
+Color means something and nothing else. One blue is the accent: the chart
+line, the bar, the active state, the primary button, the lit lamp; as text
+on a card it is `accent-ink`. Green is on, live or healthy; yellow is worth
+a look (a tight quota, a stale reading, a paused feed); red is a failure.
+Provider hues come from one table (`src/lib/palette.ts`) shared by charts,
+dots, badges and legends, so a provider is the same hue everywhere it
+appears.
 
-The signature is the tail code: every model has one (`4.1 FLASH`, `6.1 SOL`)
-and the charts and the live ledger call a model by it where the full id
-does not fit.
+The signature is the KPI strip on Usage: five figures, each over its own
+sparkline. The shell is a top bar and a tab strip (no sidebar, no dock);
+the range and the chart's "..." card sit in the strip, so there is never a
+second range control in a page. The page has one reveal on load: the KPI
+figures fade in and the main chart's line draws itself in, once.
 
 Layouts read the width they have, not the viewport: each view is a CSS
 container, and the two-column rows (`duo`), quota grids and figure grids
 switch on container queries in `src/index.css`. Phones get 44px targets and
-a dock along the bottom edge; a sheet is a bottom sheet there and a dialog
-on a desk. Error states offer a retry; closed live feeds offer reconnect.
+the strip's controls on a second row; a sheet is a bottom sheet there and a
+dialog on a desk. Error states offer a retry; closed live feeds offer reconnect.
 Numeric fields keep typed text until blur or Enter.
 
 Three passes of an unslop by the book ([unslop](https://heydamir.design/unslop)
@@ -137,5 +146,4 @@ board open. Each fix sits under a comment where it lives, mostly
 `src/index.css`: a section's controls take their own lines under a 640px
 view instead of squeezing beside the title; a quota card is measured by its
 own width, so a card in a three-column grid keeps its labels; a dialog
-centres on the content column, not the viewport; a chart tooltip keeps its
-width near an edge; a sheet title wraps a long name instead of cutting it.
+centres on the viewport; a chart tooltip keeps its width near an edge; a sheet title wraps a long name instead of cutting it.

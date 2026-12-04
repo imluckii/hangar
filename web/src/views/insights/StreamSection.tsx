@@ -5,7 +5,7 @@ import { providerColor } from "../../lib/palette";
 import { speedRange, streamTotals, toCount } from "../../lib/insights";
 import { fmtInt, fmtMs, fmtPct, fmtRate } from "../../lib/format";
 import { BOARD_PEEK_PX, showMore } from "../../lib/fold";
-import { Empty, Figure, Fold, RankRow } from "../../components/ui";
+import { Empty, Fold, KpiCard, RankRow } from "../../components/ui";
 import { ModelTitle } from "./ModelTitle";
 
 /** Models on the first view of each streaming card; the rest folds. */
@@ -42,26 +42,39 @@ export function StreamSection({ streams }: { streams: StreamInsight[] }) {
     const color = providerColor(s.provider);
     const p50 = Math.max(0, toCount(s.gap_p50_ms));
     const p95 = Math.max(p50, toCount(s.gap_p95_ms));
+    const gaps = (
+      <span className="rk-meta tnum whitespace-nowrap" title="Median gap, then 95th-percentile gap">
+        {fmtMs(p50)} <span aria-hidden>→</span> {fmtMs(p95)}
+      </span>
+    );
+    const bar =
+      p95 > 0 ? (
+        <span className="gapbar" style={{ "--bar": color } as CSSProperties} aria-hidden>
+          <i className="p95" style={{ transform: `scaleX(${p95 / scale})` }} />
+          <i className="p50" style={{ transform: `scaleX(${p50 / scale})` }} />
+        </span>
+      ) : null;
     return (
       <div key={`${s.provider}/${s.model}`} className="row rank-row">
-        <div className="rk-line">
-          <ModelTitle model={s.model} provider={s.provider} />
-          <span className="mono text-footnote text-ink shrink-0 whitespace-nowrap ml-auto" title="Median gap, then 95th-percentile gap">
-            {fmtMs(p50)} <span className="text-ink-3" aria-hidden>→</span> {fmtMs(p95)}
-          </span>
+        <div className="rk-wide">
+          <ModelTitle model={s.model} provider={s.provider} grow />
+          {gaps}
+          {bar}
         </div>
-        {p95 > 0 && (
-          <div className="gapbar" style={{ "--bar": color } as CSSProperties} aria-hidden>
-            <i className="p95" style={{ transform: `scaleX(${p95 / scale})` }} />
-            <i className="p50" style={{ transform: `scaleX(${p50 / scale})` }} />
+        <div className="rk-narrow">
+          <div className="rk-line">
+            <ModelTitle model={s.model} provider={s.provider} grow />
+            {gaps}
           </div>
-        )}
+          {bar}
+        </div>
       </div>
     );
   };
 
   const stalled = totals.stalled > 0;
-  // the title carries the provider dot; the bar takes the provider color alone
+  // the title (a ModelTitle) carries the provider dot; the bar takes the
+  // provider color alone
   const speedRow = (s: StreamInsight) => (
     <RankRow
       key={`${s.provider}/${s.model}`}
@@ -85,7 +98,7 @@ export function StreamSection({ streams }: { streams: StreamInsight[] }) {
     <div className="stack">
       {/* the chart, beside what the gaps added up to over the whole range */}
       <div className="duo duo--flush">
-        <div className="card list-cq span-8">
+        <div className="card barlist list-cq span-8">
           <div className="list-head">
             <span>Gap between tokens</span>
             <span className="list-head-meta">
@@ -108,28 +121,25 @@ export function StreamSection({ streams }: { streams: StreamInsight[] }) {
           )}
         </div>
 
-        <div className="card span-4">
-          <div className="stat-grid">
-            <Figure big={false} label="Streams" value={fmtInt(totals.streams)} sub="Replies with a gap measured" />
-            <Figure
-              big={false}
-              label="Stalled"
-              value={<span className={stalled ? "text-warn" : undefined}>{fmtInt(totals.stalled)}</span>}
-              sub={stalled ? `${fmtPct(totals.stalled, totals.streams, 0)} of streams` : "None in this range"}
-            />
-            <Figure big={false} label="Stalls" value={fmtInt(totals.stalls)} sub="Gaps over 2s" />
-            <Figure
-              big={false}
-              label="Output speed"
-              value={speed ? (speed.min === speed.max ? fmtRate(speed.max) : `${fmtRate(speed.min)}–${fmtRate(speed.max)}`) : "—"}
-              sub="Tok/s, median per model"
-            />
-          </div>
+        <div className="kpi-grid span-4">
+          <KpiCard label="Streams" figure={fmtInt(totals.streams)} caption="Replies with a gap measured" />
+          <KpiCard
+            label="Stalled"
+            figure={fmtInt(totals.stalled)}
+            tone={stalled ? "var(--color-warn)" : undefined}
+            caption={stalled ? `${fmtPct(totals.stalled, totals.streams, 0)} of streams` : "None in this range"}
+          />
+          <KpiCard label="Stalls" figure={fmtInt(totals.stalls)} caption="Gaps over 2s" />
+          <KpiCard
+            label="Output speed"
+            figure={speed ? (speed.min === speed.max ? fmtRate(speed.max) : `${fmtRate(speed.min)}–${fmtRate(speed.max)}`) : "—"}
+            caption="Tok/s, median per model"
+          />
         </div>
       </div>
 
       {/* speed and stalls, model by model: the fastest sets the bar */}
-      <div className="card list-cq">
+      <div className="card barlist list-cq">
         <div className="list-head">
           <span>Output speed</span>
           <span className="list-head-meta">Tok/s, median per model</span>

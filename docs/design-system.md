@@ -1,5 +1,11 @@
 # Hangar design system (M21 revamp)
 
+> Preview, 2026-12-05: the `preview/cf-analytics` branch re-skins the panel
+> in the Cloudflare-analytics language (true near-black, one blue accent,
+> Inter, a KPI strip). It is not approved and not deployed. That direction is
+> written at the top of `web/src/index.css` and in `web/README.md`; the
+> document below is the M21 system the live panel still runs on.
+
 Design lead: GLM 5.3 Flash (design sub-agent), 2026-11-14. Lucky chose the
 color *roles* and the references; every hex, type rule, motion spec and
 page layout below is this document's decision, reviewed against the brief

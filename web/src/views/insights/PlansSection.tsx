@@ -14,9 +14,9 @@ import {
 } from "../../lib/insights";
 import { showMore } from "../../lib/fold";
 import { EASE_OUT, reducedMotion } from "../../lib/motion";
-import { lampBar, lampInk, quotaLamp } from "../../lib/palette";
+import { lampBar, lampInk, providerColor, quotaLamp } from "../../lib/palette";
 import { fmtCompact, fmtDayTime, fmtInt, fmtSpan, fmtStamp, resetSpan } from "../../lib/format";
-import { Empty, Fold, Glyph, ProviderIcon, QuotaWindowRow, RankRow } from "../../components/ui";
+import { Dot, Empty, Fold, Glyph, QuotaWindowRow, RankRow } from "../../components/ui";
 import { ForecastLine } from "../../components/ForecastLine";
 
 /** Cycles on the first view of an opened window, then one block of
@@ -31,7 +31,8 @@ const EVENT_CAP = 50;
 
 /** A block of cycles. Its own hairline replaces the one `.row:not(:first-child)`
  *  draws, which the first row of a block no longer gets. */
-const CYCLE_BLOCK = "relative before:absolute before:top-0 before:left-4 before:right-0 before:h-px before:bg-(--color-line)";
+const CYCLE_BLOCK =
+  "relative before:absolute before:top-0 before:left-(--pad) before:right-0 before:h-px before:bg-(--color-line)";
 
 /** The first `shown` cycles, in the blocks they mount by: the first view,
  *  then `CYCLE_STEP` per press. */
@@ -47,10 +48,11 @@ function cycleBlocks<T>(rows: readonly T[], shown: number): T[][] {
 
 /**
  * One block of cycles. A block that arrives by a press fades in, opacity
- * only: `card-in` moves a transform, which makes a block this tall a
- * composited layer to raster (a 60-140ms task per press in a headless
- * measurement), and nothing that arrives has text changing under it. No
- * fill: nothing can hold the block at its first keyframe.
+ * only: an entrance that moves a transform (the panel's old `card-in`)
+ * makes a block this tall a composited layer to raster (a 60-140ms task per
+ * press in a headless measurement), and nothing that arrives has text
+ * changing under it. No fill: nothing can hold the block at its first
+ * keyframe.
  */
 function CycleBlock({ index, children }: { index: number; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -127,7 +129,7 @@ export function PlansSection({
     const detail = `${accountName(ev.account_id, ev.provider)} · ${text.window}`;
     return (
       <li key={`${ev.ts}-${i}`}>
-        <span className="mono text-caption text-ink-3 whitespace-nowrap" title={Number.isFinite(at) ? fmtDayTime(new Date(at)) : undefined}>
+        <span className="text-caption tnum text-ink-3 whitespace-nowrap" title={Number.isFinite(at) ? fmtDayTime(new Date(at)) : undefined}>
           {Number.isFinite(at) ? fmtStamp(new Date(at)) : "—"}
         </span>
         <span className="tl-rail" aria-hidden>
@@ -162,7 +164,7 @@ export function PlansSection({
               <div key={`${g.account_id}\x00${g.provider}`} className="card quota-card">
                 <div className="quota-card-head">
                   <span className="quota-card-title">
-                    <ProviderIcon provider={g.provider} />
+                    <Dot color={providerColor(g.provider)} />
                     <span className="quota-card-name" title={name}>{name}</span>
                   </span>
                   {hasReset && <span className="quota-reset-hint">resets in</span>}
@@ -303,8 +305,8 @@ function PlanWindow({
             {cycles?.peak != null && <span className="tnum">· busiest {Math.round(cycles.peak)}%</span>}
           </button>
           {open && (
-            <div id={id} className="hairtop -mx-4 mt-1">
-              <p className="px-4 pb-2 text-caption text-ink-3">Newest first · peak fill, and the traffic inside each cycle</p>
+            <div id={id} className="hairtop bleed mt-1">
+              <p className="px-pad pb-2 text-caption text-ink-3">Newest first · peak fill, and the traffic inside each cycle</p>
               {cycleBlocks(rows, shown).map((block, bi) => (
                 <CycleBlock key={bi} index={bi}>
                   {block.map(cycleRow)}
