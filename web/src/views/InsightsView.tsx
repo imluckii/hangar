@@ -4,7 +4,6 @@ import type { Account, ForecastWindow } from "../api/types";
 import { rangeKey, type Range } from "../lib/ranges";
 import { normalizeInsights, type TrackingDepth } from "../lib/insights";
 import { Empty, Glyph } from "../components/ui";
-import { RangePicker } from "../components/RangePicker";
 import { overlayOpen, useOverlayInterval } from "../charts/overlay";
 import { StreamSection } from "./insights/StreamSection";
 import { ToolsSection } from "./insights/ToolsSection";
@@ -35,12 +34,11 @@ interface Loaded {
 export default function InsightsView({
   active,
   range,
-  setRange,
 }: {
   /** Whether this view is the one on screen. */
   active: boolean;
+  /** The shell's range: the same window Usage reads, its control in the tab strip. */
   range: Range;
-  setRange: (r: Range) => void;
 }) {
   // the clock ticks: reset countdowns and reading ages must not go stale.
   // It stops while a menu or a sheet covers the page (useOverlayInterval).
@@ -57,9 +55,16 @@ export default function InsightsView({
     // A failed account read is only missing names, and a failed forecast is
     // only missing the projection lines: windows fall back to the provider's
     // name either way, so neither takes the sections down with it.
+    let retry = 0;
     const load = () => {
       // a reply landing under an open menu would redraw the page beneath it
-      if (overlayOpen()) return;
+      // (a card on its way out counts as open): read the moment it is gone,
+      // not at the next five-minute tick
+      if (overlayOpen()) {
+        window.clearTimeout(retry);
+        retry = window.setTimeout(load, 400);
+        return;
+      }
       Promise.all([
         api.insights(range),
         api.accounts().then((r) => r.accounts).catch(() => null),
@@ -81,6 +86,7 @@ export default function InsightsView({
     return () => {
       dead = true;
       window.clearInterval(timer);
+      window.clearTimeout(retry);
     };
   }, [active, range, nonce]);
 
@@ -101,11 +107,7 @@ export default function InsightsView({
 
   return (
     <div className="view">
-      <div className="page-head">
-        <h1 className="page-title">Insights</h1>
-        <RangePicker range={range} onChange={setRange} />
-      </div>
-
+      <h1 className="sr-only">Insights</h1>
       {current ? (
         <>
           {error && (
@@ -134,17 +136,23 @@ export default function InsightsView({
         /* per-section skeletons that mirror the final shapes — no layout
            jump when the data lands */
         <div>
-          <h2 className="sec-title mb-3">Streaming quality</h2>
+          <h2 className="sec-title mb-1">Streaming quality</h2>
+          <div className="skeleton mb-3" style={{ height: 20, width: "min(560px, 100%)" }} />
           <div className="stack">
             <div className="skeleton" style={{ height: 328 }} />
             <div className="skeleton" style={{ height: 132 }} />
           </div>
-          <h2 className="sec-title mb-3 mt-10">Tool usage</h2>
+          <h2 className="sec-title mb-1 mt-5">Tool usage</h2>
+          <div className="skeleton mb-3" style={{ height: 20, width: "min(520px, 100%)" }} />
           <div className="stack">
             <div className="skeleton" style={{ height: 104 }} />
             <div className="skeleton" style={{ height: 262 }} />
           </div>
-          <h2 className="sec-title mb-3 mt-10">Plan limits</h2>
+          <div className="sec-head mt-5 mb-1">
+            <h2 className="sec-title">Plan limits</h2>
+            <span className="sec-note">Last 30 days</span>
+          </div>
+          <div className="skeleton mb-3" style={{ height: 20, width: "min(600px, 100%)" }} />
           <div className="stack">
             <div className="skeleton" style={{ height: 196 }} />
             <div className="skeleton" style={{ height: 132 }} />
@@ -160,7 +168,7 @@ function Body({ data, accounts, forecast, now }: { data: TrackingDepth; accounts
     <>
       {/* 1 · streaming quality — the gap chart leads the page. One line up
           front says how to read it; the section itself stays figures. */}
-      <section className="card-in">
+      <section>
         <h2 className="sec-title mb-1">Streaming quality</h2>
         <p className="sec-intro">
           How steadily each model streamed: p50 is the typical gap between tokens, p95 the worst stretch
@@ -169,7 +177,7 @@ function Body({ data, accounts, forecast, now }: { data: TrackingDepth; accounts
       </section>
 
       {/* 2 · tool usage — the totals, the leaderboard, the per-model breakdown */}
-      <section className="sec card-in" style={{ animationDelay: "40ms" }}>
+      <section className="sec">
         <h2 className="sec-title mb-1">Tool usage</h2>
         <p className="sec-intro">Tools the models called. Calls count every use; requests only the turns that used one</p>
         <ToolsSection tools={data.tools} />
@@ -178,7 +186,7 @@ function Body({ data, accounts, forecast, now }: { data: TrackingDepth; accounts
       {/* 3 · plan limits — the quota depth: current windows, their forecast,
           completed cycles and the change history. Always the retention
           horizon, whatever the range. */}
-      <section className="sec card-in" style={{ animationDelay: "80ms" }}>
+      <section className="sec">
         <div className="sec-head">
           <h2 className="sec-title">Plan limits</h2>
           <span className="sec-note">Last 30 days</span>

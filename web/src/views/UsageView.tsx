@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ApiError, api } from "../api/client";
 import { BOARD_FOLD_TOKENS, BOARD_PEEK_PX, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
-import { isAll, periodName, rangeKey, resolveWindow, sumRows, type Range, type Window } from "../lib/ranges";
+import { isAll, parseDay, periodName, rangeKey, resolveWindow, sumRows, type Range, type Window } from "../lib/ranges";
 import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
@@ -10,8 +10,7 @@ import { useBox } from "../charts/useMeasure";
 import { useOverlayInterval } from "../charts/overlay";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
-import { Empty, Figure, Fold, Glyph, ProviderIcon, QuotaWindowRow, RankRow, Segmented, StatStrip, Switch } from "../components/ui";
-import { RangePicker } from "../components/RangePicker";
+import { Dot, Empty, Fold, Glyph, KpiCard, MenuButton, QuotaWindowRow, RankRow, Segmented } from "../components/ui";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
 
@@ -49,6 +48,18 @@ type SummaryX = Summary & {
 
 type UsageArgs = Parameters<typeof api.usage>[0];
 
+/** The previous equal span, only when the store holds all of it: what the
+ *  KPI deltas are measured against. */
+interface Prev {
+  tokens: number;
+  requests: number;
+  errors: number;
+  /** Sum of every request's latency; the mean is this over `requests`. */
+  latencySum: number;
+  speed: number | null;
+  period: string;
+}
+
 /** Quota window label in people words. */
 function windowLabel(seconds: number): string {
   if (seconds === 18000) return "5-hour window";
@@ -69,7 +80,7 @@ interface QuotaWindowView {
 interface QuotaAccountView {
   id: string;
   name: string;
-  /** The pool provider — its mark heads the card. */
+  /** The pool provider — its dot heads the card. */
   provider: string;
   plan: string;
   windows: QuotaWindowView[];
@@ -101,20 +112,16 @@ function legacyWindow(l: LimitWindow, key: string): UsageWindow {
   };
 }
 
-/** One honest period-delta caption: "+12% from last 7 days". Neutral ink
- *  for tokens and latency — no celebration either way; the green and red
- *  stay reserved for health. Omitted unless the numbers are real. */
-function DeltaCaption({ cur, before, period }: { cur: number; before: number | undefined; period: string }) {
-  if (!before || before <= 0 || !period) return null;
+/** One honest period delta: the rounded change against the previous equal
+ *  window, and the caption that says what it compares with ("+12% from last
+ *  7 days"). Neutral for everything — no celebration either way; the green
+ *  and red stay reserved for health. Null unless the numbers are real: no
+ *  window to compare with, or nothing in it. */
+function delta(cur: number, before: number | null | undefined, period: string): { pct: number; text: string } | null {
+  if (before == null || !Number.isFinite(before) || before <= 0 || !period || !Number.isFinite(cur)) return null;
   const pct = Math.round(((cur - before) / before) * 100);
-  if (pct === 0) return <span className="whitespace-nowrap">Flat from {period}</span>;
-  const up = pct > 0;
-  return (
-    <span className="tnum whitespace-nowrap">
-      {up ? "+" : "−"}
-      {Math.abs(pct)}% from {period}
-    </span>
-  );
+  if (pct === 0) return { pct: 0, text: `Flat from ${period}` };
+  return { pct, text: `${pct > 0 ? "+" : "−"}${Math.abs(pct)}% from ${period}` };
 }
 
 /**
@@ -139,7 +146,7 @@ const KIND_BUCKET: Record<string, string> = {
   transient: "transient",
 };
 
-export default function UsageView({ range, setRange }: { range: Range; setRange: (r: Range) => void }) {
+export default function UsageView({ range, cumulative }: { range: Range; cumulative: boolean }) {
   // the clock ticks: a panel left open must not report yesterday's window.
   // It stops while a menu or a sheet covers the page and ticks once that
   // closes (useOverlayInterval): nothing re-renders under a fixed card.
@@ -163,9 +170,11 @@ export default function UsageView({ range, setRange }: { range: Range; setRange:
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [summary, setSummary] = useState<SummaryX | null>(null);
-  /** The previous equal span, only when the store holds all of it. "All" has
-   *  nothing upstream to compare against — no caption is shown there. */
-  const [prev, setPrev] = useState<{ tokens: number; speed: number | null; period: string } | null>(null);
+  const [prev, setPrev] = useState<Prev | null>(null);
+  /** The main chart's draw-in is the page's one reveal and plays once. The
+   *  body remounts on every range change (skeleton, then content), so the
+   *  flag that retires the draw lives here, above that cycle. */
+  const [drawn, setDrawn] = useState(false);
   const periodRef = useRef("");
 
   // accounts: the first read on mount, then every 30 s, paused while a popup
@@ -288,6 +297,9 @@ export default function UsageView({ range, setRange }: { range: Range; setRange:
         if (t.requests === 0) return;
         setPrev({
           tokens: t.in + t.out,
+          requests: t.requests,
+          errors: t.errors,
+          latencySum: t.latencySum,
           speed: t.latencySum > 0 ? t.out / (t.latencySum / 1000) : null,
           period: periodName(range, now),
         });
@@ -302,20 +314,7 @@ export default function UsageView({ range, setRange }: { range: Range; setRange:
 
   return (
     <div className="view">
-      {/* the header scrolls with the page: the title and the range. No
-          timezone or "updated" meta — the range trigger already says the window. */}
-      <div className="page-head">
-        <h1 className="page-title">Usage</h1>
-        <div className="head-tools">
-          {truncated && (
-            <span className="text-caption tnum text-warn" title="The store's row cap cut this result short: the totals are partial">
-              Partial data
-            </span>
-          )}
-          <RangePicker range={range} onChange={setRange} />
-        </div>
-      </div>
-
+      <h1 className="sr-only">Usage</h1>
       {error && !data ? (
         <div className="card">
           <Empty
@@ -332,20 +331,23 @@ export default function UsageView({ range, setRange }: { range: Range; setRange:
         /* per-card skeletons that mirror the final shapes — no layout jump
            when the data lands */
         <div>
-          <h2 className="sec-title mb-3">Overview</h2>
-          <div className="stack">
-            <div className="skeleton" style={{ height: 148 }} />
-            <div className="skeleton" style={{ height: 72 }} />
+          <h2 className="sec-title mb-2">Overview</h2>
+          <div className="kpi-grid">
+            {Array.from({ length: 5 }, (_, i) => (
+              <div key={i} className={`skeleton kpi-skel${i === 0 ? " kpi--lead" : ""}`} />
+            ))}
           </div>
-          <h2 className="sec-title mb-3 mt-10">Usage</h2>
-          <div className="skeleton" style={{ height: 392 }} />
+          <div className="skeleton mt-3" style={{ height: 384 }} />
           <div className="duo">
-            <div>
-              <h2 className="sec-title mb-3">Response time</h2>
-              <div className="skeleton" style={{ height: 264 }} />
+            <div className="sec span-7">
+              <h2 className="sec-title mb-2">Reliability</h2>
+              <div className="stack">
+                <div className="skeleton" style={{ height: 372 }} />
+                <div className="skeleton" style={{ height: 120 }} />
+              </div>
             </div>
-            <div>
-              <h2 className="sec-title mb-3">Quota</h2>
+            <div className="sec span-5">
+              <h2 className="sec-title mb-2">Quota</h2>
               <div className="stack">
                 <div className="skeleton" style={{ height: 128 }} />
                 <div className="skeleton" style={{ height: 128 }} />
@@ -359,7 +361,7 @@ export default function UsageView({ range, setRange }: { range: Range; setRange:
           {error && (
             <div role="status" className="banner banner--warn mb-4">
               <Glyph name="alert" />
-              <span className="flex-1 min-w-0 truncate">{error}</span>
+              <span className="flex-1 min-w-0">{error}</span>
               <button type="button" onClick={reload} className="btn btn-secondary btn-sm">
                 Retry
               </button>
@@ -369,12 +371,14 @@ export default function UsageView({ range, setRange }: { range: Range; setRange:
             win={win}
             range={range}
             dataStart={dataStart}
+            truncated={truncated}
             metric={metric}
             setMetric={setMetric}
             groupBy={groupBy}
             setGroupBy={setGroupBy}
             speedMetric={speedMetric}
             setSpeedMetric={setSpeedMetric}
+            cumulative={cumulative}
             data={data}
             accounts={accounts}
             accountsError={accountsError}
@@ -383,6 +387,8 @@ export default function UsageView({ range, setRange }: { range: Range; setRange:
             models={models}
             summary={summary}
             prev={prev}
+            draw={!drawn}
+            onDrawn={() => setDrawn(true)}
           />
         </>
       )}
@@ -396,12 +402,14 @@ function Body({
   win,
   range,
   dataStart,
+  truncated,
   metric,
   setMetric,
   groupBy,
   setGroupBy,
   speedMetric,
   setSpeedMetric,
+  cumulative,
   data,
   accounts,
   accountsError,
@@ -410,16 +418,23 @@ function Body({
   models,
   summary,
   prev,
+  draw,
+  onDrawn,
 }: {
   win: Window;
   range: Range;
   dataStart: number;
+  truncated: boolean;
   metric: Metric;
   setMetric: (m: Metric) => void;
   groupBy: "provider" | "model";
   setGroupBy: (g: "provider" | "model") => void;
   speedMetric: SpeedMetric;
   setSpeedMetric: (m: SpeedMetric) => void;
+  /** Cumulative graph: each series' running total over the selected range,
+   *  stacked. The switch lives in the tab strip (App); the caption that says
+   *  what the drawing shows stays with the chart. */
+  cumulative: boolean;
   data: Loaded;
   accounts: Account[] | null;
   accountsError: boolean;
@@ -427,14 +442,14 @@ function Body({
   keys: ApiKey[] | null;
   models: ModelInfo[] | null;
   summary: SummaryX | null;
-  prev: { tokens: number; speed: number | null; period: string } | null;
+  prev: Prev | null;
+  /** True while the main chart still owes the page its one draw-in. */
+  draw: boolean;
+  onDrawn: () => void;
 }) {
   const [modelsOpen, setModelsOpen] = useState(false);
   const [providersOpen, setProvidersOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
-  /** Cumulative graph: off by default, toggled from the Usage header line.
-   *  The running sum covers the selected range only. */
-  const [cumulative, setCumulative] = useState(false);
   const provRows = data.provider;
   const modelRows = data.model;
   const keyRows = data.key;
@@ -448,9 +463,12 @@ function Body({
   // output tokens per second of generation across the whole range — the same
   // measured figure the Speed section charts per model
   const speedAvg = totals.latencySum > 0 ? totals.out / (totals.latencySum / 1000) : null;
+  // the mean time a request took, end to end: the Speed chart's own
+  // "Response time" metric, over every request of the range
+  const meanLatency = totals.requests > 0 ? totals.latencySum / totals.requests : null;
 
   /* --- model catalog: model-family first (duplicate ids across catalogs
-       resolve to the family that owns the model), catalog as backup --- */
+        resolve to the family that owns the model), catalog as backup --- */
   const MODEL_FAMILY: [RegExp, string][] = [
     [/^glm/, "zai"],
     [/^deepseek/, "opencode-go"],
@@ -482,8 +500,8 @@ function Body({
   }, [models]);
 
   /* --- boards, all over the same rows as the cards. Model ids are deduped
-       across provider prefixes so pulse-alpha and opencode-go/pulse-alpha
-       land on one row. --- */
+        across provider prefixes so pulse-alpha and opencode-go/pulse-alpha
+        land on one row. --- */
   const dedupeModelKey = (id: string): string => id.replace(/^(opencode-go|openai|anthropic|zai|grok)\//, "");
   const modelBoardAll = mergeRows(modelRows.map((r) => ({ ...r, group: dedupeModelKey(r.group) })))
     .filter((r) => r.requests > 0 && tok(r) > 0);
@@ -492,7 +510,7 @@ function Body({
   const fav = byVolume[0];
 
   /* --- latency series selection: the top 4 models by range token share.
-       Automatic and honest: the four models the range actually used most. --- */
+        Automatic and honest: the four models the range actually used most. --- */
   const top4 = byVolume.slice(0, 4).map((r) => r.group);
   const seriesKeys: string[] = top4;
 
@@ -502,7 +520,7 @@ function Body({
   const providerBoard = mergeRows(provRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const providerSum = providerBoard.reduce((s, r) => s + tok(r), 0);
   /* --- first view: every row over its board's token floor in the selected
-       range; the rest folds behind the fade. --- */
+        range; the rest folds behind the fade. --- */
   const modelFold = foldBoard(modelBoard, {
     tokensOf: tok,
     floor: BOARD_FOLD_TOKENS.model,
@@ -515,7 +533,7 @@ function Body({
   const scopeName = (id: string): string => displayAccountScope(id, accountById.get(id)?.label);
 
   /* --- api keys: one board from the key list, traffic joined in. Revoked
-       and disabled keys collapse; usage rows without a key entry fall back. */
+        and disabled keys collapse; usage rows without a key entry fall back. */
   const usageKeyRows = mergeRows(keyRows).filter((r) => r.requests > 0);
   const keyMeta = new Map((keys ?? []).map((k) => [k.name, k]));
   const keysBoard: { group: string; lastUsed: string; scope: string; tok: number }[] = (() => {
@@ -535,6 +553,8 @@ function Body({
     });
     return fromList.sort((a, b) => b.tok - a.tok || a.group.localeCompare(b.group));
   })();
+  // every key's track is a share of the busiest key's traffic
+  const keyTop = keysBoard.reduce((m, k) => Math.max(m, k.tok), 0);
   const activeKeys = keysBoard.filter((k) => {
     const meta = keyMeta.get(k.group);
     return keys === null || !meta?.disabled;
@@ -559,7 +579,7 @@ function Body({
       <RankRow
         key={r.group || "unknown"}
         icon={prov}
-        title={r.group || "Unknown"}
+        title={<span title={r.group || "Unknown"}>{r.group || "Unknown"}</span>}
         meta={`${fmtInt(r.requests)} req`}
         value={fmtCompact(tok(r))}
         share={modelTokensSum ? tok(r) / modelTokensSum : 0}
@@ -595,8 +615,8 @@ function Body({
   };
 
   /* --- quota: every account that reports windows. Polled reporters keep
-       all real windows (OpenCode Go: Rolling/Weekly/Monthly); Codex keeps
-       its header pair; legacy records still parse. --- */
+        all real windows (OpenCode Go: Rolling/Weekly/Monthly); Codex keeps
+        its header pair; legacy records still parse. --- */
   const windowViews = (w: UsageWindow): QuotaWindowView => ({
     key: w.key || w.label,
     label: w.label || windowLabel(w.window_seconds ?? 0),
@@ -642,7 +662,7 @@ function Body({
   const cursorDisconnected = cursorReport ? !cursorReport.connected && cursorReport.windows.length === 0 : false;
 
   /* --- failures by kind: cancel folds into client, quota reads as the 429
-       rate limit it is; zeros and duplicates never render --- */
+        rate limit it is; zeros and duplicates never render --- */
   const errAgg = new Map<string, number>();
   for (const r of errRows) {
     if (r.errors <= 0) continue;
@@ -673,9 +693,42 @@ function Body({
     win.bucket === "hour"
       ? String(Math.floor(Date.parse(r.bucket) / 3600_000))
       : localDayKey(new Date(r.bucket));
+  // the last bucket is still filling in while the window ends inside it
+  // (today on a day range, the running hour on a short custom span)
+  const last = groups[groups.length - 1];
+  const lastEnd = last
+    ? win.bucket === "hour"
+      ? (Number(last.key) + 1) * 3600_000
+      : parseDay(last.key).getTime() + 86400_000
+    : 0;
+  const partial = lastEnd > win.to.getTime() ? 1 : 0;
+
+  /* --- the KPI strip: each metric's own series over the range's buckets --- */
+  const bucketIndex = new Map(groups.map((g, i) => [g.key, i]));
+  const seriesOf = (fold: (acc: number, r: Row) => number, rows: Row[] = provRows) => {
+    const out = groups.map(() => 0);
+    for (const r of rows) {
+      const i = bucketIndex.get(keyOf(r));
+      if (i !== undefined) out[i] = fold(out[i], r);
+    }
+    return out;
+  };
+  const tokensSeries = seriesOf((s, r) => s + tok(r));
+  const requestsSeries = seriesOf((s, r) => s + r.requests);
+  const errorsSeries = seriesOf((s, r) => s + r.errors);
+  const latencySeries = seriesOf((s, r) => s + r.latency_ms_sum).map((lat, i) => (requestsSeries[i] > 0 ? lat / requestsSeries[i] : null));
+  // models with traffic in each bucket, from the deduped model rows
+  const modelsSeen = groups.map(() => new Set<string>());
+  for (const r of modelBoardAll) {
+    const i = bucketIndex.get(keyOf(r));
+    if (i !== undefined) modelsSeen[i].add(r.group);
+  }
+  const modelsSeries = modelsSeen.map((s) => s.size);
+  const period = prev?.period ?? "";
+
   /* --- per-model chart gating: models under 1M tokens in the selected
-       range stay out of the Usage chart. The Models board and the latency
-       series keep their own rules. --- */
+        range stay out of the Usage chart. The Models board and the latency
+        series keep their own rules. --- */
   const modelChartSource = data.model.map((r) => ({ ...r, group: dedupeModelKey(r.group) }));
   const modelChartGroups = eligibleModelGroups(modelChartSource, {
     groupOf: (r) => r.group,
@@ -701,27 +754,64 @@ function Body({
           pick,
         );
 
+  // each series' range total: the figure beside its name in the legend
+  const valueFmt = metric === "tokens" ? fmtCompact : fmtInt;
+  const legendTotals = chartStacks.map((st) => st.values.reduce<number>((s, v) => s + (v ?? 0), 0));
+
   /* --- cumulative toggle: each series' running total over the selected
-       range, stacked — the chart's top edge is the range total and the
-       y-axis/tooltip follow those values. Never a fake full-store total. --- */
+        range, stacked — the chart's top edge is the range total and the
+        y-axis/tooltip follow those values. Never a fake full-store total. --- */
   const shownStacks = cumulative ? cumulativeStacks(chartStacks) : chartStacks;
   const shownTotal = cumulativeTotal(chartStacks);
+  const chartEmpty = chartStacks.every((st) => st.values.every((v) => v == null || v === 0));
 
   /* --- model speed lines: latency / first token / tokens-per-second. The
-       series are the top-4 models by range volume. --- */
+        series are the top-4 models by range volume. Each line's legend
+        figure is the same metric over the whole range, measured the same
+        way (sums over sums, never an average of averages). --- */
   const speedFmt = speedMetric === "tok/s" ? (v: number) => `${fmtCompact(v)}/s` : fmtMs;
-  const speedLines: Line[] = (() => {
+  /** One bucket's (or the whole range's) value for the metric on show: a
+   *  request with nothing measured is no data, never an instant reply. */
+  const measure = (lat: number, req: number, ttft: number, ttftN: number, output: number): number | null => {
+    if (req === 0) return null;
+    if (speedMetric === "latency") return lat / req;
+    // both averages divide by the rows that actually measured, never by all
+    if (speedMetric === "ttft") return ttftN > 0 ? ttft / ttftN : null;
+    // The API does not provide output or latency for only TTFT-bearing
+    // requests. This is output per end-to-end second across all requests.
+    return lat > 0 ? output / (lat / 1000) : null;
+  };
+  const speedLines: (Line & { avg: number | null })[] = (() => {
     if (totals.requests === 0 || groups.length < 2) return [];
-    return seriesKeys.map((key) => {
-      const rows = modelRows.filter((r) => dedupeModelKey(r.group) === key);
-      const values = groups.map((g) => {
+    return seriesKeys
+      .map((key) => {
+        const rows = modelRows.filter((r) => dedupeModelKey(r.group) === key);
+        const values = groups.map((g) => {
+          let lat = 0;
+          let req = 0;
+          let ttft = 0;
+          let ttftN = 0;
+          let output = 0;
+          for (const r of rows) {
+            if (keyOf(r) !== g.key) continue;
+            lat += r.latency_ms_sum;
+            req += r.requests;
+            output += r.output_tokens;
+            const n = ttftCountOf(r);
+            if (n > 0) {
+              ttft += r.ttft_ms_sum;
+              ttftN += n;
+            }
+          }
+          return measure(lat, req, ttft, ttftN, output);
+        });
+        // the whole range, measured exactly as each bucket is
         let lat = 0;
         let req = 0;
         let ttft = 0;
         let ttftN = 0;
         let output = 0;
         for (const r of rows) {
-          if (keyOf(r) !== g.key) continue;
           lat += r.latency_ms_sum;
           req += r.requests;
           output += r.output_tokens;
@@ -731,259 +821,323 @@ function Body({
             ttftN += n;
           }
         }
-        if (req === 0) return null;
-        if (speedMetric === "latency") return lat / req;
-        // both averages divide by the rows that actually measured, never by all
-        if (speedMetric === "ttft") return ttftN > 0 ? ttft / ttftN : null;
-        // The API does not provide output or latency for only TTFT-bearing
-        // requests. This is output per end-to-end second across all requests.
-        return lat > 0 ? output / (lat / 1000) : null;
-      });
-      return {
-        key,
-        label: tailCode(key) || "Unknown",
-        color: providerColor(providerForModel(key)),
-        icon: providerForModel(key),
-        values,
-      };
-    }).sort(
-      (a, b) =>
-        providerOrder(providerForModel(a.key)) - providerOrder(providerForModel(b.key)) ||
-        b.values.reduce<number>((s, v) => s + (v ?? 0), 0) - a.values.reduce<number>((s, v) => s + (v ?? 0), 0),
-    );
+        return {
+          key,
+          label: tailCode(key) || "Unknown",
+          color: providerColor(providerForModel(key)),
+          icon: providerForModel(key),
+          values,
+          avg: measure(lat, req, ttft, ttftN, output),
+        };
+      })
+      .sort(
+        (a, b) =>
+          providerOrder(providerForModel(a.key)) - providerOrder(providerForModel(b.key)) ||
+          b.values.reduce<number>((s, v) => s + (v ?? 0), 0) - a.values.reduce<number>((s, v) => s + (v ?? 0), 0),
+      );
   })();
 
   const speedTitle =
     speedMetric === "latency" ? "Response time" : speedMetric === "ttft" ? "Time to first token" : "Output per second";
+  const today = summary?.today;
+  const visibleModels = models?.filter((m) => m.visible).length ?? 0;
+
+  /* --- quota: one card per account, one line per real usage window. The
+        depth (forecast, cycles, change history) lives in Insights. --- */
+  const quota = (
+    <>
+      {quotaReported.length === 0 && !cursorDisconnected ? (
+        <div className="card">
+          <p className="row text-footnote text-ink-2">No quota reported</p>
+        </div>
+      ) : (
+        <div className="quota-grid quota-grid--pair">
+          {quotaReported.map((q) => (
+            <QuotaCard key={q.id} account={q} />
+          ))}
+          {cursorDisconnected && (
+            <div className="card quota-card">
+              <div className="quota-card-head">
+                <span className="quota-card-title">
+                  <Dot color={providerColor("other")} />
+                  <span className="quota-card-name">Cursor</span>
+                </span>
+              </div>
+              <p className="text-footnote text-ink-2">Not connected, no usage reporter</p>
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+  const quotaHead = (
+    <div className="sec-head">
+      <h2 className="sec-title">Quota</h2>
+      {accountsError && (
+        <span role="status" className="sec-note text-warn flex items-center gap-1">
+          <Glyph name="alert" />
+          Stale reading
+        </span>
+      )}
+    </div>
+  );
 
   return (
     <div>
-      {/* 1 · overview — today, the two figures the range is judged by, and
-          the failures ledger: everything read at a glance, in one place. */}
-      <section className="card-in">
-        <h2 className="sec-title mb-3">Overview</h2>
-        <div className="stack">
-          <div className="card">
-            <div className="overview">
-              <div className="overview-hero">
-                <Figure
-                  label="Tokens"
-                  value={fmtCompact(tokenTotal)}
-                  sub={
-                    <span className="flex flex-col gap-0" title={`tokens: ${fmtCompact(tokenTotal)}${totals.cached > 0 ? `, ${fmtPct(totals.cached, tokenTotal, 1)} cached` : ""}${fav ? `, top model ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)})` : ""}`}>
-                      <DeltaCaption cur={tokenTotal} before={prev?.tokens} period={prev?.period ?? ""} />
-                      {totals.cached > 0 && (
-                        <span className="whitespace-nowrap" title={`${fmtCompact(freshTokens)} uncached`}>
-                          {fmtPct(totals.cached, tokenTotal, 1)} cached
-                        </span>
-                      )}
-                      {fav && (
-                        <span className="whitespace-nowrap" title={`Top model: ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)} of tokens)`}>
-                          Top {tailCode(fav.group)} · {fmtPct(tok(fav), modelTokensSum, 0)}
-                        </span>
-                      )}
-                    </span>
-                  }
-                />
-                <Figure
-                  label="Speed"
-                  value={speedAvg == null ? "—" : `${fmtCompact(speedAvg)}/s`}
-                  sub={
-                    <span className="flex flex-col gap-0" title="Output tokens per second of generation across the range. TTFT is the time to the first token">
-                      <DeltaCaption cur={speedAvg ?? 0} before={prev?.speed ?? undefined} period={prev?.period ?? ""} />
-                      <span className="whitespace-nowrap" title="Time to first token">
-                        TTFT {ttftAvg == null ? "—" : fmtMs(ttftAvg)}
-                      </span>
-                    </span>
-                  }
-                />
-              </div>
-              <div className="overview-today">
-                <TodayStrip summary={summary} />
-              </div>
-            </div>
-            <div className="list-foot list-foot--line tnum">
-              {fmtInt(modelBoard.length)} models with traffic
-              {models && models.length > 0
-                ? ` · ${fmtInt(models.filter((m) => m.visible).length)} of ${fmtInt(models.length)} enabled`
-                : ""}
-            </div>
-          </div>
-
-          {/* failures by kind — headed, period-scoped, totals up front; zero and
-              duplicate rows never appear. Collapsed to the first rows with a
-              fade; expands in place. */}
-          {totals.errors > 0 && <ErrorsCard kindRows={kindRows.filter((r) => r.errors > 0)} total={totals.errors} requests={totals.requests} />}
+      {/* 1 · overview — the range in five figures, each over its own series. */}
+      <section>
+        <div className="sec-head">
+          <h2 className="sec-title">Overview</h2>
+          {truncated && (
+            <span role="status" className="text-caption tnum text-warn" title="The store's row cap cut this result short: the totals are partial">
+              Partial data
+            </span>
+          )}
+        </div>
+        <div className="kpi-grid">
+          <KpiCard
+            lead
+            label="Tokens"
+            figure={fmtCompact(tokenTotal)}
+            delta={delta(tokenTotal, prev?.tokens, period)}
+            caption={
+              <>
+                {totals.cached > 0 && (
+                  <span title={`${fmtCompact(freshTokens)} uncached`}>
+                    {fmtPct(totals.cached, tokenTotal, 1)} cached
+                  </span>
+                )}
+                {fav && (
+                  <span title={`Top model: ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)} of tokens)`}>
+                    Top {tailCode(fav.group)} · {fmtPct(tok(fav), modelTokensSum, 0)}
+                  </span>
+                )}
+                {today && (
+                  <span title="Tokens so far today (UTC day)">
+                    Today {fmtCompact(today.tokens_in + today.tokens_out)}
+                  </span>
+                )}
+              </>
+            }
+            series={tokensSeries}
+            partial={partial}
+          />
+          <KpiCard
+            label="Requests"
+            figure={fmtInt(totals.requests)}
+            delta={delta(totals.requests, prev?.requests, period)}
+            caption={
+              <>
+                {today && (
+                  <span title="Requests so far today (UTC day)">Today {fmtInt(today.requests)}</span>
+                )}
+                {summary && <span title="Requests in the last minute">{fmtInt(summary.requests_per_minute)} req/min</span>}
+              </>
+            }
+            series={requestsSeries}
+            partial={partial}
+          />
+          <KpiCard
+            label="Response time"
+            figure={meanLatency == null ? "—" : fmtMs(meanLatency)}
+            delta={meanLatency == null ? null : delta(meanLatency, prev && prev.requests > 0 ? prev.latencySum / prev.requests : null, period)}
+            caption={
+              <>
+                <span title="Time to first token">TTFT {ttftAvg == null ? "—" : fmtMs(ttftAvg)}</span>
+                <span title="Output tokens per second of generation across the range">
+                  Speed {speedAvg == null ? "—" : `${fmtCompact(speedAvg)}/s`}
+                </span>
+              </>
+            }
+            series={latencySeries}
+            partial={partial}
+          />
+          <KpiCard
+            label="Models"
+            figure={fmtInt(modelBoard.length)}
+            caption={
+              models && models.length > 0 ? (
+                <span title={`${fmtInt(modelBoard.length)} models with traffic`}>
+                  {fmtInt(visibleModels)} of {fmtInt(models.length)} enabled
+                </span>
+              ) : (
+                <span title={`${fmtInt(modelBoard.length)} models with traffic`}>with traffic</span>
+              )
+            }
+            series={modelsSeries}
+            partial={partial}
+          />
+          <KpiCard
+            label="Failures"
+            figure={fmtInt(totals.errors)}
+            delta={delta(totals.errors, prev?.errors, period)}
+            caption={
+              <>
+                <span>{fmtPct(totals.errors, totals.requests, 1)} of requests</span>
+                {today && (
+                  <span title="Errors so far today (UTC day)">Today {fmtInt(today.errors)}</span>
+                )}
+              </>
+            }
+            series={errorsSeries}
+            partial={partial}
+          />
         </div>
       </section>
 
-      {/* 2 · usage — the main chart in a card, its two selectors beside the
-          title on a desk and on their own row on a phone. */}
-      <section className="sec card-in" style={{ animationDelay: "40ms" }}>
-        <div className="sec-head flex-wrap">
-          <h2 className="sec-title">Usage</h2>
-          {/* the cumulative toggle: beside the selectors on a desk, and on a
-              phone up on the title line so the wide segmented controls keep
-              the row below to themselves */}
-          <div className="cum-toggle text-footnote text-ink-2">
-            Cumulative
-            <Switch checked={cumulative} onChange={setCumulative} label="Cumulative graph" />
-          </div>
-          <div className="head-tools flex-wrap">
-            <div className="seg-row">
-              <Segmented
-                ariaLabel="Series"
-                options={[
+      {/* 2 · the main chart, the whole row: its two selectors in the head,
+          its key as chips above the plot. */}
+      <div className="card chart-card mt-3">
+        <div className="card-head">
+          <div className="card-title">{metric === "tokens" ? "Tokens" : "Requests"} over time</div>
+          <div className="card-tools">
+            <div className="groupby">
+              <span>Group by</span>
+              <MenuButton
+                ariaLabel="Group by"
+                caret="select"
+                items={[
                   { value: "provider", label: "Provider" },
                   { value: "model", label: "Model" },
                 ]}
                 value={groupBy}
-                onChange={setGroupBy}
-              />
-              <Segmented
-                ariaLabel="Metric"
-                options={[
-                  { value: "tokens", label: "Tokens" },
-                  { value: "requests", label: "Requests" },
-                ]}
-                value={metric}
-                onChange={setMetric}
+                onChange={(v) => setGroupBy(v as "provider" | "model")}
               />
             </div>
+            <Segmented
+              ariaLabel="Metric"
+              options={[
+                { value: "tokens", label: "Tokens" },
+                { value: "requests", label: "Requests" },
+              ]}
+              value={metric}
+              onChange={setMetric}
+            />
           </div>
         </div>
-        <ChartCard>
-          {chartStacks.every((st) => st.values.every((v) => v == null || v === 0)) ? (
-            <Empty
-              note={
-                groupBy === "model" && modelChartSource.length > 0
-                  ? `No model over ${fmtCompact(MODEL_CHART_TOKEN_THRESHOLD)} tokens in this range`
-                  : "No traffic in this window"
-              }
-            />
-          ) : (
-            <>
-              {/* legend above the plot: the key stays visible even when a
-                  phone screen ends mid-chart */}
-              <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-caption text-ink-2">
-                {chartStacks.map((st) => (
-                  <span key={st.key} className="flex items-center gap-2">
-                    <ProviderIcon provider={st.icon ?? "other"} size={12} color={st.color} />
-                    {st.label}
-                  </span>
-                ))}
-              </div>
-              {cumulative && (
-                <p className="text-caption text-ink-3 mb-1">
-                  Running total, ends at {metric === "tokens" ? fmtCompact(shownTotal) : fmtInt(shownTotal)}
-                </p>
-              )}
+        {chartEmpty ? (
+          <Empty
+            note={
+              groupBy === "model" && modelChartSource.length > 0
+                ? `No model over ${fmtCompact(MODEL_CHART_TOKEN_THRESHOLD)} tokens in this range`
+                : "No traffic in this window"
+            }
+          />
+        ) : (
+          <>
+            <div className="legend">
+              {chartStacks.map((st, i) => (
+                <span key={st.key}>
+                  <Dot color={st.color} />
+                  <span className="legend-name">{st.label}</span>
+                  <span className="legend-value tnum">{valueFmt(legendTotals[i])}</span>
+                </span>
+              ))}
+            </div>
+            {cumulative && (
+              <p className="legend-note">
+                Running total, ends at {metric === "tokens" ? fmtCompact(shownTotal) : fmtInt(shownTotal)}
+              </p>
+            )}
+            <div className="mt-3">
               <UsageChart
                 groups={groups}
                 stacks={shownStacks}
-                valueFmt={metric === "tokens" ? fmtCompact : fmtInt}
+                valueFmt={valueFmt}
                 ariaLabel={`${cumulative ? "cumulative " : ""}${metric} by ${groupBy} for the selected range`}
-              />
-            </>
-          )}
-        </ChartCard>
-      </section>
-
-      {/* 3 + 4 · response time beside quota — a wide chart next to a narrow
-          list of meters. The lines are keyed by the legend row above the
-          plot; the plot itself keeps the whole card width. */}
-      <div className="duo">
-        {speedLines.length > 0 && (
-          <section className="sec sec--fill span-7 card-in" style={{ animationDelay: "80ms" }}>
-            <div className="sec-head flex-wrap">
-              <h2 className="sec-title">{speedTitle}</h2>
-              <Segmented
-                ariaLabel="Speed metric"
-                options={[
-                  { value: "latency", label: "Latency" },
-                  { value: "ttft", label: "TTFT" },
-                  { value: "tok/s", label: "Output/s" },
-                ]}
-                value={speedMetric}
-                onChange={setSpeedMetric}
+                partial={partial}
+                draw={draw}
+                onDrawn={onDrawn}
               />
             </div>
-            <ChartCard>
-              {speedMetric === "ttft" && <p className="text-caption text-ink-3 mb-2">May include non-streaming samples</p>}
-              {/* the key, same row style as the Usage chart's: the plot below
-                  keeps the whole card width for its lines */}
-              <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-caption text-ink-2">
-                {speedLines.map((line) => {
-                  const measured = line.values.some((v) => typeof v === "number" && Number.isFinite(v));
-                  return (
-                    <span
-                      key={line.key}
-                      className="flex items-center gap-2"
-                      style={{ opacity: measured ? 1 : 0.5 }}
-                      title={measured ? undefined : `${line.label}: no data in this range`}
-                    >
-                      <ProviderIcon provider={line.icon ?? "other"} size={12} color={line.color} />
-                      {line.label}
-                    </span>
-                  );
-                })}
-              </div>
-              <SpeedChart
-                groups={groups}
-                lines={speedLines}
-                valueFmt={speedFmt}
-                ariaLabel={`${speedMetric === "ttft" ? "TTFT" : speedMetric} per model over the window`}
-              />
-            </ChartCard>
-          </section>
+          </>
         )}
+      </div>
 
-        {/* 4 · quota — one card per account, one line per real usage window.
-            The depth (forecast, cycles, change history) lives in Insights. */}
-        <section className="sec span-5 card-in" style={{ animationDelay: "120ms" }}>
-          <div className="sec-head">
-            <h2 className="sec-title">Quota</h2>
-            {accountsError && (
-              <span role="status" className="sec-note text-warn flex items-center gap-1">
-                <Glyph name="alert" />
-                Stale reading
-              </span>
-            )}
-          </div>
-          {quotaReported.length === 0 && !cursorDisconnected ? (
-            <div className="card">
-              <p className="row text-footnote text-ink-2">No quota reported</p>
-            </div>
-          ) : (
-            <div className="quota-grid quota-grid--pair">
-              {quotaReported.map((q) => (
-                <QuotaCard key={q.id} account={q} />
-              ))}
-              {cursorDisconnected && (
-                <div className="card quota-card">
-                  <div className="quota-card-head">
-                    <span className="quota-card-title">
-                      <span className="quota-card-name">Cursor</span>
-                    </span>
+      {/* 3 + 4 · reliability beside quota — a wide chart and the failures
+          ledger next to a column of meters. */}
+      {speedLines.length > 0 || totals.errors > 0 ? (
+        <div className="duo">
+          <section className="sec span-7">
+            <h2 className="sec-title mb-2">Reliability</h2>
+            <div className="stack">
+              {speedLines.length > 0 && (
+                <div className="card chart-card">
+                  <div className="card-head">
+                    <div className="card-title">{speedTitle}</div>
+                    <div className="card-tools">
+                      <Segmented
+                        ariaLabel="Speed metric"
+                        options={[
+                          { value: "latency", label: "Latency" },
+                          { value: "ttft", label: "TTFT" },
+                          { value: "tok/s", label: "Output/s" },
+                        ]}
+                        value={speedMetric}
+                        onChange={setSpeedMetric}
+                      />
+                    </div>
                   </div>
-                  <p className="text-footnote text-ink-2">Not connected, no usage reporter</p>
+                  {/* the key, same row style as the Usage chart's: the plot
+                      below keeps the whole card width for its lines */}
+                  <div className="legend">
+                    {speedLines.map((line) => {
+                      const measured = line.values.some((v) => typeof v === "number" && Number.isFinite(v));
+                      return (
+                        <span
+                          key={line.key}
+                          style={measured ? undefined : { color: "var(--color-ink-3)" }}
+                          title={measured ? undefined : `${line.label}: no data in this range`}
+                        >
+                          <Dot color={line.color} />
+                          <span className="legend-name">{line.label}</span>
+                          {measured && line.avg != null && <span className="legend-value tnum">{speedFmt(line.avg)}</span>}
+                        </span>
+                      );
+                    })}
+                  </div>
+                  {speedMetric === "ttft" && <p className="legend-note">May include non-streaming samples</p>}
+                  <div className="mt-3">
+                    <SpeedChart
+                      groups={groups}
+                      lines={speedLines}
+                      valueFmt={speedFmt}
+                      ariaLabel={`${speedMetric === "ttft" ? "TTFT" : speedMetric} per model over the window`}
+                      partial={partial}
+                    />
+                  </div>
                 </div>
               )}
+              {/* failures by kind — headed, period-scoped, totals up front;
+                  zero and duplicate rows never appear. Collapsed to the first
+                  rows with a fade; expands in place. */}
+              {totals.errors > 0 && <ErrorsCard kindRows={kindRows.filter((r) => r.errors > 0)} total={totals.errors} requests={totals.requests} />}
             </div>
-          )}
+          </section>
+          <section className="sec span-5">
+            {quotaHead}
+            {quota}
+          </section>
+        </div>
+      ) : (
+        <section className="sec">
+          {quotaHead}
+          {quota}
         </section>
-      </div>
+      )}
 
       {/* 5 · models + providers — one row, one row component. */}
       <div className="duo">
-        <section className="sec span-7 card-in" style={{ animationDelay: "160ms" }}>
-          <h2 className="sec-title mb-3">Models</h2>
+        <section className="sec span-7">
           {modelBoard.length === 0 ? (
             <div className="card">
               <Empty note="No traffic in this window" />
             </div>
           ) : (
-            <div className="card list-cq">
+            <div className="card barlist list-cq">
+              <div className="list-head">
+                <span>Top models</span>
+              </div>
               {modelFold.shown.map(modelRow)}
               {modelFold.hidden.length > 0 && (
                 <Fold
@@ -1001,14 +1155,16 @@ function Body({
           )}
         </section>
 
-        <section className="sec span-5 card-in" style={{ animationDelay: "160ms" }}>
-          <h2 className="sec-title mb-3">Providers</h2>
+        <section className="sec span-5">
           {providerBoard.length === 0 ? (
             <div className="card">
               <Empty note="No traffic in this window" />
             </div>
           ) : (
-            <div className="card list-cq">
+            <div className="card barlist list-cq">
+              <div className="list-head">
+                <span>Top providers</span>
+              </div>
               {providerFold.shown.map(providerRow)}
               {providerFold.hidden.length > 0 && (
                 <Fold
@@ -1029,14 +1185,16 @@ function Body({
 
       {/* 6 + 7 · accounts, and the keys that traffic came in on. */}
       <div className="duo">
-        <section className="sec span-7 card-in" style={{ animationDelay: "200ms" }}>
-          <h2 className="sec-title mb-3">Accounts</h2>
+        <section className="sec span-7">
           {accountBoard.length === 0 ? (
             <div className="card">
               <Empty note="No traffic in this window" />
             </div>
           ) : (
-            <div className="card list-cq">
+            <div className="card barlist list-cq">
+              <div className="list-head">
+                <span>Top accounts</span>
+              </div>
               {accountFold.shown.map(accountRow)}
               {accountFold.hidden.length > 0 && (
                 <Fold
@@ -1054,16 +1212,18 @@ function Body({
           )}
         </section>
 
-        <section className="sec span-5 card-in" style={{ animationDelay: "200ms" }}>
-          <h2 className="sec-title mb-3">API keys</h2>
+        <section className="sec span-5">
           {activeKeys.length === 0 && revokedKeys.length === 0 ? (
             <div className="card">
               <Empty note="No keys yet. Machines need one to send traffic" />
             </div>
           ) : (
-            <div className="card">
+            <div className="card barlist list-cq">
+              <div className="list-head">
+                <span>Top keys</span>
+              </div>
               {(showAllKeys ? activeKeys : activeKeys.slice(0, KEYS_PREVIEW)).map((r) => (
-                <KeyRow key={r.group || "unknown"} name={displayKeyName(r.group)} lastUsed={r.lastUsed} scope={r.scope} />
+                <KeyRow key={r.group || "unknown"} row={r} top={keyTop} />
               ))}
               {activeKeys.length > KEYS_PREVIEW && (
                 <button onClick={() => setShowAllKeys((v) => !v)} className="link-btn">
@@ -1076,9 +1236,7 @@ function Body({
                 </button>
               )}
               {showRevokedKeys &&
-                revokedKeys.map((r) => (
-                  <KeyRow key={r.group || "unknown"} name={displayKeyName(r.group)} lastUsed={r.lastUsed} scope={r.scope} revoked />
-                ))}
+                revokedKeys.map((r) => <KeyRow key={r.group || "unknown"} row={r} top={keyTop} revoked />)}
               <p className="list-foot list-foot--line">Revoke and enable live in Settings. This list reads traffic only</p>
             </div>
           )}
@@ -1090,12 +1248,6 @@ function Body({
 
 /* ---------- pieces ---------- */
 
-/** A card that holds a chart, and measures the room it has so the plot can
- *  be as tall as the width allows (and no taller than it needs). */
-function ChartCard({ children }: { children: ReactNode }) {
-  return <div className="card body-pad">{children}</div>;
-}
-
 /** A plot fills whatever CSS gives `.chart-fill`: a share of the width on
  *  its own, or the whole height beside a taller column (see index.css). */
 function Plot({ children }: { children: (height: number) => ReactNode }) {
@@ -1103,47 +1255,78 @@ function Plot({ children }: { children: (height: number) => ReactNode }) {
   return <div ref={ref} className="chart-fill">{children(Math.max(140, height))}</div>;
 }
 
-function UsageChart({ groups, stacks, valueFmt, ariaLabel }: {
+function UsageChart({
+  groups,
+  stacks,
+  valueFmt,
+  ariaLabel,
+  partial,
+  draw,
+  onDrawn,
+}: {
   groups: { key: string; label: string }[];
   stacks: Stack[];
   valueFmt: (n: number) => string;
   ariaLabel: string;
+  partial: number;
+  draw: boolean;
+  onDrawn: () => void;
 }) {
   return (
     <Plot>
       {(height) => (
-        <StackChart groups={groups} stacks={stacks} height={height} valueFmt={valueFmt} mode="stack" ariaLabel={ariaLabel} />
+        <StackChart
+          groups={groups}
+          stacks={stacks}
+          height={height}
+          valueFmt={valueFmt}
+          mode="stack"
+          ariaLabel={ariaLabel}
+          partial={partial}
+          draw={draw}
+          onDrawn={onDrawn}
+        />
       )}
     </Plot>
   );
 }
 
-function SpeedChart({ groups, lines, valueFmt, ariaLabel }: {
+function SpeedChart({
+  groups,
+  lines,
+  valueFmt,
+  ariaLabel,
+  partial,
+}: {
   groups: { key: string; label: string }[];
   lines: Line[];
   valueFmt: (n: number) => string;
   ariaLabel: string;
+  partial: number;
 }) {
   return (
     <Plot>
-      {(height) => <LineChart groups={groups} lines={lines} height={height} valueFmt={valueFmt} ariaLabel={ariaLabel} />}
+      {(height) => (
+        <LineChart groups={groups} lines={lines} height={height} valueFmt={valueFmt} ariaLabel={ariaLabel} partial={partial} />
+      )}
     </Plot>
   );
 }
 
-/** A key as one list row: its name, then when it was last used and what it
- *  can reach — the same two-line row as an account or an environment, so
- *  the three lists read alike on a desk and on a phone. */
-function KeyRow({ name, lastUsed, scope, revoked }: { name: string; lastUsed: string; scope: string; revoked?: boolean }) {
+/** A key as one bar-list row: its name, then when it was last used and what
+ *  it can reach, and the traffic it carried (its track is a share of the
+ *  busiest key's). */
+function KeyRow({ row, top, revoked }: { row: { group: string; lastUsed: string; scope: string; tok: number }; top: number; revoked?: boolean }) {
+  const name = displayKeyName(row.group);
   return (
-    <div className={`row ${revoked ? "opacity-60" : ""}`}>
-      <span className="row-main">
-        <span className="row-title" title={name}>{name}</span>
-        <span className="row-sub">
-          {lastUsed === "never" || lastUsed === "—" ? `Used ${lastUsed}` : `Used ${lastUsed}`} · {scope}
-        </span>
-      </span>
-    </div>
+    <RankRow
+      className={revoked ? "rank-row--muted" : ""}
+      title={name}
+      sub={`Used ${row.lastUsed} · ${row.scope}`}
+      value={row.tok > 0 ? fmtCompact(row.tok) : "—"}
+      share={top > 0 ? row.tok / top : 0}
+      bar
+    />
   );
 }
 
@@ -1152,10 +1335,10 @@ function KeyRow({ name, lastUsed, scope, revoked }: { name: string; lastUsed: st
 /** Collapsed-height rows before the fade hides the rest. */
 const ERRORS_COLLAPSED_PX = 92;
 
-/** The failures ledger: every kind on one line with its count and its share
- *  of the failures, collapsed behind the fade and expanding in place. Three
- *  kinds or fewer fit the collapsed height whole, so only a longer ledger
- *  gets the toggle. */
+/** The failures ledger as a bar list: every kind on one line, its count, and
+ *  a track proportional to the worst kind — collapsed behind the fade and
+ *  expanding in place. Three kinds or fewer fit the collapsed height whole,
+ *  so only a longer ledger gets the toggle. */
 function ErrorsCard({
   kindRows,
   total,
@@ -1170,9 +1353,9 @@ function ErrorsCard({
   const most = kindRows[0]?.errors ?? 1;
 
   return (
-    <div className="card">
+    <div className="card barlist list-cq">
       <div className="list-head">
-        <span>Errors</span>
+        <span>Errors by kind</span>
         <span className="list-head-meta tnum">
           <span className="text-bad">{fmtInt(total)}</span>
           <span>{fmtPct(total, requests, 1)} of requests</span>
@@ -1185,34 +1368,20 @@ function ErrorsCard({
         lessLabel="Show less"
         onToggle={folds ? () => setOpen((v) => !v) : undefined}
       >
-        <div className="px-4 py-2">
-          {kindRows.map((r) => (
-            <div key={r.key} className="err-row">
-              <span className="err-label" title={r.raw}>{r.label}</span>
-              <span className="err-count tnum">{fmtInt(r.errors)}</span>
-              <span className="sharebar mt-0!" aria-hidden>
-                <i style={{ transform: `scaleX(${r.errors / most})`, background: "var(--color-ink-3)" }} />
-              </span>
-            </div>
-          ))}
-        </div>
+        {kindRows.map((r) => (
+          <RankRow
+            key={r.key}
+            title={
+              <span title={r.raw}>{r.label}</span>
+            }
+            value={fmtInt(r.errors)}
+            share={r.errors / most}
+            bar
+          />
+        ))}
       </Fold>
     </div>
   );
-}
-
-/* ---------- today strip ---------- */
-
-function TodayStrip({ summary }: { summary: SummaryX | null }) {
-  if (!summary?.today) return null;
-  const t = summary.today;
-  const cells: { label: string; value: string; tone?: string }[] = [
-    { label: "Requests", value: fmtInt(t.requests) },
-    { label: "Tokens", value: fmtCompact(t.tokens_in + t.tokens_out) },
-    { label: "Errors", value: fmtInt(t.errors), tone: t.errors > 0 ? "var(--color-bad)" : undefined },
-    { label: "Req/min", value: fmtInt(summary.requests_per_minute) },
-  ];
-  return <StatStrip label="Today" cells={cells} bare />;
 }
 
 /* ---------- helpers ---------- */
@@ -1230,14 +1399,14 @@ function ttftCountOf(r: Row): number {
  *  usage window — label, bar, percent, and when it resets. The reset column
  *  is captioned once per card instead of repeating "resets in" on every
  *  row, which is what made the old shared strip read as a ledger. The
- *  provider's mark heads the card; the forecast lines live in Insights. */
+ *  provider's dot heads the card; the forecast lines live in Insights. */
 function QuotaCard({ account }: { account: QuotaAccountView }) {
   const hasReset = account.windows.some((w) => w.reset);
   return (
     <div className="card quota-card">
       <div className="quota-card-head">
         <span className="quota-card-title">
-          <ProviderIcon provider={account.provider === "cursor" ? "other" : account.provider} size={14} />
+          <Dot color={providerColor(account.provider === "cursor" ? "other" : account.provider)} />
           <span className="quota-card-name" title={account.name}>{account.name}</span>
         </span>
         {account.stale ? (
@@ -1336,7 +1505,7 @@ function bucketGroups(win: Window): { key: string; label: string }[] {
 
 /** One series per group over an explicit key axis (empty buckets stay 0).
  *  labelOf/colorOf/iconOf let the same builder stack by provider or by
- *  model — the mark rides with the series. */
+ *  model — the provider rides with the series. */
 function stackSet(
   rows: Row[],
   keys: string[],

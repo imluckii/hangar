@@ -18,8 +18,9 @@ import { RangeCalendar } from "./RangeCalendar";
 import { Glyph } from "./ui";
 
 /**
- * The header's time filter: four honest presets and a custom day span in one
- * card, opened from a trigger that names the window on screen.
+ * The time filter: four honest presets and a custom day span in one card,
+ * opened from a bordered trigger in the tab strip that names the window on
+ * screen.
  *
  * The card is position:fixed off the trigger's rect (like MenuButton), so
  * cards with overflow:hidden never clip it. Every way of closing (preset,
@@ -260,19 +261,18 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
         <button
           ref={btnRef}
           type="button"
-          className="menu-btn range-btn"
+          className="menu-btn strip-btn range-btn"
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-label="Time range"
+          // the exact days the card is reading, for whoever hovers the label
+          title={isAll(range) ? "everything kept" : `${fmtDay(win.from)} → ${fmtDay(win.to)}`}
           onClick={() => (open && !closing.current ? close() : openPanel())}
         >
           <span className="range-glyph" aria-hidden>
-            <Glyph name="clock" />
+            <Glyph name="calendar" />
           </span>
-          <span className="truncate">{rangeLabel(range)}</span>
-          <span className="text-ink-3 flex" aria-hidden>
-            <Glyph name="chevron" />
-          </span>
+          <span className="min-w-0">{rangeLabel(range)}</span>
         </button>
       </div>
       {open && pos &&

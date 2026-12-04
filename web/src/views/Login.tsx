@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api } from "../api/client";
-import { BrandMark } from "../components/ui";
+import { Brand } from "../components/ui";
 
 /** The instance's minimum admin password (engine-side constant). */
 const MIN_PASSWORD = 8;
@@ -53,13 +53,8 @@ export default function LoginView({
   return (
     <div className="min-h-dvh flex items-center justify-center px-6 py-10">
       <form onSubmit={submit} className="w-full max-w-[360px] flex flex-col gap-6">
-        <div className="brand justify-center">
-          <BrandMark size={28} />
-          <span className="brand-name" style={{ fontSize: 20, lineHeight: 28 }}>
-            Hangar
-          </span>
-        </div>
-        <div className="card card-in p-6 flex flex-col gap-4">
+        <Brand size={28} />
+        <div className="card p-5 flex flex-col gap-4">
           <p className="text-footnote text-ink-2 leading-5">{note}</p>
           <div className="flex flex-col gap-2">
             <input

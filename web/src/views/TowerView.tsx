@@ -3,9 +3,10 @@ import { api } from "../api/client";
 import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, providerLabel, tailCode } from "../lib/palette";
-import { Empty, Glyph, MenuButton, ProviderIcon, SearchField, Segmented, Skeleton, TailCode } from "../components/ui";
+import { Dot, Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton, TailCode } from "../components/ui";
 import { displayKeyName } from "../lib/identity";
 import { EASE_OUT, canAnimate, currentTranslateY, reducedMotion, scrollAtLastPaint, scrollSettled, useFlowPresence } from "../lib/motion";
+import type { FeedLamp } from "../App";
 
 /** Rows the feed keeps. */
 const CAP = 150;
@@ -83,8 +84,9 @@ const isFailure = (e: RequestEvent) => e.status !== 499 && e.error_kind !== "can
 const isCancel = (e: RequestEvent) => e.status === 499 || e.error_kind === "cancel";
 const isFailureOrCancel = (e: RequestEvent) => isFailure(e) || isCancel(e);
 
-/** The tower: every request the pool served, live. */
-export default function TowerView() {
+/** The tower: every request the pool served, live. `onLamp` is handed the
+ *  feed's state for the top bar's lamp; the stream itself is owned here. */
+export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => void }) {
   const [events, setEvents] = useState<RequestEvent[] | null>(null);
   const [conn, setConn] = useState<Conn>("connecting");
   const [stale, setStale] = useState(false);
@@ -99,9 +101,6 @@ export default function TowerView() {
   const [envFilter, setEnvFilter] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  /** The filter cluster hides behind one disclosure — the top row stays
-     *  search + status + pause and nothing else. */
-  const [filtersOpen, setFiltersOpen] = useState(false);
   /** Bumped by Reconnect to tear down the old stream and open a fresh one. */
   const [attempt, setAttempt] = useState(0);
 
@@ -260,6 +259,16 @@ export default function TowerView() {
     setAttempt((a) => a + 1);
   }
 
+  // the top bar's lamp reads the feed's state from here; read through a ref
+  // so the report never re-binds
+  const lamp = useRef(onLamp);
+  useLayoutEffect(() => {
+    lamp.current = onLamp;
+  });
+  useEffect(() => {
+    lamp.current?.({ conn, paused, buffered, stale });
+  }, [conn, paused, buffered, stale]);
+
   const merged = events ?? [];
   // Filter after the merge, cap after the filter: an Errors view is never
   // handed a pre-sliced list that happens to contain no failures.
@@ -276,21 +285,6 @@ export default function TowerView() {
   const providersInFeed = [...new Set(merged.map((e) => e.provider).filter(Boolean))];
   const envsInFeed = [...new Set(merged.map((e) => e.key_name).filter(Boolean))].sort();
   const modelsInFeed = [...new Set(merged.map((e) => e.model).filter(Boolean))].sort();
-  const feedLabel =
-    paused && buffered > 0
-      ? `Paused, ${fmtInt(buffered)} held`
-      : paused
-        ? "Paused"
-        : conn === "live"
-          ? "Live"
-          : conn === "disconnected"
-            ? "Disconnected"
-            : "Connecting";
-  const connColor =
-    paused || stale ? "var(--color-warn)" : conn === "live" ? "var(--color-ok)" : conn === "disconnected" ? "var(--color-bad)" : "var(--color-warn)";
-
-  const activeFilterCount =
-    (providerFilter ? 1 : 0) + (envFilter ? 1 : 0) + (modelFilter ? 1 : 0);
 
   // The ledger makes room: when a request lands, the rows under it have moved
   // by the time React commits, and this slides each one from where it was to
@@ -354,9 +348,8 @@ export default function TowerView() {
     scrollSettled();
   });
 
-  // The Filters panel and the feed's banner come and go in the flow; the
-  // status line and the ledger under them follow (useFlowPresence).
-  const filters = useFlowPresence(filtersOpen, { exit: 120, rise: false });
+  // The feed's banner comes and goes in the flow; the status line and the
+  // ledger under it follow (useFlowPresence).
   const banner = conn === "disconnected" ? "bad" : stale ? "warn" : null;
   const [noticeIn, setNoticeIn] = useState(false);
   // no banner (gone, or on its way out): the next arrival reports again
@@ -366,15 +359,7 @@ export default function TowerView() {
 
   return (
     <div className="view">
-      <div className="page-head mb-4">
-        <h1 className="page-title">Live</h1>
-        {/* the feed's state: a dot and a word, no pill */}
-        <span className="head-meta flex items-center gap-2">
-          <i className="dot" style={{ background: connColor }} />
-          {feedLabel}
-        </span>
-      </div>
-
+      <h1 className="sr-only">Live</h1>
       {/* one light row: search, status, the transport control */}
       <div className="live-bar flex items-center gap-2">
         <SearchField
@@ -404,50 +389,40 @@ export default function TowerView() {
         </button>
       </div>
 
-      {/* the rest of the controls live behind one disclosure */}
-      <button type="button" className="disclosure mt-1" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((v) => !v)}>
-        <Glyph name="chevron" />
-        Filters
-        {activeFilterCount > 0 && <span className="tnum text-ink-3">{activeFilterCount} active</span>}
-      </button>
-      {filters.mounted && (
-        <FilterPanel setNode={filters.setNode}>
-          <button className={`chip${providerFilter === null ? " on" : ""}`} aria-pressed={providerFilter === null} onClick={() => setProviderFilter(null)}>
-            All providers
-          </button>
-          {providersInFeed.map((p) => (
-            <button
-              key={p}
-              className={`chip${providerFilter === p ? " on" : ""}`}
-              aria-pressed={providerFilter === p}
-              onClick={() => setProviderFilter(providerFilter === p ? null : p)}
-            >
-              <ProviderIcon provider={p} size={12} color={providerColor(p)} />
-              {providerLabel(p)}
-            </button>
-          ))}
-          <MenuButton
-            ariaLabel="Environment"
-            width={230}
-            items={[
-              { value: "", label: "All environments" },
-              ...envsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: displayKeyName(a) })),
-            ]}
-            value={envFilter ?? ""}
-            onChange={(v) => setEnvFilter(v === "" ? null : v)}
-          />
-          <MenuButton
-            ariaLabel="Model"
-            width={260}
-            items={[
-              { value: "", label: "All models" },
-              ...modelsInFeed.filter((m): m is string => Boolean(m)).map((m) => ({ value: m, label: m })),
-            ]}
-            value={modelFilter ?? ""}
-            onChange={(v) => setModelFilter(v === "" ? null : v)}
-          />
-        </FilterPanel>
-      )}
+      {/* the filters: bordered buttons in a row above the table, each opening
+          its own list (a dot for the provider on show, a glyph for the rest) */}
+      <div className="live-filters">
+        <MenuButton
+          ariaLabel="Provider"
+          lead={<Dot color={providerFilter ? providerColor(providerFilter) : "var(--color-ink-3)"} />}
+          faceLabel={providerFilter ? providerLabel(providerFilter) : "All providers"}
+          items={[{ value: "", label: "All providers" }, ...providersInFeed.map((p) => ({ value: p, label: providerLabel(p) }))]}
+          value={providerFilter ?? ""}
+          onChange={(v) => setProviderFilter(v === "" ? null : v)}
+        />
+        <MenuButton
+          ariaLabel="Environment"
+          lead={<Glyph name="key" />}
+          width={230}
+          items={[
+            { value: "", label: "All environments" },
+            ...envsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: displayKeyName(a) })),
+          ]}
+          value={envFilter ?? ""}
+          onChange={(v) => setEnvFilter(v === "" ? null : v)}
+        />
+        <MenuButton
+          ariaLabel="Model"
+          lead={<Glyph name="layers" />}
+          width={260}
+          items={[
+            { value: "", label: "All models" },
+            ...modelsInFeed.filter((m): m is string => Boolean(m)).map((m) => ({ value: m, label: m })),
+          ]}
+          value={modelFilter ?? ""}
+          onChange={(v) => setModelFilter(v === "" ? null : v)}
+        />
+      </div>
       {/* the status line belongs with the log under it: close below the
           controls and close above the card */}
       <RecentLine events={merged} />
@@ -471,8 +446,8 @@ export default function TowerView() {
 
       {events === null ? (
         <div className="stack--tight flex flex-col gap-2">
-          {Array.from({ length: 8 }).map((_, i) => (
-            <Skeleton key={i} h={36} />
+          {Array.from({ length: 8 }, (_, i) => (
+            <Skeleton key={i} h={40} />
           ))}
         </div>
       ) : shown.length === 0 ? (
@@ -494,9 +469,8 @@ export default function TowerView() {
         <div ref={feedRef} className="card list-cq" aria-live="polite" aria-relevant="additions">
           <div className="feed-grid feed-cols ledger-head" role="row">
             <span role="columnheader">Time</span>
-            <span role="columnheader" className="min0">Model</span>
-            <span role="columnheader" className="min0">Provider</span>
-            <span role="columnheader" className="min0">Environment</span>
+            <span role="columnheader" className="min-w-0">Model</span>
+            <span role="columnheader" className="min-w-0">Environment</span>
             <span role="columnheader" className="text-right">Tokens</span>
             <span role="columnheader" className="text-right">TTFT</span>
             <span role="columnheader" className="text-right">Latency</span>
@@ -533,16 +507,6 @@ export default function TowerView() {
   );
 }
 
-/** The Filters disclosure's panel: one wrapper so it can rise in (`card-in`,
- *  once per opening) and be held for its exit (useFlowPresence). */
-function FilterPanel({ setNode, children }: { setNode: (node: HTMLDivElement | null) => void; children: ReactNode }) {
-  return (
-    <div ref={setNode} className="card-in flex flex-wrap items-center gap-2 mt-1 mb-3">
-      {children}
-    </div>
-  );
-}
-
 /** One line of the feed's state when something is wrong: why, and the way
  *  out. It rises in and, on leaving, is pinned where it stood while it fades
  *  (useFlowPresence in lib/motion.ts); its place is decided by the caller. */
@@ -568,8 +532,8 @@ function FeedBanner({
   // Its words never change under a fade: text that changes in the frame an
   // opacity animation crosses shows old and new doubled on the owner's
   // phone. The stream closing is told at once, and the engine's answer as to
-  // why (an expired session, no route) lands a moment later, while the banner
-  // is still arriving: that swap waits for the entrance.
+  // why (an expired session, no route) lands a moment later, while the
+  // banner is still arriving: that swap waits for the entrance.
   const [words, setWords] = useState(text);
   if (entered && !leaving && text !== words) setWords(text);
   const [kind, setKind] = useState(tone);
@@ -609,7 +573,7 @@ const RecentLine = memo(function RecentLine({ events }: { events: readonly Reque
   }
   return (
     <p
-      className="text-footnote tnum mt-1"
+      className="text-footnote tnum mt-2"
       title="Failures and client cancels in the last five minutes"
       style={{ color: err + cancels > 0 ? "var(--color-warn)" : "var(--color-ink-3)" }}
     >
@@ -627,9 +591,21 @@ function ReconnectButton({ onClick }: { onClick: () => void }) {
   );
 }
 
+/** The status pill's class of answer: a 2xx is quiet, a 4xx is worth a look,
+ *  a 5xx (or any failure that is not a client cancel) is a fault, and a
+ *  client cancel is muted: the client walked away, the pool did not fail. */
+function pillTone(e: RequestEvent): "ok" | "warn" | "bad" | "mute" {
+  if (e.status === 499 || e.error_kind === "cancel") return "mute";
+  if (e.status >= 500) return "bad";
+  if (e.status >= 400) return "warn";
+  // a failure without a failing status (a stream that broke on a 200)
+  if (e.error_kind) return "bad";
+  return "ok";
+}
+
 /** One request. Always the compact row: a single ledger line when the
  *  column is wide, two lines on a phone. The model is called by its tail
- *  code; the provider by its mark and name. */
+ *  code, after its provider's dot; the key it came in on is named. */
 function TowerRow({ e }: { e: RequestEvent }) {
   const bad = isFailure(e);
   const cancelled = e.error_kind === "cancel" || e.status === 499;
@@ -637,10 +613,22 @@ function TowerRow({ e }: { e: RequestEvent }) {
   const tokenText = tokens > 0 ? fmtCompact(tokens) : "—";
   const ttft = e.stream && e.ttft_ms > 0 ? fmtMs(e.ttft_ms) : "—";
   const slow = e.latency_ms > 30_000;
-  const statusTone = bad ? "var(--color-bad-ink)" : cancelled ? "var(--color-warn)" : "var(--color-ink-3)";
+  const provider = providerLabel(e.provider);
   const kind = e.error_kind || "";
   const statusText = kind && kind !== "cancel" ? `${e.status} ${kind}` : String(e.status);
-  const provider = providerLabel(e.provider);
+  const pill = <span className={`pill pill--${pillTone(e)}`}>{statusText}</span>;
+  const model = (
+    <>
+      <Dot color={providerColor(e.provider)} />
+      <TailCode>
+        <span className="text-ink">{tailCode(e.model)}</span>
+      </TailCode>
+      <span className="text-ink-2 min-w-0" title={e.model}>
+        {e.model}
+      </span>
+      <span className="sr-only">{provider}</span>
+    </>
+  );
 
   return (
     <div
@@ -650,44 +638,26 @@ function TowerRow({ e }: { e: RequestEvent }) {
     >
       {/* wide: the ledger line */}
       <div role="row" className="feed-grid feed-cols w-full text-footnote tnum">
-        <span role="cell" className="mono text-caption text-ink-3">{rowClock(e)}</span>
-        <span role="cell" className="min0 flex items-baseline gap-2">
-          <TailCode>
-            <span style={{ color: providerColor(e.provider) }}>{tailCode(e.model)}</span>
-          </TailCode>
-          <span className="truncate text-ink min-w-0" title={e.model}>{e.model}</span>
-        </span>
-        <span role="cell" className="min0 flex items-center gap-2 text-ink-2" title={provider}>
-          <ProviderIcon provider={e.provider} size={12} color={providerColor(e.provider)} />
-          <span className="truncate">{provider}</span>
-        </span>
-        <span role="cell" className="min0 truncate text-ink-2">{displayKeyName(e.key_name)}</span>
+        <span role="cell" className="text-caption text-ink-3 whitespace-nowrap">{rowClock(e)}</span>
+        <span role="cell" className="min-w-0 flex items-center gap-2">{model}</span>
+        <span role="cell" className="min-w-0 text-ink-2">{displayKeyName(e.key_name)}</span>
         <span role="cell" className="text-right text-ink-2">{tokenText}</span>
         <span role="cell" className="text-right text-ink-3">{ttft}</span>
         <span role="cell" className="text-right" style={{ color: slow ? "var(--color-warn)" : "var(--color-ink-2)" }}>
           {fmtMs(e.latency_ms)}
         </span>
-        <span role="cell" className="text-right" style={{ color: statusTone }}>
-          {statusText}
-        </span>
+        <span role="cell" className="text-right">{pill}</span>
       </div>
 
       {/* narrow: two lines — the model and its status, then the rest */}
       <div className="feed-compact w-full min-w-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="mono text-caption text-ink-3 shrink-0">{rowClock(e)}</span>
-          <ProviderIcon provider={e.provider} size={12} color={providerColor(e.provider)} />
-          <TailCode>
-            <span style={{ color: providerColor(e.provider) }}>{tailCode(e.model)}</span>
-          </TailCode>
-          <span className="text-caption text-ink-2 truncate min-w-0">{e.model}</span>
-          <span className="ml-auto pl-2 shrink-0 text-caption tnum" style={{ color: statusTone }}>
-            {statusText}
-          </span>
+          <span className="text-caption text-ink-3 shrink-0 tnum">{rowClock(e)}</span>
+          {model}
+          <span className="ml-auto pl-2 shrink-0">{pill}</span>
         </div>
-        <div className="flex items-center gap-x-3 flex-wrap gap-y-0.5 mt-0.5 text-caption text-ink-3 tnum min-w-0">
-          <span className="shrink-0">{provider}</span>
-          <span className="truncate text-ink-2">{displayKeyName(e.key_name)}</span>
+        <div className="flex items-center gap-x-3 flex-wrap gap-y-0.5 mt-1 text-caption text-ink-3 tnum min-w-0">
+          <span className="text-ink-2">{displayKeyName(e.key_name)}</span>
           <span className="shrink-0">{tokenText} tok</span>
           <span className="shrink-0">{fmtMs(e.latency_ms)}</span>
           <span className="shrink-0">TTFT {ttft}</span>

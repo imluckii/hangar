@@ -2,9 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
-import { BrandMark, Glyph, type IconName } from "./components/ui";
+import { Brand, Glyph, KebabMenu, Switch } from "./components/ui";
+import { RangePicker } from "./components/RangePicker";
+import { fmtInt } from "./lib/format";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
-import { EASE_OUT, canAnimate, reducedMotion, useFlowPresence } from "./lib/motion";
+import { EASE_OUT, useFlowPresence } from "./lib/motion";
 import { DEFAULT_RANGE, type Range } from "./lib/ranges";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
@@ -21,15 +23,23 @@ type Gate = "loading" | "ok" | "gateway" | "firstrun" | "password" | "offline";
 
 type Shell = "usage" | "insights" | "ops" | "tower";
 
-/** Sidebar + dock share one vocabulary: id, icon, one word. Insights is
- *  Usage's deeper read, so it sits beside it; Live keeps last place as the
- *  passive feed. */
-const NAV_MAIN: [Shell, IconName, string][] = [
-  ["usage", "trend", "Usage"],
-  ["insights", "gauge", "Insights"],
-  ["ops", "gear", "Settings"],
-  ["tower", "live", "Live"],
+/** The four views, each named in one plain word. Insights is Usage's deeper
+ *  read, so it sits beside it; Live keeps last place as the passive feed. */
+const NAV_MAIN: [Shell, string][] = [
+  ["usage", "Usage"],
+  ["insights", "Insights"],
+  ["ops", "Settings"],
+  ["tower", "Live"],
 ];
+
+/** What the top bar's lamp shows of the live feed (TowerView owns the
+ *  stream and reports; the lamp only reads). */
+export interface FeedLamp {
+  conn: "connecting" | "live" | "disconnected";
+  paused: boolean;
+  buffered: number;
+  stale: boolean;
+}
 
 /**
  * `#/` is Usage; `#/insights`, `#/settings` and `#/live` are the other three
@@ -66,11 +76,12 @@ function gateFor(s: AuthStatus): Gate {
  *  errors) are one probe. */
 const AUTH_RECHECK_MS = 250;
 
-/** Entrances that play once per element: card-in, chart-in, feed-enter, layer-in. */
-const ONE_SHOT = new Set(["card-in", "chart-in", "feed-enter", "layer-in"]);
+/** Entrances that play once per element: kpi-in, chart-draw (a line and its
+ *  wash), feed-enter, layer-in. */
+const ONE_SHOT = new Set(["kpi-in", "chart-draw", "chart-draw-fill", "feed-enter", "layer-in"]);
 
 /** The selectors whose one-shot entrances the switch sweep retires. */
-const ONE_SHOT_SEL = ".card-in, .chart-in, .feed-arrival, .chart-layer";
+const ONE_SHOT_SEL = ".kpi-in, .chart-draw, .chart-draw-fill, .feed-arrival, .chart-layer";
 
 /** A CSS animation restarts whenever its ancestor comes back from
  *  display: none, so every tab switch replayed the whole entrance set:
@@ -124,8 +135,14 @@ export default function App() {
   const [shell, setShell] = useState<Shell>(initial);
 
   // One range for the two analytics views: Usage and Insights read the same
-  // window, so switching between them never changes the story under it.
+  // window, so switching between them never changes the story under it. Its
+  // control lives in the tab strip, so there is never a second one in a page.
   const [range, setRange] = useState<Range>(DEFAULT_RANGE);
+  // The Usage chart's cumulative drawing. Its switch sits beside the range
+  // (the strip's "..." card); the chart it shapes reads it from here.
+  const [cumulative, setCumulative] = useState(false);
+  // the top bar's lamp: the live feed's state, reported by TowerView
+  const [feed, setFeed] = useState<FeedLamp>({ conn: "connecting", paused: false, buffered: 0, stale: false });
 
   // Entrances retire themselves the moment they finish (see retireEntrance).
   useEffect(() => {
@@ -235,18 +252,10 @@ export default function App() {
       );
       fade.onfinish = releaseLeaving;
     }
-    // The arriving view is whole from the first frame; only its title
-    // rises into place, a small movement at the top that says where you
-    // landed. Never on the first showing: that is the page's own entrance.
-    if (job) {
-      const head = host.querySelector<HTMLElement>(".page-head");
-      if (head && typeof head.animate === "function") {
-        head.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], {
-          duration: 260,
-          easing: ease,
-        });
-      }
-    }
+    // The arriving view is whole from its first frame. Its own entrances
+    // (a figure still fading in) were cancelled above: an entrance belongs
+    // to content that arrives while the view is on screen, never to the
+    // switch itself. The tab that was pressed is what says where you landed.
   }, [shell, releaseLeaving]);
 
   // Listeners outlive renders; the gate must be readable without re-binding.
@@ -298,9 +307,9 @@ export default function App() {
     shellRef.current = shell;
   });
 
-  // A tap on the dock or the sidebar is a navigation step: it PUSHES a
-  // history entry, so the phone's back gesture (the owner's main navigation)
-  // walks back through the views instead of leaving the panel. Every view
+  // A tap on a tab is a navigation step: it PUSHES a history entry, so the
+  // phone's back gesture (the owner's main navigation) walks back through
+  // the views instead of leaving the panel. Every view
   // change used to replace the entry, and Back had nothing to return to.
   // Every switch starts at the top, Back and Forward included (the views stay
   // mounted and would otherwise carry their old offset over); the outgoing
@@ -469,39 +478,49 @@ export default function App() {
     );
   }
 
+  const analytics = shell === "usage" || shell === "insights";
   return (
     <ToastHost>
-      <div className="min-h-screen md:flex">
-        <Sidebar view={shell} setView={navigate} />
-        <div className="flex-1 min-w-0 min-h-screen flex flex-col">
-          {strip.mounted && <StaleStrip setNode={strip.setNode} onRetry={retry} />}
-          {/* all four views stay mounted — a tab switch back never refetches
-              or re-skeletons what is already on the client. Insights is the
-              one store scan that waits for its first showing. */}
-          <main ref={holdSkeletons} className="flex-1 min-h-0">
-            <div ref={(el) => {
+      <div className="min-h-dvh flex flex-col">
+        <TopBar feed={feed} />
+        <TabStrip
+          view={shell}
+          navigate={navigate}
+          showRange={analytics}
+          showChartOptions={shell === "usage"}
+          range={range}
+          setRange={setRange}
+          cumulative={cumulative}
+          setCumulative={setCumulative}
+        />
+        {strip.mounted && <StaleStrip setNode={strip.setNode} onRetry={retry} />}
+        {/* all four views stay mounted — a tab switch back never refetches
+            or re-skeletons what is already on the client. Insights is the
+            one store scan that waits for its first showing. The top bar and
+            the tab strip are this column's first children, not a wrapper of
+            their own: a sticky element sticks only inside its parent. */}
+        <main ref={holdSkeletons} className="flex-1 min-h-0">
+          <div ref={(el) => {
               hosts.current.usage = el;
             }} className={`view-host${shell === "usage" ? "" : " hidden"}`}>
-              <UsageView range={range} setRange={setRange} />
-            </div>
-            <div ref={(el) => {
+            <UsageView range={range} cumulative={cumulative} />
+          </div>
+          <div ref={(el) => {
               hosts.current.insights = el;
             }} className={`view-host${shell === "insights" ? "" : " hidden"}`}>
-              <InsightsView active={shell === "insights"} range={range} setRange={setRange} />
-            </div>
-            <div ref={(el) => {
+            <InsightsView active={shell === "insights"} range={range} />
+          </div>
+          <div ref={(el) => {
               hosts.current.ops = el;
             }} className={`view-host${shell === "ops" ? "" : " hidden"}`}>
-              <OpsView />
-            </div>
-            <div ref={(el) => {
+            <OpsView />
+          </div>
+          <div ref={(el) => {
               hosts.current.tower = el;
             }} className={`view-host${shell === "tower" ? "" : " hidden"}`}>
-              <TowerView />
-            </div>
-          </main>
-        </div>
-        <TabBar view={shell} setView={navigate} />
+            <TowerView onLamp={setFeed} />
+          </div>
+        </main>
       </div>
     </ToastHost>
   );
@@ -524,237 +543,93 @@ function StaleStrip({ setNode, onRetry }: { setNode: (node: HTMLElement | null) 
   );
 }
 
-/** Desktop: the sidebar. Mark, four numbered bays, and the stencil wordmark
- *  down the rail's foot. The active bay carries the lamp: the one amber dot
- *  of the panel's language, lit where you are standing. The lamp is one
- *  element that travels between the bays, so a switch carries it down the
- *  rail instead of putting one out and lighting another. */
-function Sidebar({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
-  const navRef = useRef<HTMLElement>(null);
-  const [lamp, setLamp] = useState<{ y: number; h: number } | null>(null);
-  const index = NAV_MAIN.findIndex(([id]) => id === view);
-
-  const place = useCallback(() => {
-    const row = navRef.current?.querySelectorAll<HTMLElement>(".nav-row")[index];
-    // hidden (a phone width) the rows have no box: keep the last place
-    if (!row || row.offsetHeight === 0) return;
-    const y = row.offsetTop + 9; // the bar is inset 9px like the row's old ::before, centred
-    const h = row.offsetHeight - 18;
-    setLamp((prev) => (prev && prev.y === y && prev.h === h ? prev : { y, h }));
-  }, [index]);
-
-  // before the first paint, so the lamp is never seen at the wrong bay, and
-  // again whenever the rows change size
-  useLayoutEffect(place, [place]);
-  useEffect(() => {
-    const nav = navRef.current;
-    if (!nav || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(place);
-    ro.observe(nav);
-    return () => ro.disconnect();
-  }, [place]);
-
+/** The top bar: the lockup (with the pill that says this is the preview) and,
+ * on the right, the live feed's lamp and nothing else. */
+function TopBar({ feed }: { feed: FeedLamp }) {
+  // paused or stalled is worth a look (yellow); a closed stream is a fault
+  const tone =
+    feed.paused || feed.stale
+      ? "var(--color-warn)"
+      : feed.conn === "live"
+        ? "var(--color-ok)"
+        : feed.conn === "disconnected"
+          ? "var(--color-bad)"
+          : "var(--color-warn)";
+  const word =
+    feed.paused
+      ? feed.buffered > 0
+        ? `paused, ${fmtInt(feed.buffered)} held`
+        : "paused"
+      : feed.conn === "live"
+        ? "live"
+        : feed.conn === "disconnected"
+          ? "disconnected"
+          : "connecting";
   return (
-    <aside className="sidebar hidden md:flex" aria-label="Views">
-      <div className="brand">
-        <BrandMark />
-        <span className="brand-name">Hangar</span>
+    <header className="topbar">
+      <div className="shell-row">
+        <Brand />
+        <span className="live-lamp" role="status" title="The live feed (the Live view)">
+          <i className="dot" style={{ background: tone }} />
+          {word}
+        </span>
       </div>
-      <nav ref={navRef} className="side-nav" aria-label="Views">
-        {lamp && (
-          <span
-            className="nav-lamp"
-            aria-hidden
-            style={{ transform: `translateY(${lamp.y}px)`, height: lamp.h }}
-          />
-        )}
-        {NAV_MAIN.map(([id, icon, label], i) => {
-          const on = view === id;
-          return (
-            <button key={id} className={`nav-row${on ? " on" : ""}`} aria-pressed={on} onClick={() => setView(id)}>
-              <span className="nav-bay" aria-hidden>
-                {String(i + 1).padStart(2, "0")}
-              </span>
-              <Glyph name={icon} />
-              {label}
-            </button>
-          );
-        })}
-      </nav>
-      <div className="rail-foot" aria-hidden>
-        <span className="rail-tick" />
-        <span className="rail-word">Hangar</span>
-      </div>
-    </aside>
+    </header>
   );
 }
 
-/** Phones: the dock along the bottom edge, four items and a quiet chevron
- *  column that hides it; a small button brings it back. The hidden choice
- *  persists across visits. The lamp over the active bay is one dot that
- *  slides between the items. */
-function TabBar({ view, setView }: { view: Shell; setView: (v: Shell) => void }) {
-  const navRef = useRef<HTMLElement>(null);
-  const [lamp, setLamp] = useState<number | null>(null);
-  const index = NAV_MAIN.findIndex(([id]) => id === view);
-
-  const place = useCallback(() => {
-    const nav = navRef.current;
-    const item = nav?.querySelectorAll<HTMLElement>(".dock-item")[index];
-    if (!nav || !item || item.offsetWidth === 0) return;
-    // the bay's centre in exact pixels: offsetLeft and offsetWidth are rounded
-    // to whole ones, which left the lamp 1px off a half-pixel bay (360px, 320px).
-    // A pressed bay is scaled about its centre, so its centre is still this.
-    const ir = item.getBoundingClientRect();
-    const x = ir.left - nav.getBoundingClientRect().left - nav.clientLeft + ir.width / 2 - 2;
-    setLamp((prev) => (prev === x ? prev : x));
-  }, [index]);
-
-  const [hidden, setHidden] = useState(() => {
-    try {
-      return localStorage.getItem("hangar.dock") === "hidden";
-    } catch {
-      return false;
-    }
-  });
-  // The dock unmounts while hidden and comes back as a NEW element, so every
-  // placement effect must also key on `hidden`: a `place` whose identity did
-  // not change never re-ran, the observer stayed on the dead node, and the
-  // lamp was missing after a reload with the dock hidden, sat a bay off
-  // after a hash change while hidden, and drifted on resize after any
-  // hide/show (audit 2026-11-29). A hidden dock also drops its lamp state so
-  // a stale position is never rendered on the way back.
-  useEffect(() => {
-    if (hidden) setLamp(null);
-  }, [hidden]);
-  useLayoutEffect(place, [place, hidden]);
-  // `hidden` is a dependency on purpose: the dock unmounts while hidden and
-  // comes back as a new element, and an observer left on the old one never
-  // saw a resize again (the lamp then sat a few pixels off after a rotation)
-  useEffect(() => {
-    const nav = navRef.current;
-    if (!nav || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(place);
-    ro.observe(nav);
-    return () => ro.disconnect();
-  }, [place, hidden]);
-  // collapsing animates the dock off-screen first; only then does it unmount.
-  // Showing it again must also clear `closing`, or the dock remounts with the
-  // closing transform still on it: off-screen, unclickable, for good.
-  const [closing, setClosing] = useState(false);
-  // Hide: the dock slides out on its CSS transition and unmounts when that
-  // transition ENDS (a fixed timer killed it 30 ms early and left the corner
-  // empty before the chip appeared); the timer stays only as a failsafe.
-  const hide = () => {
-    setClosing(true);
-    const nav = navRef.current;
-    if (!nav) {
-      setTimeout(() => setHidden(true), 230);
-      return;
-    }
-    let finished = false;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(failsafe);
-      nav.removeEventListener("transitionend", onEnd);
-      nav.removeEventListener("transitioncancel", onEnd);
-      setHidden(true);
-    };
-    // The dock slides on two properties and its opacity reports first: a
-    // listener that left after the first report never saw the transform's,
-    // and the unmount fell to the failsafe (the corner stood empty for
-    // 400ms). This one stays until the transform is done, or is cancelled.
-    const onEnd = (e: TransitionEvent) => {
-      if (e.target === nav && (e.propertyName === "transform" || e.type === "transitioncancel")) finish();
-    };
-    const failsafe = setTimeout(finish, 600);
-    nav.addEventListener("transitionend", onEnd);
-    nav.addEventListener("transitioncancel", onEnd);
-  };
-  const show = () => {
-    setClosing(false);
-    setHidden(false);
-  };
-  useEffect(() => {
-    try {
-      localStorage.setItem("hangar.dock", hidden ? "hidden" : "shown");
-    } catch {
-      /* private mode: the choice just does not persist */
-    }
-  }, [hidden]);
-
-  // Both entrances (the dock rising, the chip appearing) run through Web
-  // Animations with an explicit cancel a moment after they should end. The
-  // CSS keyframes with fill both that used to do this are the shape that
-  // frozen at its first keyframe on some Android compositors (the dock
-  // translated 110% down, the chip at opacity 0, both for good).
-  useLayoutEffect(() => {
-    const nav = navRef.current;
-    if (!nav || reducedMotion() || !canAnimate(nav)) return;
-    const a = nav.animate([{ transform: "translateY(110%)" }, { transform: "none" }], { duration: 380, easing: EASE_OUT });
-    const failsafe = setTimeout(() => a.cancel(), 700);
-    return () => {
-      clearTimeout(failsafe);
-      a.cancel();
-    };
-  }, [hidden]);
-  const chipRef = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    const chip = chipRef.current;
-    if (!chip || reducedMotion() || !canAnimate(chip)) return;
-    const a = chip.animate(
-      [{ opacity: 0, transform: "translateY(24px) scale(0.9)" }, { opacity: 1, transform: "none" }],
-      { duration: 220, easing: EASE_OUT },
-    );
-    const failsafe = setTimeout(() => a.cancel(), 500);
-    return () => {
-      clearTimeout(failsafe);
-      a.cancel();
-    };
-  }, [hidden]);
-
-  if (hidden) {
-    return (
-      <button
-        ref={chipRef}
-        onClick={show}
-        aria-label="Show navigation"
-        title="Show the navigation dock"
-        className="dock-show md:hidden"
-      >
-        <span className="flex rotate-180">
-          <Glyph name="chevrons" />
-        </span>
-      </button>
-    );
-  }
+/** The tab strip: the four views as one bordered group, the active tab the
+ *  raised surface (the raised tab is the state; it carries no lamp), and on
+ *  the right whatever shapes the view on screen: the range on the two
+ *  analytics views, the chart's "..." card on Usage. Narrower than both
+ *  together, the controls take a second row; the tab group itself scrolls
+ *  sideways before it ever clips. */
+function TabStrip({
+  view,
+  navigate,
+  showRange,
+  showChartOptions,
+  range,
+  setRange,
+  cumulative,
+  setCumulative,
+}: {
+  view: Shell;
+  navigate: (v: Shell) => void;
+  showRange: boolean;
+  showChartOptions: boolean;
+  range: Range;
+  setRange: (r: Range) => void;
+  cumulative: boolean;
+  setCumulative: (v: boolean) => void;
+}) {
   return (
-    <nav ref={navRef} className={`tabbar md:hidden${closing ? " closing" : ""}`} aria-label="Views" aria-hidden={closing}>
-      {lamp != null && <span className="dock-lamp" aria-hidden style={{ transform: `translateX(${lamp}px)` }} />}
-      {NAV_MAIN.map(([id, icon, label]) => {
-        const on = view === id;
-        return (
-          <button
-            key={id}
-            onClick={() => setView(id)}
-            aria-pressed={on}
-            aria-label={label}
-            className={`dock-item${on ? " on" : ""}`}
-          >
-            <Glyph name={icon} size={22} />
-            <span>{label}</span>
-          </button>
-        );
-      })}
-      <button
-        onClick={hide}
-        aria-label="Hide navigation"
-        title="Hide the navigation dock"
-        className="dock-hide"
-      >
-        <Glyph name="chevron" />
-      </button>
+    <nav className="tabstrip" aria-label="Views">
+      <div className="shell-row tabstrip-row">
+        <div className="tab-group">
+          {NAV_MAIN.map(([id, label]) => {
+            const on = view === id;
+            return (
+              <button key={id} type="button" className={`tab${on ? " on" : ""}`} aria-pressed={on} onClick={() => navigate(id)}>
+                {label}
+              </button>
+            );
+          })}
+        </div>
+        {(showRange || showChartOptions) && (
+          <div className="tab-tools">
+            {showRange && <RangePicker range={range} onChange={setRange} />}
+            {showChartOptions && (
+              <KebabMenu label="Chart options">
+                <div className="kebab-row">
+                  <span>Cumulative</span>
+                  <Switch checked={cumulative} onChange={setCumulative} label="Cumulative graph" />
+                </div>
+              </KebabMenu>
+            )}
+          </div>
+        )}
+      </div>
     </nav>
   );
 }
@@ -764,10 +639,7 @@ function Splash({ note, retry }: { note: string; retry?: () => void }) {
   return (
     <div className="min-h-dvh flex items-center justify-center px-6 py-10">
       <div className="flex flex-col items-center text-center gap-4">
-        <div className="brand justify-center">
-          <BrandMark size={24} />
-          <span className="brand-name">Hangar</span>
-        </div>
+        <Brand size={24} />
         <p className="text-footnote text-ink-2 leading-5 max-w-[320px]">{note}</p>
         {retry && (
           <button onClick={retry} className="btn btn-secondary btn-sm mt-2">
