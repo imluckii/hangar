@@ -14,10 +14,11 @@ import {
 } from "../../lib/insights";
 import { showMore } from "../../lib/fold";
 import { forecastView } from "../../lib/forecast";
-import { EASE_OUT, reducedMotion } from "../../lib/motion";
+import { EASE_OUT, reducedMotion, useFlipPosition, useFlowPresence } from "../../lib/motion";
 import { lampBar, lampInk, providerColor, quotaLamp } from "../../lib/palette";
 import { fmtCompact, fmtDayTime, fmtInt, fmtSpan, fmtStamp, resetSpan } from "../../lib/format";
 import { Dot, Empty, Fold, Glyph, RankRow } from "../../components/ui";
+import { MotionNumber } from "../../components/MotionNumber";
 
 /** Cycles on the first view of an opened window, then one block of
  *  CYCLE_STEP more per press; changes on the first view of the timeline fold. */
@@ -70,6 +71,8 @@ function CycleBlock({ index, children }: { index: number; children: ReactNode })
     </div>
   );
 }
+
+const percent = (n: number) => `${Math.round(n)}%`;
 
 /** The timeline's dots: a window appearing is a status, one leaving is an
  *  error-shaped loss, a length change is worth a look, and a rename changes
@@ -251,6 +254,8 @@ function PlanWindow({
   /** How many cycles are mounted. */
   const [shown, setShown] = useState(CYCLE_SHOWN);
   const id = useId();
+  const windowRef = useFlipPosition<HTMLDivElement>();
+  const disclosure = useFlowPresence(open, { enter: 240, exit: 150, follow: 320 });
   const since = tsMs(w.since_ts);
   const resetAt = tsMs(w.resets_at);
   const reset = Number.isFinite(resetAt) ? resetSpan((resetAt - now) / 1000) : "";
@@ -335,13 +340,13 @@ function PlanWindow({
   );
 
   return (
-    <div className="plan-window">
+    <div ref={windowRef} className="plan-window">
       <div className="plan-window-head">
         <span className="plan-window-name" title={label}>
           {label}
         </span>
         <span className="plan-window-pct" style={{ color: lampInk[meterLamp] }}>
-          {Math.round(fill)}%
+          <MotionNumber value={fill} format={percent} countIn />
         </span>
       </div>
       <span className="pctbar" title={`${Math.round(fill)}% of the ${label} used`}>
@@ -371,8 +376,8 @@ function PlanWindow({
             <span className="whitespace-nowrap">{fmtInt(rows.length)} completed cycles</span>
             {cycles?.peak != null && <span className="tnum whitespace-nowrap">· busiest {Math.round(cycles.peak)}%</span>}
           </button>
-          {open && (
-            <div id={id} className="hairtop bleed mt-1">
+          {disclosure.mounted && (
+            <div id={id} ref={disclosure.setNode} className="hairtop bleed mt-1">
               <p className="px-pad pb-2 text-caption text-ink-3">Newest first · peak fill, and the traffic inside each cycle</p>
               {cycleBlocks(rows, shown).map((block, bi) => (
                 <CycleBlock key={bi} index={bi}>

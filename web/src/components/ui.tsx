@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 import { Sparkline } from "../charts/Sparkline";
 import { useNarrow } from "../useNarrow";
-import { EASE_IN, EASE_OUT, canAnimate, cancelScripts, currentPose, currentTranslateY, reducedMotion } from "../lib/motion";
+import { EASE_IN, EASE_OUT, canAnimate, cancelScripts, currentPose, currentTranslateY, reducedMotion, useFlipPosition } from "../lib/motion";
 
 /*
    One glyph vocabulary on a 24 grid, rounded caps, inherited color. Every
@@ -196,6 +196,7 @@ export function RankRow({
   pct?: number;
   className?: string;
 }) {
+  const row = useFlipPosition<HTMLDivElement>();
   // a zero share draws nothing: an empty rail under a row reads as a broken
   // chart, while no rail simply says this row has no share to show
   const track =
@@ -224,7 +225,7 @@ export function RankRow({
     </span>
   );
   return (
-    <div className={`row rank-row ${className}`}>
+    <div ref={row} className={`row rank-row ${className}`}>
       <div className="rk-wide">
         <span className="rk-title">
           {mark}
@@ -510,12 +511,7 @@ export function StatStrip({
  *
  * The card is a small state machine: while its own data is still loading it
  * is a skeleton in the same place; when the read failed it says so and
- * offers its retry; the view around it is never blanked. The figure fades
- * in once, when it mounts (the page's one reveal). When its value changes
- * later it lifts out of the muted ink instead: the number itself never
- * tweens, and colour, never opacity, because an opacity animation promotes
- * text to its own composited layer and text that changes in the same frame
- * showed old and new digits doubled on the owner's Android (see Figure).
+ * offers its retry; the view around it is never blanked.
  */
 export function KpiCard({
   label,
@@ -597,25 +593,12 @@ function KpiReady({
   tone?: string;
   place: string;
 }) {
-  const figureRef = useRef<HTMLDivElement>(null);
-  const lastText = useRef<string | null>(null);
-  useEffect(() => {
-    const el = figureRef.current;
-    if (!el) return;
-    const text = el.textContent ?? "";
-    const previous = lastText.current;
-    lastText.current = text;
-    if (previous === null || previous === text || reducedMotion() || !canAnimate(el)) return;
-    cancelScripts(el);
-    const ink = getComputedStyle(el).color;
-    el.animate([{ color: "var(--color-ink-3)" }, { color: ink }], { duration: 360, easing: EASE_OUT });
-  });
   return (
     <div className={`card kpi${place}${series ? "" : " kpi--bare"}`} data-kpi={label}>
       <div className="kpi-body">
         <div className="kpi-label">{label}</div>
         <div className="kpi-line">
-          <div ref={figureRef} className="kpi-figure tnum" style={tone ? { color: tone } : undefined}>
+          <div className="kpi-figure tnum" style={tone ? { color: tone } : undefined}>
             {figure}
           </div>
           {delta && (

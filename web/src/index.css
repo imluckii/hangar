@@ -785,6 +785,19 @@
   }
   /* the delta: an arrow and a share, in the muted ink; what it compares
      against is its tooltip */
+  .motion-number {
+    display: inline-block;
+    position: relative;
+    white-space: nowrap;
+  }
+  .motion-number-size {
+    visibility: hidden;
+  }
+  .motion-number-value {
+    position: absolute;
+    top: 0;
+    inset-inline-start: 0;
+  }
   .kpi-delta {
     display: inline-flex;
     align-items: center;
@@ -2027,7 +2040,10 @@
     height: 100%;
     border-radius: inherit;
     transform-origin: left;
-    transition: transform var(--motion-slow) var(--ease-out);
+    transition: transform 440ms var(--spring-snappy, var(--ease-out));
+  }
+  @starting-style {
+    .pctbar > i, .gapbar > i, .rk-track > i { transform: scaleX(0) !important; }
   }
   /* the scrub tooltip: a solid float surface — chart fills run under it
      while it follows the pointer, and transparent glass reads as noise */
@@ -3292,9 +3308,8 @@
     flex: 0 0 12%;
     margin-left: auto;
   }
-  /* a card that will hold a chart keeps its height while it loads */
-  .sk--tall {
-    min-height: 260px;
+  @media (min-width: 1024px) {
+    .kpi.sk[data-kpi] { min-height: 162px; }
   }
   /* what a KPI card weighs while it loads: the card it will become */
   .kpi.sk,
@@ -3440,6 +3455,13 @@
 }
 .plot-labels--draw {
   animation: chart-draw-fill 160ms var(--ease-out) calc(640ms * var(--entrance-speed, .6)) backwards;
+}
+
+@starting-style {
+  .chart-morph {
+    d: var(--series-flat);
+    opacity: 0;
+  }
 }
 
 /* One chart layer (a stacked area, a bar group, a line) arriving into a

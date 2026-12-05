@@ -12,6 +12,25 @@ export const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
 /** Departures: the mirror of EASE_OUT. */
 export const EASE_IN = "cubic-bezier(0.5, 0, 0.75, 0.6)";
 
+/** Data surfaces start on the same React commit and share this clock. */
+export const DATA_TWEEN_MS = 600;
+export const DATA_MORPH_MS = 650;
+
+/** Evaluate the CSS ease-out at time t for numeric text on the same clock. */
+export function easeOutProgress(t: number): number {
+  if (t <= 0 || t >= 1) return t;
+  const cubic = (p: number, a: number, b: number) =>
+    3 * (1 - p) * p * ((1 - p) * a + p * b) + p ** 3;
+  let left = 0;
+  let right = 1;
+  for (let i = 0; i < 10; i++) {
+    const p = (left + right) / 2;
+    if (cubic(p, 0.22, 0.36) < t) left = p;
+    else right = p;
+  }
+  return cubic((left + right) / 2, 1, 1);
+}
+
 /** Sample a unit-mass spring into a compositor easing. Both springs use the
  * same 500ms clock before scaling to the duration of a particular surface. */
 function springEase(stiffness: number, damping: number) {
@@ -178,6 +197,30 @@ export function useSelectionThumb(selection: string) {
     previous.current = selection;
   }, [place, selection]);
   return { groupRef, thumb };
+}
+
+/** A keyed row keeps its DOM node when the list is sorted. Its offsets are
+ * the layout positions, with any running translation kept separately. */
+export function useFlipPosition<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const previous = useRef<{ x: number; y: number; parent: Element | null } | null>(null);
+  const flight = useRef<Animation | null>(null);
+  useLayoutEffect(() => {
+    const row = ref.current;
+    if (!row?.offsetWidth) return;
+    const before = previous.current;
+    const after = { x: row.offsetLeft, y: row.offsetTop, parent: row.offsetParent };
+    previous.current = after;
+    if (!before || before.parent !== after.parent || (before.x === after.x && before.y === after.y) || reducedMotion()) return;
+    const onScreen = flight.current?.playState === "running" ? getComputedStyle(row).transform : "none";
+    const m = new DOMMatrixReadOnly(onScreen === "none" ? undefined : onScreen);
+    flight.current?.cancel();
+    flight.current = row.animate(
+      [{ transform: `translate(${before.x - after.x + m.m41}px, ${before.y - after.y + m.m42}px)` }, { transform: "none" }],
+      { duration: 320, easing: SNAPPY },
+    );
+  });
+  return ref;
 }
 
 export interface FlowPresence {

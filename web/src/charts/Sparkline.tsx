@@ -1,5 +1,6 @@
-import { useId } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import { useBox } from "./useMeasure";
+import { DATA_TWEEN_MS, EASE_OUT, reducedMotion } from "../lib/motion";
 import { gidSlug } from "./theme";
 
 /** A measured bucket value; anything else is "no data". */
@@ -53,6 +54,22 @@ export function Sparkline({
   const n = values.length;
   const h = Math.max(12, height);
 
+  const svg = useRef<SVGSVGElement>(null);
+  const signature = values.join("|");
+  const prior = useRef(signature);
+  const wipe = useRef<Animation | null>(null);
+  useLayoutEffect(() => {
+    const before = prior.current;
+    prior.current = signature;
+    const node = svg.current;
+    if (!node || before === signature || reducedMotion() || !node.getClientRects().length) return;
+    const from = wipe.current?.playState === "running" ? getComputedStyle(node).clipPath : "inset(0 100% 0 0)";
+    wipe.current?.cancel();
+    wipe.current = node.animate([{ clipPath: from }, { clipPath: "inset(0)" }], {
+      duration: DATA_TWEEN_MS, easing: EASE_OUT,
+    });
+  }, [signature]);
+
   if (width <= 0 || n < 2) return <div ref={ref} className="kpi-spark" />;
 
   const step = width / (n - 1);
@@ -99,7 +116,7 @@ export function Sparkline({
 
   return (
     <div ref={ref} className="kpi-spark">
-      <svg width={width} height={h} aria-hidden="true" focusable="false">
+      <svg ref={svg} width={width} height={h} aria-hidden="true" focusable="false">
         <defs>
           <linearGradient id={grad} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" stopColor={color} stopOpacity="0.12" />

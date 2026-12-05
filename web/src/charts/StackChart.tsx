@@ -1,7 +1,8 @@
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, axisTop, clampHover } from "./scale";
-import { areaPath, smoothPath } from "./smooth";
+import { areaPath, sampledPath, smoothPath } from "./smooth";
+import { EASE_OUT, reducedMotion } from "../lib/motion";
 import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, axisLeft, gidSlug } from "./theme";
 import { GRID_LINES, MORPH_MS } from "./theme";
 import { useMeasure } from "./useMeasure";
@@ -58,19 +59,96 @@ const BAR_RADIUS = 2;
 const MORPH = { transition: `d ${MORPH_MS}ms var(--ease-out)` };
 const MORPH_FADE = { transition: `d ${MORPH_MS}ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)` };
 
-/**
- * The Usage chart: stacked areas, one layer per series, the lead series at
- * the base. Every color is a provider or a model, so every layer is legible
- * without a legend; each layer is its own hue as a soft wash under a crisp
- * 1.5px top line, and nothing glows.
- *
- * A data change (another range, Tokens ↔ Requests, Cumulative) morphs the
- * shapes in place: the paths carry a CSS transition on `d`, which browsers
- * interpolate when the new path has the same command structure (the same
- * bucket count). A different bucket count, or a different set of series,
- * cannot morph: the new layers then arrive through `.chart-layer` while the
- * ones that stay snap to their new shape. Never a replayed wipe.
- */
+interface AreaLayer {
+  key: string;
+  color: string;
+  grad: string;
+  d: string;
+  topD: string;
+  flatD: string;
+  flatTopD: string;
+  restD: string;
+  restTopD: string;
+}
+
+const SEGMENTS = 48;
+const pathValue = (d: string) => `path("${d}")`;
+const areaStyle = (flat: string): CSSProperties => ({ ...MORPH_FADE, "--series-flat": pathValue(flat) } as CSSProperties);
+
+function StackedLayer({ layer, draw, active, exits }: {
+  layer: AreaLayer;
+  draw: boolean;
+  active: boolean;
+  exits: RefObject<SVGGElement | null>;
+}) {
+  const latest = useRef(layer);
+  useLayoutEffect(() => { latest.current = layer; }, [layer]);
+  const setLayer = useCallback((node: SVGGElement | null) => {
+    if (!node) return;
+    return () => {
+      const stage = exits.current;
+      if (!stage?.isConnected || !node.isConnected || reducedMotion()) return;
+      const l = latest.current;
+      const ghost = node.cloneNode(true) as SVGGElement;
+      const sources = [...node.querySelectorAll("path")];
+      const paths = [...ghost.querySelectorAll("path")];
+      const poses = sources.map((path) => {
+        const pose = getComputedStyle(path);
+        return { d: pose.d, opacity: pose.opacity };
+      });
+      stage.append(ghost);
+      paths.forEach((path, i) => {
+        path.removeAttribute("class");
+        path.style.transition = "none";
+        if (path.getAttribute("fill") !== "none") path.setAttribute("fill", l.color);
+        const area = path.getAttribute("fill") !== "none";
+        const from = { ...poses[i], opacity: String(Number(poses[i].opacity) * (area ? 0.09 : 1)) };
+        const target = path.hasAttribute("data-projection") ? from.d : pathValue(area ? l.flatD : l.flatTopD);
+        path.animate([from, { d: target, opacity: 0 }], {
+          duration: MORPH_MS, easing: EASE_OUT, fill: "forwards",
+        });
+      });
+      window.setTimeout(() => ghost.remove(), MORPH_MS + 80);
+    };
+  }, [exits]);
+
+  const wash = useRef<SVGPathElement>(null);
+  const previous = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const path = wash.current;
+    const before = previous.current;
+    previous.current = layer.d;
+    if (!path || !before || before === layer.d || draw || reducedMotion()) return;
+    const from = Number(getComputedStyle(path).opacity);
+    path.getAnimations().filter((a) => !(a instanceof CSSTransition)).forEach((a) => a.cancel());
+    path.animate([{ opacity: from * 0.6 }, { opacity: 1 }], { duration: 420, easing: EASE_OUT });
+  }, [layer.d, draw]);
+
+  return (
+    <g ref={setLayer}>
+      <path ref={wash} d={layer.d} fill={`url(#${layer.grad})`} className={draw ? "chart-draw-fill" : "chart-morph"} style={areaStyle(layer.flatD)} />
+      {layer.restD && <path data-projection="" d={layer.restD} fill={`url(#${layer.grad})`} opacity={0.5} className={draw ? "chart-draw-fill" : undefined} style={MORPH} />}
+      <path
+        d={layer.topD}
+        fill="none"
+        stroke={layer.color}
+        strokeWidth={1.5}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        opacity={active ? 0.4 : 0.95}
+        pathLength={draw ? 1 : undefined}
+        className={draw ? "chart-draw" : "chart-morph"}
+        style={areaStyle(layer.flatTopD)}
+      />
+      {layer.restTopD && (
+        <path data-projection="" d={layer.restTopD} fill="none" stroke={layer.color} strokeWidth={1.5}
+          strokeDasharray="4 4" className={draw ? "chart-draw-fill" : undefined} strokeLinecap="round"
+          opacity={active ? 0.4 : 0.8} style={MORPH_FADE} />
+      )}
+    </g>
+  );
+}
+
 export function StackChart({
   groups,
   stacks,
@@ -83,6 +161,7 @@ export function StackChart({
   onDrawn,
 }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
+  const exiting = useRef<SVGGElement>(null);
   const hitRef = useRef<SVGRectElement>(null);
   const hintId = useId();
   const uid = useId();
@@ -159,15 +238,8 @@ export function StackChart({
     // that is still filling in is drawn on its own, dashed
     const n = groups.length;
     const cut = partial > 0 && n >= 2 ? n - 1 : n;
-    const out: {
-      key: string;
-      color: string;
-      grad: string;
-      d: string;
-      topD: string;
-      restD: string;
-      restTopD: string;
-    }[] = [];
+    const out: AreaLayer[] = [];
+    const segments = Math.max(SEGMENTS, n - 1);
     for (const st of ordered) {
       // base is read before adding this layer, so it is bit-for-bit the
       // previous layer's top curve — the shared boundary cannot drift
@@ -176,12 +248,19 @@ export function StackChart({
         cum[gi] += pos(st.values[gi]);
         return { x: xa(gi), y: yy(cum[gi]) };
       });
+      const line = top.slice(0, cut);
+      const floor = line.map(({ x }) => ({ x, y: m.top + plotH }));
+      const flatTopD = sampledPath(floor, segments);
+      const topD = sampledPath(line, segments);
+      const back = sampledPath(base.slice(0, cut).reverse(), segments).replace(/^M/, "L");
       out.push({
         key: st.key,
         color: seriesColor(st.color),
         grad: gidSlug("area", uid, st.key),
-        d: areaPath(top.slice(0, cut), base.slice(0, cut)),
-        topD: smoothPath(top.slice(0, cut)),
+        d: `${topD} ${back} Z`,
+        topD,
+        flatD: `${flatTopD} ${sampledPath([...floor].reverse(), segments).replace(/^M/, "L")} Z`,
+        flatTopD,
         // the open bucket shares its first point with the solid part's last
         restD: cut < n ? areaPath(top.slice(cut - 1), base.slice(cut - 1)) : "",
         restTopD: cut < n ? smoothPath(top.slice(cut - 1)) : "",
@@ -343,50 +422,11 @@ export function StackChart({
               );
             })
           ) : (
-            /* stacked areas, lead series at the base: each layer's own wash
-               under its own line */
             <g onAnimationEnd={draw ? onLayerEnd : undefined}>
-              {layers.map((l) => (
-                // on the page's one reveal the draw-in is the entrance; any
-                // other time a layer arriving into a chart already on screen
-                // rises through .chart-layer
-                <g key={l.key} className={draw ? undefined : "chart-layer"}>
-                  <path
-                    d={l.d}
-                    fill={`url(#${l.grad})`}
-                    className={draw ? "chart-draw-fill" : undefined}
-                    style={MORPH}
-                  />
-                  {l.restD && <path d={l.restD} fill={`url(#${l.grad})`} opacity={0.5} className={draw ? "chart-draw-fill" : undefined} style={MORPH} />}
-                  <path
-                    d={l.topD}
-                    fill="none"
-                    stroke={l.color}
-                    strokeWidth={1.5}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    opacity={active == null ? 0.95 : 0.4}
-                    pathLength={draw ? 1 : undefined}
-                    className={draw ? "chart-draw" : undefined}
-                    style={MORPH_FADE}
-                  />
-                  {l.restTopD && (
-                    <path
-                      d={l.restTopD}
-                      fill="none"
-                      stroke={l.color}
-                      strokeWidth={1.5}
-                      strokeDasharray="4 4"
-                      className={draw ? "chart-draw-fill" : undefined}
-                      strokeLinecap="round"
-                      opacity={active == null ? 0.8 : 0.4}
-                      style={MORPH_FADE}
-                    />
-                  )}
-                </g>
-              ))}
+              {layers.map((layer) => <StackedLayer key={layer.key} layer={layer} draw={draw} active={active != null} exits={exiting} />)}
             </g>
           )}
+          <g ref={exiting} pointerEvents="none" />
 
           <XLabels draw={draw && !asBars} groups={groups} band={band} left={m.left} y={height - 8} width={width - m.right} />
 

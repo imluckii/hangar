@@ -8,14 +8,18 @@ import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
 import { useBox } from "../charts/useMeasure";
 import { useOverlayInterval } from "../charts/overlay";
-import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
+import { providerColor, providerLabel, providerOrder, SERIES, tailCode } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
 import { Dot, Empty, Failed, Fold, Glyph, KpiCard, MenuButton, Notice, QuotaWindowRow, RankRow, Segmented, Skeleton, Switch } from "../components/ui";
+import { useFlipPosition } from "../lib/motion";
+import { MotionNumber } from "../components/MotionNumber";
 import { useNarrow } from "../useNarrow";
 import { useScrollFade } from "../useScrollFade";
 import { FALLBACK_RANGE, failureNote, isThirtyDays, isTimeout } from "../resilience";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
+
+const CHART_COLORS = Object.values(SERIES);
 
 type Metric = "tokens" | "requests";
 type SpeedMetric = "latency" | "ttft" | "tok/s";
@@ -40,6 +44,7 @@ type PartName = "provider" | "model" | "key" | "account" | "errorKind";
  */
 type Part<T> = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "ready"; value: T };
 type Parts = Record<PartName, Part<Row[]>>;
+type ChartGroup = Exclude<PartName, "errorKind">;
 
 const STILL_LOADING: Part<Row[]> = { kind: "loading" };
 const LOADING: Parts = {
@@ -191,6 +196,9 @@ export default function UsageView({
   const shownRange: Range = fallen ? FALLBACK_RANGE : range;
   const win = useMemo(() => resolveWindow(shownRange, now), [shownRange, now]);
 
+  const [display, setDisplay] = useState<{ range: Range; win: Window } | null>(null);
+  const visibleRange = display?.range ?? shownRange;
+  const visibleWindow = display?.win ?? win;
   const [parts, setParts] = useState<Parts>(LOADING);
   const partsRef = useRef<Parts>(LOADING);
   /** What the sub-queries said about the store, each as it answered: where
@@ -202,7 +210,7 @@ export default function UsageView({
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [metric, setMetric] = useState<Metric>("tokens");
-  const [groupBy, setGroupBy] = useState<"provider" | "model">("provider");
+  const [groupBy, setGroupBy] = useState<ChartGroup>("provider");
   const [speedMetric, setSpeedMetric] = useState<SpeedMetric>("latency");
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [quotaReporters, setQuotaReporters] = useState<QuotaReport[]>([]);
@@ -210,7 +218,7 @@ export default function UsageView({
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [summary, setSummary] = useState<SummaryX | null>(null);
-  const [prev, setPrev] = useState<Prev | null>(null);
+  const [prev, setPrev] = useState<(Prev & { from: number; range: string }) | null>(null);
   /** The main chart's draw-in is the page's one reveal and plays once. The
    *  chart mounts whenever its data arrives, so the flag that retires the
    *  draw lives here, above that cycle. */
@@ -310,11 +318,12 @@ export default function UsageView({
       }
       partsRef.current = next;
       setParts(next);
+      setDisplay({ range: shownRange, win });
       setDataStart(meta.current.start);
       setTruncated(Object.values(meta.current.truncated).some(Boolean));
       setRefreshError(missed);
     },
-    [win, fallen, range, key],
+    [win, fallen, range, key, shownRange],
   );
 
   useEffect(() => {
@@ -322,11 +331,10 @@ export default function UsageView({
     // flashing a skeleton every 60 seconds.
     const periodKey = `${rangeKey(shownRange)}|${win.from.getTime()}`;
     if (periodRef.current !== periodKey) {
-      // a new period: nothing of another period's numbers may stay under it
+      // Keep the displayed window together until the next batch settles.
       periodRef.current = periodKey;
       meta.current = { start: 0, truncated: {} };
       partsRef.current = LOADING;
-      setParts(LOADING);
       setRefreshError(null);
     }
     void read(ALL_PARTS);
@@ -356,9 +364,9 @@ export default function UsageView({
   // and it held traffic — otherwise the line is omitted, never guessed.
   useEffect(() => {
     setPrev(null);
-    if (isAll(shownRange)) return; // nothing upstream of "All" to compare with
-    const end = win.from.getTime();
-    const start = end - (win.to.getTime() - end);
+    if (isAll(visibleRange)) return; // nothing upstream of "All" to compare with
+    const end = visibleWindow.from.getTime();
+    const start = end - (visibleWindow.to.getTime() - end);
     if (dataStart > 0 && dataStart > start) return;
     let dead = false;
     fetchUsage({ from: new Date(start), to: new Date(end), bucket: "hour", group_by: "none" })
@@ -372,7 +380,9 @@ export default function UsageView({
           errors: t.errors,
           latencySum: t.latencySum,
           speed: t.latencySum > 0 ? t.out / (t.latencySum / 1000) : null,
-          period: periodName(shownRange, now),
+          period: periodName(visibleRange, now),
+          from: visibleWindow.from.getTime(),
+          range: rangeKey(visibleRange),
         });
       })
       .catch(() => {
@@ -381,7 +391,7 @@ export default function UsageView({
     return () => {
       dead = true;
     };
-  }, [win, shownRange, dataStart, now, nonce]);
+  }, [visibleWindow, visibleRange, dataStart, now, nonce]);
 
   const reload = () => setNonce((n) => n + 1);
   /** The month was swapped for a week: read the month again, as asked. */
@@ -403,8 +413,8 @@ export default function UsageView({
       )}
       {refreshError && <Notice warn action={{ label: "Retry", onClick: reload }}>{refreshError}</Notice>}
       <Body
-        win={win}
-        range={shownRange}
+        win={visibleWindow}
+        range={visibleRange}
         dataStart={dataStart}
         truncated={truncated}
         metric={metric}
@@ -423,7 +433,7 @@ export default function UsageView({
         keys={keys}
         models={models}
         summary={summary}
-        prev={prev}
+        prev={prev?.from === visibleWindow.from.getTime() && prev.range === rangeKey(visibleRange) ? prev : null}
         draw={!drawn}
         onDrawn={() => setDrawn(true)}
       />
@@ -464,8 +474,8 @@ function Body({
   truncated: boolean;
   metric: Metric;
   setMetric: (m: Metric) => void;
-  groupBy: "provider" | "model";
-  setGroupBy: (g: "provider" | "model") => void;
+  groupBy: ChartGroup;
+  setGroupBy: (g: ChartGroup) => void;
   speedMetric: SpeedMetric;
   setSpeedMetric: (m: SpeedMetric) => void;
   /** Cumulative graph: each series' running total over the selected range,
@@ -793,23 +803,25 @@ function Body({
   });
   const modelChartRows = modelChartSource.filter((r) => modelChartGroups.has(r.group));
 
-  const chartStacks: Stack[] =
-    groupBy === "model"
-      ? stackSet(
-          modelChartRows,
-          groups.map((g) => g.key),
-          keyOf,
-          pick,
-          (g) => tailCode(g) || g,
-          (g) => providerColor(providerForModel(g)),
-          (g) => providerForModel(g),
-        )
-      : stackSet(
-          provRows,
-          groups.map((g) => g.key),
-          keyOf,
-          pick,
-        );
+  const bucketKeys = groups.map((g) => g.key);
+  let chartStacks: Stack[];
+  switch (groupBy) {
+    case "model":
+      chartStacks = stackSet(modelChartRows, bucketKeys, keyOf, pick,
+        (g) => tailCode(g) || g, (g) => providerColor(providerForModel(g)), providerForModel);
+      break;
+    case "key":
+      chartStacks = stackSet(keyRows, bucketKeys, keyOf, pick,
+        displayKeyName, (_, index) => CHART_COLORS[index % CHART_COLORS.length], () => undefined);
+      break;
+    case "account":
+      chartStacks = stackSet(acctRows, bucketKeys, keyOf, pick,
+        (g) => displayAccountName(accountById.get(g)?.label, providerForAccount(g, accountById.get(g))),
+        (_, index) => CHART_COLORS[index % CHART_COLORS.length], () => undefined);
+      break;
+    default:
+      chartStacks = stackSet(provRows, bucketKeys, keyOf, pick);
+  }
 
   // each series' range total: the figure beside its name in the legend
   const valueFmt = metric === "tokens" ? fmtCompact : fmtInt;
@@ -902,7 +914,7 @@ function Body({
   const visibleModels = models?.filter((m) => m.visible).length ?? 0;
   // phones and desks show different whole rows before "Show more"
   const shownRows = narrow ? 4 : 5;
-  const chartPart: PartName = groupBy === "model" ? "model" : "provider";
+  const chartPart = groupBy;
   const chartData = parts[chartPart];
   const modelPart = parts.model;
   const errorPart = parts.errorKind;
@@ -950,9 +962,11 @@ function Body({
         items={[
           { value: "provider", label: "Provider" },
           { value: "model", label: "Model" },
+          { value: "key", label: "Key" },
+          { value: "account", label: "Account" },
         ]}
         value={groupBy}
-        onChange={(v) => setGroupBy(v as "provider" | "model")}
+        onChange={(v) => setGroupBy(v as ChartGroup)}
       />
     </div>
   );
@@ -1045,13 +1059,7 @@ function Body({
   /* --- the main chart's key: dot, name, value, one chip per series --- */
   const chartLegend = chartEmpty ? null : (
     <div className={`legend${narrow ? " legend--scroll" : ""}`}>
-      {chartStacks.map((st, i) => (
-        <span key={st.key}>
-          <Dot color={st.color} />
-          <span className="legend-name">{st.label}</span>
-          <span className="legend-value tnum">{valueFmt(legendTotals[i])}</span>
-        </span>
-      ))}
+      {chartStacks.map((st, i) => <LegendChip key={`${groupBy}:${st.key}`} series={st} value={legendTotals[i]} format={valueFmt} />)}
     </div>
   );
   const cumulativeNote = cumulative && !chartEmpty ? (
@@ -1076,7 +1084,7 @@ function Body({
           <KpiCard
             lead
             label="Tokens"
-            figure={fmtCompact(tokenTotal)}
+            figure={<MotionNumber value={tokenTotal} format={fmtCompact} countIn />}
             state={state("provider")}
             onRetry={() => retry("provider")}
             delta={delta(tokenTotal, prev?.tokens, period)}
@@ -1104,7 +1112,7 @@ function Body({
           />
           <KpiCard
             label="Requests"
-            figure={fmtInt(totals.requests)}
+            figure={<MotionNumber value={totals.requests} format={fmtInt} countIn />}
             state={state("provider")}
             onRetry={() => retry("provider")}
             delta={delta(totals.requests, prev?.requests, period)}
@@ -1123,7 +1131,7 @@ function Body({
           />
           <KpiCard
             label="Response time"
-            figure={meanLatency == null ? "—" : fmtMs(meanLatency)}
+            figure={meanLatency == null ? "—" : <MotionNumber value={meanLatency} format={fmtMs} countIn />}
             state={state("provider")}
             onRetry={() => retry("provider")}
             delta={meanLatency == null ? null : delta(meanLatency, prev && prev.requests > 0 ? prev.latencySum / prev.requests : null, period)}
@@ -1140,7 +1148,7 @@ function Body({
           />
           <KpiCard
             label="Models"
-            figure={fmtInt(modelBoard.length)}
+            figure={<MotionNumber value={modelBoard.length} format={fmtInt} countIn />}
             state={state("model")}
             onRetry={() => retry("model")}
             caption={
@@ -1157,7 +1165,7 @@ function Body({
           />
           <KpiCard
             label="Failures"
-            figure={fmtInt(totals.errors)}
+            figure={<MotionNumber value={totals.errors} format={fmtInt} countIn />}
             state={state("provider")}
             onRetry={() => retry("provider")}
             delta={delta(totals.errors, prev?.errors, period)}
@@ -1215,7 +1223,7 @@ function Body({
           )}
         </div>
         {chartData.kind === "loading" ? (
-          <SkLines tall />
+          <div className={narrow ? "chart-phone" : ""}><SkLines tall /></div>
         ) : chartData.kind === "failed" ? (
           <Failed note={chartData.message} onRetry={() => retry(chartPart)} />
         ) : chartEmpty ? (
@@ -1230,7 +1238,7 @@ function Body({
           <div className={narrow ? "chart-phone" : ""}>
             <UsageChart
               groups={groups}
-              stacks={shownStacks}
+              stacks={shownStacks.map((stack) => ({ ...stack, key: `${groupBy}:${stack.key}` }))}
               valueFmt={valueFmt}
               ariaLabel={`${cumulative ? "cumulative " : ""}${metric} by ${groupBy} for the selected range`}
               partial={partial}
@@ -1364,6 +1372,17 @@ function Body({
   );
 }
 
+function LegendChip({ series, value, format }: { series: Stack; value: number; format: (value: number) => string }) {
+  const ref = useFlipPosition<HTMLSpanElement>();
+  return (
+    <span ref={ref}>
+      <Dot color={series.color} />
+      <span className="legend-name">{series.label}</span>
+      <span className="legend-value tnum"><MotionNumber value={value} format={format} /></span>
+    </span>
+  );
+}
+
 /* ---------- pieces ---------- */
 
 /** A plot fills whatever CSS gives `.chart-fill`: a share of the width on
@@ -1377,7 +1396,7 @@ function Plot({ children }: { children: (height: number) => ReactNode }) {
  *  room the plot will take. */
 function SkLines({ tall = false }: { tall?: boolean }) {
   return (
-    <div className={`sk sk--flush${tall ? " sk--tall" : ""}`} aria-hidden="true">
+    <div className={`sk sk--flush${tall ? " chart-fill" : ""}`} aria-hidden="true">
       <span className="skeleton sk-text" />
       <span className="skeleton sk-bar" />
     </div>
@@ -1661,8 +1680,8 @@ function stackSet(
   keyOf: (r: Row) => string,
   pick: (r: Row) => number,
   labelOf: (group: string) => string = providerLabel,
-  colorOf: (group: string) => string = providerColor,
-  iconOf: (group: string) => string = (g) => g,
+  colorOf: (group: string, index: number) => string = providerColor,
+  iconOf: (group: string) => string | undefined = (g) => g,
 ): Stack[] {
   const byGroup = new Map<string, Map<string, number>>();
   for (const r of rows) {
@@ -1681,10 +1700,10 @@ function stackSet(
         providerOrder(a[0]) - providerOrder(b[0]) ||
         [...b[1].values()].reduce((s, v) => s + v, 0) - [...a[1].values()].reduce((s, v) => s + v, 0),
     )
-    .map(([group, m]) => ({
+    .map(([group, m], index) => ({
       key: group,
       label: labelOf(group),
-      color: colorOf(group),
+      color: colorOf(group, index),
       icon: iconOf(group),
       values: keys.map((k) => m.get(k) ?? 0),
     }));

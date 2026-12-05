@@ -44,3 +44,29 @@ export function runPath(pts: Point[]): string {
   if (p.length === 1) return `M${p[0].x},${p[0].y} L${p[0].x},${p[0].y}`;
   return smoothPath(p);
 }
+
+/** Keep the exact curve while dividing it into a fixed number of cubic
+ * segments. SVG can then interpolate between different bucket counts.
+ * Hermite endpoint derivatives give the control points of each subcurve. */
+export function sampledPath(points: Point[], segments: number): string {
+  const edges = Math.max(1, points.length - 1);
+  const number = (v: number) => Math.round(v * 100) / 100;
+  const start = points[0];
+  let d = `M${number(start.x)},${number(start.y)}`;
+  for (let i = 0; i < edges; i++) {
+    const a = points[i];
+    const b = points[i + 1] ?? a;
+    const steps = Math.floor(((i + 1) * segments) / edges) - Math.floor((i * segments) / edges);
+    const x = (t: number) => a.x + (b.x - a.x) * (1.5 * t - 1.5 * t * t + t ** 3);
+    const y = (t: number) => a.y + (b.y - a.y) * t * t * (3 - 2 * t);
+    const dx = (t: number) => (b.x - a.x) * (1.5 - 3 * t + 3 * t * t);
+    const dy = (t: number) => (b.y - a.y) * 6 * t * (1 - t);
+    for (let j = 0; j < steps; j++) {
+      const t0 = j / steps;
+      const t1 = (j + 1) / steps;
+      const k = 1 / (3 * steps);
+      d += ` C${number(x(t0) + k * dx(t0))},${number(y(t0) + k * dy(t0))} ${number(x(t1) - k * dx(t1))},${number(y(t1) - k * dy(t1))} ${number(x(t1))},${number(y(t1))}`;
+    }
+  }
+  return d;
+}

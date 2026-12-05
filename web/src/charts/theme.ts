@@ -11,10 +11,7 @@ export const AXIS_FONT = "var(--font-sans)";
 /** Three dashed hairlines above the baseline; no vertical grid. */
 export const GRID_LINES = 3;
 
-/** How long a data change takes to morph the paths' shape (the `d`
- *  transition of StackChart and LineChart). Text cannot morph, so the axis
- *  labels dip through the same span (useDip). */
-export const MORPH_MS = 480;
+export { DATA_MORPH_MS as MORPH_MS } from "../lib/motion";
 
 /** The scrub crosshair: white, faint, still past the 3:1 graphics floor. */
 export const SCRUB_COLOR = "rgb(255 255 255 / 0.45)";

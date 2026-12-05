@@ -1,7 +1,35 @@
 import { axisTicks, tickEvery } from "./scale";
 import { AXIS_FONT, AXIS_FONT_SIZE, AXIS_CHAR_W, GRID_LINES, GRID_STROKE, GRID_DASH, BASELINE_STROKE, TICK_STROKE, axisLabel } from "./theme";
-import { useDip } from "./useDip";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { DATA_MORPH_MS, EASE_OUT, reducedMotion } from "../lib/motion";
+
+/** Immutable copies of the old labels, so new text never fades in the same
+ * element that held the previous words. */
+function AxisLabels({ signature, layout, roll = 0, children }: { signature: string; layout: string; roll?: number; children: ReactNode }) {
+  const ref = useRef<SVGGElement>(null);
+  const old = useRef<SVGGElement>(null);
+  const previous = useRef<{ signature: string; snapshot: SVGGElement } | null>(null);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    const track = old.current;
+    if (!node || !track) return;
+    const before = previous.current;
+    previous.current = { signature, snapshot: node.cloneNode(true) as SVGGElement };
+    if (!before || before.signature === signature || reducedMotion()) return;
+    const ghost = before.snapshot;
+    track.replaceChildren(ghost);
+    const duration = Math.round(DATA_MORPH_MS * .52);
+    const exit = ghost.animate([{ opacity: 1 }, { opacity: 0, transform: `translateY(${-roll}px)` }], {
+      duration, easing: EASE_OUT, fill: "forwards",
+    });
+    exit.onfinish = () => ghost.remove();
+    node.getAnimations().forEach((a) => a.cancel());
+    node.animate([{ opacity: 0, transform: `translateY(${roll}px)` }, { opacity: 1, transform: "none" }], {
+      duration, easing: EASE_OUT,
+    });
+  }, [signature, layout, roll]);
+  return <><g ref={old} /><g ref={ref}>{children}</g></>;
+}
 
 interface YGridProps {
   draw?: boolean;
@@ -17,14 +45,11 @@ interface YGridProps {
 /** The grid: three dashed hairlines in the card's own line color, no
  *  verticals; the baseline is the one solid, brighter line. Each label is
  *  right-aligned against a small tick dash, in the interface face, muted and
- *  always compact — never a raw float off the tick division. A scale change
- *  moves the labels through a dip (useDip): the lines keep their places, the
- *  words do not. */
+ *  always compact. The lines stay in place while the scale labels roll. */
 export function YGrid({ width, left, right, yMax, y, fmt = axisLabel, draw }: YGridProps) {
   const x2 = Math.max(left, width - right);
   const ticks = axisTicks(yMax, GRID_LINES);
-  const { shown, ref } = useDip(yMax, String(yMax));
-  const labels = axisTicks(shown, GRID_LINES);
+  const labels = ticks.map((v) => v <= 0 ? "0" : fmt(v));
   return (
     <>
       <g className={draw ? "plot-grid--draw" : undefined}>
@@ -45,17 +70,19 @@ export function YGrid({ width, left, right, yMax, y, fmt = axisLabel, draw }: YG
         );
       })}
       </g>
-      <g ref={ref} style={{ fontVariantNumeric: "tabular-nums" }}>
+      <AxisLabels signature={labels.join("|")} layout={`${left}|${y(0)}`} roll={8}>
+      <g style={{ fontVariantNumeric: "tabular-nums" }}>
         {ticks.map((v, i) => (
           <g key={i}>
             {/* the tick dash beside its label */}
             <line x1={left - 7} x2={left - 3} y1={y(v)} y2={y(v)} stroke={TICK_STROKE} strokeWidth={1} />
             <text x={left - 11} y={y(v) + 4} textAnchor="end" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT} fill="var(--color-ink-3)">
-              {labels[i] <= 0 ? "0" : fmt(labels[i])}
+              {labels[i]}
             </text>
           </g>
         ))}
       </g>
+      </AxisLabels>
     </>
   );
 }
@@ -104,5 +131,9 @@ export function XLabels({ groups, band, left, y, width, draw }: XLabelsProps) {
       {groups[last].label}
     </text>,
   );
-  return <g className={draw ? "plot-labels--draw" : undefined}>{out}</g>;
+  return (
+    <g className={draw ? "plot-labels--draw" : undefined}>
+      <AxisLabels signature={`${groups[0].key}|${groups[last].key}|${n}`} layout={`${band}|${left}|${y}|${width}`}>{out}</AxisLabels>
+    </g>
+  );
 }
