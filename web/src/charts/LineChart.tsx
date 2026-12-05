@@ -1,12 +1,11 @@
-import { useCallback, useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef } from "react";
 import { XLabels, YGrid } from "./axis";
-import { axisMax, clampHover } from "./scale";
+import { axisMax } from "./scale";
 import { areaPath, runPath, type Point } from "./smooth";
-import { axisLabel, CHART_MARGIN, durationTicks, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, axisLeft, MORPH_MS, gidSlug } from "./theme";
+import { axisLabel, CHART_MARGIN, durationTicks, seriesColor, SCRUB_COLOR, DOT_RING, axisLeft, MORPH_MS, gidSlug } from "./theme";
 import { GRID_LINES } from "./theme";
 import { useMeasure } from "./useMeasure";
-import { useOwnedTouch, useScrubDismiss, useScrubPointer } from "./scrub";
-import { Dot } from "../components/ui";
+import { useChartScrub, useOwnedTouch } from "./scrub";
 
 export interface Line {
   key: string;
@@ -22,6 +21,7 @@ interface Props {
   groups: { key: string; label: string }[];
   lines: Line[];
   height?: number;
+  measuredWidth?: number;
   valueFmt: (n: number) => string;
   ariaLabel?: string;
   /** How many of the trailing buckets are still filling in (0 or 1): the
@@ -45,8 +45,9 @@ const hasValue = (v: number | null | undefined): v is number =>
  * in the legend row the caller renders above it (same key as the stacked
  * chart), never in a column that eats the plot.
  */
-export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, partial = 0, duration = false }: Props) {
-  const [wrapRef, width] = useMeasure<HTMLDivElement>();
+export function LineChart({ groups, lines, height = 200, measuredWidth, valueFmt, ariaLabel, partial = 0, duration = false }: Props) {
+  const [wrapRef, observedWidth] = useMeasure<HTMLDivElement>(measuredWidth === undefined);
+  const width = measuredWidth ?? observedWidth;
   const hitRef = useRef<SVGRectElement>(null);
   const hintId = useId();
   const grad = gidSlug("line", useId());
@@ -67,7 +68,6 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
   const band = groups.length ? plotW / groups.length : plotW;
 
   const y = (v: number) => m.top + plotH - (v / yMax) * plotH;
-  const xAt = (i: number) => m.left + band * (i + 0.5);
 
   // one path per contiguous run: a null is a real gap, never a bridge
   const series = useMemo(() => {
@@ -107,65 +107,19 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
   // the wash under a lone line: its runs closed on the baseline
   const floor = (run: Point[]) => run.map((p) => ({ x: p.x, y: m.top + plotH }));
 
-  // stale hover after a data change (31 → 30 buckets) would point off-canvas,
-  // so the index is tagged with the bucket signature and discarded on change
-  const groupSig = `${groups.length}|${groups[0]?.key ?? ""}|${groups[groups.length - 1]?.key ?? ""}`;
-  const [hoverState, setHoverState] = useState<{ sig: string; index: number | null }>({
-    sig: groupSig,
-    index: null,
-  });
-  const hover = hoverState.sig === groupSig ? hoverState.index : null;
-  const setHover = (index: number | null) =>
-    setHoverState((current) => current.sig === groupSig && current.index === index ? current : { sig: groupSig, index });
-  const active = clampHover(hover, groups.length);
-  // the tip leaves with the next press off the plot, or with the plot itself
-  const clearHover = useCallback(() => setHoverState((s) => (s.index == null ? s : { sig: s.sig, index: null })), []);
-  useScrubDismiss(wrapRef, hitRef, active != null, clearHover);
-
-  const tip = tipPlacement(active != null ? xAt(active) : null, width);
-
-  const { pick, cancel } = useScrubPointer(band, groups.length, groupSig, setHover);
-
-  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const n = groups.length;
-    if (n === 0) return;
-    const cur = active ?? -1;
-    let next: number;
-    switch (e.key) {
-      case "ArrowRight":
-      case "ArrowDown":
-        next = Math.min(n - 1, cur + 1);
-        break;
-      case "ArrowLeft":
-      case "ArrowUp":
-        next = cur < 0 ? n - 1 : Math.max(0, cur - 1);
-        break;
-      case "Home":
-        next = 0;
-        break;
-      case "End":
-        next = n - 1;
-        break;
-      case "Escape":
-        setHover(null);
-        return;
-      default:
-        return;
-    }
-    e.preventDefault();
-    setHover(next);
-  };
-
-  // The tooltip's rows: the lines that measured something in the hovered
-  // bucket, in their standing order. A model unused that day has no row —
-  // never a placeholder — and a bucket nothing measured says so once.
-  const scrubbed: { line: Line; value: number }[] = [];
-  if (active != null) {
+  const signature = `${groups.length}|${groups[0]?.key}|${groups.at(-1)?.key}|${lines.map((line) => line.key).join('|')}`;
+  const { cursor, dots, tip, pick, cancel, onKeyDown } = useChartScrub(wrapRef, hitRef, width, m.left, band, groups.length, signature, (index) => {
+    const rows: { label: string; color: string; value: string }[] = [];
+    const dots: { color: string; y: number }[] = [];
     for (const line of lines) {
-      const v = line.values[active];
-      if (hasValue(v)) scrubbed.push({ line, value: v });
+      const value = line.values[index];
+      if (!hasValue(value)) continue;
+      const color = seriesColor(line.color);
+      rows.push({ label: line.label, color, value: valueFmt(value) });
+      dots.push({ color, y: y(value) });
     }
-  }
+    return { label: groups[index].label, rows, dots, empty: !rows.length };
+  }, DOT_RING, 4);
 
   const accessibleData = useMemo(() => (
       <table className="sr-only">
@@ -206,7 +160,7 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
       aria-label={ariaLabel}
       aria-describedby={hintId}
       onKeyDown={onKeyDown}
-      onBlur={() => setHover(null)}
+      onBlur={cancel}
     >
       {width > 0 && (
         <svg width={width} height={height} aria-hidden="true" focusable="false">
@@ -235,7 +189,7 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
                   strokeWidth={1.5}
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  opacity={active != null ? 0.35 : 1}
+                  opacity={1} data-dim="line"
                   style={{ transition: `d ${MORPH_MS}ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)` }}
                 />
               ))}
@@ -249,25 +203,17 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
                   strokeDasharray="4 4"
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  opacity={active != null ? 0.35 : 0.8}
+                  opacity={0.8} data-dim="line"
                   style={{ transition: `d ${MORPH_MS}ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)` }}
                 />
               ))}
             </g>
           ))}
 
-          {active != null && (
-            <g className="chart-cursor" style={{ transform: `translateX(${xAt(active)}px)` }}>
-              <line x1={0} x2={0} y1={m.top} y2={m.top + plotH} stroke={SCRUB_COLOR} strokeWidth={1.5} />
-              {lines.map((l) => {
-                const v = l.values[active];
-                if (!hasValue(v)) return null;
-                return (
-                  <circle key={l.key} className="chart-cursor-dot" cy={y(v)} r={4} fill={seriesColor(l.color)} stroke={DOT_RING} strokeWidth={2} />
-                );
-              })}
-            </g>
-          )}
+          <g ref={cursor} className="chart-cursor" display="none">
+            <line x1={0} x2={0} y1={m.top} y2={m.top + plotH} stroke={SCRUB_COLOR} strokeWidth={1.5} />
+            <g ref={dots} />
+          </g>
 
           <XLabels groups={groups} band={band} left={m.left} y={height - 8} width={width - m.right} />
 
@@ -299,30 +245,7 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
         </svg>
       )}
 
-      {active != null && groups[active] && (
-        <div
-          className="tip chart-tip absolute top-0"
-          role="status"
-          aria-label={`Scrubbing ${groups[active].label}: ${
-            scrubbed.length > 0
-              ? scrubbed.map(({ line, value }) => `${line.label} ${valueFmt(value)}`).join(", ")
-              : "no data"
-          }`}
-          style={{ transform: `translateX(${tip.x}px)`, width: tip.width, maxWidth: tip.width }}
-        >
-          <div className="text-caption text-ink-3 mb-1">{groups[active].label}</div>
-          {scrubbed.length === 0 && <div className="text-footnote text-ink-2 leading-5">No data</div>}
-          {scrubbed.map(({ line, value }) => (
-            <div key={line.key} className="flex items-center justify-between gap-5 leading-5">
-              <span className="flex items-center gap-2 text-footnote text-ink-2 min-w-0">
-                <Dot color={seriesColor(line.color)} />
-                <span className="min-w-0">{line.label}</span>
-              </span>
-              <span className="tnum font-medium text-ink text-footnote shrink-0">{valueFmt(value)}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      <div ref={tip} className="chart-tip absolute top-0" role="status" hidden />
 
       <span id={hintId} className="sr-only">
         Use the left and right arrow keys to inspect each bucket.

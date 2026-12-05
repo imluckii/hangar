@@ -1,23 +1,28 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import { BOARD_FOLD_TOKENS, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
 import { isAll, parseDay, periodName, previousWindow, rangeKey, rangeLabel, resolveWindow, sumRows, windowDays, type Range, type RangePresentation, type Window } from "../lib/ranges";
 import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
-import { StackChart, type Stack } from "../charts/StackChart";
-import { LineChart, type Line } from "../charts/LineChart";
+import type { Stack } from "../charts/StackChart";
+import type { Line } from "../charts/LineChart";
+import { afterPaint } from "../lib/frame";
 import { useBox } from "../charts/useMeasure";
 import { useOverlayInterval } from "../charts/overlay";
 import { providerColor, providerLabel, providerOrder, SERIES, tailCode } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
 import { Dot, Empty, Failed, Fold, Glyph, KpiCard, MenuButton, Notice, QuotaWindowRow, RankRow, Segmented, Skeleton, Switch } from "../components/ui";
-import { SNAPPY, batchLayout, reducedMotion, settleLayout, useFlipPosition } from "../lib/motion";
+import { DATA_MORPH_MS, SNAPPY, batchLayout, reducedMotion, useFlipPosition } from "../lib/motion";
 import { MotionNumber, wholeNumber } from "../components/MotionNumber";
 import { useNarrow } from "../useNarrow";
 import { useScrollFade } from "../useScrollFade";
 import { FALLBACK_RANGE, failureNote, isMonth, isTimeout } from "../resilience";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
+
+const loadStackChart = () => import("../charts/StackChart");
+const StackChart = lazy(() => loadStackChart().then(({ StackChart }) => ({ default: StackChart })));
+const LineChart = lazy(() => import("../charts/LineChart").then(({ LineChart }) => ({ default: LineChart })));
 
 const CHART_COLORS = Object.values(SERIES);
 
@@ -172,7 +177,7 @@ const KIND_BUCKET: Record<string, string> = {
   transient: "transient",
 };
 
-export default function UsageView({
+const UsageView = memo(function UsageView({
   range,
   cumulative,
   setCumulative,
@@ -208,9 +213,6 @@ export default function UsageView({
   const [display, setDisplay] = useState<{ range: Range; win: Window; requested: string } | null>(null);
   const visibleRange = display?.range ?? shownRange;
   const visibleWindow = display?.win ?? win;
-  useLayoutEffect(() => {
-    if (display) onRangeApplied({ requested: display.requested, applied: display.range, window: display.win });
-  }, [display, onRangeApplied]);
 
   const [parts, setParts] = useState<Parts>(LOADING);
   const partsRef = useRef<Parts>(LOADING);
@@ -231,6 +233,7 @@ export default function UsageView({
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [summary, setSummary] = useState<SummaryX | null>(null);
+  const visibleSince = useRef(0);
   const [prev, setPrev] = useState<(Prev & { from: number; range: string }) | null>(null);
   const periodRef = useRef("");
   /** "Try this month again": that one read gets no fallback. */
@@ -260,6 +263,7 @@ export default function UsageView({
 
   useEffect(() => {
     accountsAlive.current = true;
+    void loadStackChart();
     void loadAccounts();
     // null keeps the "revoked" tag honest: an unreadable key list is unknown
     api.keys().then(setKeys).catch(() => setKeys(null));
@@ -327,13 +331,17 @@ export default function UsageView({
         }
       }
       partsRef.current = next;
-      setParts(next);
-      setDisplay({ range: shownRange, win, requested: key });
-      setDataStart(meta.current.start);
-      setTruncated(Object.values(meta.current.truncated).some(Boolean));
-      setRefreshError(missed);
+      visibleSince.current = performance.now();
+      startTransition(() => {
+        setParts(next);
+        setDisplay({ range: shownRange, win, requested: key });
+        setDataStart(meta.current.start);
+        setTruncated(Object.values(meta.current.truncated).some(Boolean));
+        setRefreshError(missed);
+        onRangeApplied({ requested: key, applied: shownRange, window: win });
+      });
     },
-    [win, fallen, range, key, shownRange],
+    [win, fallen, range, key, shownRange, onRangeApplied],
   );
 
   useEffect(() => {
@@ -367,7 +375,7 @@ export default function UsageView({
     return () => {
       dead = true;
     };
-  }, [win, nonce]);
+  }, [clock, nonce]);
 
   // Honest period deltas: the previous equal window, fetched from the same
   // usage API. Shown only when retention actually covers the previous window
@@ -378,12 +386,13 @@ export default function UsageView({
     const bounds = previousWindow(visibleWindow);
     if (dataStart > 0 && dataStart > bounds.from.getTime()) return;
     let dead = false;
+    let publishTimer = 0;
     fetchUsage({ ...bounds, bucket: "hour", group_by: "none" })
       .then((r) => {
         if (dead || r.truncated) return;
         const t = sumRows(normalize(r.rows).map(toAgg));
         if (t.requests === 0) return;
-        setPrev({
+        const next = {
           tokens: t.in + t.out,
           requests: t.requests,
           errors: t.errors,
@@ -392,13 +401,17 @@ export default function UsageView({
           period: periodName(visibleRange, visibleWindow.to),
           from: visibleWindow.from.getTime(),
           range: rangeKey(visibleRange),
-        });
+        };
+        publishTimer = window.setTimeout(() => {
+          if (!dead) startTransition(() => setPrev(next));
+        }, Math.max(0, visibleSince.current + DATA_MORPH_MS - performance.now()));
       })
       .catch(() => {
         if (!dead) setPrev(null);
       });
     return () => {
       dead = true;
+      window.clearTimeout(publishTimer);
     };
   }, [display, visibleWindow, visibleRange, dataStart, nonce]);
 
@@ -449,7 +462,9 @@ export default function UsageView({
       />
     </div>
   );
-}
+});
+
+export default UsageView;
 
 /* ---------- body ---------- */
 
@@ -503,26 +518,22 @@ const Body = memo(function Body({
   summary: SummaryX | null;
   prev: Prev | null;
 }) {
-  const lower = useRef<HTMLDivElement>(null);
-  const [boardsReady, setBoardsReady] = useState(false);
-  const chartKind = parts.provider.kind;
+  const [stage, setStage] = useState(0);
+  const resolved = parts.provider.kind !== 'loading';
   useEffect(() => {
-    const el = lower.current;
-    if (!el || boardsReady || chartKind === "loading") return;
-    const reveal = () => setBoardsReady(true);
-    const timer = window.setTimeout(reveal, !reducedMotion() ? 1100 : 0);
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry?.isIntersecting) reveal();
-    });
-    observer.observe(el);
-    return () => {
-      clearTimeout(timer);
-      observer.disconnect();
-    };
-  }, [boardsReady, chartKind]);
+    if (!resolved || stage >= 3) return;
+    if (stage === 2) {
+      const timer = window.setTimeout(() => startTransition(() => setStage(3)), 780);
+      return () => window.clearTimeout(timer);
+    }
+    return afterPaint(() => startTransition(() => setStage(stage + 1)));
+  }, [resolved, stage]);
+
+  const boardsReady = stage >= 3;
+  const detailReady = stage >= 2;
+  const chartReady = stage >= 1;
 
   const bodyRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(settleLayout, [parts, summary]);
   const windowKey = rangeKey(range);
   const previousWindow = useRef(windowKey);
   useLayoutEffect(() => {
@@ -613,8 +624,8 @@ const Body = memo(function Body({
         across provider prefixes so pulse-alpha and opencode-go/pulse-alpha
         land on one row. --- */
   const dedupeModelKey = (id: string): string => id.replace(/^(opencode-go|openai|anthropic|zai|grok)\//, "");
-  const modelBoardAll = mergeRows(modelRows.map((r) => ({ ...r, group: dedupeModelKey(r.group) })))
-    .filter((r) => r.requests > 0 && tok(r) > 0);
+  const modelBoardAll = useMemo(() => mergeRows(modelRows.map((r) => ({ ...r, group: dedupeModelKey(r.group) })))
+    .filter((r) => r.requests > 0 && tok(r) > 0), [modelRows]);
   const byVolume = [...modelBoardAll].sort((a, b) => tok(b) - tok(a));
   const modelTokensSum = modelBoardAll.reduce((s, r) => s + tok(r), 0);
   const fav = byVolume[0];
@@ -850,7 +861,7 @@ const Body = memo(function Body({
   /* --- per-model chart gating: models under 1M tokens in the selected
         range stay out of the Usage chart. The Models board and the latency
         series keep their own rules. --- */
-  const modelChartSource = modelRows.map((r) => ({ ...r, group: dedupeModelKey(r.group) }));
+  const modelChartSource = chartReady && groupBy === "model" ? modelRows.map((r) => ({ ...r, group: dedupeModelKey(r.group) })) : [];
   const modelChartGroups = eligibleModelGroups(modelChartSource, {
     groupOf: (r) => r.group,
     tokensOf: tok,
@@ -859,7 +870,8 @@ const Body = memo(function Body({
 
   const bucketKeys = groups.map((g) => g.key);
   let chartStacks: Stack[];
-  switch (groupBy) {
+  if (!chartReady) chartStacks = [];
+  else switch (groupBy) {
     case "model":
       chartStacks = stackSet(modelChartRows, bucketKeys, keyOf, pick,
         (g) => tailCode(g) || g, (g) => providerColor(providerForModel(g)), providerForModel);
@@ -907,7 +919,7 @@ const Body = memo(function Body({
   const speedLines: (Line & { avg: number | null })[] = (() => {
     // no traffic in the range, no lines (read off the model rows this chart
     // is drawn from, whatever another sub-query is doing)
-    if (!modelRows.some((r) => r.requests > 0) || groups.length < 2) return [];
+    if (!detailReady || !modelRows.some((r) => r.requests > 0) || groups.length < 2) return [];
     return seriesKeys
       .map((key) => {
         const rows = modelRows.filter((r) => dedupeModelKey(r.group) === key);
@@ -1109,6 +1121,9 @@ const Body = memo(function Body({
       {chartStacks.map((st, i) => <LegendChip key={`${groupBy}:${st.key}`} series={st} value={legendTotals[i]} format={metric === "requests" ? wholeNumber : valueFmt} />)}
     </div>
   );
+  const legendKey = `${windowKey}:${groupBy}:${metric}`;
+  const shownLegend = <AfterRangeChange change={legendKey}>{chartLegend}</AfterRangeChange>;
+
   const cumulativeNote = cumulative && !chartEmpty ? (
     <p className="legend-note">
       Running total, ends at {metric === "tokens" ? fmtCompact(shownTotal) : fmtInt(shownTotal)}
@@ -1259,7 +1274,7 @@ const Body = memo(function Body({
           </div>
           <div ref={chartHeadFade} className={`chart-head-row${narrow ? " chart-head-row--scroll" : ""}`}>
             {narrow && groupByControl}
-            {chartData.kind === "ready" ? chartLegend : <SkLine wide />}
+            {chartReady && chartData.kind === "ready" ? shownLegend : <SkLine wide />}
           </div>
           {cumulativeNote}
           {narrow && (
@@ -1272,7 +1287,7 @@ const Body = memo(function Body({
             </div>
           )}
         </div>
-        {chartData.kind === "loading" ? (
+        {(!chartReady || chartData.kind === "loading") ? (
           <div className={narrow ? "chart-phone" : ""}><SkLines tall /></div>
         ) : chartData.kind === "failed" ? (
           <Failed note={chartData.message} onRetry={() => retry(chartPart)} />
@@ -1297,6 +1312,7 @@ const Body = memo(function Body({
         )}
       </div>
 
+      <AfterRangeChange change={windowKey}>
       {/* 3 + 4 · reliability beside quota: one column ratio for every pair
           on the page, both columns ending on one line. */}
       <div className="duo">
@@ -1304,7 +1320,7 @@ const Body = memo(function Body({
           <div className="sec-head">
             <h2 className="sec-title">Reliability</h2>
           </div>
-          {modelPart.kind === "loading" ? (
+          {(!detailReady || modelPart.kind === "loading") ? (
             <Skeleton rows={2} className="sk--tall" />
           ) : modelPart.kind === "failed" ? (
             <Failed note={modelPart.message} onRetry={() => retry("model")} />
@@ -1362,7 +1378,7 @@ const Body = memo(function Body({
           )}
           {/* failures by kind — headed, period-scoped, totals up front; zero
               and duplicate rows never appear. Whole rows, then "Show more". */}
-          {errorPart.kind === "loading" ? (
+          {(!detailReady || errorPart.kind === "loading") ? (
             <Skeleton rows={3} />
           ) : errorPart.kind === "failed" ? (
             <Failed note={errorPart.message} onRetry={() => retry("errorKind")} />
@@ -1386,7 +1402,7 @@ const Body = memo(function Body({
               </span>
             )}
           </div>
-          {accounts === null && !accountsError ? (
+          {!detailReady || accounts === null && !accountsError ? (
             <div className="quota-grid quota-grid--pair">
               <Skeleton rows={2} />
               <Skeleton rows={3} />
@@ -1397,7 +1413,7 @@ const Body = memo(function Body({
         </section>
       </div>
 
-      <div ref={lower}>
+      <div>
       {boardsReady ? (
         <>
           {/* 5 · models + providers — one row, one row component. */}
@@ -1422,9 +1438,25 @@ const Body = memo(function Body({
         </>
       ) : <Skeleton rows={4} className="mt-3" />}
       </div>
+      </AfterRangeChange>
     </div>
   );
 });
+
+function AfterRangeChange({ change, children }: { change: string; children: ReactNode }) {
+  const [shown, setShown] = useState(change);
+  const last = useRef(children);
+  const settled = shown === change || reducedMotion();
+  useLayoutEffect(() => {
+    if (settled) last.current = children;
+  }, [children, settled]);
+  useEffect(() => {
+    if (settled) return;
+    const timer = window.setTimeout(() => setShown(change), DATA_MORPH_MS);
+    return () => window.clearTimeout(timer);
+  }, [change, settled]);
+  return settled ? children : last.current;
+}
 
 function LegendChip({ series, value, format }: { series: Stack; value: number; format: (value: number) => string }) {
   const ref = useFlipPosition<HTMLSpanElement>();
@@ -1441,9 +1473,9 @@ function LegendChip({ series, value, format }: { series: Stack; value: number; f
 
 /** A plot fills whatever CSS gives `.chart-fill`: a share of the width on
  *  its own, or the room a column has beside a taller one (see index.css). */
-function Plot({ children }: { children: (height: number) => ReactNode }) {
-  const { ref, height } = useBox<HTMLDivElement>();
-  return <div ref={ref} className="chart-fill">{children(Math.max(140, height))}</div>;
+function Plot({ children }: { children: (height: number, width: number) => ReactNode }) {
+  const { ref, height, width } = useBox<HTMLDivElement>();
+  return <div ref={ref} className="chart-fill">{width > 0 && <Suspense fallback={<SkLines />}>{children(Math.max(140, height), width)}</Suspense>}</div>;
 }
 
 /** Lines where a chart is still arriving: a text line and a bar, and the
@@ -1477,11 +1509,12 @@ function UsageChart({
 }) {
   return (
     <Plot>
-      {(height) => (
+      {(height, width) => (
         <StackChart
           groups={groups}
           stacks={stacks}
           height={height}
+          measuredWidth={width}
           valueFmt={valueFmt}
           mode="stack"
           ariaLabel={ariaLabel}
@@ -1511,11 +1544,12 @@ function SpeedChart({
 }) {
   return (
     <Plot>
-      {(height) => (
+      {(height, width) => (
         <LineChart
           groups={groups}
           lines={lines}
           height={height}
+          measuredWidth={width}
           valueFmt={valueFmt}
           ariaLabel={ariaLabel}
           partial={partial}

@@ -1,14 +1,11 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
-function useSize<T extends HTMLElement>(): [React.RefObject<T | null>, number, number] {
+function useSize<T extends HTMLElement>(observe = true): [React.RefObject<T | null>, number, number] {
   const ref = useRef<T | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
-    // seed before paint: ResizeObserver's first callback lands a frame late
-    const seed = el.getBoundingClientRect();
-    if (seed.width > 0) setSize({ w: Math.round(seed.width), h: Math.round(seed.height) });
+    if (!el || !observe) return;
     const ro = new ResizeObserver((entries) => {
       const r = entries[0]?.contentRect;
       // A view hidden with display: none reports 0x0. Adopting that unmounted
@@ -24,13 +21,13 @@ function useSize<T extends HTMLElement>(): [React.RefObject<T | null>, number, n
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [observe]);
   return [ref, size.w, size.h];
 }
 
 /** Element width via ResizeObserver — charts redraw with the viewport. */
-export function useMeasure<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
-  const [ref, width] = useSize<T>();
+export function useMeasure<T extends HTMLElement>(observe = true): [React.RefObject<T | null>, number] {
+  const [ref, width] = useSize<T>(observe);
   return [ref, width];
 }
 

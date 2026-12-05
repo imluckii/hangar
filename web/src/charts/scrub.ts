@@ -7,7 +7,9 @@
  * band above the plot) is page: a swipe there scrolls the page like anywhere
  * else.
  */
-import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { onFrame } from "../lib/frame";
+import { tipPlacement } from "./theme";
 
 /**
  * The plot keeps its touch. A scrub on a phone has to outlive its own
@@ -36,83 +38,150 @@ export function useOwnedTouch(ref: RefObject<Element | null>, mounted: boolean):
   }, [ref, mounted]);
 }
 
-/** Queue pointer coordinates once per frame. React only receives an update
- * when the readout crosses a data bucket. The first pointerdown is immediate. */
-export function useScrubPointer(band: number, count: number, signature: string, select: (index: number | null) => void) {
-  const pointer = useRef<{ rect?: DOMRect; index: number | null; frame: number }>({ index: null, frame: 0 });
-  useEffect(() => {
-    const reset = () => { pointer.current.rect = undefined; };
-    window.addEventListener("scroll", reset, { capture: true, passive: true });
-    window.addEventListener("resize", reset);
-    return () => {
-      window.removeEventListener("scroll", reset, true);
-      window.removeEventListener("resize", reset);
-    };
-  }, []);
-  useEffect(() => {
-    const state = pointer.current;
-    state.rect = undefined;
-    state.index = null;
-    return () => cancelAnimationFrame(state.frame);
-  }, [band, signature]);
-
-  const pick = (event: ReactPointerEvent<SVGRectElement>, immediate = false) => {
-    const state = pointer.current;
-    const rect = immediate || !state.rect ? event.currentTarget.getBoundingClientRect() : state.rect;
-    state.rect = rect;
-    if (!band || !rect.width || !count) return;
-    const next = Math.max(0, Math.min(count - 1, Math.round((event.clientX - rect.left) / band - 0.5)));
-    if (state.index === next && !immediate) return;
-    state.index = next;
-    cancelAnimationFrame(state.frame);
-    if (immediate) select(next);
-    else state.frame = requestAnimationFrame(() => select(next));
-  };
-  const cancel = () => {
-    cancelAnimationFrame(pointer.current.frame);
-    pointer.current.rect = undefined;
-    pointer.current.index = null;
-    select(null);
-  };
-  return { pick, cancel };
+interface Readout {
+  label: string;
+  total?: string;
+  rows: { label: string; color: string; value: string }[];
+  dots: { color: string; y: number }[];
+  empty?: boolean;
 }
 
-/**
- * A tip stays only while the plot is the thing in hand.
- *
- * A touch lifts with the value pinned on purpose (a finger covers what it
- * reads), so nothing in the chart clears it; before this, the pin outlived
- * its gesture: it survived a tap anywhere else on the page, and because all
- * four views stay mounted it came back still pinned after a tab switch, as
- * if a finger were still on the graph. Two things end it: the next press
- * that lands off the plot, and the plot leaving the screen (scrolled away,
- * or its view hidden: a `display: none` box reports as not intersecting).
- *
- * `shown` is whether a tip is up; the listeners exist only while one is.
- */
-export function useScrubDismiss(
-  wrap: RefObject<Element | null>,
-  hit: RefObject<Element | null>,
-  shown: boolean,
-  clear: () => void,
-): void {
-  useEffect(() => {
-    if (!shown) return;
-    const away = (e: PointerEvent) => {
-      if (hit.current?.contains(e.target as Node)) return;
-      clear();
-    };
-    document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
-  }, [hit, shown, clear]);
+const svgNS = "http://www.w3.org/2000/svg";
 
+function span(text: string, classes: string) {
+  const node = document.createElement("span");
+  node.className = classes;
+  node.textContent = text;
+  return node;
+}
+
+/** A scrub is DOM-owned from the first press through the last bucket. React
+ * supplies the chart data and retains ownership of the static hit surface. */
+export function useChartScrub(
+  wrap: RefObject<HTMLElement | null>, hit: RefObject<SVGRectElement | null>,
+  width: number, left: number, band: number, count: number, signature: string,
+  read: (index: number) => Readout, dotRing: string, radius: number,
+) {
+  const cursor = useRef<SVGGElement>(null);
+  const dots = useRef<SVGGElement>(null);
+  const tip = useRef<HTMLDivElement>(null);
+  const current = useRef<number | null>(null);
+  const activeBar = useRef<Element | null>(null);
+  const rect = useRef<DOMRect | undefined>(undefined);
+  const pending = useRef<(() => void) | undefined>(undefined);
+
+  function hide() {
+    pending.current?.();
+    pending.current = undefined;
+    current.current = null;
+    activeBar.current?.removeAttribute("data-scrub-current");
+    activeBar.current = null;
+    rect.current = undefined;
+    cursor.current?.setAttribute("display", "none");
+    if (tip.current) {
+      tip.current.hidden = true;
+      tip.current.classList.remove("tip");
+    }
+    wrap.current?.removeAttribute("data-scrubbing");
+  }
+  useLayoutEffect(hide, [signature, width, left, band]);
   useEffect(() => {
-    const el = wrap.current;
-    if (!shown || !el || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => !entry.isIntersecting)) clear();
+    const invalidate = () => { rect.current = undefined; };
+    const away = (event: PointerEvent) => {
+      if (current.current !== null && !hit.current?.contains(event.target as Node)) hide();
+    };
+    const observer = new IntersectionObserver(([entry]) => { if (!entry?.isIntersecting) hide(); });
+    if (wrap.current) observer.observe(wrap.current);
+    document.addEventListener("pointerdown", away);
+    window.addEventListener("scroll", invalidate, { capture: true, passive: true });
+    window.addEventListener("resize", invalidate);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("pointerdown", away);
+      window.removeEventListener("scroll", invalidate, true);
+      window.removeEventListener("resize", invalidate);
+      pending.current?.();
+    };
+  }, [hit, wrap]);
+
+  function select(index: number) {
+    const crosshair = cursor.current;
+    const tooltip = tip.current;
+    if (!crosshair || !tooltip || !dots.current || index === current.current) return;
+    const first = current.current === null;
+    current.current = index;
+    const value = read(index);
+    const x = left + band * (index + 0.5);
+    const placement = tipPlacement(x, width);
+    const values: HTMLElement[] = value.rows.map(({ color, label, value }) => {
+      const row = document.createElement("div");
+      row.className = "flex items-center justify-between gap-5 leading-5";
+      const name = span("", "flex items-center gap-2 text-footnote text-ink-2 min-w-0");
+      const dot = span("", "dot");
+      dot.style.backgroundColor = color;
+      dot.setAttribute("aria-hidden", "true");
+      name.append(dot, span(label, "min-w-0"));
+      row.append(name, span(value, "tnum font-medium text-footnote text-ink shrink-0"));
+      return row;
     });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [wrap, shown, clear]);
+    const head = document.createElement("div");
+    head.className = "flex items-baseline justify-between gap-5 mb-1";
+    head.append(span(value.label, "text-caption text-ink-3"));
+    if (value.total !== undefined) head.append(span(value.total, "tnum font-medium text-footnote text-ink"));
+    if (value.empty) values.push(span("No data", "text-footnote text-ink-2 leading-5"));
+    tooltip.replaceChildren(head, ...values);
+    tooltip.setAttribute("aria-label", `Scrubbing ${value.label}${value.total !== undefined ? `: total ${value.total}` : `: ${value.rows.map((row) => `${row.label} ${row.value}`).join(", ") || "no data"}`}`);
+    tooltip.style.width = tooltip.style.maxWidth = `${placement.width}px`;
+    tooltip.style.transform = `translateX(${placement.x}px)`;
+    crosshair.style.transform = `translateX(${x}px)`;
+    const circles = value.dots.map(({ y, color }) => {
+      const dot = document.createElementNS(svgNS, "circle");
+      dot.setAttribute("cy", String(y));
+      dot.setAttribute("r", String(radius));
+      dot.setAttribute("fill", color);
+      dot.setAttribute("stroke", dotRing);
+      dot.setAttribute("stroke-width", "2");
+      if (first) dot.classList.add("chart-cursor-dot");
+      return dot;
+    });
+    dots.current.replaceChildren(...circles);
+    tooltip.classList.add("tip");
+    tooltip.hidden = false;
+    crosshair.removeAttribute("display");
+    activeBar.current?.removeAttribute("data-scrub-current");
+    activeBar.current = wrap.current?.querySelector(`[data-scrub-bucket="${index}"]`) ?? null;
+    activeBar.current?.setAttribute("data-scrub-current", "");
+    wrap.current?.setAttribute("data-scrubbing", "");
+  }
+
+  function pick(event: ReactPointerEvent<SVGRectElement>, immediate = false) {
+    const target = event.currentTarget;
+    const x = event.clientX;
+    pending.current?.();
+    const update = () => {
+      const box = rect.current ??= target.getBoundingClientRect();
+      if (band && box.width && count) select(Math.max(0, Math.min(count - 1, Math.floor((x - box.left) / band))));
+      return false;
+    };
+    if (immediate) update();
+    else pending.current = onFrame(update);
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (!count) return;
+    const index = current.current ?? -1;
+    switch (event.key) {
+      case "ArrowRight":
+      case "ArrowDown": select(Math.min(count - 1, index + 1)); break;
+      case "ArrowLeft":
+      case "ArrowUp": select(index < 0 ? count - 1 : Math.max(0, index - 1)); break;
+      case "Home": select(0); break;
+      case "End": select(count - 1); break;
+      case "Escape": hide(); return;
+      default: return;
+    }
+    event.preventDefault();
+  }
+
+  return { cursor, dots, tip, pick, cancel: hide, onKeyDown };
 }

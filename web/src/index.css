@@ -793,6 +793,7 @@
   .motion-number::before { content: attr(data-final); visibility: hidden; }
   .motion-number-value {
     position: absolute;
+    contain: layout;
     top: 0;
     inset-inline-start: 0;
   }
@@ -820,6 +821,12 @@
     font-variant-numeric: tabular-nums;
     min-width: 0;
   }
+  @media (max-width: 639px) {
+    .kpi-cap:not([data-caption-fit]) > [data-secondary] {
+      position: absolute;
+      visibility: hidden;
+    }
+  }
   .kpi-cap > [data-caption-hidden] {
     position: absolute;
     visibility: hidden;
@@ -831,6 +838,7 @@
   /* the sparkline runs along the card's whole bottom edge, corner to corner */
   .kpi-spark {
     position: relative;
+    contain: paint;
     display: block;
     flex: none;
     height: 36px;
@@ -3494,13 +3502,6 @@
   animation: chart-draw-fill 160ms var(--ease-out) calc(640ms * var(--entrance-speed, .6)) backwards;
 }
 
-@starting-style {
-  .chart-morph {
-    d: var(--series-flat);
-    opacity: 0;
-  }
-}
-
 /* One chart layer (a stacked area, a bar group, a line) arriving into a
    chart that is already on screen: a Provider → Model toggle swaps the set
    of layers, and the new ones rise into place while the paths that stayed
@@ -3565,6 +3566,13 @@
 }
 .live-lamp[data-live] .dot {
   animation: live-breathe 2.4s ease-in-out infinite;
+}
+[data-scrubbing] [data-dim] {
+  opacity: .4;
+}
+[data-scrubbing] [data-dim="line"],
+[data-scrubbing] [data-scrub-bucket]:not([data-scrub-current]) {
+  opacity: .35;
 }
 .chart-cursor {
   transition: transform 120ms var(--spring-soft, var(--ease-out));

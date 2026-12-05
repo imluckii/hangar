@@ -288,22 +288,25 @@ export function Fold({
   useEffect(() => {
     const el = innerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const measure = () => {
-      setFullH(Math.ceil(el.getBoundingClientRect().height));
-      if (peekRows == null) return;
-      let h = 0;
-      const rows = el.children;
-      for (let i = 0; i < Math.min(peekRows, rows.length); i++) h += (rows[i] as HTMLElement).offsetHeight;
-      setPeekH(h);
-    };
-    measure();
+    const measure = () => batchLayout(() => {
+      const height = Math.ceil(el.offsetHeight);
+      let peek = 0;
+      if (peekRows != null) {
+        const rows = el.children;
+        for (let i = 0; i < Math.min(peekRows, rows.length); i++) peek += (rows[i] as HTMLElement).offsetHeight;
+      }
+      return () => {
+        setFullH(height);
+        if (peekRows != null) setPeekH(peek);
+      };
+    });
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
   }, [peekRows]);
   const whole = peekRows != null;
 
-  useLayoutEffect(() => {
+  useLayoutEffect(() => batchLayout(() => {
     const fold = foldRef.current;
     if (!fold) return;
     const before = lastHeight.current;
@@ -311,12 +314,14 @@ export function Fold({
     lastHeight.current = after;
     if (!open || !before || before === after || reducedMotion()) return;
     const current = entrance.current?.playState === "running" ? getComputedStyle(fold).clipPath : null;
-    entrance.current?.cancel();
-    entrance.current = fold.animate([
-      { clipPath: current ?? `inset(0 0 ${Math.max(0, after - before)}px 0)` },
-      { clipPath: "inset(0)" },
-    ], { duration: 280, easing: SNAPPY });
-  }, [open, fullH, peekH]);
+    return () => {
+      entrance.current?.cancel();
+      entrance.current = fold.animate([
+        { clipPath: current ?? `inset(0 0 ${Math.max(0, after - before)}px 0)` },
+        { clipPath: "inset(0)" },
+      ], { duration: 280, easing: SNAPPY });
+    };
+  }), [open, fullH, peekH]);
 
   return (
     <>
@@ -656,6 +661,7 @@ function KpiCaption({ children, lines, label }: { children: ReactNode; lines: nu
     const hide = narrow && width > 0 && used > lines;
     return () => {
       own.title = text ? `${label} · ${text}` : label;
+      el.setAttribute("data-caption-fit", "");
       for (const item of secondary) item.toggleAttribute("data-caption-hidden", hide);
     };
   }), [label, lines, narrow]);

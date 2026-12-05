@@ -1,3 +1,4 @@
+import { batchLayout } from "./lib/motion";
 import { useEffect, useRef, type RefObject } from "react";
 
 /**
@@ -18,17 +19,26 @@ export function useScrollFade<T extends HTMLElement>(): RefObject<T | null> {
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    let cancel: (() => void) | undefined;
     const update = () => {
-      const canScroll = ["auto", "scroll"].includes(getComputedStyle(el).overflowX);
-      el.toggleAttribute("data-scroll-fade", canScroll);
-      el.toggleAttribute("data-more-right", canScroll && el.scrollWidth - el.clientWidth - el.scrollLeft > 1);
+      cancel?.();
+      cancel = batchLayout(() => {
+        const canScroll = ["auto", "scroll"].includes(getComputedStyle(el).overflowX);
+        const more = canScroll && el.scrollWidth - el.clientWidth - el.scrollLeft > 1;
+        return () => {
+          el.toggleAttribute("data-scroll-fade", canScroll);
+          el.toggleAttribute("data-more-right", more);
+        };
+      });
     };
     update();
+    const observer = new MutationObserver(update);
+    observer.observe(el, { childList: true, subtree: true, characterData: true });
     el.addEventListener("scroll", update, { passive: true });
     window.addEventListener("resize", update);
     return () => {
-      el.removeAttribute("data-scroll-fade");
-      el.removeAttribute("data-more-right");
+      cancel?.();
+      observer.disconnect();
       el.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);
     };

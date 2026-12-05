@@ -1,14 +1,19 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
+import { afterPaint } from "./lib/frame";
 import { ToastHost } from "./components/Toast";
 import { Brand, Glyph, KebabMenu, KpiCard, Skeleton, Switch } from "./components/ui";
 import { useNarrow } from "./useNarrow";
 import { RangePicker } from "./components/RangePicker";
 import { fmtInt } from "./lib/format";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
-import { EASE_OUT, SNAPPY, currentPose, observeBelowFold, reducedMotion, useFlowPresence, useSelectionThumb } from "./lib/motion";
+import { EASE_OUT, SNAPPY, SOFT, guardCssAnimations, observeBelowFold, reducedMotion, scrollAtLastPaint, useFlowPresence, useSelectionThumb } from "./lib/motion";
 import { DEFAULT_RANGE, rangeKey, rangeLabel, type Range, type RangePresentation } from "./lib/ranges";
+guardCssAnimations();
+document.documentElement.style.setProperty("--spring-snappy", SNAPPY);
+document.documentElement.style.setProperty("--spring-soft", SOFT);
+
 const LoginView = lazy(() => import("./views/Login"));
 const UsageView = lazy(() => import("./views/UsageView"));
 const InsightsView = lazy(() => import("./views/InsightsView"));
@@ -118,6 +123,7 @@ export default function App() {
 
   // The list and chart entrances play only once for a mounted element.
   useEffect(() => {
+    scrollAtLastPaint();
     document.addEventListener("animationend", retireEntrance);
     return () => document.removeEventListener("animationend", retireEntrance);
   }, []);
@@ -132,9 +138,8 @@ export default function App() {
       dissolveRef.current = null;
     };
   }, []);
-  const leaving = useRef<HTMLElement | null>(null);
-  const nextLeave = useRef<{ el: HTMLElement; rect: DOMRect; pose: Keyframe } | null>(null);
-  const nextArrival = useRef<Keyframe | null>(null);
+  const leaving = useRef<{ node: HTMLElement; animation: Animation } | null>(null);
+  const nextLeave = useRef<HTMLElement | null>(null);
   const entered = useRef(new Set<Shell>());
   const seenSections = useRef(new WeakSet<Element>());
   useEffect(() => {
@@ -143,10 +148,11 @@ export default function App() {
   }, [shell, gate]);
 
   const releaseLeaving = useCallback(() => {
-    const el = leaving.current;
-    if (!el) return;
+    const flight = leaving.current;
+    if (!flight) return;
     leaving.current = null;
-    el.getAnimations().forEach((a) => a.cancel());
+    flight.animation.cancel();
+    const el = flight.node;
     el.removeAttribute("aria-hidden");
     el.inert = false;
     delete el.dataset.entrance;
@@ -157,62 +163,51 @@ export default function App() {
   const switchShell = useCallback(
     (next: Shell) => {
       if (next === shell) return;
-      const from = hosts.current[shell];
-      nextLeave.current = from ? { el: from, rect: from.getBoundingClientRect(), pose: currentPose(from) } : null;
-      const returning = hosts.current[next];
-      nextArrival.current = returning && returning === leaving.current ? currentPose(returning) : null;
-      // A switch landed while the last one was still fading: put that view
-      // back under its class before React moves the hidden classes around.
-      releaseLeaving();
-      setOpened((views) => views.has(next) ? views : new Set([...views, next]));
+      nextLeave.current = hosts.current[shell] ?? null;
       setShell(next);
     },
-    [shell, releaseLeaving],
+    [shell],
   );
 
+  useEffect(() => {
+    if (opened.has(shell)) return;
+    return afterPaint(() => startTransition(() => setOpened((views) => new Set([...views, shell]))));
+  }, [shell, opened]);
+
   useLayoutEffect(() => {
-    const job = nextLeave.current;
-    const returning = nextArrival.current;
-    nextLeave.current = nextArrival.current = null;
+    const out = nextLeave.current;
+    nextLeave.current = null;
     const host = hosts.current[shell];
     if (!host) return;
-    if (job) window.scrollTo({ top: 0, behavior: "instant" });
-    dissolveRef.current?.clear();
-
+    if (out) {
+      releaseLeaving();
+      const scroll = scrollAtLastPaint();
+      if (scroll) window.scrollTo({ top: 0, behavior: "instant" });
+      dissolveRef.current?.clear();
+      if (!reducedMotion() && typeof out.animate === "function") {
+        // Both views fill the same main column. The overlay uses that shared
+        // geometry and the scroll offset saved by the passive scroll listener.
+        Object.assign(out.style, {
+          display: "block", position: "absolute", top: `${-scroll}px`, left: "0", width: "100%",
+          zIndex: "30", pointerEvents: "none", background: "var(--color-canvas)",
+        });
+        out.setAttribute("aria-hidden", "true");
+        out.inert = true;
+        const fade = out.animate([
+          { clipPath: "inset(0)" },
+          { transform: "translateY(-4px)", clipPath: "inset(0 100% 0 0)" },
+        ], { duration: 120, easing: EASE_OUT, fill: "forwards" });
+        leaving.current = { node: out, animation: fade };
+        fade.onfinish = releaseLeaving;
+      } else {
+        delete out.dataset.entrance;
+      }
+    }
     if (!entered.current.has(shell)) {
       entered.current.add(shell);
       host.dataset.entrance = shell === initial ? "boot" : "fast";
     }
-    const out = job?.el;
-
-    if (typeof host.animate !== "function") return;
-    if (reducedMotion()) {
-      if (out) delete out.dataset.entrance;
-      return;
-    }
-    if (returning) host.animate([returning, { transform: "none" }], { duration: 120, easing: SNAPPY });
-
-    const r = job?.rect;
-    if (out && r && r.bottom > 0 && r.top < window.innerHeight && r.width > 0) {
-      Object.assign(out.style, {
-        display: "block",
-        position: "fixed",
-        top: `${r.top}px`,
-        left: `${r.left}px`,
-        width: `${r.width}px`,
-        zIndex: "30",
-        pointerEvents: "none",
-        background: "var(--color-canvas)",
-      });
-      out.setAttribute("aria-hidden", "true");
-      out.inert = true;
-      leaving.current = out;
-      const fade = out.animate([{ ...job.pose, clipPath: "inset(0)" }, { transform: "translateY(-4px)", clipPath: "inset(0 100% 0 0)" }], {
-        duration: 120, easing: EASE_OUT, fill: "forwards",
-      });
-      fade.onfinish = releaseLeaving;
-    }
-  }, [shell, gate, initial, releaseLeaving]);
+  }, [shell, initial, releaseLeaving]);
 
   // Listeners outlive renders; the gate must be readable without re-binding.
   const gateRef = useRef<Gate>("loading");
@@ -275,7 +270,6 @@ export default function App() {
   const navigate = useCallback(
     (next: Shell) => {
       if (next === shell) return;
-      window.scrollTo({ top: 0, behavior: "instant" });
       const h = hashFor(next);
       // Leave a bare URL alone; "#/" only appears when the view needs saying.
       if (!(h === "#/" && window.location.hash === "") && window.location.hash !== h) {
@@ -455,7 +449,7 @@ export default function App() {
             one store scan that waits for its first showing. The top bar and
             the tab strip are this column's first children, not a wrapper of
             their own: a sticky element sticks only inside its parent. */}
-        <main ref={holdSkeletons} className="flex-1 min-h-0">
+        <main ref={holdSkeletons} className="relative flex-1 min-h-0">
           <div ref={(el) => {
               hosts.current.usage = el;
             }} className={`view-host${shell === "usage" ? "" : " hidden"}`}>
@@ -464,6 +458,7 @@ export default function App() {
                 <UsageView range={range} cumulative={cumulative} setCumulative={setCumulative} onRangeApplied={setUsageRange} />
               </Suspense>
             ) : <BootView view="usage" range={range} />)}
+            {!opened.has("usage") && shell === "usage" && <BootView view="usage" range={range} />}
           </div>
           <div ref={(el) => {
               hosts.current.insights = el;
@@ -473,6 +468,7 @@ export default function App() {
                 <InsightsView active={shell === "insights"} range={range} onRangeApplied={setInsightsRange} />
               </Suspense>
             ) : <BootView view="insights" range={range} />)}
+            {!opened.has("insights") && shell === "insights" && <BootView view="insights" range={range} />}
           </div>
           <div ref={(el) => {
               hosts.current.ops = el;
@@ -480,6 +476,7 @@ export default function App() {
             {opened.has("ops") && (authed ? (
               <Suspense fallback={<BootView view="ops" range={range} />}><OpsView /></Suspense>
             ) : <BootView view="ops" range={range} />)}
+            {!opened.has("ops") && shell === "ops" && <BootView view="ops" range={range} />}
           </div>
           <div ref={(el) => {
               hosts.current.tower = el;

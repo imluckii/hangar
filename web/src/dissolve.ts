@@ -1,4 +1,4 @@
-import { EASE_OUT, reducedMotion } from "./lib/motion";
+import { EASE_OUT, batchLayout, reducedMotion } from "./lib/motion";
 
 const SELECTOR = ".skeleton";
 export const SKELETON_FADE_MS = 260;
@@ -13,16 +13,17 @@ export function dissolveRemovedSkeletons(root: HTMLElement): SkeletonDissolve {
   const ghosts = new Set<HTMLElement>();
   const boxes = new Map<Element, DOMRect>();
   const observed = new Set<Element>();
-  let planned = 0;
+  let planned: (() => void) | undefined;
   let scroll = window.scrollY;
 
   const remember = () => {
-    planned = 0;
+    planned = undefined;
     if (reducedMotion()) return;
     scroll = window.scrollY;
     boxes.clear();
     const next = new Set<Element>();
     for (const bar of root.querySelectorAll(SELECTOR)) {
+      if (bar.closest(".view-host.hidden")) continue;
       for (let el: Element | null = bar; el && el !== root && !next.has(el); el = el.parentElement) {
         next.add(el);
         const box = el.getBoundingClientRect();
@@ -44,18 +45,18 @@ export function dissolveRemovedSkeletons(root: HTMLElement): SkeletonDissolve {
   };
 
   const schedule = () => {
-    if (!planned) planned = requestAnimationFrame(remember);
+    planned ??= batchLayout(remember);
   };
   const resize = new ResizeObserver(schedule);
 
   const dissolve = (node: Element, parent: Node): (() => void) | undefined => {
     const box = boxes.get(node);
-    if (!box || box.bottom < 0 || box.top > window.innerHeight) return;
+    const scrollDelta = window.scrollY - scroll;
+    if (!box || box.bottom - scrollDelta < 0 || box.top - scrollDelta > window.innerHeight) return;
     const ghost = document.createElement("div");
     ghost.className = "exit-ghost";
     ghost.setAttribute("aria-hidden", "true");
     ghost.inert = true;
-    const scrollDelta = window.scrollY - scroll;
     Object.assign(ghost.style, {
       top: `${box.top - scrollDelta}px`,
       left: `${box.left}px`,
@@ -109,12 +110,11 @@ export function dissolveRemovedSkeletons(root: HTMLElement): SkeletonDissolve {
   const observer = new MutationObserver((records) => {
     if (reducedMotion()) return;
     let changed = false;
-    const writes: (() => void)[] = [];
+    const removed: { node: Element; parent: Node }[] = [];
     for (const record of records) {
       for (const node of record.removedNodes) {
         if (node instanceof Element && boxes.has(node)) {
-          const write = dissolve(node, record.target);
-          if (write) writes.push(write);
+          removed.push({ node, parent: record.target });
           changed = true;
         }
       }
@@ -123,7 +123,11 @@ export function dissolveRemovedSkeletons(root: HTMLElement): SkeletonDissolve {
           node instanceof Element && (node.matches(SELECTOR) || node.querySelector(SELECTOR)));
       }
     }
-    for (const write of writes) write();
+    if (removed.length) batchLayout(() => {
+      if (!root.isConnected) return;
+      const writes = removed.map(({ node, parent }) => dissolve(node, parent));
+      return () => { for (const write of writes) write?.(); };
+    });
     if (changed) schedule();
   });
   const clear = () => {
@@ -132,15 +136,13 @@ export function dissolveRemovedSkeletons(root: HTMLElement): SkeletonDissolve {
   };
   observer.observe(root, { childList: true, subtree: true });
   schedule();
-  window.addEventListener("scroll", schedule, { passive: true });
 
   return {
     clear,
     disconnect: () => {
       observer.disconnect();
       resize.disconnect();
-      window.removeEventListener("scroll", schedule);
-      cancelAnimationFrame(planned);
+      planned?.();
       clear();
     },
   };

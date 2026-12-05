@@ -6,6 +6,9 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { batchLayout } from "./frame";
+
+export { batchLayout } from "./frame";
 
 /** Arrivals: a long, even deceleration with no overshoot. */
 export const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
@@ -104,20 +107,23 @@ export function guardCssAnimations(): () => void {
   const onStart = (e: AnimationEvent) => {
     const el = e.target;
     if (!(el instanceof Element)) return;
-    const anim = el
-      .getAnimations()
-      .find((a): a is CSSAnimation => a instanceof CSSAnimation && a.animationName === e.animationName);
-    if (!anim || !anim.effect) return;
-    const timing = anim.effect.getComputedTiming();
-    const iterations = timing.iterations;
-    const end = Number(timing.endTime);
-    if (iterations === Infinity || !Number.isFinite(end)) return;
-    const failsafe = window.setTimeout(() => {
-      if (anim.playState === "running") anim.cancel();
-    }, Math.ceil(end + 160));
-    // once it really ends, the timer has nothing left to guard
-    anim.addEventListener("finish", () => window.clearTimeout(failsafe), { once: true });
-    anim.addEventListener("cancel", () => window.clearTimeout(failsafe), { once: true });
+    const name = e.animationName;
+    if (name === "live-breathe" || name === "range-progress") return;
+    batchLayout(() => {
+      const anim = el.getAnimations().find((a): a is CSSAnimation => a instanceof CSSAnimation && a.animationName === name);
+      if (!anim?.effect) return;
+      const { iterations, endTime } = anim.effect.getComputedTiming();
+      const end = Number(endTime);
+      if (iterations === Infinity || !Number.isFinite(end)) return;
+      return () => {
+        const failsafe = window.setTimeout(() => {
+          if (anim.playState === "running") anim.cancel();
+        }, Math.ceil(end + 160));
+        anim.addEventListener("finish", () => window.clearTimeout(failsafe), { once: true });
+        anim.addEventListener("cancel", () => window.clearTimeout(failsafe), { once: true });
+      };
+    });
+
   };
   document.addEventListener("animationstart", onStart, true);
   return () => document.removeEventListener("animationstart", onStart, true);
@@ -152,31 +158,6 @@ export function scrollSettled(): void {
 
 /** Web Animations exist on this page at all (constant for the page). */
 const WAAPI = typeof Element !== "undefined" && typeof Element.prototype.animate === "function";
-
-/** Queue measurements together, then write styles without forcing the
- * next item to lay the document out again. */
-const measurements = new Set<() => (() => void) | void>();
-let measureFrame = 0;
-function flushLayout() {
-  measureFrame = 0;
-  const reads = [...measurements];
-  measurements.clear();
-  const writes = reads.map((measure) => measure());
-  for (const write of writes) write?.();
-}
-
-export function batchLayout(read: () => (() => void) | void): () => void {
-  measurements.add(read);
-  if (!measureFrame) measureFrame = requestAnimationFrame(flushLayout);
-  return () => { measurements.delete(read); };
-}
-
-/** A parent can finish its children's initial geometry before first paint. */
-export function settleLayout(): void {
-  if (!measureFrame) return;
-  cancelAnimationFrame(measureFrame);
-  flushLayout();
-}
 
 /** One selection surface that follows the pressed button. Write its final
  * geometry once, then FLIP from its on-screen box, including mid-slide. */
@@ -249,13 +230,18 @@ export function useFlipPosition<T extends HTMLElement>() {
 /** Only sections whose top started below the visible fold get a reveal. */
 export function observeBelowFold(host: HTMLElement, seen: WeakSet<Element>): () => void {
   if (reducedMotion()) return () => {};
+  const below = new WeakSet<Element>();
   const observer = new IntersectionObserver((entries) => {
     for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
       const el = entry.target;
+      if (!entry.isIntersecting && entry.boundingClientRect.top >= window.innerHeight) {
+        below.add(el);
+        continue;
+      }
+      if (!entry.isIntersecting && !entry.boundingClientRect.width) continue;
       observer.unobserve(el);
       seen.add(el);
-      if (reducedMotion()) continue;
+      if (!entry.isIntersecting || !below.has(el) || reducedMotion()) continue;
       el.animate([{ transform: "translateY(16px)", opacity: 0 }, { transform: "none", opacity: 1 }], {
         duration: 400, easing: EASE_OUT,
       });
@@ -263,9 +249,7 @@ export function observeBelowFold(host: HTMLElement, seen: WeakSet<Element>): () 
   }, { threshold: 0.03 });
   const selector = "section.sec, .duo:not(:has(> section)), .plan-grid";
   const track = (el: Element) => {
-    if (seen.has(el)) return;
-    if (el.getBoundingClientRect().top >= window.innerHeight) observer.observe(el);
-    else seen.add(el);
+    if (!seen.has(el)) observer.observe(el);
   };
   host.querySelectorAll(selector).forEach(track);
   const added = new MutationObserver((records) => {

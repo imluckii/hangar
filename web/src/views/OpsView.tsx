@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { afterPaint } from "../lib/frame";
 import { ApiError, api } from "../api/client";
 import { displayAccountName, displayAccountScope, displayEnvironmentName, displayKeyName } from "../lib/identity";
 import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings, UsageWindow } from "../api/types";
@@ -12,7 +13,7 @@ import { useToast } from "../components/Toast";
  * one page. Every section owns its load state, so a single failing endpoint
  * says "broken" instead of pretending the fleet is empty.
  */
-export default function OpsView() {
+const OpsView = memo(function OpsView() {
   const [uptime, setUptime] = useState<number | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
@@ -97,25 +98,25 @@ export default function OpsView() {
     <div className="view">
       <h1 className="sr-only">Settings</h1>
       <section>
-        <AccountsSection res={accounts} reload={loadAccounts} />
+        <MemoAccountsSection res={accounts} reload={loadAccounts} />
       </section>
       <section className="sec">
-        <KeysSection res={keys} reload={loadKeys} accounts={accounts} />
+        <MemoKeysSection res={keys} reload={loadKeys} accounts={accounts} />
       </section>
       <section className="sec">
-        <ModelsSection res={models} />
+        <MemoModelsSection res={models} />
       </section>
       <section className="sec">
-        <RoutingSection res={routing} accounts={accounts} reloadAccounts={loadAccounts} />
+        <MemoRoutingSection res={routing} accounts={accounts} reloadAccounts={loadAccounts} />
       </section>
       <section className="sec">
-        <AccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
+        <MemoAccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
       </section>
       <section className="sec">
-        <ConfigSection res={settings} onSaved={() => void loadRouting()} />
+        <MemoConfigSection res={settings} onSaved={() => void loadRouting()} />
       </section>
       <section className="sec">
-        <EnvironmentsSection
+        <MemoEnvironmentsSection
           res={envs}
           reloadKeys={loadKeys}
           onRemoved={() => {
@@ -131,7 +132,9 @@ export default function OpsView() {
       </div>
     </div>
   );
-}
+});
+
+export default OpsView;
 
 /* ---------- load state ---------- */
 
@@ -149,11 +152,32 @@ interface Resource<T> {
  * 30s poll issues `load()`, and a reply that lands after an action's reload is
  * dropped instead of painting the pre-action world back over the new one.
  */
+const resourceCommits: (() => void)[] = [];
+let commitScheduled = false;
+
+function queueResourceCommit(commit: () => void): Promise<void> {
+  return new Promise((resolve) => {
+    resourceCommits.push(() => {
+      startTransition(commit);
+      resolve();
+    });
+    if (commitScheduled) return;
+    commitScheduled = true;
+    const next = () => {
+      resourceCommits.shift()?.();
+      if (resourceCommits.length) afterPaint(next);
+      else commitScheduled = false;
+    };
+    afterPaint(next);
+  });
+}
+
 function useResource<T>(loader: () => Promise<T>): Resource<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
+  const loadedOnce = useRef(false);
   const loaderRef = useRef(loader);
   useEffect(() => {
     loaderRef.current = loader;
@@ -167,20 +191,28 @@ function useResource<T>(loader: () => Promise<T>): Resource<T> {
   const load = useCallback(async () => {
     const mine = ++generation.current;
     setBusy(true);
+    const apply = async (change: () => void) => {
+      const commit = () => {
+        if (mine !== generation.current) return;
+        loadedOnce.current = true;
+        change();
+        setBusy(false);
+      };
+      if (loadedOnce.current) commit();
+      else await queueResourceCommit(commit);
+    };
     try {
       const value = await loaderRef.current();
-      if (mine !== generation.current) return; // a newer load is in flight
-      setData(value);
-      setError(null);
+      await apply(() => {
+        setData(value);
+        setError(null);
+      });
     } catch (e) {
-      if (mine !== generation.current) return;
-      setError(errText(e, "Could not reach the engine"));
-    } finally {
-      if (mine === generation.current) setBusy(false);
+      await apply(() => setError(errText(e, "Could not reach the engine")));
     }
   }, []);
 
-  return { data, error, busy, set, load };
+  return useMemo(() => ({ data, error, busy, set, load }), [data, error, busy, set, load]);
 }
 
 function errText(e: unknown, fallback: string): string {
@@ -2579,3 +2611,11 @@ function fmtUptime(seconds: number): string {
   if (hours > 0) return `${hours}h ${minutes}m`;
   return `${Math.max(minutes, 1)}m`;
 }
+
+const MemoAccountsSection = memo(AccountsSection);
+const MemoKeysSection = memo(KeysSection);
+const MemoModelsSection = memo(ModelsSection);
+const MemoRoutingSection = memo(RoutingSection);
+const MemoAccessSection = memo(AccessSection);
+const MemoConfigSection = memo(ConfigSection);
+const MemoEnvironmentsSection = memo(EnvironmentsSection);
