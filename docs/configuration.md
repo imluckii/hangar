@@ -150,6 +150,7 @@ panel; t3's own hide toggles for those instances are overwritten.
 | `t3.cache_dir` | path | `caches/` beside the settings file's parent | where t3 keeps its per-provider model caches, read to learn what t3 lists |
 | `t3.opencode_config` | path | (off) | OpenCode's `opencode.json` or `opencode.jsonc`. Enables model map sync for existing Hangar provider blocks |
 | `t3.opencode_blocks` | map | `zai: zai-coding-plan`, `opencode-go: opencode-go-relay`, others under their own name | hangar provider → the opencode provider block t3 lists it under |
+| `t3.opencode_models_dev_blocks` | list | `[zai-coding-plan]` | OpenCode block IDs where models with no catalog capabilities inherit variants from models.dev. Set an explicit `[]` to select no blocks |
 | `t3.opencode_passthrough` | list | `[]` | slug prefixes of non-hangar opencode blocks to leave visible (a local ollama, say) |
 
 Under Hangar's own blocks only the hidden list decides; a cached catalog

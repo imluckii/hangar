@@ -43,7 +43,7 @@ type opencodeVariant struct {
 	ReasoningEffort string `json:"reasoningEffort"`
 }
 
-func deriveOpencodeModel(model provider.Model) (opencodeModel, bool) {
+func deriveOpencodeModel(model provider.Model, modelsDevBacked bool) (opencodeModel, bool) {
 	var raw struct {
 		Name  string          `json:"name"`
 		Type  json.RawMessage `json:"type"`
@@ -94,9 +94,11 @@ func deriveOpencodeModel(model provider.Model) (opencodeModel, bool) {
 	}
 	caps := raw.Capabilities
 	if caps == nil {
-		// Bare catalogs advertise no effort levels. An explicit empty map
-		// stops OpenCode from generating its own defaults for these models.
-		out.Variants = &map[string]opencodeVariant{}
+		// Omission lets OpenCode inherit the models.dev variants by model ID.
+		// Other blocks use an empty map to suppress generic effort levels.
+		if !modelsDevBacked {
+			out.Variants = &map[string]opencodeVariant{}
+		}
 		return out, true
 	}
 	out.ToolCall = caps.Tools.Supported
@@ -112,14 +114,14 @@ func deriveOpencodeModel(model provider.Model) (opencodeModel, bool) {
 	return out, true
 }
 
-func t3VisibleModels(catalog providerListing, visibility modelVisibility) []t3Model {
+func t3VisibleModels(catalog providerListing, visibility modelVisibility, modelsDevBacked bool) []t3Model {
 	out := make([]t3Model, 0, len(catalog.models))
 	seen := make(map[string]bool, len(catalog.models))
 	for _, m := range catalog.models {
 		if m.ID == "" || seen[m.ID] || visibility.rowHidden(catalog.provider, m.ID) {
 			continue
 		}
-		if model, ok := deriveOpencodeModel(m); ok {
+		if model, ok := deriveOpencodeModel(m, modelsDevBacked); ok {
 			out = append(out, t3Model{ID: m.ID, opencodeModel: model})
 			seen[m.ID] = true
 		}

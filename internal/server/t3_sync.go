@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -126,21 +127,25 @@ func (s *Server) t3ModelPreferences(cfg *config.Config, catalogs []providerListi
 		byCatalog[catalog.provider] = catalog
 	}
 	visibility := newModelVisibility(cfg.HiddenModels())
-	blockFor := func(p, prefix string) t3Block {
+	blockFor := func(p, prefix string, modelsDevBacked bool) t3Block {
 		catalog, ok := byCatalog[p]
 		return t3Block{
 			Prefix:             prefix,
 			Hidden:             hiddenFor(p),
-			Models:             t3VisibleModels(catalog, visibility),
+			Models:             t3VisibleModels(catalog, visibility, modelsDevBacked),
 			CatalogUnavailable: !ok || catalog.err != nil || catalog.stale,
 		}
 	}
 
+	modelsDevBlocks := []string{"zai-coding-plan"}
+	if cfg.T3.OpencodeModelsDevBlocks != nil {
+		modelsDevBlocks = *cfg.T3.OpencodeModelsDevBlocks
+	}
 	out := t3Preferences{}
 	blocks := []t3Block{}
 	for _, p := range providers {
 		if block := opencodeBlockFor(cfg, p); block != "" {
-			blocks = append(blocks, blockFor(p, block+"/"))
+			blocks = append(blocks, blockFor(p, block+"/", slices.Contains(modelsDevBlocks, block)))
 		}
 	}
 	var passthrough []string
@@ -151,7 +156,7 @@ func (s *Server) t3ModelPreferences(cfg *config.Config, catalogs []providerListi
 	}
 	out["opencode"] = t3InstancePreferences{Blocks: blocks, Passthrough: t3SortedUniq(passthrough)}
 	for driver, p := range t3DriverProviders {
-		out[driver] = t3InstancePreferences{Blocks: []t3Block{blockFor(p, "")}}
+		out[driver] = t3InstancePreferences{Blocks: []t3Block{blockFor(p, "", false)}}
 	}
 	return out
 }

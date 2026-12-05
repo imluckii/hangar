@@ -43,7 +43,7 @@ func TestDeriveOpencodeModel(t *testing.T) {
 		{"explicit empty type", `{"type":""}`, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := deriveOpencodeModel(provider.Model{ID: "glm-5.4", Raw: json.RawMessage(tt.raw)})
+			got, ok := deriveOpencodeModel(provider.Model{ID: "glm-5.4", Raw: json.RawMessage(tt.raw)}, false)
 			if tt.want == "" {
 				if ok {
 					t.Fatalf("unexpected model: %+v", got)
@@ -220,9 +220,9 @@ func TestOpencodeSyncKeepsBlockOnCatalogFailure(t *testing.T) {
 		t.Fatalf("unchanged file was replaced: %v", err)
 	}
 	blocks := requestT3OpencodeBlocks(t, s)
-	want := `{"prefix":"zai-coding-plan/","hidden":["hidden"],"models":[{"id":"old","name":"old","variants":{}}],"catalog_unavailable":true}`
+	want := `{"prefix":"zai-coding-plan/","hidden":["hidden"],"models":[{"id":"old","name":"old"}],"catalog_unavailable":true}`
 	if len(blocks) != 1 || !equalOpencodeJSON(blocks[0], []byte(want)) {
-		t.Fatalf("catalog status missing: %s", blocks)
+		t.Fatalf("fallback payload = %s, want %s", blocks, want)
 	}
 }
 
@@ -243,6 +243,47 @@ func TestT3OpencodeCatalogPayload(t *testing.T) {
 	want := json.RawMessage(`{"prefix":"opencode-go-relay/","hidden":["hidden","qualified"],"models":[{"id":"beam",` + fullOpencodeEntry[1:] + `]}`)
 	if len(block) != 1 || !equalOpencodeJSON(block[0], want) {
 		t.Fatalf("got %s, want %s", block, want)
+	}
+}
+
+func TestT3OpencodeModelsDevVariants(t *testing.T) {
+	const inherited = `{"id":"glm-5.4","name":"GLM-5.4"}`
+	const suppressed = `{"id":"glm-5.4","name":"GLM-5.4","variants":{}}`
+	const withEfforts = `{"id":"with-efforts","name":"with-efforts","reasoning":true,"variants":{"low":{"reasoningEffort":"low"},"max":{"reasoningEffort":"max"}}}`
+	for _, tt := range []struct {
+		name, provider, block string
+		rename                string
+		modelsDevBlocks       *[]string
+		wantBare              string
+	}{
+		{name: "models.dev default", provider: "zai", block: "zai-coding-plan", wantBare: inherited},
+		{name: "custom relay", provider: "opencode-go", block: "opencode-go-relay", wantBare: suppressed},
+		{name: "renamed Z.AI block", provider: "zai", block: "custom-zai", rename: "custom-zai", wantBare: suppressed},
+		{name: "configured models.dev block", provider: "zai", block: "custom-zai", rename: "custom-zai",
+			modelsDevBlocks: &[]string{"custom-zai"}, wantBare: inherited},
+		{name: "empty list overrides default", provider: "zai", block: "zai-coding-plan",
+			modelsDevBlocks: &[]string{}, wantBare: suppressed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := relayHarness(t, tt.provider, nil)
+			s.modelsCache.put(tt.provider, []provider.Model{
+				{ID: "glm-5.4", Raw: json.RawMessage(`{"name":"GLM-5.4","object":"model"}`)},
+				{ID: "with-efforts", Raw: json.RawMessage(`{"capabilities":{"reasoning":{"supported":true,"effort":["low","max"]}}}`)},
+			}, time.Now())
+			if _, err := s.cfg.Edit(func(c *config.Config) {
+				if tt.rename != "" {
+					c.T3.OpencodeBlocks = map[string]string{tt.provider: tt.rename}
+				}
+				c.T3.OpencodeModelsDevBlocks = tt.modelsDevBlocks
+			}); err != nil {
+				t.Fatal(err)
+			}
+			got := requestT3OpencodeBlocks(t, s)
+			want := `{"prefix":` + mustJSON(tt.block+"/") + `,"hidden":[],"models":[` + tt.wantBare + `,` + withEfforts + `]}`
+			if len(got) != 1 || !equalOpencodeJSON(got[0], []byte(want)) {
+				t.Fatalf("got %s, want %s", got, want)
+			}
+		})
 	}
 }
 

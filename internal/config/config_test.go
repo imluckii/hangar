@@ -313,6 +313,8 @@ func TestRoundTripIdentity(t *testing.T) {
 	}
 	cfg.Usage = Usage{Retention: Duration(48 * time.Hour)}
 	cfg.T3.OpencodeConfig = "/root/.config/opencode/opencode.jsonc"
+	devBlocks := []string{}
+	cfg.T3.OpencodeModelsDevBlocks = &devBlocks
 
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := Save(path, cfg); err != nil {
@@ -335,6 +337,9 @@ func TestRoundTripIdentity(t *testing.T) {
 	}
 	if loaded.T3.OpencodeConfig != cfg.T3.OpencodeConfig {
 		t.Errorf("opencode_config did not survive: %q", loaded.T3.OpencodeConfig)
+	}
+	if blocks := loaded.T3.OpencodeModelsDevBlocks; blocks == nil || len(*blocks) != 0 {
+		t.Errorf("opencode_models_dev_blocks did not preserve the explicit empty list")
 	}
 }
 

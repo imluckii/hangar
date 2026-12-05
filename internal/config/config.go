@@ -73,6 +73,10 @@ type T3 struct {
 	// built-in defaults: zai -> zai-coding-plan, opencode-go ->
 	// opencode-go-relay, every other provider -> its own name.
 	OpencodeBlocks map[string]string `yaml:"opencode_blocks,omitempty"`
+	// OpencodeModelsDevBlocks names OpenCode blocks that inherit model
+	// variants from models.dev. Nil selects zai-coding-plan at sync time;
+	// an explicit empty list selects no blocks.
+	OpencodeModelsDevBlocks *[]string `yaml:"opencode_models_dev_blocks,omitempty"`
 	// OpencodePassthrough lists slug prefixes of opencode blocks hangar does
 	// not front but must leave alone (a local ollama, say). Every other
 	// non-hangar block t3 lists is hidden: the picker shows what hangar
