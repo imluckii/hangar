@@ -148,6 +148,7 @@ panel; t3's own hide toggles for those instances are overwritten.
 |---|---|---|---|
 | `t3.settings` | path | (off) | t3's `settings.json`, e.g. `/root/.t3/userdata/settings.json`. Unset disables the mirror |
 | `t3.cache_dir` | path | `caches/` beside the settings file's parent | where t3 keeps its per-provider model caches, read to learn what t3 lists |
+| `t3.opencode_config` | path | (off) | OpenCode's `opencode.json` or `opencode.jsonc`. Enables model map sync for existing Hangar provider blocks |
 | `t3.opencode_blocks` | map | `zai: zai-coding-plan`, `opencode-go: opencode-go-relay`, others under their own name | hangar provider → the opencode provider block t3 lists it under |
 | `t3.opencode_passthrough` | list | `[]` | slug prefixes of non-hangar opencode blocks to leave visible (a local ollama, say) |
 
@@ -158,7 +159,14 @@ CLI's built-in list) are hidden on the panel like any other model. A t3
 machine that only reaches Hangar over the API runs
 [`scripts/hangar-t3-sync.py`](../scripts/hangar-t3-sync.py) (same payload
 from `GET /v1/t3-model-preferences`, same rule) right before t3 lists
-models.
+models. Pass `--opencode-config PATH` or set `OPENCODE_CONFIG` to sync the
+local OpenCode config too.
+
+OpenCode uses its static model maps for custom providers. With
+`t3.opencode_config` set, Hangar fills in visible models at startup, on
+config reload, and when its catalog cache discovers new IDs. Hiding a model
+removes its entry from the mapped provider block if it has neither a
+`status` nor a `disabled` field.
 
 ## `usage`
 
