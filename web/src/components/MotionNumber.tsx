@@ -32,6 +32,16 @@ export function MotionNumber({
       write(final);
       return;
     }
+    // The box is as wide as the final text (the ::before below). A count whose
+    // first frames would be wider than that (a token total counted down to a
+    // request count: "3,795,632,814" over the room for "32,055,082") runs over
+    // whatever sits to its right, the next legend chip's name. One character
+    // of overrun stays inside a chip's gap; more than that lands at once.
+    if (format(from).length > final.length + 1) {
+      number.current = value;
+      write(final);
+      return;
+    }
     let start: number | undefined;
     let nextFrame = 0;
     write(format(from));
