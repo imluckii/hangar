@@ -76,14 +76,12 @@ export function BrandMark({ size = 22 }: { size?: number }) {
   );
 }
 
-/** The lockup: the mark, the wordmark, and the pill that says this build is
- * the preview, so nobody takes it for the live panel. */
+/** The lockup: the mark and the wordmark. */
 export function Brand({ size = 22 }: { size?: number }) {
   return (
     <span className="brand">
       <BrandMark size={size} />
       <span className="brand-name">hangar</span>
-      <span className="preview-pill">preview</span>
     </span>
   );
 }
