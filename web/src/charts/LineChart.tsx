@@ -115,7 +115,8 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
     index: null,
   });
   const hover = hoverState.sig === groupSig ? hoverState.index : null;
-  const setHover = (index: number | null) => setHoverState({ sig: groupSig, index });
+  const setHover = (index: number | null) =>
+    setHoverState((current) => current.sig === groupSig && current.index === index ? current : { sig: groupSig, index });
   const active = clampHover(hover, groups.length);
   // the tip leaves with the next press off the plot, or with the plot itself
   const clearHover = useCallback(() => setHoverState((s) => (s.index == null ? s : { sig: s.sig, index: null })), []);
@@ -235,16 +236,16 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
           ))}
 
           {active != null && (
-            <>
-              <line x1={xAt(active)} x2={xAt(active)} y1={m.top} y2={m.top + plotH} stroke={SCRUB_COLOR} strokeWidth={1.5} />
+            <g className="chart-cursor" style={{ transform: `translateX(${xAt(active)}px)` }}>
+              <line x1={0} x2={0} y1={m.top} y2={m.top + plotH} stroke={SCRUB_COLOR} strokeWidth={1.5} />
               {lines.map((l) => {
                 const v = l.values[active];
                 if (!hasValue(v)) return null;
                 return (
-                  <circle key={l.key} cx={xAt(active)} cy={y(v)} r={4} fill={seriesColor(l.color)} stroke={DOT_RING} strokeWidth={2} />
+                  <circle key={l.key} className="chart-cursor-dot" cy={y(v)} r={4} fill={seriesColor(l.color)} stroke={DOT_RING} strokeWidth={2} />
                 );
               })}
-            </>
+            </g>
           )}
 
           <XLabels groups={groups} band={band} left={m.left} y={height - 8} width={width - m.right} />
@@ -279,14 +280,14 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
 
       {active != null && groups[active] && (
         <div
-          className="tip absolute top-0"
+          className="tip chart-tip absolute top-0"
           role="status"
           aria-label={`Scrubbing ${groups[active].label}: ${
             scrubbed.length > 0
               ? scrubbed.map(({ line, value }) => `${line.label} ${valueFmt(value)}`).join(", ")
               : "no data"
           }`}
-          style={{ left: tip.left, transform: tip.transform, width: tip.width, maxWidth: tip.width }}
+          style={{ transform: `translateX(${tip.x}px)`, width: tip.width, maxWidth: tip.width }}
         >
           <div className="text-caption text-ink-3 mb-1">{groups[active].label}</div>
           {scrubbed.length === 0 && <div className="text-footnote text-ink-2 leading-5">No data</div>}

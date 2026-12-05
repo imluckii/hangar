@@ -18,7 +18,9 @@ function useSize<T extends HTMLElement>(): [React.RefObject<T | null>, number, n
       // kept; the first callback after the view is shown again carries the
       // current size.
       if (!r || r.width <= 0) return;
-      setSize({ w: Math.round(r.width), h: Math.round(r.height) });
+      const w = Math.round(r.width);
+      const h = Math.round(r.height);
+      setSize((prev) => prev.w === w && prev.h === h ? prev : { w, h });
     });
     ro.observe(el);
     return () => ro.disconnect();

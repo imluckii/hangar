@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 import { Sparkline } from "../charts/Sparkline";
 import { useNarrow } from "../useNarrow";
-import { EASE_IN, EASE_OUT, canAnimate, cancelScripts, currentPose, currentTranslateY, reducedMotion, useFlipPosition } from "../lib/motion";
+import { EASE_IN, EASE_OUT, canAnimate, cancelScripts, currentPose, currentTranslateY, reducedMotion, useFlipPosition, useSelectionThumb } from "../lib/motion";
 
 /*
    One glyph vocabulary on a 24 grid, rounded caps, inherited color. Every
@@ -126,29 +126,10 @@ export function Figure({
   big?: boolean;
   className?: string;
 }) {
-  // A figure whose text changed on this render lifts briefly out of a dimmer
-  // ink: the number itself never tweens (the owner rejected count-ups: the
-  // digits changing width read as a font change), this only says "new value".
-  // Colour, never opacity: an opacity animation promotes the text to its own
-  // composited layer, and text that changes in the same frame showed the old
-  // and new digits doubled on the owner's Android.
-  const figureRef = useRef<HTMLDivElement>(null);
-  const lastText = useRef<string | null>(null);
-  useEffect(() => {
-    const el = figureRef.current;
-    if (!el) return;
-    const text = el.textContent ?? "";
-    const previous = lastText.current;
-    lastText.current = text;
-    if (previous === null || previous === text || reducedMotion() || !canAnimate(el)) return;
-    cancelScripts(el);
-    const ink = getComputedStyle(el).color;
-    el.animate([{ color: "var(--color-ink-3)" }, { color: ink }], { duration: 360, easing: EASE_OUT });
-  });
   return (
     <div className={`stat ${className}`}>
       <div className="stat-label">{label}</div>
-      <div ref={figureRef} className={`stat-figure tnum ${big ? "stat-figure--hero" : ""}`}>
+      <div className={`stat-figure tnum ${big ? "stat-figure--hero" : ""}`}>
         {value}
       </div>
       {sub != null && <div className="stat-sub">{sub}</div>}
@@ -700,42 +681,13 @@ export function Segmented<T extends string>({
   onChange: (v: T) => void;
   ariaLabel: string;
 }) {
-  const navRef = useRef<HTMLElement>(null);
-  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
-  /** The selection pill's place, measured off the pressed option. */
-  const [thumb, setThumb] = useState<{ x: number; w: number } | null>(null);
-
-  const place = useCallback(() => {
-    const i = options.findIndex((o) => o.value === value);
-    const b = buttons.current[i];
-    if (!b) return;
-    setThumb({ x: b.offsetLeft, w: b.offsetWidth });
-  }, [options, value]);
-
-  // before paint, so the pill is never seen at the wrong option; and again
-  // whenever the options resize (a stretched phone row, a weight change on
-  // the pressed label, a window resize) — the pill follows its option
-  useLayoutEffect(place, [place]);
-  useEffect(() => {
-    const nav = navRef.current;
-    if (!nav || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(place);
-    ro.observe(nav);
-    for (const b of buttons.current) if (b) ro.observe(b);
-    return () => ro.disconnect();
-  }, [place]);
-
+  const { groupRef, thumb } = useSelectionThumb(value);
   return (
-    <nav ref={navRef} className="seg" aria-label={ariaLabel} onKeyDown={segArrowNav}>
-      {thumb && (
-        <span className="seg-thumb" aria-hidden style={{ transform: `translateX(${thumb.x}px)`, width: thumb.w }} />
-      )}
-      {options.map((o, i) => (
+    <nav ref={groupRef} className="seg" aria-label={ariaLabel} onKeyDown={segArrowNav}>
+      <span ref={thumb} className="seg-thumb" aria-hidden />
+      {options.map((o) => (
         <button
           key={o.value}
-          ref={(el) => {
-            buttons.current[i] = el;
-          }}
           type="button"
           aria-pressed={value === o.value}
           onClick={() => onChange(o.value)}

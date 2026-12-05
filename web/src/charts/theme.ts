@@ -99,8 +99,8 @@ export function monoWidth(text: string): number {
  *  be squeezed to the room right of `left` and drop every series name. */
 export function tipPlacement(cx: number | null, width: number) {
   const w = Math.min(260, Math.max(140, width - 24));
-  if (cx == null || width <= 0) return { left: 0, transform: "translateX(12px)", width: w };
-  if (cx + 12 + w <= width - 4) return { left: cx, transform: "translateX(12px)", width: w };
-  if (cx - 12 - w >= 4) return { left: cx, transform: "translateX(calc(-100% - 12px))", width: w };
-  return { left: width / 2, transform: "translateX(-50%)", width: w };
+  if (cx == null || width <= 0) return { x: 12, width: w };
+  if (cx + 12 + w <= width - 4) return { x: cx + 12, width: w };
+  if (cx - 12 - w >= 4) return { x: cx - 12 - w, width: w };
+  return { x: (width - w) / 2, width: w };
 }

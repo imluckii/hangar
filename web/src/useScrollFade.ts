@@ -18,9 +18,10 @@ export function useScrollFade<T extends HTMLElement>(): RefObject<T | null> {
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.setAttribute("data-scroll-fade", "");
     const update = () => {
-      el.toggleAttribute("data-more-right", el.scrollWidth - el.clientWidth - el.scrollLeft > 1);
+      const canScroll = ["auto", "scroll"].includes(getComputedStyle(el).overflowX);
+      el.toggleAttribute("data-scroll-fade", canScroll);
+      el.toggleAttribute("data-more-right", canScroll && el.scrollWidth - el.clientWidth - el.scrollLeft > 1);
     };
     update();
     el.addEventListener("scroll", update, { passive: true });

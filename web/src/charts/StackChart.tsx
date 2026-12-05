@@ -217,7 +217,8 @@ export function StackChart({
     index: null,
   });
   const hover = hoverState.sig === groupSig ? hoverState.index : null;
-  const setHover = (index: number | null) => setHoverState({ sig: groupSig, index });
+  const setHover = (index: number | null) =>
+    setHoverState((current) => current.sig === groupSig && current.index === index ? current : { sig: groupSig, index });
   const active = clampHover(hover, groups.length);
   // the tip leaves with the next press off the plot, or with the plot itself
   const clearHover = useCallback(() => setHoverState((s) => (s.index == null ? s : { sig: s.sig, index: null })), []);
@@ -432,7 +433,18 @@ export function StackChart({
 
           {/* the scrub crosshair */}
           {active != null && (
-            <line x1={xAt(active)} x2={xAt(active)} y1={m.top} y2={m.top + plotH} stroke={SCRUB_COLOR} strokeWidth={1.5} />
+            <g className="chart-cursor" style={{ transform: `translateX(${xAt(active)}px)` }}>
+              <line x1={0} x2={0} y1={m.top} y2={m.top + plotH} stroke={SCRUB_COLOR} strokeWidth={1.5} />
+              {(() => {
+                let total = 0;
+                return layers.map((layer) => {
+                  const value = pos(stacks.find((s) => s.key === layer.key)?.values[active]);
+                  total += value;
+                  return value > 0 ? <circle key={layer.key} className="chart-cursor-dot" cy={y(total)} r={3.5}
+                    fill={layer.color} stroke="var(--color-card)" strokeWidth={2} /> : null;
+                });
+              })()}
+            </g>
           )}
 
           {/* hit surface */}
@@ -469,12 +481,12 @@ export function StackChart({
       {/* the scrub readout: the bucket, its total, and every series in it */}
       {active != null && groups[active] && (
         <div
-          className="tip absolute top-0"
+          className="tip chart-tip absolute top-0"
           role="status"
           aria-label={`Scrubbing ${groups[active].label}${
             mode !== "compare" ? `: total ${valueFmt(totals[active] ?? 0)}` : ""
           }`}
-          style={{ left: tip.left, transform: tip.transform, width: tip.width, maxWidth: tip.width }}
+          style={{ transform: `translateX(${tip.x}px)`, width: tip.width, maxWidth: tip.width }}
         >
           <div className="flex items-baseline justify-between gap-5 mb-1">
             <span className="text-caption text-ink-3">{groups[active].label}</span>

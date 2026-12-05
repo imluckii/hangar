@@ -1091,7 +1091,8 @@
     background: var(--color-raised);
     box-shadow: inset 0 0 0 1px var(--color-line-2);
     pointer-events: none;
-    transition: transform 300ms var(--ease-out), width 300ms var(--ease-out);
+    visibility: hidden;
+    transform-origin: top left;
   }
 
   /* ------------------------------------------------------------------ */
@@ -1134,7 +1135,7 @@
     border-radius: var(--radius-pill);
     background: var(--color-ink-3);
     transition:
-      transform var(--motion-base) var(--ease-out),
+      transform 260ms var(--spring-snappy, var(--ease-out)),
       background-color var(--motion-base) var(--ease-out);
   }
   .switch[aria-checked="true"] .knob {
@@ -3020,6 +3021,8 @@
   /* the lamp: a dot and a word for the live feed's state */
   .live-lamp {
     display: inline-flex;
+    justify-content: flex-end;
+    min-width: 85px;
     align-items: center;
     gap: 8px;
     font-size: 13px;
@@ -3221,7 +3224,6 @@
     font-size: 13px;
     line-height: 20px;
     box-shadow: 0 0 0 1px var(--color-line-2);
-    animation: toast-in var(--motion-base) var(--ease-out) both;
     pointer-events: auto;
   }
   .toast-dismiss {
@@ -3311,6 +3313,7 @@
   @media (min-width: 1024px) {
     .kpi.sk[data-kpi] { min-height: 162px; }
   }
+  .sk--tall { min-height: 260px; }
   /* what a KPI card weighs while it loads: the card it will become */
   .kpi.sk,
   .kpi-grid > .sk {
@@ -3418,8 +3421,17 @@
   /* ------------------------------------------------------------------ */
   /* motion                                                              */
   /* ------------------------------------------------------------------ */
-  .feed-arrival {
-    animation: feed-enter var(--motion-base) var(--ease-out) both;
+  .view-host[data-entrance] .ledger-row:nth-child(-n+13):not([data-fresh]) {
+    animation: list-in calc(270ms * var(--entrance-speed)) var(--spring-snappy)
+      calc(var(--order, 0) * 18ms * var(--entrance-speed)) backwards;
+  }
+  .ledger-row[data-fresh]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: rgb(77 141 245 / .12);
+    animation: live-tint 1200ms var(--ease-out) forwards;
   }
 
   .view-host[data-entrance="boot"] { --entrance-speed: 1; }
@@ -3513,19 +3525,55 @@
     opacity: 0;
   }
 }
-/* a request arrives at the top of the ledger; the rows under it slide down
-   to make room (TowerView), so the new line drops in from just above */
-@keyframes feed-enter {
-  from {
-    opacity: 0;
-    transform: translateY(-6px);
+@keyframes list-in {
+  from { opacity: 0; transform: translateY(6px); }
+}
+@keyframes live-tint {
+  to { opacity: 0; }
+}
+@keyframes live-breathe {
+  0%, 100% { opacity: .6; }
+  50% { opacity: 1; }
+}
+@keyframes cursor-dot {
+  from { scale: .35; }
+}
+.live-lamp[data-live] .dot {
+  animation: live-breathe 2.4s ease-in-out infinite;
+}
+.chart-cursor {
+  transition: transform 120ms var(--spring-soft, var(--ease-out));
+}
+.chart-tip {
+  left: 0;
+  transition: transform 180ms var(--spring-soft, var(--ease-out));
+}
+.chart-cursor-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cursor-dot 140ms var(--spring-snappy, var(--ease-out)) backwards;
+}
+:where(button, .row, .legend > span) {
+  transition-property: scale;
+  transition-duration: 120ms;
+  transition-timing-function: var(--spring-snappy, var(--ease-out));
+}
+:where(button, .row, .legend > span):active:not(:disabled) {
+  scale: .97;
+}
+@media (hover: hover) and (pointer: fine) {
+  .card {
+    transition: translate 150ms var(--spring-soft, var(--ease-out));
+  }
+  .card:hover {
+    border-color: var(--color-line-2);
+    translate: 0 -1px;
   }
 }
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(-8px) scale(0.98);
-  }
+@media (prefers-reduced-motion: reduce) {
+  .live-lamp[data-live] .dot, .chart-cursor-dot { animation: none; }
+  :where(button, .row, .legend > span):active:not(:disabled) { scale: 1; }
+  .card:hover { translate: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3540,7 +3588,6 @@
   .chart-draw,
   .chart-draw-fill,
   .chart-layer,
-  .feed-arrival,
   .step-in,
   .toast,
   .plot-grid--draw,

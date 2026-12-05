@@ -1,4 +1,5 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { MotionNumber } from "../components/MotionNumber";
 import { api } from "../api/client";
 import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
@@ -6,7 +7,7 @@ import { providerColor, providerLabel, tailCode } from "../lib/palette";
 import { Dot, Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton, TailCode } from "../components/ui";
 import { displayKeyName } from "../lib/identity";
 import { useScrollFade } from "../useScrollFade";
-import { EASE_OUT, canAnimate, currentTranslateY, reducedMotion, scrollAtLastPaint, scrollSettled, useFlowPresence } from "../lib/motion";
+import { SNAPPY, canAnimate, currentTranslateY, reducedMotion, scrollAtLastPaint, scrollSettled, useFlowPresence } from "../lib/motion";
 import type { FeedLamp } from "../App";
 
 /** Rows the feed keeps. */
@@ -87,7 +88,10 @@ const isFailureOrCancel = (e: RequestEvent) => isFailure(e) || isCancel(e);
 
 /** The tower: every request the pool served, live. `onLamp` is handed the
  *  feed's state for the top bar's lamp; the stream itself is owned here. */
-export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => void }) {
+export default function TowerView({ onLamp, showLedger = true }: {
+  onLamp?: (lamp: FeedLamp) => void;
+  showLedger?: boolean;
+}) {
   const [events, setEvents] = useState<RequestEvent[] | null>(null);
   const [conn, setConn] = useState<Conn>("connecting");
   const [stale, setStale] = useState(false);
@@ -119,19 +123,6 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
   useEffect(() => {
     let dead = false;
     lastEvent.current = Date.now();
-
-    // The store answers oldest→newest; the feed reads newest-first, so the
-    // backlog is reversed exactly once, then merged with anything already here.
-    api
-      .eventsRecent(CAP)
-      .then((rows) => {
-        if (dead) return;
-        setEvents((prev) => mergeEvents(prev ?? [], [...rows].reverse()));
-      })
-      .catch(() => {
-        // Keep the live rows if the stream already delivered some.
-        if (!dead) setEvents((prev) => prev ?? []);
-      });
 
     const close = api.subscribeEvents(
       (e) => {
@@ -199,6 +190,25 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
       window.clearInterval(watchdog);
     };
   }, [attempt]);
+
+  useEffect(() => {
+    if (!showLedger) return;
+    let dead = false;
+    // The store answers oldest→newest; the feed reads newest-first, so the
+    // backlog is reversed exactly once, then merged with anything already here.
+    api
+      .eventsRecent(CAP)
+      .then((rows) => {
+        if (dead) return;
+        setEvents((prev) => mergeEvents(prev ?? [], [...rows].reverse()));
+      })
+      .catch(() => {
+        // Keep the live rows if the stream already delivered some.
+        if (!dead) setEvents((prev) => prev ?? []);
+      });
+
+    return () => { dead = true; };
+  }, [showLedger, attempt]);
 
   /** Let the held rows in, one commit each. Stops the moment the feed is
    *  held again (Pause, a menu opening): what is left stays in the queue and
@@ -272,7 +282,7 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
     lamp.current?.({ conn, paused, buffered, stale });
   }, [conn, paused, buffered, stale]);
 
-  const merged = events ?? [];
+  const merged = showLedger ? events ?? [] : [];
   // Filter after the merge, cap after the filter: an Errors view is never
   // handed a pre-sliced list that happens to contain no failures.
   const filtered = merged.filter(
@@ -329,21 +339,32 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
     const topKey = rows[0]?.dataset.key ?? null;
     const arrived = lastTopKey.current !== null && topKey !== null && topKey !== lastTopKey.current && !places.current.has(topKey);
     lastTopKey.current = topKey;
+    if (arrived && !reducedMotion()) {
+      const row = rows[0];
+      if (row && row.classList.contains("ledger-row") && row.getBoundingClientRect().bottom > 0) {
+        row.animate([{ opacity: 0, transform: "translateY(-10px)" }, { opacity: 1, transform: "none" }], {
+          duration: 320, easing: SNAPPY,
+        });
+        row.dataset.fresh = "";
+        window.setTimeout(() => { delete row.dataset.fresh; }, 1200);
+      }
+    }
     const next = new Map<string, number>();
     for (const row of rows) {
       const key = row.dataset.key!;
       const layout = row.offsetTop;
       const running = slides.current.get(row);
-      const residual = running ? currentTranslateY(row) : 0;
+      const residual = running?.playState === "running" ? currentTranslateY(row) : 0;
       const prev = places.current.get(key);
       next.set(key, layout);
       if (!arrived || prev === undefined || reducedMotion() || !canAnimate(row)) continue;
+      if (layout + origin - window.scrollY > window.innerHeight + 60) continue;
       const moved = prev + origin - scroll - (row.getBoundingClientRect().top - residual);
       if (Math.abs(moved) < 1) continue; // it did not move on screen (anchoring kept it still)
       running?.cancel();
       const a = row.animate([{ transform: `translateY(${moved + residual}px)` }, { transform: "none" }], {
-        duration: running ? 220 : 340,
-        easing: EASE_OUT,
+        duration: 320,
+        easing: SNAPPY,
       });
       slides.current.set(row, a);
     }
@@ -358,7 +379,9 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
   // no banner (gone, or on its way out): the next arrival reports again
   if (banner === null && noticeIn) setNoticeIn(false);
   const noticeEntered = useCallback(() => setNoticeIn(true), []);
-  const notice = useFlowPresence(banner !== null, { onEntered: noticeEntered });
+  const notice = useFlowPresence(showLedger && banner !== null, { onEntered: noticeEntered });
+
+  if (!showLedger) return null;
 
   return (
     <div className="view">
@@ -506,7 +529,7 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
           })}
           {shown.length > rowLimit && (
             <button onClick={() => setRowLimit((n) => n + 50)} className="link-btn">
-              Show 50 more of {fmtInt(shown.length)}
+              Show 50 more of <MotionNumber value={shown.length} format={fmtInt} />
             </button>
           )}
         </div>
@@ -585,7 +608,7 @@ const RecentLine = memo(function RecentLine({ events }: { events: readonly Reque
       title="Failures and client cancels in the last five minutes"
       style={{ color: err + cancels > 0 ? "var(--color-warn)" : "var(--color-ink-3)" }}
     >
-      {cancels} cancels · {err} {err === 1 ? "error" : "errors"} in the last 5 min
+      <MotionNumber value={cancels} format={fmtInt} /> cancels · <MotionNumber value={err} format={fmtInt} /> {err === 1 ? "error" : "errors"} in the last 5 min
     </p>
   );
 });
@@ -615,7 +638,7 @@ function pillTone(e: RequestEvent): "ok" | "warn" | "bad" | "mute" {
  *  it is not. The model is called by its tail code after its provider's dot
  *  (by its whole name on a phone's first line); the key it came in on is
  *  named. A plain answer (a 2xx) is plain text; anything else is a pill. */
-function TowerRow({ e }: { e: RequestEvent }) {
+const TowerRow = memo(function TowerRow({ e }: { e: RequestEvent }) {
   const bad = isFailure(e);
   const cancelled = e.error_kind === "cancel" || e.status === 499;
   const tokens = e.total_tokens || e.input_tokens + e.output_tokens;
@@ -626,6 +649,21 @@ function TowerRow({ e }: { e: RequestEvent }) {
   const kind = e.error_kind || "";
   const statusText = kind && kind !== "cancel" ? `${e.status} ${kind}` : String(e.status);
   const tone = pillTone(e);
+  const mark = useRef<HTMLDivElement>(null);
+  const previous = useRef(statusText);
+  useLayoutEffect(() => {
+    const changed = previous.current !== statusText;
+    previous.current = statusText;
+    if (!changed || reducedMotion()) return;
+    mark.current?.querySelectorAll(".feed-status").forEach((el) => {
+      if (!el.getClientRects().length) return;
+      const from = getComputedStyle(el).transform;
+      el.getAnimations().forEach((animation) => animation.cancel());
+      el.animate([{ transform: from }, { transform: "scale(1.08)", offset: 0.38 }, { transform: "none" }], {
+        duration: 220, easing: SNAPPY,
+      });
+    });
+  }, [statusText]);
   // a bordered "200" on every row was noise: only what wants a look is a pill
   const status =
     tone === "ok" ? (
@@ -641,7 +679,8 @@ function TowerRow({ e }: { e: RequestEvent }) {
 
   return (
     <div
-      className={`row ledger-row ${e.seq != null ? "feed-arrival" : ""}`}
+      ref={mark}
+      className="row ledger-row"
       data-key={eventKey(e)}
       title={bad || cancelled ? e.error : undefined}
     >
@@ -691,4 +730,4 @@ function TowerRow({ e }: { e: RequestEvent }) {
       </div>
     </div>
   );
-}
+});

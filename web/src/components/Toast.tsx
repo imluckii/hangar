@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Glyph } from "./ui";
-import { EASE_IN, EASE_OUT, canAnimate, cancelScripts, currentPose, reducedMotion } from "../lib/motion";
+import { EASE_IN, SNAPPY, canAnimate, cancelScripts, currentPose, currentTranslateY, reducedMotion } from "../lib/motion";
 
 interface Toast {
   id: number;
@@ -84,8 +84,9 @@ export function ToastHost({ children }: { children: ReactNode }) {
       const prev = places.current.get(id);
       next.set(id, top);
       if (prev === undefined || prev === top || el.dataset.leaving != null || reducedMotion() || !canAnimate(el)) continue;
+      const from = prev - top + currentTranslateY(el);
       cancelScripts(el);
-      el.animate([{ transform: `translateY(${prev - top}px)` }, { transform: "none" }], { duration: 300, easing: EASE_OUT });
+      el.animate([{ transform: `translateY(${from}px)` }, { transform: "none" }], { duration: 300, easing: SNAPPY });
     }
     places.current = next;
   });
@@ -117,6 +118,14 @@ function ToastItem({
 }) {
   const ref = useRef<HTMLDivElement>(null);
 
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!canAnimate(el) || reducedMotion()) return;
+    el.animate([{ opacity: 0, transform: "translateY(8px) scale(.98)" }, { opacity: 1, transform: "none" }], {
+      duration: 260, easing: SNAPPY,
+    });
+  }, []);
+
   // The exit: the toast is pinned where it stands (out of the stack, so the
   // rest close over it in this same frame), fades up and out, then goes.
   useLayoutEffect(() => {
@@ -140,8 +149,9 @@ function ToastItem({
     }
     el.inert = true;
     el.setAttribute("aria-hidden", "true");
+    const pose = currentPose(el);
     cancelScripts(el);
-    const anim = el.animate([currentPose(el), { opacity: 0, transform: "translateY(-8px) scale(0.98)" }], {
+    const anim = el.animate([pose, { opacity: 0, transform: "translateY(-8px) scale(0.98)" }], {
       duration: EXIT_MS,
       easing: EASE_IN,
       fill: "forwards",

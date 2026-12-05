@@ -7,7 +7,7 @@ import { useNarrow } from "./useNarrow";
 import { RangePicker } from "./components/RangePicker";
 import { fmtInt } from "./lib/format";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
-import { EASE_OUT, SNAPPY, currentPose, reducedMotion, useFlowPresence, useSelectionThumb } from "./lib/motion";
+import { EASE_OUT, SNAPPY, SOFT, currentPose, observeBelowFold, reducedMotion, useFlowPresence, useSelectionThumb } from "./lib/motion";
 import { DEFAULT_RANGE, type Range } from "./lib/ranges";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
@@ -78,7 +78,7 @@ function gateFor(s: AuthStatus): Gate {
 const AUTH_RECHECK_MS = 250;
 
 function retireEntrance(e: AnimationEvent) {
-  if (e.animationName !== "feed-enter" && e.animationName !== "layer-in") return;
+  if (e.animationName !== "layer-in" && e.animationName !== "list-in") return;
   const el = e.target;
   if (el instanceof Element) (el as HTMLElement | SVGElement).style.animation = "none";
 }
@@ -120,6 +120,8 @@ export default function App() {
   const [stale, setStale] = useState(false);
   const [initial] = useState(parseHash);
   const [shell, setShell] = useState<Shell>(initial);
+  const [opened, setOpened] = useState(() => new Set([initial]));
+  if (!opened.has(shell)) setOpened(new Set([...opened, shell]));
 
   // One range for the two analytics views: Usage and Insights read the same
   // window, so switching between them never changes the story under it. Its
@@ -151,6 +153,11 @@ export default function App() {
   const nextLeave = useRef<{ el: HTMLElement; rect: DOMRect; pose: Keyframe } | null>(null);
   const nextArrival = useRef<Keyframe | null>(null);
   const entered = useRef(new Set<Shell>());
+  const seenSections = useRef(new WeakSet<Element>());
+  useEffect(() => {
+    const host = hosts.current[shell];
+    if (host) return observeBelowFold(host, seenSections.current);
+  }, [shell, gate]);
 
   const releaseLeaving = useCallback(() => {
     const el = leaving.current;
@@ -160,6 +167,7 @@ export default function App() {
     releaseFolds(el);
     el.removeAttribute("aria-hidden");
     el.inert = false;
+    delete el.dataset.entrance;
     const s = el.style;
     s.display = s.position = s.top = s.left = s.width = s.zIndex = s.pointerEvents = "";
   }, []);
@@ -193,9 +201,10 @@ export default function App() {
       host.dataset.entrance = shell === initial ? "boot" : "fast";
     }
     const out = job?.el;
-    if (out) delete out.dataset.entrance;
+
     if (typeof host.animate !== "function") return;
     if (reducedMotion()) {
+      if (out) delete out.dataset.entrance;
       if (job) host.animate([{ opacity: 0.6 }, { opacity: 1 }], { duration: 80, easing: EASE_OUT });
       return;
     }
@@ -446,7 +455,7 @@ export default function App() {
   const analytics = shell === "usage" || shell === "insights";
   return (
     <ToastHost>
-      <div className="min-h-dvh flex flex-col" style={{ "--spring-snappy": SNAPPY } as CSSProperties}>
+      <div className="min-h-dvh flex flex-col" style={{ "--spring-snappy": SNAPPY, "--spring-soft": SOFT } as CSSProperties}>
         <TopBar feed={feed} />
         <TabStrip
           view={shell}
@@ -468,22 +477,22 @@ export default function App() {
           <div ref={(el) => {
               hosts.current.usage = el;
             }} className={`view-host${shell === "usage" ? "" : " hidden"}`}>
-            <UsageView range={range} cumulative={cumulative} setCumulative={setCumulative} />
+            {opened.has("usage") && <UsageView range={range} cumulative={cumulative} setCumulative={setCumulative} />}
           </div>
           <div ref={(el) => {
               hosts.current.insights = el;
             }} className={`view-host${shell === "insights" ? "" : " hidden"}`}>
-            <InsightsView active={shell === "insights"} range={range} />
+            {opened.has("insights") && <InsightsView active={shell === "insights"} range={range} />}
           </div>
           <div ref={(el) => {
               hosts.current.ops = el;
             }} className={`view-host${shell === "ops" ? "" : " hidden"}`}>
-            <OpsView />
+            {opened.has("ops") && <OpsView />}
           </div>
           <div ref={(el) => {
               hosts.current.tower = el;
             }} className={`view-host${shell === "tower" ? "" : " hidden"}`}>
-            <TowerView onLamp={setFeed} />
+            <TowerView onLamp={setFeed} showLedger={opened.has("tower")} />
           </div>
         </main>
       </div>
@@ -534,7 +543,7 @@ function TopBar({ feed }: { feed: FeedLamp }) {
     <header className="topbar">
       <div className="shell-row">
         <Brand />
-        <span className="live-lamp" role="status" title="The live feed (the Live view)">
+        <span className="live-lamp" data-live={feed.conn === "live" && !feed.paused && !feed.stale ? "" : undefined} role="status" title="The live feed (the Live view)">
           <i className="dot" style={{ background: tone }} />
           {word}
         </span>

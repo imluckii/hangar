@@ -715,6 +715,7 @@ for (const [w, h] of sizes) {
     }
     const r = { size: `${w}x${h}`, view: name, load, m };
     rows.push(r);
+    await page.close();
   }
   await ctx.close();
 }

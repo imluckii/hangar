@@ -48,8 +48,9 @@ function springEase(stiffness: number, damping: number) {
 export const SNAPPY = springEase(380, 30);
 export const SOFT = springEase(260, 28);
 
+let reducedQuery: MediaQueryList | undefined;
 export const reducedMotion = () =>
-  typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  typeof window !== "undefined" && (reducedQuery ??= window.matchMedia("(prefers-reduced-motion: reduce)")).matches;
 
 const subscribeReduced = (onChange: () => void) => {
   const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -221,6 +222,29 @@ export function useFlipPosition<T extends HTMLElement>() {
     );
   });
   return ref;
+}
+
+/** Only sections whose top started below the visible fold get a reveal. */
+export function observeBelowFold(host: HTMLElement, seen: WeakSet<Element>): () => void {
+  if (reducedMotion()) return () => {};
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const el = entry.target;
+      observer.unobserve(el);
+      seen.add(el);
+      if (reducedMotion()) continue;
+      el.animate([{ transform: "translateY(16px)", opacity: 0 }, { transform: "none", opacity: 1 }], {
+        duration: 400, easing: EASE_OUT,
+      });
+    }
+  }, { threshold: 0.03 });
+  for (const el of host.querySelectorAll("section.sec, .duo:not(:has(> section)), .plan-grid")) {
+    if (seen.has(el)) continue;
+    if (el.getBoundingClientRect().top >= window.innerHeight) observer.observe(el);
+    else seen.add(el);
+  }
+  return () => observer.disconnect();
 }
 
 export interface FlowPresence {
