@@ -1,5 +1,5 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { MotionNumber } from "../components/MotionNumber";
+import { MotionNumber, wholeNumber } from "../components/MotionNumber";
 import { api } from "../api/client";
 import type { RequestEvent } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
@@ -529,7 +529,7 @@ export default function TowerView({ onLamp, showLedger = true }: {
           })}
           {shown.length > rowLimit && (
             <button onClick={() => setRowLimit((n) => n + 50)} className="link-btn">
-              Show 50 more of <MotionNumber value={shown.length} format={fmtInt} />
+              Show 50 more of <MotionNumber value={shown.length} format={wholeNumber} />
             </button>
           )}
         </div>
@@ -608,7 +608,7 @@ const RecentLine = memo(function RecentLine({ events }: { events: readonly Reque
       title="Failures and client cancels in the last five minutes"
       style={{ color: err + cancels > 0 ? "var(--color-warn)" : "var(--color-ink-3)" }}
     >
-      <MotionNumber value={cancels} format={fmtInt} /> cancels · <MotionNumber value={err} format={fmtInt} /> {err === 1 ? "error" : "errors"} in the last 5 min
+      <MotionNumber value={cancels} format={wholeNumber} /> cancels · <MotionNumber value={err} format={wholeNumber} /> {err === 1 ? "error" : "errors"} in the last 5 min
     </p>
   );
 });

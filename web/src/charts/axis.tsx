@@ -28,7 +28,7 @@ function AxisLabels({ signature, layout, roll = 0, children }: { signature: stri
       duration, easing: EASE_OUT,
     });
   }, [signature, layout, roll]);
-  return <><g ref={old} /><g ref={ref}>{children}</g></>;
+  return <><g ref={old} /><g key={signature} ref={ref}>{children}</g></>;
 }
 
 interface YGridProps {
@@ -53,35 +53,35 @@ export function YGrid({ width, left, right, yMax, y, fmt = axisLabel, draw }: YG
   return (
     <>
       <g className={draw ? "plot-grid--draw" : undefined}>
-      {ticks.map((v, i) => {
-        const yy = y(v);
-        const baseline = v <= 0;
-        return (
-          <line
-            key={i}
-            x1={baseline ? left : left + 4}
-            x2={x2}
-            y1={yy}
-            y2={yy}
-            stroke={baseline ? BASELINE_STROKE : GRID_STROKE}
-            strokeWidth={1}
-            strokeDasharray={baseline ? undefined : GRID_DASH}
-          />
-        );
-      })}
+        {ticks.map((v, i) => {
+          const yy = y(v);
+          const baseline = v <= 0;
+          return (
+            <line
+              key={i}
+              x1={baseline ? left : left + 4}
+              x2={x2}
+              y1={yy}
+              y2={yy}
+              stroke={baseline ? BASELINE_STROKE : GRID_STROKE}
+              strokeWidth={1}
+              strokeDasharray={baseline ? undefined : GRID_DASH}
+            />
+          );
+        })}
       </g>
       <AxisLabels signature={labels.join("|")} layout={`${left}|${y(0)}`} roll={8}>
-      <g style={{ fontVariantNumeric: "tabular-nums" }}>
-        {ticks.map((v, i) => (
-          <g key={i}>
-            {/* the tick dash beside its label */}
-            <line x1={left - 7} x2={left - 3} y1={y(v)} y2={y(v)} stroke={TICK_STROKE} strokeWidth={1} />
-            <text x={left - 11} y={y(v) + 4} textAnchor="end" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT} fill="var(--color-ink-3)">
-              {labels[i]}
-            </text>
-          </g>
-        ))}
-      </g>
+        <g style={{ fontVariantNumeric: "tabular-nums" }}>
+          {ticks.map((v, i) => (
+            <g key={i}>
+              {/* the tick dash beside its label */}
+              <line x1={left - 7} x2={left - 3} y1={y(v)} y2={y(v)} stroke={TICK_STROKE} strokeWidth={1} />
+              <text x={left - 11} y={y(v) + 4} textAnchor="end" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT} fill="var(--color-ink-3)">
+                {labels[i]}
+              </text>
+            </g>
+          ))}
+        </g>
       </AxisLabels>
     </>
   );

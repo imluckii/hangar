@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 import { Sparkline } from "../charts/Sparkline";
 import { useNarrow } from "../useNarrow";
-import { EASE_IN, EASE_OUT, canAnimate, cancelScripts, currentPose, currentTranslateY, reducedMotion, useFlipPosition, useSelectionThumb } from "../lib/motion";
+import { EASE_IN, EASE_OUT, SNAPPY, canAnimate, cancelScripts, currentPose, currentTranslateY, openPopover, reducedMotion, staggerItems, useFlipPosition, useSelectionThumb } from "../lib/motion";
 
 /*
    One glyph vocabulary on a 24 grid, rounded caps, inherited color. Every
@@ -272,6 +272,10 @@ export function Fold({
   onToggle?: () => void;
   children: ReactNode;
 }) {
+  const foldRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useFlipPosition<HTMLButtonElement>();
+  const lastHeight = useRef(0);
+  const entrance = useRef<Animation | null>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   /** The tail's natural height — what `open` animates to. */
   const [fullH, setFullH] = useState(0);
@@ -299,9 +303,25 @@ export function Fold({
   }, [peekRows]);
   const whole = peekRows != null;
 
+  useLayoutEffect(() => {
+    const fold = foldRef.current;
+    if (!fold) return;
+    const before = lastHeight.current;
+    const after = fold.offsetHeight;
+    lastHeight.current = after;
+    if (!open || !before || before === after || reducedMotion()) return;
+    const current = entrance.current?.playState === "running" ? getComputedStyle(fold).clipPath : null;
+    entrance.current?.cancel();
+    entrance.current = fold.animate([
+      { clipPath: current ?? `inset(0 0 ${Math.max(0, after - before)}px 0)` },
+      { clipPath: "inset(0)" },
+    ], { duration: 280, easing: SNAPPY });
+  }, [open, fullH, peekH]);
+
   return (
     <>
       <div
+        ref={foldRef}
         className={`expandable${open ? "" : " clamped"}${whole ? " expandable--whole" : ""}`}
         inert={!open}
         style={{ maxHeight: open ? fullH || undefined : whole ? peekH || undefined : collapsedPx }}
@@ -311,7 +331,7 @@ export function Fold({
         {!whole && <span className="fold-fade" aria-hidden />}
       </div>
       {onToggle && (
-        <button type="button" onClick={onToggle} aria-expanded={open} className="link-btn link-btn--quiet">
+        <button ref={toggleRef} type="button" onClick={onToggle} aria-expanded={open} className="link-btn link-btn--quiet">
           {open ? lessLabel : moreLabel}
         </button>
       )}
@@ -850,7 +870,7 @@ export function MenuButton({
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([from, { opacity: 1, transform: "none" }], { duration: 180, easing: EASE_OUT });
+      card.animate([from, { opacity: 1, transform: "none" }], { duration: 260, easing: SNAPPY });
     }
   };
 
@@ -905,10 +925,7 @@ export function MenuButton({
     if (entered.current || reducedMotion() || !canAnimate(card)) return;
     entered.current = true;
     cancelScripts(card);
-    card.animate([{ opacity: 0, transform: "scale(0.94)" }, { opacity: 1, transform: "none" }], {
-      duration: 200,
-      easing: EASE_OUT,
-    });
+    openPopover(card, ".menu-item");
   }, [open, pos, align]);
 
   useEffect(() => {
@@ -1077,7 +1094,7 @@ export function KebabMenu({ label, children }: { label: string; children: ReactN
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([from, { opacity: 1, transform: "none" }], { duration: 180, easing: EASE_OUT });
+      card.animate([from, { opacity: 1, transform: "none" }], { duration: 260, easing: SNAPPY });
     }
   };
 
@@ -1141,10 +1158,7 @@ export function KebabMenu({ label, children }: { label: string; children: ReactN
     if (entered.current || reducedMotion() || !canAnimate(card)) return;
     entered.current = true;
     cancelScripts(card);
-    card.animate([{ opacity: 0, transform: "scale(0.94)" }, { opacity: 1, transform: "none" }], {
-      duration: 200,
-      easing: EASE_OUT,
-    });
+    openPopover(card, ".kebab-row");
   }, [open, pos]);
 
   useEffect(() => {
@@ -1242,75 +1256,30 @@ function restackSheets() {
   });
 }
 
-/**
- * The panel's height follows its content — a step that changes, a skeleton
- * that becomes a list — and animates from the height it had, so a sheet
- * never jumps to a new size. Desktop only: on phones the panel is a fixed,
- * composited layer bottom-anchored to the screen, and animating its height
- * there left a stale ghost of the header on the owner's Android (a doubled
- * grabber and title that never cleared); on phones the height snaps and the
- * content's own step-in carries the change.
- */
+/** A centered desktop panel changes size in layout once. Its surface follows
+ * with a transform from its last visual height. The phone stays docked. */
 function followHeight(panel: HTMLElement): () => void {
-  if (typeof ResizeObserver === "undefined" || !window.matchMedia("(min-width: 768px)").matches) return () => {};
-  const body = panel.querySelector<HTMLElement>(".sheet-body");
-  // The height the panel settles at for the content it has now. Everything
-  // but the body is read off the panel; the body is measured through its
-  // children's boxes and margins, never through its own box: while a tween is
-  // in flight the body is stretched or clipped to the animated height, and a
-  // target that moved with the animation fed the tween back into itself (the
-  // observer saw every animated frame as a content change: 1.3 s of jitter,
-  // audit 2026-11-29).
-  const target = () => {
-    const h = panel.offsetHeight;
-    if (!body) return h;
-    const maxH = parseFloat(getComputedStyle(panel).maxHeight);
-    const pad = getComputedStyle(body);
-    let content = (parseFloat(pad.paddingTop) || 0) + (parseFloat(pad.paddingBottom) || 0);
-    for (const child of Array.from(body.children)) {
-      if (!(child instanceof HTMLElement)) continue;
-      const cs = getComputedStyle(child);
-      content += child.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
-    }
-    const full = h - body.clientHeight + content;
-    return Number.isFinite(maxH) && maxH > 0 ? Math.min(full, maxH) : full;
-  };
-  let prev = target();
-  let current: Animation | null = null;
-  const ro = new ResizeObserver(() => {
-    const next = target();
-    if (Math.abs(next - prev) < 2) return;
-    // The panel is auto-height: by the time this runs it already lays out at
-    // its NEW size, so its own offsetHeight is the tween's target, never its
-    // start (a tween from there ran from its target to itself: a snap behind
-    // a 280 ms no-op). The start is where the panel stood before the content
-    // changed - the last target - or, with a tween still running, wherever
-    // that one has got to.
-    const from = current?.playState === "running" ? panel.offsetHeight : prev;
-    prev = next;
-    if (reducedMotion() || !canAnimate(panel)) return;
-    current?.cancel();
-    // the animation takes effect on the next frame; without this the current
-    // frame would paint the panel at its new height for one flash first
-    panel.style.height = `${from}px`;
-    panel.classList.add("resizing");
-    const a = panel.animate([{ height: `${from}px` }, { height: `${next}px` }], { duration: 280, easing: EASE });
-    current = a;
-    const settle = () => {
-      // a tween cancelled because the content changed again is not this one
-      if (current !== a) return;
-      current = null;
-      panel.classList.remove("resizing");
-      panel.style.height = "";
-    };
-    a.onfinish = settle;
-    a.oncancel = settle;
+  if (!window.matchMedia("(min-width: 768px)").matches) return () => {};
+  let height = panel.offsetHeight;
+  let flight: Animation | null = null;
+  let startScale = 1;
+  const observer = new ResizeObserver(() => {
+    const next = panel.offsetHeight;
+    if (Math.abs(next - height) < 2) return;
+    const running = flight?.effect?.getComputedTiming().progress;
+    const from = height * (running == null ? 1 : startScale + (1 - startScale) * running);
+    height = next;
+    flight?.cancel();
+    if (reducedMotion() || !canAnimate(panel) || !next) return;
+    startScale = from / next;
+    flight = panel.animate([{ transform: `scaleY(${startScale})` }, { transform: "scaleY(1)" }], {
+      duration: 280, easing: SNAPPY, composite: "add",
+    });
   });
-  ro.observe(panel);
-  if (body) ro.observe(body);
+  observer.observe(panel);
   return () => {
-    ro.disconnect();
-    panel.style.height = "";
+    observer.disconnect();
+    flight?.cancel();
   };
 }
 
@@ -1587,7 +1556,7 @@ export function Sheet({
       if (backdrop) backdrop.style.opacity = "";
       return;
     }
-    const back = panel.animate([{ transform: `translateY(${d.dy}px)` }, { transform: "none" }], { duration: 320, easing: EASE });
+    const back = panel.animate([{ transform: `translateY(${d.dy}px)` }, { transform: "none" }], { duration: 320, easing: SNAPPY });
     returning.current = back;
     back.onfinish = () => {
       panel.style.transform = "";
@@ -1595,7 +1564,7 @@ export function Sheet({
     };
     if (backdrop) {
       const from = getComputedStyle(backdrop).opacity;
-      const b = backdrop.animate([{ opacity: from }, { opacity: 1 }], { duration: 320, easing: EASE });
+      const b = backdrop.animate([{ opacity: from }, { opacity: 1 }], { duration: 320, easing: SNAPPY });
       b.onfinish = () => {
         backdrop.style.opacity = "";
       };
@@ -1617,8 +1586,8 @@ export function Sheet({
     const desktop = window.matchMedia("(min-width: 768px)").matches;
     const anim = desktop
       ? panel.animate(
-          [{ opacity: 0, transform: "scale(0.96) translateY(12px)" }, { opacity: 1, transform: "none" }],
-          { duration: 260, easing: EASE },
+          [{ opacity: 0, transform: "translateY(8px) scale(.96)" }, { opacity: 1, transform: "none" }],
+          { duration: 260, easing: SNAPPY },
         )
       : // the first frames of a new composited layer can paint before the
         // panel's surface is rasterised (text floating over the page on the
@@ -1629,8 +1598,9 @@ export function Sheet({
             { opacity: 1, transform: "translateY(38%)", offset: 0.3 },
             { opacity: 1, transform: "translateY(0)" },
           ],
-          { duration: 380, easing: EASE },
+          { duration: 300, easing: SNAPPY },
         );
+    staggerItems(panel, ".range-option, .row-btn, .sheet-body > .field");
     const fade = canAnimate(backdrop) ? backdrop.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: EASE }) : null;
     const fail = setTimeout(() => {
       anim.cancel();

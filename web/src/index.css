@@ -1621,6 +1621,28 @@
     color: var(--color-ink-3);
     opacity: 0.4;
   }
+  .rcal-days-window {
+    position: relative;
+    overflow: clip;
+  }
+  .rcal-month-exit {
+    position: absolute;
+    inset: 0 0 auto;
+    pointer-events: none;
+  }
+  .rcal-days.rcal-sweep .rcal-day.is-in {
+    position: relative;
+    isolation: isolate;
+    background: transparent;
+  }
+  .rcal-sweep .rcal-day.is-in::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: rgb(77 141 245 / .16);
+    animation: spark-draw 140ms var(--ease-out) min(calc(var(--day-index, 0) * 6ms), 90ms) backwards;
+  }
   .rcal-day.is-in {
     border-radius: 0;
     background: rgb(77 141 245 / 0.16);
@@ -1693,7 +1715,7 @@
     flex-direction: column;
     background: var(--color-float);
     box-shadow: 0 0 0 1px var(--color-line-2);
-    transition: transform 340ms var(--ease-out);
+    transition: transform 300ms var(--spring-snappy, var(--ease-out));
   }
   /* a sheet with another sheet over it steps back: a card in a stack. The
      veil is an overlay, not a filter, so the body under it keeps scrolling
@@ -1715,14 +1737,9 @@
   .sheet-panel.under::after {
     opacity: 1;
   }
-  /* while a finger holds the sheet, it follows the finger with no lag; while
-     its height is animating to new content, the body clips instead of
-     flashing a scrollbar */
+  /* A held sheet follows the finger with no lag. */
   .sheet-panel.dragging {
     transition: none;
-  }
-  .sheet-panel.resizing .sheet-body {
-    overflow: hidden;
   }
   @media (max-width: 767px) {
     .sheet-panel {
@@ -2584,7 +2601,6 @@
   .expandable {
     position: relative;
     overflow: hidden;
-    transition: max-height 280ms var(--ease-out);
   }
   .fold-fade {
     position: absolute;
@@ -3423,7 +3439,8 @@
   /* ------------------------------------------------------------------ */
   .view-host[data-entrance] .ledger-row:nth-child(-n+13):not([data-fresh]) {
     animation: list-in calc(270ms * var(--entrance-speed)) var(--spring-snappy)
-      calc(var(--order, 0) * 18ms * var(--entrance-speed)) backwards;
+      backwards;
+    animation-delay: calc((sibling-index() - 2) * 18ms * var(--entrance-speed));
   }
   .ledger-row[data-fresh]::after {
     content: "";
@@ -3435,7 +3452,7 @@
   }
 
   .view-host[data-entrance="boot"] { --entrance-speed: 1; }
-  .view-host[data-entrance="fast"] { --entrance-speed: .6; }
+  .view-host[data-entrance="fast"] { --entrance-speed: .6; --spark-stagger: 72ms; }
   .view-host[data-entrance] .kpi-grid > .kpi:not(.sk) {
     animation: kpi-cascade calc(320ms * var(--entrance-speed)) var(--spring-snappy, var(--ease-out))
       calc(var(--order, 0) * 45ms * var(--entrance-speed)) backwards;
@@ -3446,9 +3463,9 @@
   .kpi-grid > :nth-child(5) { --order: 4; }
   .view-host[data-entrance] .kpi-spark > svg {
     animation: spark-draw calc(700ms * var(--entrance-speed)) var(--ease-out)
-      calc(var(--order, 0) * 80ms * var(--entrance-speed)) backwards;
+      calc(var(--order, 0) * var(--spark-stagger, 80ms) * var(--entrance-speed)) backwards;
   }
-  .view-host[data-entrance] .chart-card > .chart-head {
+  .view-host[data-entrance] [data-main-chart] {
     animation: chart-rise calc(320ms * var(--entrance-speed)) var(--ease-out) backwards;
   }
 }
@@ -3460,6 +3477,10 @@
 }
 .chart-draw-fill {
   animation: chart-draw-fill 160ms var(--ease-out) calc(900ms * var(--entrance-speed, .6)) backwards;
+}
+.view-host[data-entrance="fast"] .chart-draw-fill {
+  animation-duration: 120ms;
+  animation-delay: 480ms;
 }
 .plot-grid--draw {
   transform-origin: left;

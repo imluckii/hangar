@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import { BOARD_FOLD_TOKENS, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
@@ -11,8 +11,8 @@ import { useOverlayInterval } from "../charts/overlay";
 import { providerColor, providerLabel, providerOrder, SERIES, tailCode } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
 import { Dot, Empty, Failed, Fold, Glyph, KpiCard, MenuButton, Notice, QuotaWindowRow, RankRow, Segmented, Skeleton, Switch } from "../components/ui";
-import { useFlipPosition } from "../lib/motion";
-import { MotionNumber } from "../components/MotionNumber";
+import { SNAPPY, reducedMotion, useFlipPosition } from "../lib/motion";
+import { MotionNumber, wholeNumber } from "../components/MotionNumber";
 import { useNarrow } from "../useNarrow";
 import { useScrollFade } from "../useScrollFade";
 import { FALLBACK_RANGE, failureNote, isThirtyDays, isTimeout } from "../resilience";
@@ -498,6 +498,24 @@ function Body({
   draw: boolean;
   onDrawn: () => void;
 }) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const windowKey = rangeKey(range);
+  const previousWindow = useRef(windowKey);
+  useLayoutEffect(() => {
+    const before = previousWindow.current;
+    previousWindow.current = windowKey;
+    if (before === windowKey || reducedMotion()) return;
+    for (const bar of bodyRef.current?.querySelectorAll<HTMLElement>(".quota-row .pctbar > i") ?? []) {
+      if (!bar.getClientRects().length) continue;
+      const from = getComputedStyle(bar).transform;
+      const ongoing = bar.getAnimations().find((animation) => !(animation instanceof CSSTransition));
+      ongoing?.cancel();
+      bar.animate([{ transform: ongoing ? from : "scaleX(0)" }, { transform: bar.style.transform }], {
+        duration: 440, easing: SNAPPY,
+      });
+    }
+  }, [windowKey]);
+
   const [modelsOpen, setModelsOpen] = useState(false);
   const [providersOpen, setProvidersOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -756,10 +774,16 @@ function Body({
   }
   const pick = metric === "tokens" ? tok : (r: Row) => r.requests;
   // an hour bucket maps to its local day (or its own hour slot on the 24h range)
-  const keyOf = (r: Row): string =>
-    win.bucket === "hour"
+  const localBuckets = new Map<string, string>();
+  const keyOf = (r: Row): string => {
+    const known = localBuckets.get(r.bucket);
+    if (known !== undefined) return known;
+    const local = win.bucket === "hour"
       ? String(Math.floor(Date.parse(r.bucket) / 3600_000))
       : localDayKey(new Date(r.bucket));
+    localBuckets.set(r.bucket, local);
+    return local;
+  };
   // the last bucket is still filling in while the window ends inside it
   // (today on a day range, the running hour on a short custom span)
   const last = groups[groups.length - 1];
@@ -857,41 +881,34 @@ function Body({
     return seriesKeys
       .map((key) => {
         const rows = modelRows.filter((r) => dedupeModelKey(r.group) === key);
-        const values = groups.map((g) => {
-          let lat = 0;
-          let req = 0;
-          let ttft = 0;
-          let ttftN = 0;
-          let output = 0;
-          for (const r of rows) {
-            if (keyOf(r) !== g.key) continue;
-            lat += r.latency_ms_sum;
-            req += r.requests;
-            output += r.output_tokens;
-            const n = ttftCountOf(r);
-            if (n > 0) {
-              ttft += r.ttft_ms_sum;
-              ttftN += n;
-            }
-          }
-          return measure(lat, req, ttft, ttftN, output);
-        });
-        // the whole range, measured exactly as each bucket is
+        const byBucket = new Map<string, [number, number, number, number, number]>();
         let lat = 0;
         let req = 0;
         let ttft = 0;
         let ttftN = 0;
         let output = 0;
         for (const r of rows) {
+          const bucketKey = keyOf(r);
+          const bucket = byBucket.get(bucketKey) ?? [0, 0, 0, 0, 0];
+          const n = ttftCountOf(r);
           lat += r.latency_ms_sum;
           req += r.requests;
           output += r.output_tokens;
-          const n = ttftCountOf(r);
+          bucket[0] += r.latency_ms_sum;
+          bucket[1] += r.requests;
+          bucket[4] += r.output_tokens;
           if (n > 0) {
             ttft += r.ttft_ms_sum;
             ttftN += n;
+            bucket[2] += r.ttft_ms_sum;
+            bucket[3] += n;
           }
+          byBucket.set(bucketKey, bucket);
         }
+        const values = groups.map((g) => {
+          const bucket = byBucket.get(g.key);
+          return bucket ? measure(bucket[0], bucket[1], bucket[2], bucket[3], bucket[4]) : null;
+        });
         return {
           key,
           label: tailCode(key) || "Unknown",
@@ -1059,7 +1076,7 @@ function Body({
   /* --- the main chart's key: dot, name, value, one chip per series --- */
   const chartLegend = chartEmpty ? null : (
     <div className={`legend${narrow ? " legend--scroll" : ""}`}>
-      {chartStacks.map((st, i) => <LegendChip key={`${groupBy}:${st.key}`} series={st} value={legendTotals[i]} format={valueFmt} />)}
+      {chartStacks.map((st, i) => <LegendChip key={`${groupBy}:${st.key}`} series={st} value={legendTotals[i]} format={metric === "requests" ? wholeNumber : valueFmt} />)}
     </div>
   );
   const cumulativeNote = cumulative && !chartEmpty ? (
@@ -1069,7 +1086,7 @@ function Body({
   ) : null;
 
   return (
-    <div>
+    <div ref={bodyRef}>
       {/* 1 · overview — the range in five figures, each over its own series. */}
       <section>
         <div className="sec-head">
@@ -1112,7 +1129,7 @@ function Body({
           />
           <KpiCard
             label="Requests"
-            figure={<MotionNumber value={totals.requests} format={fmtInt} countIn />}
+            figure={<MotionNumber value={totals.requests} format={wholeNumber} countIn />}
             state={state("provider")}
             onRetry={() => retry("provider")}
             delta={delta(totals.requests, prev?.requests, period)}
@@ -1148,7 +1165,7 @@ function Body({
           />
           <KpiCard
             label="Models"
-            figure={<MotionNumber value={modelBoard.length} format={fmtInt} countIn />}
+            figure={<MotionNumber value={modelBoard.length} format={wholeNumber} countIn />}
             state={state("model")}
             onRetry={() => retry("model")}
             caption={
@@ -1165,7 +1182,7 @@ function Body({
           />
           <KpiCard
             label="Failures"
-            figure={<MotionNumber value={totals.errors} format={fmtInt} countIn />}
+            figure={<MotionNumber value={totals.errors} format={wholeNumber} countIn />}
             state={state("provider")}
             onRetry={() => retry("provider")}
             delta={delta(totals.errors, prev?.errors, period)}
@@ -1190,7 +1207,7 @@ function Body({
           the metric on the first line, Group by and the key as one row that
           scrolls, then the range and the Cumulative switch (the strip's
           "..." card has no room there). */}
-      <div className="card chart-card mt-3">
+      <div className="card chart-card mt-3" data-main-chart="">
         <div className="chart-head">
           <div className="chart-head-row">
             <div className="card-title">{metric === "tokens" ? "Tokens" : "Requests"} over time</div>

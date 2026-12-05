@@ -9,6 +9,7 @@ export interface SkeletonDissolve {
 }
 
 export function dissolveRemovedSkeletons(root: HTMLElement): SkeletonDissolve {
+  if (typeof root.animate !== "function") return { clear: () => {}, disconnect: () => {} };
   const ghosts = new Set<HTMLElement>();
   const boxes = new Map<Element, DOMRect>();
   const observed = new Set<Element>();
@@ -104,14 +105,20 @@ export function dissolveRemovedSkeletons(root: HTMLElement): SkeletonDissolve {
 
   const observer = new MutationObserver((records) => {
     if (reducedMotion()) return;
+    let changed = false;
     for (const record of records) {
       for (const node of record.removedNodes) {
-        if (node instanceof Element && boxes.has(node) && (node.matches(SELECTOR) || node.querySelector(SELECTOR))) {
+        if (node instanceof Element && boxes.has(node)) {
           dissolve(node, record.target);
+          changed = true;
         }
       }
+      if (!changed) {
+        changed = [...record.addedNodes].some((node) =>
+          node instanceof Element && (node.matches(SELECTOR) || node.querySelector(SELECTOR)));
+      }
     }
-    schedule();
+    if (changed) schedule();
   });
   const clear = () => {
     for (const ghost of ghosts) ghost.remove();

@@ -7,7 +7,7 @@ import { useNarrow } from "./useNarrow";
 import { RangePicker } from "./components/RangePicker";
 import { fmtInt } from "./lib/format";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
-import { EASE_OUT, SNAPPY, SOFT, currentPose, observeBelowFold, reducedMotion, useFlowPresence, useSelectionThumb } from "./lib/motion";
+import { EASE_OUT, SNAPPY, currentPose, observeBelowFold, reducedMotion, useFlowPresence, useSelectionThumb } from "./lib/motion";
 import { DEFAULT_RANGE, type Range } from "./lib/ranges";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
@@ -83,33 +83,6 @@ function retireEntrance(e: AnimationEvent) {
   if (el instanceof Element) (el as HTMLElement | SVGElement).style.animation = "none";
 }
 
-/** What a pinned view's folds were given back when the view is released. */
-const frozenFolds = new WeakMap<HTMLElement, { maxHeight: string; transition: string; at: string }>();
-
-/** A fold's max-height transition must not keep running inside the departing
- *  view while that view is pinned (a layout animation in a fixed, composited
- *  layer is what leaves ghost tiles on the owner's phone): each fold is
- *  frozen at the height it has reached for the length of the dissolve. */
-function holdFolds(host: HTMLElement) {
-  for (const fold of host.querySelectorAll<HTMLElement>(".expandable")) {
-    const at = getComputedStyle(fold).maxHeight;
-    frozenFolds.set(fold, { maxHeight: fold.style.maxHeight, transition: fold.style.transition, at });
-    fold.style.transition = "none";
-    fold.style.maxHeight = at;
-  }
-}
-/** The folds resume their own styles: `maxHeight` is React's to write, so it
- *  gets back what React had written, unless React has written again since. */
-function releaseFolds(host: HTMLElement) {
-  for (const fold of host.querySelectorAll<HTMLElement>(".expandable")) {
-    const saved = frozenFolds.get(fold);
-    if (!saved) continue;
-    frozenFolds.delete(fold);
-    if (fold.style.maxHeight === saved.at) fold.style.maxHeight = saved.maxHeight;
-    fold.style.transition = saved.transition;
-  }
-}
-
 /** Our marks on history entries: a sheet's entry is the one Back steps over
  *  to close it. */
 type Entry = { hangar?: "sheet" };
@@ -133,7 +106,7 @@ export default function App() {
   // the top bar's lamp: the live feed's state, reported by TowerView
   const [feed, setFeed] = useState<FeedLamp>({ conn: "connecting", paused: false, buffered: 0, stale: false });
 
-  // Entrances retire themselves the moment they finish (see retireEntrance).
+  // The list and chart entrances play only once for a mounted element.
   useEffect(() => {
     document.addEventListener("animationend", retireEntrance);
     return () => document.removeEventListener("animationend", retireEntrance);
@@ -164,7 +137,6 @@ export default function App() {
     if (!el) return;
     leaving.current = null;
     el.getAnimations().forEach((a) => a.cancel());
-    releaseFolds(el);
     el.removeAttribute("aria-hidden");
     el.inert = false;
     delete el.dataset.entrance;
@@ -223,7 +195,6 @@ export default function App() {
       });
       out.setAttribute("aria-hidden", "true");
       out.inert = true;
-      holdFolds(out);
       leaving.current = out;
       const fade = out.animate([job.pose, { opacity: 0, transform: "translateY(-4px)" }], {
         duration: 120, easing: EASE_OUT, fill: "forwards",
@@ -455,7 +426,7 @@ export default function App() {
   const analytics = shell === "usage" || shell === "insights";
   return (
     <ToastHost>
-      <div className="min-h-dvh flex flex-col" style={{ "--spring-snappy": SNAPPY, "--spring-soft": SOFT } as CSSProperties}>
+      <div className="min-h-dvh flex flex-col">
         <TopBar feed={feed} />
         <TabStrip
           view={shell}
@@ -543,7 +514,7 @@ function TopBar({ feed }: { feed: FeedLamp }) {
     <header className="topbar">
       <div className="shell-row">
         <Brand />
-        <span className="live-lamp" data-live={feed.conn === "live" && !feed.paused && !feed.stale ? "" : undefined} role="status" title="The live feed (the Live view)">
+        <span key={word} className="live-lamp" data-live={feed.conn === "live" && !feed.paused && !feed.stale ? "" : undefined} role="status" title="The live feed (the Live view)">
           <i className="dot" style={{ background: tone }} />
           {word}
         </span>

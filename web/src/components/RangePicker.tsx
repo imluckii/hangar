@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { EASE_IN, EASE_OUT, canAnimate, cancelScripts, currentPose, reducedMotion } from "../lib/motion";
+import { EASE_IN, SNAPPY, canAnimate, cancelScripts, currentPose, openPopover, reducedMotion } from "../lib/motion";
 import { RETAINED_DAYS, daysAgo, spanDays } from "../lib/calendar";
 import {
   RANGES,
@@ -38,6 +38,7 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
   const [open, setOpen] = useState(false);
   /** The phone sheet is up. */
   const [sheet, setSheet] = useState(false);
+  const [sheetClose, setSheetClose] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -120,7 +121,7 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([fromPose, { opacity: 1, transform: "none" }], { duration: 180, easing: EASE_OUT });
+      card.animate([fromPose, { opacity: 1, transform: "none" }], { duration: 260, easing: SNAPPY });
     }
   };
 
@@ -222,10 +223,7 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
     if (entered.current || reducedMotion() || !canAnimate(card)) return;
     entered.current = true;
     cancelScripts(card);
-    card.animate([{ opacity: 0, transform: "scale(0.96)" }, { opacity: 1, transform: "none" }], {
-      duration: 200,
-      easing: EASE_OUT,
-    });
+    openPopover(card, ".range-option");
   }, [open, pos]);
 
   useEffect(() => {
@@ -262,7 +260,7 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
    *  back on the trigger. */
   const pickSheet = (id: RangeId) => {
     onChange(presetRange(id));
-    setSheet(false);
+    setSheetClose((n) => n + 1);
   };
 
   const applySpan = (from: string, to: string) => {
@@ -299,6 +297,7 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
           title="Time range"
           sub={<span className="range-note tnum">{summary}</span>}
           onClose={() => setSheet(false)}
+          closeRequest={sheetClose}
           label="Time range"
         >
           <div ref={listRef} className="range-list" role="group" aria-label="Ranges" onKeyDown={onListKey}>
@@ -322,7 +321,7 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
             max={today}
             onApply={(from, to) => {
               onChange({ kind: "custom", from, to });
-              setSheet(false);
+              setSheetClose((n) => n + 1);
             }}
           />
         </Sheet>

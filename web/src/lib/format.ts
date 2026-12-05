@@ -1,7 +1,8 @@
 /** Number and date formatting — every figure on the panel goes through here. */
 
+const englishNumber = new Intl.NumberFormat("en-US");
 export function fmtInt(n: number): string {
-  return new Intl.NumberFormat("en-US").format(n);
+  return englishNumber.format(n);
 }
 
 /** 961M, 1.7B, 455k — one decimal only when it carries information. */

@@ -239,12 +239,46 @@ export function observeBelowFold(host: HTMLElement, seen: WeakSet<Element>): () 
       });
     }
   }, { threshold: 0.03 });
-  for (const el of host.querySelectorAll("section.sec, .duo:not(:has(> section)), .plan-grid")) {
-    if (seen.has(el)) continue;
+  const selector = "section.sec, .duo:not(:has(> section)), .plan-grid";
+  const track = (el: Element) => {
+    if (seen.has(el)) return;
     if (el.getBoundingClientRect().top >= window.innerHeight) observer.observe(el);
     else seen.add(el);
-  }
-  return () => observer.disconnect();
+  };
+  host.querySelectorAll(selector).forEach(track);
+  const added = new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        if (node.matches(selector)) track(node);
+        else node.querySelectorAll(selector).forEach(track);
+      }
+    }
+  });
+  added.observe(host, { childList: true, subtree: true });
+  return () => {
+    observer.disconnect();
+    added.disconnect();
+  };
+}
+
+/** Portalled controls use the same entrance and settle as the dashboard. */
+export function openPopover(card: HTMLElement, items: string): void {
+  if (reducedMotion() || !canAnimate(card)) return;
+  card.animate([
+    { opacity: 0, transform: "translateY(8px) scale(.96)" },
+    { opacity: 1, transform: "none" },
+  ], { duration: 260, easing: SNAPPY });
+  staggerItems(card, items);
+}
+
+export function staggerItems(container: HTMLElement, selector: string): void {
+  if (reducedMotion()) return;
+  [...container.querySelectorAll(selector)].slice(0, 10).forEach((item, index) => {
+    item.animate([{ transform: "translateY(5px)" }, { transform: "none" }], {
+      duration: 180, delay: index * 15, easing: SOFT, fill: "backwards",
+    });
+  });
 }
 
 export interface FlowPresence {
