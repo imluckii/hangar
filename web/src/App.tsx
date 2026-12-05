@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
@@ -7,7 +7,7 @@ import { useNarrow } from "./useNarrow";
 import { RangePicker } from "./components/RangePicker";
 import { fmtInt } from "./lib/format";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
-import { EASE_OUT, useFlowPresence } from "./lib/motion";
+import { EASE_OUT, SNAPPY, currentPose, reducedMotion, useFlowPresence, useSelectionThumb } from "./lib/motion";
 import { DEFAULT_RANGE, type Range } from "./lib/ranges";
 import LoginView from "./views/Login";
 import UsageView from "./views/UsageView";
@@ -77,22 +77,8 @@ function gateFor(s: AuthStatus): Gate {
  *  errors) are one probe. */
 const AUTH_RECHECK_MS = 250;
 
-/** Entrances that play once per element: kpi-in, chart-draw (a line and its
- *  wash), feed-enter, layer-in. */
-const ONE_SHOT = new Set(["kpi-in", "chart-draw", "chart-draw-fill", "feed-enter", "layer-in"]);
-
-/** The selectors whose one-shot entrances the switch sweep retires. */
-const ONE_SHOT_SEL = ".kpi-in, .chart-draw, .chart-draw-fill, .feed-arrival, .chart-layer";
-
-/** A CSS animation restarts whenever its ancestor comes back from
- *  display: none, so every tab switch replayed the whole entrance set:
- *  all sections of the view dropped to opacity 0 together (a blank frame)
- *  and faded back in. The recordings show that shape on every switch: a
- *  drop to the page background in one frame, then the fade back in. Once
- *  an entrance has finished it is taken off the element; nothing is left
- *  to restart. Sections that mount later still get their entrance. */
 function retireEntrance(e: AnimationEvent) {
-  if (!ONE_SHOT.has(e.animationName)) return;
+  if (e.animationName !== "feed-enter" && e.animationName !== "layer-in") return;
   const el = e.target;
   if (el instanceof Element) (el as HTMLElement | SVGElement).style.animation = "none";
 }
@@ -132,7 +118,7 @@ const entryMark = (): Entry | null => window.history.state as Entry | null;
 export default function App() {
   const [gate, setGate] = useState<Gate>("loading");
   const [stale, setStale] = useState(false);
-  const initial = parseHash();
+  const [initial] = useState(parseHash);
   const [shell, setShell] = useState<Shell>(initial);
 
   // One range for the two analytics views: Usage and Insights read the same
@@ -151,17 +137,6 @@ export default function App() {
     return () => document.removeEventListener("animationend", retireEntrance);
   }, []);
 
-  // A tab switch is a dissolve: the outgoing view is pinned exactly where
-  // it stood (fixed, at its last rect) and fades out over the new view,
-  // which is fully opaque underneath from the first frame. Only one layer
-  // moves: fading the new view in at the same time would let the page
-  // background show between the two (a quarter of it at mid-fade, a dip
-  // on every switch). Not the View Transitions API: its one build (2a0e227)
-  // never reached the panel (the served asset hash did not change), so it
-  // is unproven on Brave for Android, the browser this panel is used on,
-  // and this way asks no engine feature to cooperate. The rect is read
-  // before the commit, while the view is still laid out in flow and at
-  // its scroll offset.
   const hosts = useRef<Partial<Record<Shell, HTMLDivElement | null>>>({});
   // Skeletons dissolve under the content that replaces them (dissolve.ts).
   const dissolveRef = useRef<SkeletonDissolve | null>(null);
@@ -173,7 +148,9 @@ export default function App() {
     };
   }, []);
   const leaving = useRef<HTMLElement | null>(null);
-  const nextLeave = useRef<{ el: HTMLElement; rect: DOMRect } | null>(null);
+  const nextLeave = useRef<{ el: HTMLElement; rect: DOMRect; pose: Keyframe } | null>(null);
+  const nextArrival = useRef<Keyframe | null>(null);
+  const entered = useRef(new Set<Shell>());
 
   const releaseLeaving = useCallback(() => {
     const el = leaving.current;
@@ -182,6 +159,7 @@ export default function App() {
     el.getAnimations().forEach((a) => a.cancel());
     releaseFolds(el);
     el.removeAttribute("aria-hidden");
+    el.inert = false;
     const s = el.style;
     s.display = s.position = s.top = s.left = s.width = s.zIndex = s.pointerEvents = "";
   }, []);
@@ -190,7 +168,9 @@ export default function App() {
     (next: Shell) => {
       if (next === shell) return;
       const from = hosts.current[shell];
-      nextLeave.current = from ? { el: from, rect: from.getBoundingClientRect() } : null;
+      nextLeave.current = from ? { el: from, rect: from.getBoundingClientRect(), pose: currentPose(from) } : null;
+      const returning = hosts.current[next];
+      nextArrival.current = returning && returning === leaving.current ? currentPose(returning) : null;
       // A switch landed while the last one was still fading: put that view
       // back under its class before React moves the hidden classes around.
       releaseLeaving();
@@ -199,40 +179,28 @@ export default function App() {
     [shell, releaseLeaving],
   );
 
-  // Runs after the commit and before paint, so the first frame of the
-  // switch is already the settled layout: new view at the top, old view
-  // pinned over it. A tab switch starts at the top because all four views
-  // stay mounted, and the old view's scroll offset would carry over.
   useLayoutEffect(() => {
     const job = nextLeave.current;
-    nextLeave.current = null;
-    window.scrollTo({ top: 0, behavior: "instant" });
+    const returning = nextArrival.current;
+    nextLeave.current = nextArrival.current = null;
     const host = hosts.current[shell];
     if (!host) return;
-    host.getAnimations().forEach((a) => a.cancel());
-    // A skeleton still dissolving belongs to the view that was on screen.
-    // It sits in the layer under the content, so it would show through the
-    // empty areas of the view arriving now.
+    if (job) window.scrollTo({ top: 0, behavior: "instant" });
     dissolveRef.current?.clear();
-    // First showing or re-show, same thing: an entrance still waiting inside
-    // view starts now, over a view that is already leaving: the blank and
-    // the fade again. An entrance belongs to content that arrives while the
-    // view is on screen, never to the switch itself.
-    host.querySelectorAll<HTMLElement | SVGElement>(ONE_SHOT_SEL).forEach((el) => {
-      if (el.getAnimations().some((a) => a instanceof CSSAnimation && ONE_SHOT.has(a.animationName))) {
-        el.style.animation = "none";
-      }
-    });
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || typeof host.animate !== "function") {
+
+    if (!entered.current.has(shell)) {
+      entered.current.add(shell);
+      host.dataset.entrance = shell === initial ? "boot" : "fast";
+    }
+    const out = job?.el;
+    if (out) delete out.dataset.entrance;
+    if (typeof host.animate !== "function") return;
+    if (reducedMotion()) {
+      if (job) host.animate([{ opacity: 0.6 }, { opacity: 1 }], { duration: 80, easing: EASE_OUT });
       return;
     }
-    // Ease-out, so the old view is mostly gone in the first frames and
-    // only its ghost lingers: the switch reads as instant. The ghost also
-    // lifts a few pixels as it goes, so the old page reads as leaving
-    // upward rather than as a cross-dissolve between two stills.
-    const ease = EASE_OUT;
-    const ms = 240;
-    const out = job?.el;
+    if (returning) host.animate([returning, { opacity: 1, transform: "none" }], { duration: 120, easing: SNAPPY });
+
     const r = job?.rect;
     if (out && r && r.bottom > 0 && r.top < window.innerHeight && r.width > 0) {
       Object.assign(out.style, {
@@ -245,19 +213,15 @@ export default function App() {
         pointerEvents: "none",
       });
       out.setAttribute("aria-hidden", "true");
+      out.inert = true;
       holdFolds(out);
       leaving.current = out;
-      const fade = out.animate(
-        [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-6px)" }],
-        { duration: ms, easing: ease, fill: "forwards" },
-      );
+      const fade = out.animate([job.pose, { opacity: 0, transform: "translateY(-4px)" }], {
+        duration: 120, easing: EASE_OUT, fill: "forwards",
+      });
       fade.onfinish = releaseLeaving;
     }
-    // The arriving view is whole from its first frame. Its own entrances
-    // (a figure still fading in) were cancelled above: an entrance belongs
-    // to content that arrives while the view is on screen, never to the
-    // switch itself. The tab that was pressed is what says where you landed.
-  }, [shell, releaseLeaving]);
+  }, [shell, gate, initial, releaseLeaving]);
 
   // Listeners outlive renders; the gate must be readable without re-binding.
   const gateRef = useRef<Gate>("loading");
@@ -482,7 +446,7 @@ export default function App() {
   const analytics = shell === "usage" || shell === "insights";
   return (
     <ToastHost>
-      <div className="min-h-dvh flex flex-col">
+      <div className="min-h-dvh flex flex-col" style={{ "--spring-snappy": SNAPPY } as CSSProperties}>
         <TopBar feed={feed} />
         <TabStrip
           view={shell}
@@ -607,14 +571,16 @@ function TabStrip({
   // a phone keeps one 44px row: the range control is a bare calendar glyph
   // and the chart's "..." card gives way to a switch in the chart card's head
   const narrow = useNarrow();
+  const { groupRef, thumb } = useSelectionThumb(view);
   return (
     <nav className="tabstrip" aria-label="Views">
       <div className="shell-row tabstrip-row">
-        <div className="tab-group">
-          {NAV_MAIN.map(([id, label]) => {
+        <div ref={groupRef} className="tab-group">
+          <span ref={thumb} className="tab-thumb" aria-hidden />
+          {NAV_MAIN.map(([id, label], index) => {
             const on = view === id;
             return (
-              <button key={id} type="button" className={`tab${on ? " on" : ""}`} aria-pressed={on} onClick={() => navigate(id)}>
+              <button key={id} type="button" className={`tab${on ? " on" : ""}`} aria-pressed={on} style={{ "--order": index } as CSSProperties} onClick={() => navigate(id)}>
                 {label}
               </button>
             );

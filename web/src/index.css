@@ -2960,7 +2960,16 @@
     height: var(--chrome-top);
     padding: env(safe-area-inset-top, 0px) 0 0;
     background: var(--color-canvas);
-    box-shadow: inset 0 -1px 0 var(--color-line);
+
+  }
+  .topbar::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: 1px;
+    background: var(--color-line);
+    transform-origin: left;
+    animation: chrome-line 320ms var(--ease-out) both;
   }
   .topbar > .shell-row {
     min-height: 48px;
@@ -3017,6 +3026,7 @@
   /* the views: one bordered group of transparent tabs; the active tab is
      the raised surface. The group scrolls sideways before it ever clips. */
   .tab-group {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 2px;
@@ -3033,6 +3043,8 @@
     display: none;
   }
   .tab {
+    position: relative;
+    animation: tab-rise 240ms var(--ease-out) calc(var(--order, 0) * 35ms) both;
     display: inline-flex;
     align-items: center;
     height: 32px;
@@ -3060,9 +3072,17 @@
     outline-offset: -2px;
   }
   .tab.on {
+    color: var(--color-ink);
+  }
+  .tab-thumb {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+    transform-origin: top left;
+    border-radius: var(--radius-ctrl);
     background: var(--color-raised);
     box-shadow: inset 0 0 0 1px var(--color-line-2);
-    color: var(--color-ink);
+    animation: tab-rise 240ms var(--ease-out) both;
   }
   /* the strip's right side: the range and whatever else shapes the view.
      Between a phone and a desk, narrower than both together, the controls
@@ -3215,15 +3235,13 @@
   /* ------------------------------------------------------------------ */
   /* A card still loading reads the way its content will stand: a short
      text line where the first words go (a whisper of the muted ink) and a
-     60% bar where the figure will, on a gentle pulse. Under reduced motion
-     nothing pulses. Never a plain dark rectangle.
+     60% bar where the figure will.
      `.skeleton` on each line is what dissolve.ts and the reduced-motion
      rule look for; a `.skeleton` on its own still stands in for a control
      (a button's box) with the fill alone. */
   .skeleton {
     background: var(--color-fill-2);
     border-radius: var(--radius-card);
-    animation: skeleton 1.6s var(--ease-out) infinite alternate;
   }
   .sk {
     display: flex;
@@ -3283,21 +3301,19 @@
   .kpi-grid > .sk {
     min-height: 128px;
   }
-  /* A skeleton taken off the screen is drawn again here for a moment, in
-     the layer under the content that replaces it, and fades out while that
-     content rises over it (dissolve.ts). The shimmer is held at its
-     mid-pulse strength: a restarted pulse would jump against the frame
-     before it. */
   .exit-ghost {
     position: fixed;
-    /* Under the content rising over it, above the page background (which
-       only body paints). On top it would cover the content instead. */
     z-index: -1;
     pointer-events: none;
   }
-  .exit-ghost .skeleton {
-    animation: none;
-    opacity: 0.8;
+  .exit-ghost--kpi {
+    z-index: 1;
+  }
+  .exit-ghost--kpi > .sk {
+    visibility: hidden;
+  }
+  .exit-ghost--kpi .skeleton {
+    visibility: visible;
   }
 
   /* ------------------------------------------------------------------ */
@@ -3387,28 +3403,43 @@
   /* ------------------------------------------------------------------ */
   /* motion                                                              */
   /* ------------------------------------------------------------------ */
-  /* One entrance on load, in two parts that start together: the KPI
-     figures fade in (below) and the main chart's line draws in
-     (.chart-draw). Nothing else moves on load. */
-  .kpi-in {
-    animation: kpi-in 420ms var(--ease-out) both;
-  }
   .feed-arrival {
     animation: feed-enter var(--motion-base) var(--ease-out) both;
   }
+
+  .view-host[data-entrance="boot"] { --entrance-speed: 1; }
+  .view-host[data-entrance="fast"] { --entrance-speed: .6; }
+  .view-host[data-entrance] .kpi-grid > .kpi:not(.sk) {
+    animation: kpi-cascade calc(320ms * var(--entrance-speed)) var(--spring-snappy, var(--ease-out))
+      calc(var(--order, 0) * 45ms * var(--entrance-speed)) backwards;
+  }
+  .kpi-grid > :nth-child(2) { --order: 1; }
+  .kpi-grid > :nth-child(3) { --order: 2; }
+  .kpi-grid > :nth-child(4) { --order: 3; }
+  .kpi-grid > :nth-child(5) { --order: 4; }
+  .view-host[data-entrance] .kpi-spark > svg {
+    animation: spark-draw calc(700ms * var(--entrance-speed)) var(--ease-out)
+      calc(var(--order, 0) * 80ms * var(--entrance-speed)) backwards;
+  }
+  .view-host[data-entrance] .chart-card > .chart-head {
+    animation: chart-rise calc(320ms * var(--entrance-speed)) var(--ease-out) backwards;
+  }
 }
 
-/* The main chart's line draws in once, left to right. `pathLength="1"` on
-   the path normalises its length, so a dash of 1 is the whole line and the
-   offset is the share still hidden. The gap is three dashes long: at the
-   first frame neither end of the line shows a cap or a sliver. */
+/* Normalized stroke length lets the same clock draw every series. */
 .chart-draw {
   stroke-dasharray: 1 3;
-  animation: chart-draw 600ms var(--ease-out) both;
+  animation: chart-draw calc(900ms * var(--entrance-speed, .6)) var(--ease-out) both;
 }
-/* the washes under the drawing line arrive with it, out of nothing */
 .chart-draw-fill {
-  animation: chart-draw-fill 600ms var(--ease-out) both;
+  animation: chart-draw-fill 160ms var(--ease-out) calc(900ms * var(--entrance-speed, .6)) backwards;
+}
+.plot-grid--draw {
+  transform-origin: left;
+  animation: chrome-line calc(300ms * var(--entrance-speed, .6)) var(--ease-out) backwards;
+}
+.plot-labels--draw {
+  animation: chart-draw-fill 160ms var(--ease-out) calc(640ms * var(--entrance-speed, .6)) backwards;
 }
 
 /* One chart layer (a stacked area, a bar group, a line) arriving into a
@@ -3423,31 +3454,21 @@
 /* no scroll-behavior: smooth — nothing on the panel navigates by anchors,
    and the glide made control taps drift the page mid-measurement */
 
-/* Tab crossfade: App.tsx pins the outgoing view where it stood and fades
-   it out over the new one. It does this by hand rather than through the
-   View Transitions API, whose one build never reached the panel (the
-   served asset hash did not change) and which is unproven on Brave for
-   Android. Nothing to style here beyond keeping the pinned view above the
-   page and under the pinned chrome (z 40) and the sheets (z 90). */
-
-/* Entrances are one-shot per element. A CSS animation restarts whenever
-   its view comes back from display: none, which replayed every entrance
-   on each tab switch: the whole view dropped to opacity 0 and faded back
-   in, so every re-show began on a blank view. App.tsx takes each entrance
-   off its element as soon as it ends, so a re-show has nothing to replay. */
-
-@keyframes skeleton {
-  from {
-    opacity: 0.55;
-  }
-  to {
-    opacity: 1;
-  }
+@keyframes chrome-line {
+  from { transform: scaleX(0); }
 }
-@keyframes kpi-in {
-  from {
-    opacity: 0;
-  }
+@keyframes tab-rise {
+  from { translate: 0 6px; }
+}
+@keyframes kpi-cascade {
+  from { opacity: 0; transform: translateY(12px) scale(.98); }
+}
+@keyframes spark-draw {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0); }
+}
+@keyframes chart-rise {
+  from { transform: translateY(8px); }
 }
 @keyframes layer-in {
   from {
@@ -3494,14 +3515,14 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  .kpi-in,
   .chart-draw,
   .chart-draw-fill,
   .chart-layer,
   .feed-arrival,
   .step-in,
   .toast,
-  .skeleton {
+  .plot-grid--draw,
+  .plot-labels--draw {
     animation: none !important;
     transform: none !important;
   }
@@ -3636,6 +3657,9 @@
     }
     .kpi-cap {
       gap: 0 6px;
+    }
+    .kpi-cap--response {
+      column-gap: 3px;
     }
   }
   /* the chart card's plot keeps a finger-scroll's height on a phone */

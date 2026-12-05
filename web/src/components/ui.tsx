@@ -553,7 +553,7 @@ export function KpiCard({
   const place = lead ? " kpi--lead" : "";
   if (state === "loading") {
     return (
-      <div className={`card kpi sk${place}`} aria-hidden="true">
+      <div className={`card kpi sk${place}`} data-kpi={label} aria-hidden="true">
         <span className="skeleton sk-text" />
         <span className="skeleton sk-bar" />
       </div>
@@ -611,11 +611,11 @@ function KpiReady({
     el.animate([{ color: "var(--color-ink-3)" }, { color: ink }], { duration: 360, easing: EASE_OUT });
   });
   return (
-    <div className={`card kpi${place}${series ? "" : " kpi--bare"}`}>
+    <div className={`card kpi${place}${series ? "" : " kpi--bare"}`} data-kpi={label}>
       <div className="kpi-body">
         <div className="kpi-label">{label}</div>
         <div className="kpi-line">
-          <div ref={figureRef} className="kpi-figure tnum kpi-in" style={tone ? { color: tone } : undefined}>
+          <div ref={figureRef} className="kpi-figure tnum" style={tone ? { color: tone } : undefined}>
             {figure}
           </div>
           {delta && (
@@ -687,7 +687,7 @@ function KpiCaption({ children, lines, label }: { children: ReactNode; lines: nu
     return () => ro.disconnect();
   }, [lines]);
   return (
-    <div ref={ref} className="kpi-cap">
+    <div ref={ref} className={label === "Response time" ? "kpi-cap kpi-cap--response" : "kpi-cap"}>
       {children}
     </div>
   );

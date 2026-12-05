@@ -242,7 +242,7 @@ export function StackChart({
     drawn.current = onDrawn;
   });
   const onLayerEnd = (e: React.AnimationEvent<SVGGElement>) => {
-    if ((e.target as Element).classList?.contains("chart-draw")) drawn.current?.();
+    if ((e.target as Element).classList?.contains("chart-draw-fill")) drawn.current?.();
   };
 
   return (
@@ -269,7 +269,7 @@ export function StackChart({
               </linearGradient>
             ))}
           </defs>
-          <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} />
+          <YGrid draw={draw && !asBars} width={width} left={m.left} right={m.right} yMax={yMax} y={y} />
 
           {/* bars (compare / single bucket) or stacked area (stack) */}
           {asBars ? (
@@ -357,7 +357,7 @@ export function StackChart({
                     className={draw ? "chart-draw-fill" : undefined}
                     style={MORPH}
                   />
-                  {l.restD && <path d={l.restD} fill={`url(#${l.grad})`} opacity={0.5} style={MORPH} />}
+                  {l.restD && <path d={l.restD} fill={`url(#${l.grad})`} opacity={0.5} className={draw ? "chart-draw-fill" : undefined} style={MORPH} />}
                   <path
                     d={l.topD}
                     fill="none"
@@ -377,6 +377,7 @@ export function StackChart({
                       stroke={l.color}
                       strokeWidth={1.5}
                       strokeDasharray="4 4"
+                      className={draw ? "chart-draw-fill" : undefined}
                       strokeLinecap="round"
                       opacity={active == null ? 0.8 : 0.4}
                       style={MORPH_FADE}
@@ -387,7 +388,7 @@ export function StackChart({
             </g>
           )}
 
-          <XLabels groups={groups} band={band} left={m.left} y={height - 8} width={width - m.right} />
+          <XLabels draw={draw && !asBars} groups={groups} band={band} left={m.left} y={height - 8} width={width - m.right} />
 
           {/* the scrub crosshair */}
           {active != null && (

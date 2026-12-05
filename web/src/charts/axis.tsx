@@ -4,6 +4,7 @@ import { useDip } from "./useDip";
 import type { ReactNode } from "react";
 
 interface YGridProps {
+  draw?: boolean;
   width: number;
   left: number;
   right: number;
@@ -19,13 +20,14 @@ interface YGridProps {
  *  always compact — never a raw float off the tick division. A scale change
  *  moves the labels through a dip (useDip): the lines keep their places, the
  *  words do not. */
-export function YGrid({ width, left, right, yMax, y, fmt = axisLabel }: YGridProps) {
+export function YGrid({ width, left, right, yMax, y, fmt = axisLabel, draw }: YGridProps) {
   const x2 = Math.max(left, width - right);
   const ticks = axisTicks(yMax, GRID_LINES);
   const { shown, ref } = useDip(yMax, String(yMax));
   const labels = axisTicks(shown, GRID_LINES);
   return (
     <>
+      <g className={draw ? "plot-grid--draw" : undefined}>
       {ticks.map((v, i) => {
         const yy = y(v);
         const baseline = v <= 0;
@@ -42,6 +44,7 @@ export function YGrid({ width, left, right, yMax, y, fmt = axisLabel }: YGridPro
           />
         );
       })}
+      </g>
       <g ref={ref} style={{ fontVariantNumeric: "tabular-nums" }}>
         {ticks.map((v, i) => (
           <g key={i}>
@@ -58,6 +61,7 @@ export function YGrid({ width, left, right, yMax, y, fmt = axisLabel }: YGridPro
 }
 
 interface XLabelsProps {
+  draw?: boolean;
   groups: { key: string; label: string }[];
   band: number;
   left: number;
@@ -71,7 +75,7 @@ const PAD = 8;
 /** X labels under the plot, at a pixel-aware density: the spacing adapts to
  *  the widest label, the last bucket is always labelled and its stamp never
  *  clips the edge. */
-export function XLabels({ groups, band, left, y, width }: XLabelsProps) {
+export function XLabels({ groups, band, left, y, width, draw }: XLabelsProps) {
   const n = groups.length;
   if (n === 0) return null;
   const widest = Math.max(...groups.map((g) => g.label.length)) * AXIS_CHAR_W;
@@ -100,5 +104,5 @@ export function XLabels({ groups, band, left, y, width }: XLabelsProps) {
       {groups[last].label}
     </text>,
   );
-  return <>{out}</>;
+  return <g className={draw ? "plot-labels--draw" : undefined}>{out}</g>;
 }

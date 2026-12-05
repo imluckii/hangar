@@ -12,6 +12,23 @@ export const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
 /** Departures: the mirror of EASE_OUT. */
 export const EASE_IN = "cubic-bezier(0.5, 0, 0.75, 0.6)";
 
+/** Sample a unit-mass spring into a compositor easing. Both springs use the
+ * same 500ms clock before scaling to the duration of a particular surface. */
+function springEase(stiffness: number, damping: number) {
+  const decay = damping / 2;
+  const frequency = Math.sqrt(stiffness - decay * decay);
+  const steps = Array.from({ length: 25 }, (_, i) => {
+    const time = i / 48;
+    const phase = time * frequency;
+    const displacement = Math.cos(phase) + (decay / frequency) * Math.sin(phase);
+    return i === 24 ? 1 : Math.min(1.04, 1 - Math.exp(-decay * time) * displacement).toFixed(4);
+  });
+  return `linear(${steps.join(", ")})`;
+}
+
+export const SNAPPY = springEase(380, 30);
+export const SOFT = springEase(260, 28);
+
 export const reducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -59,8 +76,8 @@ export function cancelScripts(el: HTMLElement): void {
  * fires, so the element stays wherever the compositor left it. Every CSS
  * animation that starts on the page gets a timer for its own duration plus a
  * margin; if it is still "running" by then, it is cancelled, which drops it
- * from the cascade and lets the element's real styles show. Loops (the
- * skeleton pulse) are left alone.
+ * from the cascade and lets the element's real styles show. The looping
+ * live lamp is left alone.
  */
 export function guardCssAnimations(): () => void {
   if (typeof document === "undefined") return () => {};
@@ -115,6 +132,53 @@ export function scrollSettled(): void {
 
 /** Web Animations exist on this page at all (constant for the page). */
 const WAAPI = typeof Element !== "undefined" && typeof Element.prototype.animate === "function";
+
+/** One selection surface that follows the pressed button. Write its final
+ * geometry once, then FLIP from its on-screen box, including mid-slide. */
+export function useSelectionThumb(selection: string) {
+  const group = useRef<HTMLElement | null>(null);
+  const thumb = useRef<HTMLSpanElement>(null);
+  const slide = useRef<Animation | null>(null);
+  const previous = useRef<string | null>(null);
+  const place = useCallback((animate: boolean) => {
+    const active = group.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+    const node = thumb.current;
+    if (!active || !node || !active.offsetWidth) return;
+    const x = active.offsetLeft;
+    const w = active.offsetWidth;
+    const h = active.offsetHeight;
+    const y = active.offsetTop;
+    const unchanged = node.style.width === `${w}px` && node.style.left === `${x}px` && node.style.height === `${h}px` && node.style.top === `${y}px`;
+    if (unchanged) return;
+    const before = animate && !reducedMotion() && canAnimate(node) ? node.getBoundingClientRect() : null;
+    slide.current?.cancel();
+    node.style.width = `${w}px`;
+    node.style.height = `${h}px`;
+    node.style.left = `${x}px`;
+    node.style.top = `${y}px`;
+    node.style.visibility = "visible";
+    if (before && before.width > 0) {
+      const after = node.getBoundingClientRect();
+      slide.current = node.animate(
+        [{ transform: `translate(${before.left - after.left}px, ${before.top - after.top}px) scale(${before.width / w}, ${before.height / h})` }, { transform: "none" }],
+        { duration: 280, easing: SNAPPY },
+      );
+    }
+  }, []);
+  const groupRef = useCallback((node: HTMLElement | null) => {
+    group.current = node;
+    if (!node) return;
+    const observer = new ResizeObserver(() => place(false));
+    observer.observe(node);
+    for (const button of node.querySelectorAll("button")) observer.observe(button);
+    return () => observer.disconnect();
+  }, [place]);
+  useLayoutEffect(() => {
+    place(previous.current !== null && previous.current !== selection);
+    previous.current = selection;
+  }, [place, selection]);
+  return { groupRef, thumb };
+}
 
 export interface FlowPresence {
   /** The ref of the element that comes and goes: hand it to a child element
