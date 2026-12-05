@@ -41,6 +41,16 @@ interface Props {
 const pos = (v: number | null | undefined): number =>
   typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
 
+/** The stroke draw-in is the page's one reveal: only the first chart mounted
+ *  in a page session draws itself in. A chart that mounts later (a range
+ *  change re-mounts it behind its skeleton) starts settled and morphs. */
+let drawsLeft = 1;
+function takeDraw(requested: boolean): boolean {
+  if (!requested || drawsLeft <= 0) return false;
+  drawsLeft -= 1;
+  return true;
+}
+
 /** A bar with a softly rounded top. */
 function barPath(x: number, y: number, w: number, h: number, r: number): string {
   const rr = Math.max(0, Math.min(r, w / 2, h));
@@ -156,7 +166,7 @@ export function StackChart({
   partial = 0,
   draw: initialDraw = false,
 }: Props) {
-  const [draw, setDraw] = useState(initialDraw);
+  const [draw, setDraw] = useState(() => takeDraw(initialDraw));
   const [wrapRef, observedWidth] = useMeasure<HTMLDivElement>(measuredWidth === undefined);
   const width = measuredWidth ?? observedWidth;
   const exiting = useRef<SVGGElement>(null);

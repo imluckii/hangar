@@ -142,6 +142,16 @@ export default function App() {
   const nextLeave = useRef<HTMLElement | null>(null);
   const entered = useRef(new Set<Shell>());
   const seenSections = useRef(new WeakSet<Element>());
+  // The first range change ends every view's entrance: from then on a data
+  // reply morphs the content that is already on screen.
+  const firstRange = useRef(true);
+  useEffect(() => {
+    if (firstRange.current) {
+      firstRange.current = false;
+      return;
+    }
+    for (const host of Object.values(hosts.current)) host?.removeAttribute("data-entrance");
+  }, [requested]);
   useEffect(() => {
     const host = hosts.current[shell];
     if (host) return observeBelowFold(host, seenSections.current);
@@ -206,6 +216,14 @@ export default function App() {
     if (!entered.current.has(shell)) {
       entered.current.add(shell);
       host.dataset.entrance = shell === initial ? "boot" : "fast";
+      // The entrance belongs to the view's first showing. It retires at the
+      // first range change (below), or on a long timer, so a later data reply
+      // (a range change swaps a card's skeleton for its content) does not
+      // replay the cascade, the sparkline draw and the chart rise.
+      const kind = host.dataset.entrance;
+      window.setTimeout(() => {
+        if (host.dataset.entrance === kind) delete host.dataset.entrance;
+      }, kind === "boot" ? 5000 : 1500);
     }
   }, [shell, initial, releaseLeaving]);
 

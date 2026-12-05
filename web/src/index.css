@@ -3508,7 +3508,7 @@
    morph to their new shape (the `d` transition lives on the paths). Like
    the entrances above it plays once per element and App.tsx retires it. */
 .chart-layer {
-  animation: layer-in 380ms var(--ease-out) backwards;
+  animation: layer-in 260ms var(--ease-out) backwards;
 }
 
 /* no scroll-behavior: smooth — nothing on the panel navigates by anchors,

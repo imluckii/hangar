@@ -523,7 +523,8 @@ const Body = memo(function Body({
   useEffect(() => {
     if (!resolved || stage >= 3) return;
     if (stage === 2) {
-      const timer = window.setTimeout(() => startTransition(() => setStage(3)), 780);
+      // the boards follow the KPI and chart tweens (300ms), not a pause of their own
+      const timer = window.setTimeout(() => startTransition(() => setStage(3)), 240);
       return () => window.clearTimeout(timer);
     }
     return afterPaint(() => startTransition(() => setStage(stage + 1)));
@@ -551,7 +552,7 @@ const Body = memo(function Body({
       return () => {
         for (const { bar, from, ongoing } of moves) {
           ongoing?.cancel();
-          bar.animate([{ transform: from }, { transform: bar.style.transform }], { duration: 440, easing: SNAPPY });
+          bar.animate([{ transform: from }, { transform: bar.style.transform }], { duration: 300, easing: SNAPPY });
         }
       };
     });

@@ -15,9 +15,10 @@ export const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
 /** Departures: the mirror of EASE_OUT. */
 export const EASE_IN = "cubic-bezier(0.5, 0, 0.75, 0.6)";
 
-/** Data surfaces start on the same React commit and share this clock. */
-export const DATA_TWEEN_MS = 600;
-export const DATA_MORPH_MS = 650;
+/** Data surfaces start on the same React commit and share this clock. Quick:
+ *  the owner reads a change that keeps moving past half a second as slow. */
+export const DATA_TWEEN_MS = 300;
+export const DATA_MORPH_MS = 300;
 
 /** Evaluate the CSS ease-out at time t for numeric text on the same clock. */
 export function easeOutProgress(t: number): number {
