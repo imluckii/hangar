@@ -56,7 +56,11 @@ type t3Block struct {
 	// fewer models), and hiding from it once removed the main model from
 	// the picker. Leftovers a CLI lists but hangar does not serve are
 	// hidden on the panel like any other model.
-	Hidden []string `json:"hidden"`
+	Hidden []string  `json:"hidden"`
+	Models []t3Model `json:"models"`
+	// An unavailable catalog may still have last-good rows for display. It
+	// cannot authorize an edit to the static OpenCode model map.
+	CatalogUnavailable bool `json:"catalog_unavailable,omitempty"`
 }
 
 // t3InstancePreferences is what hangar owns in one t3 instance's
@@ -92,13 +96,11 @@ func opencodeBlockFor(cfg *config.Config, providerName string) string {
 	return providerName
 }
 
-// t3ModelPreferences derives every managed driver's blocks from the hidden
-// list alone. No upstream call or cached catalog is involved, so a
-// provider outage or a limited account can never hide or reveal anything.
+// t3ModelPreferences derives visibility from the hidden list and describes
+// the visible catalog rows for clients that need static model definitions.
 // Qualified hidden entries ("zai/glm-5.3") hit one provider; a bare entry
 // hides that id on every provider that has an account.
-func (s *Server) t3ModelPreferences() t3Preferences {
-	cfg := s.cfg.Current()
+func (s *Server) t3ModelPreferences(cfg *config.Config, catalogs []providerListing) t3Preferences {
 	providers := make([]string, 0, len(s.providers))
 	for name := range s.providers {
 		providers = append(providers, name)
@@ -119,8 +121,19 @@ func (s *Server) t3ModelPreferences() t3Preferences {
 	hiddenFor := func(p string) []string {
 		return t3SortedUniq(append(append([]string(nil), byProvider[p]...), bare...))
 	}
+	byCatalog := make(map[string]providerListing, len(catalogs))
+	for _, catalog := range catalogs {
+		byCatalog[catalog.provider] = catalog
+	}
+	visibility := newModelVisibility(cfg.HiddenModels())
 	blockFor := func(p, prefix string) t3Block {
-		return t3Block{Prefix: prefix, Hidden: hiddenFor(p)}
+		catalog, ok := byCatalog[p]
+		return t3Block{
+			Prefix:             prefix,
+			Hidden:             hiddenFor(p),
+			Models:             t3VisibleModels(catalog, visibility),
+			CatalogUnavailable: !ok || catalog.err != nil || catalog.stale,
+		}
 	}
 
 	out := t3Preferences{}
@@ -223,7 +236,7 @@ func (s *Server) syncT3Preferences(reason string) {
 	if cfg.T3.Settings == "" {
 		return
 	}
-	want := s.t3ModelPreferences()
+	want := s.t3ModelPreferences(cfg, nil)
 	cacheDir := s.t3CacheDir(cfg)
 	listed := map[string][]string{}
 	for driver := range want {
@@ -392,7 +405,9 @@ func (s *Server) handleT3ModelPreferences(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed", "invalid_request_error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"instances": s.t3ModelPreferences()})
+	cfg := s.cfg.Current()
+	catalogs := s.fetchModelCatalogs(r.Context(), cfg, nil, nil)
+	writeJSON(w, http.StatusOK, map[string]any{"instances": s.t3ModelPreferences(cfg, catalogs)})
 }
 
 // t3Fingerprint identifies the content a sync would write.
@@ -405,18 +420,28 @@ func t3Fingerprint(path string, want t3Preferences, listed map[string][]string) 
 	return string(b)
 }
 
-// t3WriteAtomic replaces the settings file through a temp file in the same
-// directory and a rename, so t3's watcher never reads a half-written file.
+// t3WriteAtomic stages a complete file next to the original before renaming it.
 func t3WriteAtomic(path string, data []byte) error {
 	mode := os.FileMode(0o600)
 	if st, err := os.Stat(path); err == nil {
 		mode = st.Mode().Perm()
 	}
-	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".hangar-tmp")
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".hangar-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func t3StringSlice(v any) []string {

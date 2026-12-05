@@ -147,6 +147,8 @@ type Server struct {
 	// that touch nothing relevant never re-read the file. See t3_sync.go.
 	t3Mu     sync.Mutex
 	t3Synced string
+	// The OpenCode worker serializes writes and coalesces catalog/reload events.
+	opencodeWake chan string
 }
 
 // New builds the server (an http.Handler).
@@ -191,6 +193,7 @@ func New(opts Options) *Server {
 		logins:         make(map[string]*loginSession),
 		loginLimit:     auth.NewLoginLimiter(),
 		sseDone:        make(chan struct{}),
+		opencodeWake:   make(chan string, 1),
 	}
 	// One store subscription feeds every feed connection (sequence ids +
 	// Last-Event-ID replay live in the hub).
@@ -242,6 +245,7 @@ func New(opts Options) *Server {
 	// the hidden set (or the settings path) did not change.
 	opts.Config.Subscribe(func(*config.Config) {
 		go s.syncT3Preferences("config reload")
+		s.queueOpencodeSync("config reload")
 	})
 	return s
 }
@@ -285,6 +289,7 @@ func (s *Server) Run(ctx context.Context, bind string) error {
 	// Reconcile the t3 picker with the panel once at boot: whatever edited
 	// the settings file while hangar was down, the panel is the truth.
 	go s.syncT3Preferences("startup")
+	go s.watchOpencodeCatalog(ctx)
 	if cfg.T3.Settings != "" {
 		go s.watchT3Caches(ctx, s.t3CacheDir(cfg))
 	}
@@ -630,6 +635,7 @@ type providerListing struct {
 	provider string
 	models   []provider.Model
 	err      error
+	stale    bool // a failed refresh served last-good data to existing catalog consumers
 }
 
 // fetchProviderModels runs one Models() call per provider that has an
@@ -638,12 +644,17 @@ type providerListing struct {
 // The consumer key's account scope restricts which accounts — and
 // therefore which providers — contribute.
 func (s *Server) fetchProviderModels(ctx context.Context, keyScope []string) []providerListing {
-	cfg := s.cfg.Current()
+	return s.fetchModelCatalogs(ctx, s.cfg.Current(), keyScope, nil)
+}
 
+func (s *Server) fetchModelCatalogs(ctx context.Context, cfg *config.Config, keyScope []string, selected func(string) bool) []providerListing {
 	byProvider := map[string][]string{}
 	order := []string{}
 	for _, a := range cfg.EnabledAccounts() {
 		if _, registered := s.providers[a.Provider]; !registered {
+			continue
+		}
+		if selected != nil && !selected(a.Provider) {
 			continue
 		}
 		if len(keyScope) > 0 && !slices.Contains(keyScope, a.ID) {
@@ -670,35 +681,51 @@ func (s *Server) fetchProviderModels(ctx context.Context, keyScope []string) []p
 			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			res, err := pool.Do(s.pool, cctx, "", "", scope,
-				func(ctx context.Context, prov provider.Provider, acct provider.Account) ([]provider.Model, error) {
-					return prov.Models(ctx, acct)
+				func(ctx context.Context, prov provider.Provider, acct provider.Account) (providerListing, error) {
+					if catalog, ok := prov.(interface {
+						ModelsWithFreshness(context.Context, provider.Account) ([]provider.Model, bool, error)
+					}); ok {
+						models, fresh, err := catalog.ModelsWithFreshness(ctx, acct)
+						return providerListing{provider: name, models: models, stale: !fresh}, err
+					}
+					models, err := prov.Models(ctx, acct)
+					return providerListing{provider: name, models: models}, err
 				})
 			if err != nil {
 				// a failed refresh serves the last-good catalog: an
 				// upstream read timing out must not empty a picker
 				if last := s.modelsCache.lastGood(name); len(last) > 0 {
-					listings[i] = providerListing{provider: name, models: last}
+					listings[i] = providerListing{provider: name, models: last, stale: true}
 					return
 				}
 				listings[i] = providerListing{provider: name, err: err}
 				return
 			}
-			if len(res.Value) == 0 {
+			if len(res.Value.models) == 0 {
 				// an upstream that answers empty (the codex backend gates
 				// its catalog by client_version) must not empty it either
 				if last := s.modelsCache.lastGood(name); len(last) > 0 {
-					listings[i] = providerListing{provider: name, models: last}
+					listings[i] = providerListing{provider: name, models: last, stale: true}
 					return
 				}
-				listings[i] = providerListing{provider: name, models: res.Value}
-				return
 			}
-			s.modelsCache.put(name, res.Value, time.Now())
-			listings[i] = providerListing{provider: name, models: res.Value}
+			if !res.Value.stale {
+				s.cacheProviderModels(name, res.Value.models)
+			}
+			listings[i] = res.Value
 		}(i, name, scope)
 	}
 	wg.Wait()
 	return listings
+}
+
+func (s *Server) cacheProviderModels(name string, models []provider.Model) {
+	if s.modelsCache.put(name, models, time.Now()) {
+		cfg := s.cfg.Current()
+		if cfg.T3.OpencodeConfig != "" && opencodeBlockFor(cfg, name) != "" {
+			s.queueOpencodeSync("provider catalog changed")
+		}
+	}
 }
 
 // modelVisibility is the request-time view of models.hidden from the live

@@ -27,9 +27,9 @@ func TestT3ModelPreferencesEndpoint(t *testing.T) {
 	var got struct {
 		Instances map[string]struct {
 			Blocks []struct {
-				Prefix  string   `json:"prefix"`
-				Allowed []string `json:"allowed"`
-				Hidden  []string `json:"hidden"`
+				Prefix string            `json:"prefix"`
+				Hidden []string          `json:"hidden"`
+				Models []json.RawMessage `json:"models"`
 			} `json:"blocks"`
 		} `json:"instances"`
 	}
@@ -39,6 +39,10 @@ func TestT3ModelPreferencesEndpoint(t *testing.T) {
 	codex := got.Instances["codex"]
 	if len(codex.Blocks) != 1 || codex.Blocks[0].Prefix != "" || len(codex.Blocks[0].Hidden) != 1 || codex.Blocks[0].Hidden[0] != "gpt-6.1-sol" {
 		t.Fatalf("codex: %s", raw)
+	}
+	models := codex.Blocks[0].Models
+	if len(models) != 1 || string(models[0]) != `{"id":"gpt-5.5","name":"gpt-5.5","variants":{}}` {
+		t.Fatalf("codex models: %s", models)
 	}
 	// The harness wires only a codex account, so opencode fronts nothing
 	// here; the block mapping itself is covered in t3_sync_internal_test.go.

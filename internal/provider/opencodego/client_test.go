@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/provider"
@@ -133,6 +134,25 @@ func TestServesModel(t *testing.T) {
 		t.Error("dead catalog should surface the fetch error")
 	} else if ok {
 		t.Error("a failed cold catalog must not claim models")
+	}
+}
+
+func TestModelsWithFreshnessReportsLastGoodOnFailure(t *testing.T) {
+	gw := newFakeGateway(t, `{"data":[{"id":"glm-5.3"}]}`)
+	c := newTestClient(t, gw.srv.URL)
+	acct := provider.Account{}
+	models, fresh, err := c.ModelsWithFreshness(t.Context(), acct)
+	if err != nil || !fresh || len(models) != 1 {
+		t.Fatalf("initial catalog = %v, fresh %v, error %v", models, fresh, err)
+	}
+	gw.srv.Close()
+	c.catAt = time.Now().Add(-2 * catalogTTL)
+	models, fresh, err = c.ModelsWithFreshness(t.Context(), acct)
+	if err != nil || fresh || len(models) != 1 || models[0].ID != "glm-5.3" {
+		t.Fatalf("fallback catalog = %v, fresh %v, error %v", models, fresh, err)
+	}
+	if models, err := c.Models(t.Context(), acct); err != nil || len(models) != 1 {
+		t.Fatalf("Models did not retain last-good behavior: %v, %v", models, err)
 	}
 }
 

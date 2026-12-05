@@ -312,6 +312,7 @@ func TestRoundTripIdentity(t *testing.T) {
 		{Name: "lab", KeyHash: hashHex("raw-lab"), Disabled: true},
 	}
 	cfg.Usage = Usage{Retention: Duration(48 * time.Hour)}
+	cfg.T3.OpencodeConfig = "/root/.config/opencode/opencode.jsonc"
 
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := Save(path, cfg); err != nil {
@@ -331,6 +332,9 @@ func TestRoundTripIdentity(t *testing.T) {
 	}
 	if !loaded.APIKeys[0].LastUsed.Equal(cfg.APIKeys[0].LastUsed) {
 		t.Errorf("last_used did not survive: %v vs %v", loaded.APIKeys[0].LastUsed, cfg.APIKeys[0].LastUsed)
+	}
+	if loaded.T3.OpencodeConfig != cfg.T3.OpencodeConfig {
+		t.Errorf("opencode_config did not survive: %q", loaded.T3.OpencodeConfig)
 	}
 }
 

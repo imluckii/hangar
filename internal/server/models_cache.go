@@ -45,18 +45,29 @@ func (c *modelsCatalogCache) get(name string, now time.Time) ([]provider.Model, 
 	return e.models, true
 }
 
-// put stores a non-empty listing as the provider's last-good catalog. An
-// empty listing never enters the cache: it is the failure mode, not data.
-func (c *modelsCatalogCache) put(name string, models []provider.Model, now time.Time) {
+// put stores a non-empty listing and reports whether it added a model ID.
+// Empty listings leave the last-good catalog in place.
+func (c *modelsCatalogCache) put(name string, models []provider.Model, now time.Time) bool {
 	if len(models) == 0 {
-		return
+		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.byProv == nil {
 		c.byProv = make(map[string]catalogEntry)
 	}
+	previous := c.byProv[name].models
 	c.byProv[name] = catalogEntry{models: models, fetched: now}
+	ids := make(map[string]bool, len(previous))
+	for _, m := range previous {
+		ids[m.ID] = true
+	}
+	for _, m := range models {
+		if !ids[m.ID] {
+			return true
+		}
+	}
+	return false
 }
 
 // lastGood returns the provider's most recent non-empty catalog, if any.

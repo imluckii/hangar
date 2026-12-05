@@ -20,10 +20,14 @@ type catalog struct {
 }
 
 func (c *Client) catalogSnapshot(ctx context.Context) (*catalog, error) {
-	return c.cachedCatalog(ctx, false)
+	cat, err := c.cachedCatalog(ctx, false)
+	if cat != nil {
+		return cat, nil
+	}
+	return nil, err
 }
 
-// An outage can retain a successful native snapshot, never manufacture ids.
+// Retain the last good native snapshot alongside the error from a failed refresh.
 func (c *Client) cachedCatalog(ctx context.Context, zen bool) (*catalog, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -36,11 +40,11 @@ func (c *Client) cachedCatalog(ctx context.Context, zen bool) (*catalog, error) 
 		return *cat, *lastErr
 	}
 	fresh, err := c.fetchCatalogURL(ctx, base, "", nil)
-	if err != nil && *cat != nil {
-		fresh, err = *cat, nil
+	if err == nil {
+		*cat = fresh
 	}
-	*cat, *at, *lastErr = fresh, time.Now(), err
-	return fresh, err
+	*at, *lastErr = time.Now(), err
+	return *cat, err
 }
 
 func (c *Client) fetchCatalog(ctx context.Context) (*catalog, error) {
@@ -87,24 +91,33 @@ func (c *Client) fetchCatalogURL(ctx context.Context, base, query string, header
 	return cat, nil
 }
 
-func (c *Client) Models(ctx context.Context, _ provider.Account) ([]provider.Model, error) {
-	cat, err := c.catalogSnapshot(ctx)
-	if err != nil {
-		return nil, err
+func (c *Client) Models(ctx context.Context, acct provider.Account) ([]provider.Model, error) {
+	models, _, err := c.ModelsWithFreshness(ctx, acct)
+	return models, err
+}
+
+// ModelsWithFreshness reports when Models is serving a last-good snapshot
+// after a refresh failed. Catalog consumers can still use the fallback.
+func (c *Client) ModelsWithFreshness(ctx context.Context, _ provider.Account) ([]provider.Model, bool, error) {
+	cat, err := c.cachedCatalog(ctx, false)
+	if cat == nil {
+		return nil, false, err
 	}
+	fresh := err == nil
 	out := append([]provider.Model(nil), cat.models...)
 	if len(c.zenIDs) > 0 {
 		zen, err := c.cachedCatalog(ctx, true)
-		if err != nil {
-			return nil, err
+		if zen == nil {
+			return nil, false, err
 		}
+		fresh = fresh && err == nil
 		for _, m := range zen.models {
 			if c.zenIDs[m.ID] && !cat.ids[m.ID] {
 				out = append(out, m)
 			}
 		}
 	}
-	return out, nil
+	return out, fresh, nil
 }
 
 // ListModels retains the Go envelope and appends only configured, native Zen

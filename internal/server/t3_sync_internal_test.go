@@ -44,7 +44,7 @@ models:
 
 	t.Run("blocks, hidden ids, no catalog loaded", func(t *testing.T) {
 		s := t3TestServer(t, base, provs...)
-		got := s.t3ModelPreferences()["opencode"]
+		got := s.t3ModelPreferences(s.cfg.Current(), nil)["opencode"]
 		if len(got.Blocks) != 3 {
 			t.Fatalf("expected 3 fronted blocks, got %s", mustJSON(got))
 		}
@@ -61,7 +61,7 @@ models:
 		if tiny := byPrefix["tinygrad/"]; !jsonEq(tiny.Hidden, []string{"glm-5.3-flashx"}) {
 			t.Fatalf("tinygrad block: %+v", tiny)
 		}
-		codex := s.t3ModelPreferences()["codex"]
+		codex := s.t3ModelPreferences(s.cfg.Current(), nil)["codex"]
 		if len(codex.Blocks) != 1 || codex.Blocks[0].Prefix != "" || !jsonEq(codex.Blocks[0].Hidden, []string{"glm-5.3-flashx", "gpt-6.1-sol"}) {
 			t.Fatalf("codex: %s", mustJSON(codex))
 		}
@@ -72,7 +72,7 @@ models:
 		// the mirror must ignore it entirely.
 		s := t3TestServer(t, base, provs...)
 		s.modelsCache.put("zai", []provider.Model{{ID: "glm-5.3"}}, time.Now())
-		for _, b := range s.t3ModelPreferences()["opencode"].Blocks {
+		for _, b := range s.t3ModelPreferences(s.cfg.Current(), nil)["opencode"].Blocks {
 			if b.Prefix == "zai-coding-plan/" && !jsonEq(b.Hidden, []string{"glm-5.3", "glm-5.3-flashx"}) {
 				t.Fatalf("zai block: %+v", b)
 			}
@@ -81,7 +81,7 @@ models:
 
 	t.Run("opencode_blocks override and passthrough normalization", func(t *testing.T) {
 		s := t3TestServer(t, base+"\nt3:\n  opencode_blocks:\n    zai: zai\n  opencode_passthrough: [\"ollama\", \"local/\"]\n", provs...)
-		got := s.t3ModelPreferences()["opencode"]
+		got := s.t3ModelPreferences(s.cfg.Current(), nil)["opencode"]
 		for _, b := range got.Blocks {
 			if b.Prefix == "zai-coding-plan/" {
 				t.Fatalf("default prefix leaked through override: %+v", got.Blocks)
@@ -94,7 +94,7 @@ models:
 
 	t.Run("no providers and no hidden list", func(t *testing.T) {
 		s := t3TestServer(t, "{}\n")
-		got := s.t3ModelPreferences()
+		got := s.t3ModelPreferences(s.cfg.Current(), nil)
 		if len(got["opencode"].Blocks) != 0 || len(got["codex"].Blocks) != 1 || len(got["codex"].Blocks[0].Hidden) != 0 {
 			t.Fatalf("expected empty preferences, got %s", mustJSON(got))
 		}

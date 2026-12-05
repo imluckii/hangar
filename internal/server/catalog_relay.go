@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/imluckii/hangar/internal/auth"
 	"github.com/imluckii/hangar/internal/pool"
@@ -70,7 +69,7 @@ func (s *Server) nativeModels(w http.ResponseWriter, r *http.Request) bool {
 		}
 		if models, perr := provider.CatalogModels(body, field, idField); perr == nil && len(models) > 0 {
 			// keep the last-good catalog warm for the empty-upstream case
-			s.modelsCache.put(name, models, time.Now())
+			s.cacheProviderModels(name, models)
 		}
 		vis := s.modelVisibility()
 		filtered, err := provider.EditModelList(body, field, func(entries []json.RawMessage) []json.RawMessage {
