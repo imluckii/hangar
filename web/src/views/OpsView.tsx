@@ -94,7 +94,7 @@ export default function OpsView() {
 
   // No navigation header: the page is the sections, in reading order.
   return (
-    <div className="view view--narrow">
+    <div className="view">
       <h1 className="sr-only">Settings</h1>
       <section>
         <AccountsSection res={accounts} reload={loadAccounts} />
@@ -1360,19 +1360,19 @@ function EnvironmentsSection({
               <span className="row-sub flex-1">Last seen</span>
               <span className="text-footnote text-ink tnum">{detail.last_seen_at ? fmtStamp(new Date(detail.last_seen_at)) : "Never"}</span>
             </div>
-            <div className="row row--top setting">
-              <span className="row-main">
+            <div className="setting">
+              <div className="setting-head">
                 <span className="row-title">Key enabled</span>
-                <span className="row-sub block whitespace-normal">
-                  Off stops this machine's requests until it is on again
-                </span>
-              </span>
-              <Switch
-                label={`Enable key for ${displayEnvironmentName(detail.name)}`}
-                checked={!detail.key_disabled}
-                disabled={keyBusy || busyId !== null}
-                onChange={() => void toggleKey(detail)}
-              />
+                <div className="setting-ctrl">
+                  <Switch
+                    label={`Enable key for ${displayEnvironmentName(detail.name)}`}
+                    checked={!detail.key_disabled}
+                    disabled={keyBusy || busyId !== null}
+                    onChange={() => void toggleKey(detail)}
+                  />
+                </div>
+              </div>
+              <p className="setting-desc">Off stops this machine's requests until it is on again</p>
             </div>
             <button
               type="button"
@@ -1948,91 +1948,102 @@ function RoutingSection({
             {saveError}
           </p>
         )}
-        <div className="row row--top setting">
-          <SettingLabel title="Strategy" sub="Fill-first drains one account before using the next. Round-robin spreads every request" />
-          <div className="flex items-center gap-2 self-end">
-            <MenuButton
-              ariaLabel="Strategy"
-              align="right"
-              items={[
-                { value: "fill-first", label: "Use one account until it's full" },
-                { value: "round-robin", label: "Spread requests across accounts" },
-              ]}
-              value={routing.strategy}
-              onChange={(v) => res.set({ ...routing, strategy: v })}
+        <Setting
+          title="Strategy"
+          sub="Fill-first drains one account before using the next. Round-robin spreads every request"
+          control={
+            <>
+              <MenuButton
+                ariaLabel="Strategy"
+                align="right"
+                items={[
+                  { value: "fill-first", label: "Use one account until it's full" },
+                  { value: "round-robin", label: "Spread requests across accounts" },
+                ]}
+                value={routing.strategy}
+                onChange={(v) => res.set({ ...routing, strategy: v })}
+              />
+              {/* the order only means something while one account fills
+                  first, and only with more than one to order */}
+              {routing.strategy === "fill-first" && accountList.length >= 2 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm btn-icon"
+                  aria-label="Change fill order"
+                  title="Change fill order"
+                  onClick={() => setOrderOpen(true)}
+                >
+                  <Glyph name="grip" size={16} />
+                </button>
+              )}
+            </>
+          }
+        />
+        <Setting
+          title="Keep sessions on one account"
+          sub="The same session stays on one account, so a conversation never jumps mid-thread"
+          control={
+            <Switch
+              label="Keep sessions on one account"
+              checked={routing.session_affinity}
+              onChange={(v) => res.set({ ...routing, session_affinity: v })}
             />
-            {routing.strategy === "fill-first" && accountList.length >= 2 && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm btn-icon"
-                aria-label="Change fill order"
-                title="Change fill order"
-                onClick={() => setOrderOpen(true)}
-              >
-                <Glyph name="grip" size={16} />
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="row row--top setting">
-          <SettingLabel title="Keep sessions on one account" sub="The same session stays on one account, so a conversation never jumps mid-thread" />
-          <Switch
-            label="Keep sessions on one account"
-            checked={routing.session_affinity}
-            onChange={(v) => res.set({ ...routing, session_affinity: v })}
-          />
-        </div>
-        <div className="row row--top setting">
-          <SettingLabel title="Failover attempts" sub="How many tries one request gets before its error is returned" />
-          <NumField
-            value={routing.failover.max_attempts}
-            min={1}
-            onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
-          />
-        </div>
-        <div className="row row--top setting">
-          <SettingLabel
-            title="Wait out short rate limits"
-            sub="When a provider says too many requests for this minute, hold the request and retry instead of failing your turn"
-          />
-          <Switch
-            label="Wait out short rate limits"
-            checked={routing.failover.hold_throttle?.enabled ?? false}
-            onChange={(v) =>
-              res.set({
-                ...routing,
-                failover: {
-                  ...routing.failover,
-                  hold_throttle: { enabled: v, max_wait: routing.failover.hold_throttle?.max_wait ?? "30s" },
-                },
-              })
-            }
-          />
-        </div>
-        <div className="row row--top setting">
-          <SettingLabel
-            title="Cooldown"
-            htmlFor="fo-cooldown"
-            sub={
-              isDuration(cooldown)
-                ? "How long a quota- or auth-failed account is skipped before it is tried again"
-                : "Use a duration like 5m, 90s or 1h"
-            }
-          />
-          <input
-            id="fo-cooldown"
-            value={cooldownEdit ?? shortCooldown(routing?.failover.cooldown ?? "")}
-            onFocus={() => setCooldownEdit(routing?.failover.cooldown ?? "")}
-            onBlur={() => setCooldownEdit(null)}
-            onChange={(e) => {
-              const text = e.target.value;
-              setCooldownEdit(text);
-              if (routing && isDuration(text)) res.set({ ...routing, failover: { ...routing.failover, cooldown: text } });
-            }}
-            placeholder="5m"
-            className={`field w-24 mono text-right ${isDuration(cooldown) ? "" : "field--bad"}`}
-          />
-        </div>
+          }
+        />
+        <Setting
+          title="Failover attempts"
+          sub="How many tries one request gets before its error is returned"
+          control={
+            <NumField
+              value={routing.failover.max_attempts}
+              min={1}
+              onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
+            />
+          }
+        />
+        <Setting
+          title="Wait out short rate limits"
+          sub="When a provider says too many requests for this minute, hold the request and retry instead of failing your turn"
+          control={
+            <Switch
+              label="Wait out short rate limits"
+              checked={routing.failover.hold_throttle?.enabled ?? false}
+              onChange={(v) =>
+                res.set({
+                  ...routing,
+                  failover: {
+                    ...routing.failover,
+                    hold_throttle: { enabled: v, max_wait: routing.failover.hold_throttle?.max_wait ?? "30s" },
+                  },
+                })
+              }
+            />
+          }
+        />
+        <Setting
+          title="Cooldown"
+          htmlFor="fo-cooldown"
+          sub={
+            isDuration(cooldown)
+              ? "How long a quota- or auth-failed account is skipped before it is tried again"
+              : "Use a duration like 5m, 90s or 1h"
+          }
+          control={
+            <input
+              id="fo-cooldown"
+              value={cooldownEdit ?? shortCooldown(routing?.failover.cooldown ?? "")}
+              onFocus={() => setCooldownEdit(routing?.failover.cooldown ?? "")}
+              onBlur={() => setCooldownEdit(null)}
+              onChange={(e) => {
+                const text = e.target.value;
+                setCooldownEdit(text);
+                if (routing && isDuration(text)) res.set({ ...routing, failover: { ...routing.failover, cooldown: text } });
+              }}
+              placeholder="5m"
+              className={`field w-24 mono text-right ${isDuration(cooldown) ? "" : "field--bad"}`}
+            />
+          }
+        />
       </div>
 
       {orderOpen && (
@@ -2288,19 +2299,34 @@ function FillOrderGroup({
   );
 }
 
-/** A setting's name and what it does, beside its control. */
-function SettingLabel({ title, sub, htmlFor }: { title: string; sub: string; htmlFor?: string }) {
+/** A setting as one block: its name and its control on one row (the control
+ *  at the right edge), what it does under the name. */
+function Setting({
+  title,
+  sub,
+  htmlFor,
+  control,
+}: {
+  title: string;
+  sub: string;
+  /** The id of the setting's own input, so its name is that input's label. */
+  htmlFor?: string;
+  control: ReactNode;
+}) {
   return (
-    <span className="row-main">
-      {htmlFor ? (
-        <label className="row-title" htmlFor={htmlFor}>
-          {title}
-        </label>
-      ) : (
-        <span className="row-title">{title}</span>
-      )}
-      <span className="row-sub block whitespace-normal">{sub}</span>
-    </span>
+    <div className="setting">
+      <div className="setting-head">
+        {htmlFor ? (
+          <label className="row-title" htmlFor={htmlFor}>
+            {title}
+          </label>
+        ) : (
+          <span className="row-title">{title}</span>
+        )}
+        <div className="setting-ctrl">{control}</div>
+      </div>
+      <p className="setting-desc">{sub}</p>
+    </div>
   );
 }
 
