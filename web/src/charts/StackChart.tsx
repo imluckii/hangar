@@ -1,4 +1,4 @@
-import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, axisTop } from "./scale";
 import { areaPath, sampledPath, smoothPath } from "./smooth";
@@ -121,6 +121,9 @@ const StackedLayer = memo(function StackedLayer({ layer, draw, exits }: {
 
   const mounted = useRef(false);
   const initialDraw = useRef(draw);
+  /** The morphs in flight, and the shapes they are flying to. */
+  const flights = useRef<(() => void)[]>([]);
+  const flyingTo = useRef<string[] | null>(null);
   useLayoutEffect(() => {
     const group = node.current;
     if (!group) return;
@@ -128,19 +131,32 @@ const StackedLayer = memo(function StackedLayer({ layer, draw, exits }: {
     const first = !mounted.current;
     mounted.current = true;
     const targets = layerPaths(layer);
+    // The layer is a new object on every render of the page. A render that
+    // lands while the paths are still moving toward these same shapes (the
+    // period's delta arrives as they settle) must not start the morph over
+    // from its current pose: that stretched its last few percent across
+    // another whole morph, after everything else had landed.
+    const toward = flyingTo.current;
+    if (!first && toward && targets.every((d, i) => d === toward[i])) return;
+    flyingTo.current = targets;
+    for (const cancel of flights.current) cancel();
     const flat = flatPaths(layer);
-    const cancels = [...group.querySelectorAll('path')].map((path, i) => {
+    flights.current = [...group.querySelectorAll('path')].map((path, i) => {
       const from = path.getAttribute('d') ?? flat[i];
       const target = targets[i];
-      if (from === target) return;
+      if (from === target) return () => {};
       if (first && initialDraw.current || reducedMotion() || group.closest('.hidden')) {
         path.setAttribute('d', target);
-        return;
+        return () => {};
       }
       return movePath(path, shape(from), shape(target));
     });
-    return () => { for (const cancel of cancels) cancel?.(); };
   }, [layer]);
+  useEffect(() => () => {
+    flyingTo.current = null;
+    for (const cancel of flights.current) cancel();
+    flights.current = [];
+  }, []);
 
   return (
     <g ref={setLayer} data-stack-series="">

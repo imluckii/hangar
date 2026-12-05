@@ -557,6 +557,9 @@
     min-width: 0;
     max-width: 100%;
     white-space: nowrap;
+    /* the card's own surface: a chip that FLIPs past its neighbour (a metric
+       change re-orders the key) covers it instead of printing over it */
+    background: var(--color-card);
   }
   /* on a phone the key is one run of chips that never wraps. In a head
      row that scrolls itself it keeps its natural width; alone in a card's
@@ -2070,7 +2073,8 @@
     height: 100%;
     border-radius: inherit;
     transform-origin: left;
-    transition: transform 440ms var(--spring-snappy, var(--ease-out));
+    /* one data change is one wave: the bars land with the 300ms morph, not after it */
+    transition: transform 300ms var(--spring-snappy, var(--ease-out));
   }
   @starting-style {
     .pctbar > i, .gapbar > i, .rk-track > i { transform: scaleX(0) !important; }

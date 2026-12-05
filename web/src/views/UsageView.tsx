@@ -1122,8 +1122,8 @@ const Body = memo(function Body({
       {chartStacks.map((st, i) => <LegendChip key={`${groupBy}:${st.key}`} series={st} value={legendTotals[i]} format={metric === "requests" ? wholeNumber : valueFmt} />)}
     </div>
   );
-  const legendKey = `${windowKey}:${groupBy}:${metric}`;
-  const shownLegend = <AfterRangeChange change={legendKey}>{chartLegend}</AfterRangeChange>;
+  /* The key changes with the chart, in the same commit: its values count up
+     and its chips FLIP while the paths morph, so one change is one wave. */
 
   const cumulativeNote = cumulative && !chartEmpty ? (
     <p className="legend-note">
@@ -1275,7 +1275,7 @@ const Body = memo(function Body({
           </div>
           <div ref={chartHeadFade} className={`chart-head-row${narrow ? " chart-head-row--scroll" : ""}`}>
             {narrow && groupByControl}
-            {chartReady && chartData.kind === "ready" ? shownLegend : <SkLine wide />}
+            {chartReady && chartData.kind === "ready" ? chartLegend : <SkLine wide />}
           </div>
           {cumulativeNote}
           {narrow && (
@@ -1313,7 +1313,6 @@ const Body = memo(function Body({
         )}
       </div>
 
-      <AfterRangeChange change={windowKey}>
       {/* 3 + 4 · reliability beside quota: one column ratio for every pair
           on the page, both columns ending on one line. */}
       <div className="duo">
@@ -1439,25 +1438,9 @@ const Body = memo(function Body({
         </>
       ) : <Skeleton rows={4} className="mt-3" />}
       </div>
-      </AfterRangeChange>
     </div>
   );
 });
-
-function AfterRangeChange({ change, children }: { change: string; children: ReactNode }) {
-  const [shown, setShown] = useState(change);
-  const last = useRef(children);
-  const settled = shown === change || reducedMotion();
-  useLayoutEffect(() => {
-    if (settled) last.current = children;
-  }, [children, settled]);
-  useEffect(() => {
-    if (settled) return;
-    const timer = window.setTimeout(() => setShown(change), DATA_MORPH_MS);
-    return () => window.clearTimeout(timer);
-  }, [change, settled]);
-  return settled ? children : last.current;
-}
 
 function LegendChip({ series, value, format }: { series: Stack; value: number; format: (value: number) => string }) {
   const ref = useFlipPosition<HTMLSpanElement>();
