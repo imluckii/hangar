@@ -360,14 +360,17 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
   return (
     <div className="view">
       <h1 className="sr-only">Live</h1>
-      {/* one light row: search, status, the transport control */}
-      <div className="live-bar flex items-center gap-2">
+      {/* the controls: a 320px search, All | Errors, the pause, then the
+          three filters. One row on a wide desk; on a phone the search has
+          the first row, All | Errors and the pause the second, the filters
+          a chip row of their own (see .live-controls). */}
+      <div className="live-controls">
         <SearchField
           value={search}
           onChange={setSearch}
           placeholder="Search"
           ariaLabel="Search model or environment"
-          className="flex-1 min-w-0"
+          className="live-search"
         />
         <Segmented
           ariaLabel="Status"
@@ -387,42 +390,44 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
         >
           <Glyph name={paused ? "play" : "pause"} />
         </button>
+
+        {/* the filters: bordered buttons after the pause, each opening its
+            own list (a dot for the provider on show, a glyph for the rest).
+            One row on a wide desk; their own rows below (see .live-filters) */}
+        <div className="live-filters">
+          <MenuButton
+            ariaLabel="Provider"
+            lead={<Dot color={providerFilter ? providerColor(providerFilter) : "var(--color-ink-3)"} />}
+            faceLabel={providerFilter ? providerLabel(providerFilter) : "All providers"}
+            items={[{ value: "", label: "All providers" }, ...providersInFeed.map((p) => ({ value: p, label: providerLabel(p) }))]}
+            value={providerFilter ?? ""}
+            onChange={(v) => setProviderFilter(v === "" ? null : v)}
+          />
+          <MenuButton
+            ariaLabel="Environment"
+            lead={<Glyph name="key" />}
+            width={230}
+            items={[
+              { value: "", label: "All environments" },
+              ...envsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: displayKeyName(a) })),
+            ]}
+            value={envFilter ?? ""}
+            onChange={(v) => setEnvFilter(v === "" ? null : v)}
+          />
+          <MenuButton
+            ariaLabel="Model"
+            lead={<Glyph name="layers" />}
+            width={260}
+            items={[
+              { value: "", label: "All models" },
+              ...modelsInFeed.filter((m): m is string => Boolean(m)).map((m) => ({ value: m, label: m })),
+            ]}
+            value={modelFilter ?? ""}
+            onChange={(v) => setModelFilter(v === "" ? null : v)}
+          />
+        </div>
       </div>
 
-      {/* the filters: bordered buttons in a row above the table, each opening
-          its own list (a dot for the provider on show, a glyph for the rest) */}
-      <div className="live-filters">
-        <MenuButton
-          ariaLabel="Provider"
-          lead={<Dot color={providerFilter ? providerColor(providerFilter) : "var(--color-ink-3)"} />}
-          faceLabel={providerFilter ? providerLabel(providerFilter) : "All providers"}
-          items={[{ value: "", label: "All providers" }, ...providersInFeed.map((p) => ({ value: p, label: providerLabel(p) }))]}
-          value={providerFilter ?? ""}
-          onChange={(v) => setProviderFilter(v === "" ? null : v)}
-        />
-        <MenuButton
-          ariaLabel="Environment"
-          lead={<Glyph name="key" />}
-          width={230}
-          items={[
-            { value: "", label: "All environments" },
-            ...envsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: displayKeyName(a) })),
-          ]}
-          value={envFilter ?? ""}
-          onChange={(v) => setEnvFilter(v === "" ? null : v)}
-        />
-        <MenuButton
-          ariaLabel="Model"
-          lead={<Glyph name="layers" />}
-          width={260}
-          items={[
-            { value: "", label: "All models" },
-            ...modelsInFeed.filter((m): m is string => Boolean(m)).map((m) => ({ value: m, label: m })),
-          ]}
-          value={modelFilter ?? ""}
-          onChange={(v) => setModelFilter(v === "" ? null : v)}
-        />
-      </div>
       {/* the status line belongs with the log under it: close below the
           controls and close above the card */}
       <RecentLine events={merged} />
@@ -447,7 +452,7 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
       {events === null ? (
         <div className="stack--tight flex flex-col gap-2">
           {Array.from({ length: 8 }, (_, i) => (
-            <Skeleton key={i} h={40} />
+            <Skeleton key={i} rows={1} />
           ))}
         </div>
       ) : shown.length === 0 ? (
@@ -471,10 +476,10 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
             <span role="columnheader">Time</span>
             <span role="columnheader" className="min-w-0 text-left">Model</span>
             <span role="columnheader" className="min-w-0 text-left">Environment</span>
-            <span role="columnheader" className="text-right">Tokens</span>
-            <span role="columnheader" className="text-right">TTFT</span>
-            <span role="columnheader" className="text-right">Latency</span>
-            <span role="columnheader" className="text-right">Status</span>
+            <span role="columnheader" className="feed-num">Tokens</span>
+            <span role="columnheader" className="feed-num">TTFT</span>
+            <span role="columnheader" className="feed-num">Latency</span>
+            <span role="columnheader" className="feed-status">Status</span>
           </div>
           {shown.slice(0, rowLimit).map((e, i) => {
             const prev = shown[i - 1];
@@ -603,9 +608,10 @@ function pillTone(e: RequestEvent): "ok" | "warn" | "bad" | "mute" {
   return "ok";
 }
 
-/** One request. Always the compact row: a single ledger line when the
- *  column is wide, two lines on a phone. The model is called by its tail
- *  code, after its provider's dot; the key it came in on is named. */
+/** One request: a single ledger line when the card is wide, two lines when
+ *  it is not. The model is called by its tail code after its provider's dot
+ *  (by its whole name on a phone's first line); the key it came in on is
+ *  named. A plain answer (a 2xx) is plain text; anything else is a pill. */
 function TowerRow({ e }: { e: RequestEvent }) {
   const bad = isFailure(e);
   const cancelled = e.error_kind === "cancel" || e.status === 499;
@@ -616,18 +622,18 @@ function TowerRow({ e }: { e: RequestEvent }) {
   const provider = providerLabel(e.provider);
   const kind = e.error_kind || "";
   const statusText = kind && kind !== "cancel" ? `${e.status} ${kind}` : String(e.status);
-  const pill = <span className={`pill pill--${pillTone(e)}`}>{statusText}</span>;
-  const model = (
-    <>
-      <Dot color={providerColor(e.provider)} />
-      <TailCode>
-        <span className="text-ink">{tailCode(e.model)}</span>
-      </TailCode>
-      <span className="text-ink-2 min-w-0" title={e.model}>
-        {e.model}
-      </span>
-      <span className="sr-only">{provider}</span>
-    </>
+  const tone = pillTone(e);
+  // a bordered "200" on every row was noise: only what wants a look is a pill
+  const status =
+    tone === "ok" ? (
+      <span className="ledger-status">{statusText}</span>
+    ) : (
+      <span className={`pill pill--${tone}`}>{statusText}</span>
+    );
+  const dot = <Dot color={providerColor(e.provider)} />;
+  const env = displayKeyName(e.key_name);
+  const latency = (
+    <span style={{ color: slow ? "var(--color-warn)" : undefined }}>{fmtMs(e.latency_ms)}</span>
   );
 
   return (
@@ -638,29 +644,46 @@ function TowerRow({ e }: { e: RequestEvent }) {
     >
       {/* wide: the ledger line */}
       <div role="row" className="feed-grid feed-cols w-full text-footnote tnum">
-        <span role="cell" className="text-caption text-ink-3 whitespace-nowrap">{rowClock(e)}</span>
-        <span role="cell" className="min-w-0 flex items-center gap-2">{model}</span>
-        <span role="cell" className="min-w-0 text-ink-2">{displayKeyName(e.key_name)}</span>
-        <span role="cell" className="text-right text-ink-2">{tokenText}</span>
-        <span role="cell" className="text-right text-ink-3">{ttft}</span>
-        <span role="cell" className="text-right" style={{ color: slow ? "var(--color-warn)" : "var(--color-ink-2)" }}>
-          {fmtMs(e.latency_ms)}
+        <span role="cell" className="feed-time">{rowClock(e)}</span>
+        <span role="cell" className="feed-model min-w-0 flex items-center gap-2">
+          {dot}
+          <TailCode>
+            <span className="text-ink">{tailCode(e.model)}</span>
+          </TailCode>
+          <span className="text-ink-2 min-w-0" title={e.model}>
+            {e.model}
+          </span>
+          <span className="sr-only">{provider}</span>
         </span>
-        <span role="cell" className="text-right">{pill}</span>
+        {/* a name is never cut: it wraps inside its column (40px rows hold
+            every name the feed carries) */}
+        <span role="cell" className="feed-env min-w-0 text-ink-2" title={env}>
+          {env}
+        </span>
+        <span role="cell" className="feed-num text-ink-2">{tokenText}</span>
+        <span role="cell" className="feed-num text-ink-3">{ttft}</span>
+        <span role="cell" className="feed-num text-ink-2">{latency}</span>
+        <span role="cell" className="feed-status">{status}</span>
       </div>
 
-      {/* narrow: two lines — the model and its status, then the rest */}
-      <div className="feed-compact w-full min-w-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-caption text-ink-3 shrink-0 tnum">{rowClock(e)}</span>
-          {model}
-          <span className="ml-auto pl-2 shrink-0">{pill}</span>
+      {/* narrow: two lines — the time, the dot, the model and its status;
+          then the tail code, the environment and the figures */}
+      <div className="feed-compact w-full">
+        <div className="feed-line">
+          <span className="feed-time">{rowClock(e)}</span>
+          {dot}
+          <span className="feed-model" title={e.model}>
+            {e.model}
+            <span className="sr-only">{provider}</span>
+          </span>
+          <span className="feed-status">{status}</span>
         </div>
-        <div className="flex items-center gap-x-3 flex-wrap gap-y-0.5 mt-1 text-caption text-ink-3 tnum min-w-0">
-          <span className="text-ink-2">{displayKeyName(e.key_name)}</span>
-          <span className="shrink-0">{tokenText} tok</span>
-          <span className="shrink-0">{fmtMs(e.latency_ms)}</span>
-          <span className="shrink-0">TTFT {ttft}</span>
+        <div className="feed-meta">
+          <TailCode>{tailCode(e.model)}</TailCode>
+          <span title={env}>{env}</span>
+          <span>{tokenText} tok</span>
+          <span>TTFT {ttft}</span>
+          <span>{latency}</span>
         </div>
       </div>
     </div>
