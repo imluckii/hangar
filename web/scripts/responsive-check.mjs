@@ -2,7 +2,7 @@
 /**
  * Responsive check for the Hangar panel (a built `web/dist`).
  *
- * Loads Usage, Insights, Settings and Live at eight viewport sizes (Android
+ * Loads Usage, Insights, Settings and Live at nine viewport sizes (Android
  * user agent, touch and mobile emulation up to 1024 wide) through the local
  * preview proxy, measures what a person would see, and writes one summary
  * table plus a viewport shot and a full-page shot per view.
@@ -46,7 +46,11 @@
  *     row, the plan-limit grid (5 / 3+2 / 1 per row), at most two quiet
  *     lines in a plan window, Routing settings near 64px, one height for a
  *     section head's actions, Live's controls on one row from 1024, 2xx as
- *     plain text, a sticky column header and 40px ledger rows.
+ *     plain text, a sticky column header and 40px ledger rows. Two rules
+ *     hold on every page: a KPI caption never drops a line that qualifies
+ *     its figure (only the "Today ..." lines may go, and every line stays
+ *     in the card's tooltip), and a row that scrolls sideways fades its
+ *     right edge exactly while more of it is out of view.
  *
  * It also photographs the interactive states at 412 and 1440 (range picker,
  * calendar, Group by, Cumulative, a touch scrub on the chart, a Settings
@@ -77,6 +81,7 @@ const SHELL_ROOTS = ["/root/.t3/tools/chrome-headless-shell", "/root/.cache/ms-p
 
 const ALL_SIZES = [
   [360, 800],
+  [390, 844],
   [412, 915],
   [915, 412],
   [768, 1024],
@@ -240,7 +245,32 @@ const audit = ({ view, phone, plotLimit }) => {
       const orphan = counts.some((n, i) => n === 1 && !(i === 0 && leadFirst && counts.length > 1));
       T("KPI strip: no orphan card", !orphan && leadFirst, counts.join("+"));
       const small = inView(".kpi-grid > .kpi:not(.kpi--lead)");
-      if (phone && small.length) T("KPI card about 88px", small.every((c) => Math.abs(c.getBoundingClientRect().height - 88) <= 1.5), round(small[0].getBoundingClientRect().height));
+      // 88px with one caption line; 102 when a line that qualifies the
+      // figure had to wrap (it never drops)
+      if (phone && small.length) {
+        const near = (h, want) => Math.abs(h - want) <= 1.5;
+        T("KPI card about 88px", small.every((c) => near(c.getBoundingClientRect().height, 88) || near(c.getBoundingClientRect().height, 102)), small.map((c) => Math.round(c.getBoundingClientRect().height)).join("+"));
+      }
+      // a caption drops only its secondary ("Today ...") lines, and the
+      // card's tooltip carries every line, the dropped ones included
+      let dropped = 0;
+      let wrong = 0;
+      let untipped = 0;
+      for (const card of inView(".kpi-grid > .kpi")) {
+        const cap = card.querySelector(".kpi-cap");
+        if (!cap) continue;
+        for (const item of cap.children) {
+          if (!shown(item)) {
+            dropped += 1;
+            if (!item.hasAttribute("data-secondary")) wrong += 1;
+          }
+          if (item.textContent.trim() && !(card.getAttribute("title") ?? "").includes(item.textContent.trim().replace(/\s+/g, " "))) untipped += 1;
+        }
+      }
+      if (inView(".kpi-grid > .kpi .kpi-cap").length) {
+        T("KPI caption: only Today lines drop", wrong === 0, `${dropped} dropped, ${wrong} qualifying`);
+        T("KPI tooltip carries every caption line", untipped === 0, `${untipped} missing`);
+      }
     }
     const plot = inView(".chart-fill")[0];
     if (plot) {
@@ -374,6 +404,12 @@ const audit = ({ view, phone, plotLimit }) => {
         const filters = controls.querySelector(".live-filters")?.getBoundingClientRect();
         const ok = search && filters && filters.top >= search.bottom && h <= 44 * 3 + 16 + 1;
         T("search, then All|Errors + pause, then the filter chips", ok, round(h));
+        // the three chips (no filter set) hold one row without scrolling:
+        // a label and a chevron each, 40px tall
+        const row = controls.querySelector(".live-filters");
+        const chips = row ? [...row.querySelectorAll(".menu-btn")] : [];
+        const anatomy = chips.length === 3 && chips.every((c) => c.querySelectorAll("svg").length === 1 && Math.abs(c.getBoundingClientRect().height - 40) <= 1);
+        T("three filter chips, label + chevron, 40px, one row", anatomy && row.scrollWidth <= row.clientWidth + 1, chips.map((c) => Math.round(c.getBoundingClientRect().width)).join("+"));
       }
     }
     // 2xx is plain text; anything else a pill
@@ -384,7 +420,13 @@ const audit = ({ view, phone, plotLimit }) => {
     if (rows.length) {
       const hs = rows.slice(0, 20).map((r) => r.getBoundingClientRect().height);
       const avg = hs.reduce((a, b) => a + b, 0) / hs.length;
-      if (vw < 400) T("ledger row about 64px", avg <= 64 + 8, round(avg));
+      // under 400 a row is two lines (64px); a second line too long for the
+      // card wraps, so the row in the middle of the feed is the measure
+      if (vw < 400) {
+        const sorted = [...hs].sort((a, b) => a - b);
+        const median = sorted[Math.floor(sorted.length / 2)];
+        T("ledger row about 64px (the middle row)", Math.abs(median - 64) <= 6, `${round(median)} (${round(avg)} average)`);
+      }
       else if (vw >= 1024) T("ledger row 40px", hs.every((h) => Math.abs(h - 40) <= 1.5), `${round(Math.min(...hs))}-${round(Math.max(...hs))}`);
       // the numeric columns sit over their headers, on the right
       const head = inView(".ledger-head")[0];
@@ -396,6 +438,13 @@ const audit = ({ view, phone, plotLimit }) => {
         T("numeric columns right-aligned under their headers", Boolean(ok), `${nums.length} columns`);
       }
     }
+  }
+  // a row that scrolls sideways fades its right edge while more of it is
+  // out of view, and only then
+  const faders = [...document.querySelectorAll("[data-scroll-fade]")].filter(shown);
+  if (faders.length) {
+    const wrong = faders.filter((row) => row.scrollWidth - row.clientWidth - row.scrollLeft > 1 !== row.hasAttribute("data-more-right")).length;
+    T(`scroll fades mark only a cut edge (${faders.length} rows)`, wrong === 0, `${faders.filter((row) => row.hasAttribute("data-more-right")).length} fading`);
   }
   out.targets = targets;
 
@@ -623,6 +672,22 @@ for (const [w, h] of sizes) {
       const stem = `${SHOT_DIR}/${name}-${w}x${h}`;
       await page.screenshot({ path: `${stem}.png`, fullPage: false, animations: "disabled" });
       await page.screenshot({ path: `${stem}-full.png`, fullPage: true, animations: "disabled" });
+      // the fade leaves at the end of the row: scroll the first fading chip
+      // row to its end and read the mark again
+      const fadeEnd = await page
+        .evaluate(async () => {
+          const row = document.querySelector('.view-host:not(.hidden) [data-more-right]');
+          if (!row) return null;
+          row.scrollLeft = row.scrollWidth;
+          await new Promise((r) => setTimeout(r, 250));
+          const gone = !row.hasAttribute("data-more-right");
+          const cs = getComputedStyle(row);
+          const mask = cs.maskImage || cs.webkitMaskImage || "none";
+          row.scrollLeft = 0;
+          return { gone, mask: mask === "none" };
+        })
+        .catch(() => null);
+      if (fadeEnd) m.targets.push({ name: "fade leaves at the end of the row", ok: fadeEnd.gone && fadeEnd.mask, value: `${fadeEnd.gone}/${fadeEnd.mask}` });
       if (phone) {
         // the page scrolled: the top bar and the tab strip stay pinned, and
         // together still take at most 88px
