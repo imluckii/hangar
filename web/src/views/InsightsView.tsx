@@ -73,8 +73,11 @@ export default function InsightsView({
   const [nonce, setNonce] = useState(0);
   /** "Try 30 days again": that one read gets no fallback. */
   const insist = useRef(false);
+  /** The reply on screen, for a read that lands between renders. */
   const shown = useRef<Loaded | null>(null);
-  shown.current = current;
+  useEffect(() => {
+    shown.current = current;
+  }, [current]);
 
   useEffect(() => {
     if (!active) return;

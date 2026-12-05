@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
-import { Brand, Glyph, KebabMenu, Switch, useNarrow } from "./components/ui";
+import { Brand, Glyph, KebabMenu, Switch } from "./components/ui";
+import { useNarrow } from "./useNarrow";
 import { RangePicker } from "./components/RangePicker";
 import { fmtInt } from "./lib/format";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";

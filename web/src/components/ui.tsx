@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 import { Sparkline } from "../charts/Sparkline";
@@ -96,22 +96,6 @@ export function Brand({ size = 22 }: { size?: number }) {
  */
 export function Dot({ color, className = "" }: { color: string; className?: string }) {
   return <i className={`dot ${className}`} style={{ background: color }} aria-hidden="true" />;
-}
-
-/* ---------- the viewport ---------- */
-
-const NARROW = "(max-width: 639px)";
-const subscribeNarrow = (onChange: () => void) => {
-  const mq = window.matchMedia(NARROW);
-  mq.addEventListener("change", onChange);
-  return () => mq.removeEventListener("change", onChange);
-};
-
-/** True while the viewport is under 640px wide (a phone in the hand),
- *  following it live. What cannot be a container query (how many rows a
- *  list shows, which controls a card head carries) reads this. */
-export function useNarrow(): boolean {
-  return useSyncExternalStore(subscribeNarrow, () => window.matchMedia(NARROW).matches, () => false);
 }
 
 /* ---------- type helpers ---------- */
