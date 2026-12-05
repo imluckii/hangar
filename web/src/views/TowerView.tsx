@@ -5,6 +5,7 @@ import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, providerLabel, tailCode } from "../lib/palette";
 import { Dot, Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton, TailCode } from "../components/ui";
 import { displayKeyName } from "../lib/identity";
+import { useScrollFade } from "../useScrollFade";
 import { EASE_OUT, canAnimate, currentTranslateY, reducedMotion, scrollAtLastPaint, scrollSettled, useFlowPresence } from "../lib/motion";
 import type { FeedLamp } from "../App";
 
@@ -100,6 +101,8 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
   /** The environment is the key a request came in on. */
   const [envFilter, setEnvFilter] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState<string | null>(null);
+  /** The filter row's right edge fades while more chips wait past it. */
+  const filtersFade = useScrollFade<HTMLDivElement>();
   const [search, setSearch] = useState("");
   /** Bumped by Reconnect to tear down the old stream and open a fresh one. */
   const [attempt, setAttempt] = useState(0);
@@ -391,21 +394,21 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
           <Glyph name={paused ? "play" : "pause"} />
         </button>
 
-        {/* the filters: bordered buttons after the pause, each opening its
-            own list (a dot for the provider on show, a glyph for the rest).
-            One row on a wide desk; their own rows below (see .live-filters) */}
-        <div className="live-filters">
+        {/* the three filters after the pause, one anatomy each: a label and
+            a chevron. The label is the noun (Providers, Environments, Models)
+            until that filter is set, then the value on show. The row is one
+            line at every width and fades its right edge when it scrolls. */}
+        <div className="live-filters" ref={filtersFade}>
           <MenuButton
             ariaLabel="Provider"
-            lead={<Dot color={providerFilter ? providerColor(providerFilter) : "var(--color-ink-3)"} />}
-            faceLabel={providerFilter ? providerLabel(providerFilter) : "All providers"}
+            faceLabel={providerFilter ? providerLabel(providerFilter) : "Providers"}
             items={[{ value: "", label: "All providers" }, ...providersInFeed.map((p) => ({ value: p, label: providerLabel(p) }))]}
             value={providerFilter ?? ""}
             onChange={(v) => setProviderFilter(v === "" ? null : v)}
           />
           <MenuButton
             ariaLabel="Environment"
-            lead={<Glyph name="key" />}
+            faceLabel={envFilter ? displayKeyName(envFilter) : "Environments"}
             width={230}
             items={[
               { value: "", label: "All environments" },
@@ -416,7 +419,7 @@ export default function TowerView({ onLamp }: { onLamp?: (lamp: FeedLamp) => voi
           />
           <MenuButton
             ariaLabel="Model"
-            lead={<Glyph name="layers" />}
+            faceLabel={modelFilter ? modelFilter : "Models"}
             width={260}
             items={[
               { value: "", label: "All models" },

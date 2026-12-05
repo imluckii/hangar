@@ -12,6 +12,7 @@ import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/pa
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
 import { Dot, Empty, Failed, Fold, Glyph, KpiCard, MenuButton, Notice, QuotaWindowRow, RankRow, Segmented, Skeleton, Switch } from "../components/ui";
 import { useNarrow } from "../useNarrow";
+import { useScrollFade } from "../useScrollFade";
 import { FALLBACK_RANGE, failureNote, isThirtyDays, isTimeout } from "../resilience";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
@@ -493,6 +494,10 @@ function Body({
   // a phone in the hand shows fewer whole rows, and the chart's controls on
   // their own lines
   const narrow = useNarrow();
+  // the two chip rows that scroll on a phone (the main chart's head and the
+  // Reliability chart's key) fade their right edge while more is past it
+  const chartHeadFade = useScrollFade<HTMLDivElement>();
+  const speedLegendFade = useScrollFade<HTMLDivElement>();
   // a section draws on the rows its own sub-query brought; until they
   // arrive (or if they never do) it shows its own state, not another's zeros
   const rows = (name: PartName): Row[] => (parts[name].kind === "ready" ? parts[name].value : []);
@@ -1088,7 +1093,7 @@ function Body({
                   </span>
                 )}
                 {today && (
-                  <span title="Tokens so far today (UTC day)">
+                  <span data-secondary title="Tokens so far today (UTC day)">
                     Today {fmtCompact(today.tokens_in + today.tokens_out)}
                   </span>
                 )}
@@ -1106,7 +1111,9 @@ function Body({
             caption={
               <>
                 {today && (
-                  <span title="Requests so far today (UTC day)">Today {fmtInt(today.requests)}</span>
+                  <span data-secondary title="Requests so far today (UTC day)">
+                    Today {fmtInt(today.requests)}
+                  </span>
                 )}
                 {summary && <span title="Requests in the last minute">{fmtInt(summary.requests_per_minute)} req/min</span>}
               </>
@@ -1158,7 +1165,9 @@ function Body({
               <>
                 <span>{fmtPct(totals.errors, totals.requests, 1)} of requests</span>
                 {today && (
-                  <span title="Errors so far today (UTC day)">Today {fmtInt(today.errors)}</span>
+                  <span data-secondary title="Errors so far today (UTC day)">
+                    Today {fmtInt(today.errors)}
+                  </span>
                 )}
               </>
             }
@@ -1190,7 +1199,7 @@ function Body({
               />
             </div>
           </div>
-          <div className={`chart-head-row${narrow ? " chart-head-row--scroll" : ""}`}>
+          <div ref={chartHeadFade} className={`chart-head-row${narrow ? " chart-head-row--scroll" : ""}`}>
             {narrow && groupByControl}
             {chartData.kind === "ready" ? chartLegend : <SkLine wide />}
           </div>
@@ -1264,7 +1273,7 @@ function Body({
                   </div>
                   {/* the key, same row style as the Usage chart's: the plot
                       below keeps the whole card width for its lines */}
-                  <div className={`legend${narrow ? " legend--scroll" : ""}`}>
+                  <div ref={speedLegendFade} className={`legend${narrow ? " legend--scroll" : ""}`}>
                     {speedLines.map((line) => {
                       const measured = line.values.some((v) => typeof v === "number" && Number.isFinite(v));
                       return (

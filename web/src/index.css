@@ -864,27 +864,11 @@
       margin: auto calc(-1 * var(--kpi-x)) 0;
     }
   }
-  /* a card too narrow for its captions keeps the first line whole rather
-     than growing a second (or third): a small card with under 150px of
-     room shows one caption, a hero whose words have under 250px shows two.
-     What drops off is on the desk, and in each line's tooltip. */
-  @container kpi (width < 150px) {
-    .kpi:not(.kpi--lead) .kpi-cap > span:nth-child(n + 2) {
-      display: none;
-    }
-  }
-  @container view (width < 984px) {
-    @container kpi (width < 250px) {
-      .kpi--lead .kpi-cap > span:nth-child(n + 3) {
-        display: none;
-      }
-    }
-    @container kpi (width < 140px) {
-      .kpi--lead .kpi-cap > span:nth-child(n + 2) {
-        display: none;
-      }
-    }
-  }
+  /* A caption never drops a line that qualifies its figure. On a phone,
+     where a card has one caption line (two on the hero), the KpiCaption
+     component hides the secondary lines first (those marked
+     `data-secondary`, the "Today ..." ones) when the caption would wrap;
+     they stay in the card's tooltip. */
 
   /* a chart card: its head, its key, its plot, all on one padding */
   .chart-card {
@@ -2770,6 +2754,14 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
+  /* a row that scrolls sideways: its right edge fades while more of it is
+     out of view (the useScrollFade hook sets the mark), and nothing fades
+     at the end of the row */
+  [data-more-right] {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+  }
+
   /* the controls. A desk wide enough (1024 and up) keeps one row: a 320px
      search, All | Errors, pause, then the three filters. Narrower, the
      filters take their own row under the search; on a phone the search has
@@ -2799,13 +2791,24 @@
     min-width: 0;
     max-width: 100%;
   }
-  /* the filters: bordered icon-and-text buttons, each opening its list.
-     A name is never cut inside its button. */
+  /* the filters: one anatomy each, a label and a chevron (the noun until
+     the filter is set, then the value), opening its own list. A name is
+     never cut inside its button: a row too narrow for all three scrolls,
+     with its right edge fading */
+  .live-filters {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .live-filters::-webkit-scrollbar {
+    display: none;
+  }
   .live-filters .menu-btn {
     height: 32px;
     min-height: 32px;
     max-width: 100%;
+    /* the three nouns hold one row at 360 (328px) with room to spare */
     padding: 0 8px 0 10px;
+    gap: 4px;
     white-space: nowrap;
     text-align: left;
     font-weight: 400;
@@ -2823,13 +2826,10 @@
     .live-filters {
       flex: 1 1 auto;
       flex-wrap: nowrap;
-    }
-    /* the row is short of room for all three names: a button lets its name
-       go before it pushes its neighbour off the row */
-    .live-filters .menu-btn {
       min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
+    }
+    .live-filters .menu-btn {
+      flex: none;
     }
   }
   @media (max-width: 639px) {
@@ -2838,14 +2838,9 @@
     }
     .live-filters {
       flex-wrap: nowrap;
-      /* the chip row runs out to the page's edges and scrolls under them */
+      /* the chip row runs out to the page's edges; past them it scrolls */
       margin-inline: -16px;
       padding-inline: 16px;
-      overflow-x: auto;
-      scrollbar-width: none;
-    }
-    .live-filters::-webkit-scrollbar {
-      display: none;
     }
     .live-filters .menu-btn {
       flex: none;
@@ -2907,10 +2902,19 @@
   .row.ledger-row .feed-compact {
     padding: 2px 0;
   }
-  /* under 400 the two lines get their air: a 64px row */
+  /* under 400 the two lines get their air (a 64px row), and the second
+     line's five items sit close enough to hold it: a tail code, an
+     environment, tokens, TTFT and latency come to about 280px, so the items
+     sit 5px apart and the row keeps 12px of padding (302px for the line) */
   @media (max-width: 399px) {
+    .row.ledger-row {
+      padding-inline: 12px;
+    }
     .row.ledger-row .feed-compact {
       padding: 10px 0;
+    }
+    .feed-meta {
+      gap: 0 5px;
     }
   }
   /* the wide ledger's figures sit over their headers, on the right */
@@ -3559,10 +3563,11 @@
     gap: 12px;
   }
   /* 88px with the card's hairline: 6 + a 14px label + 2 + a 24px figure
-     + 2 + one 14px caption + a 24px sparkline */
+     + 2 + one 14px caption + a 24px sparkline. The caption's items sit 8px
+     apart, so two figures ("TTFT 47ms", "Speed 62/s") hold one line */
   .kpi {
-    --kpi-x: 12px;
-    padding: 6px 12px 0;
+    --kpi-x: 10px;
+    padding: 6px 10px 0;
   }
   .kpi-label {
     line-height: 14px;
@@ -3574,6 +3579,7 @@
     line-height: 24px;
   }
   .kpi-cap {
+    gap: 0 8px;
     margin: 2px 0 0;
     line-height: 14px;
   }
@@ -3610,6 +3616,27 @@
   }
   .kpi-grid > .sk.kpi--lead {
     min-height: 96px;
+  }
+  /* the narrowest phones (under 380): the hero is 88px, the grid gaps 10px
+     and the caption's items 6px apart, so a 2x2 card whose caption needs
+     two lines (a line that qualifies the figure never drops) still keeps
+     the strip under 300px */
+  @media (max-width: 379px) {
+    .kpi--lead {
+      min-height: 88px;
+    }
+    .kpi--lead .kpi-figure {
+      line-height: 24px;
+    }
+    .kpi-grid {
+      gap: 10px;
+    }
+    .kpi-grid > .sk.kpi--lead {
+      min-height: 88px;
+    }
+    .kpi-cap {
+      gap: 0 6px;
+    }
   }
   /* the chart card's plot keeps a finger-scroll's height on a phone */
   .chart-phone .chart-fill {
@@ -3664,8 +3691,11 @@
   .strip-btn--icon {
     width: 44px;
   }
+  /* a filter chip is 40px under a coarse pointer (the floor), so three
+     of them hold one row at 360 */
   .live-filters .menu-btn {
-    min-height: 44px;
+    height: 40px;
+    min-height: 40px;
   }
   /* the tab strip stays one 44px row: a 40px tab inside its group's 2px
      padding (40 clears the floor), the group's hairline a shadow so it

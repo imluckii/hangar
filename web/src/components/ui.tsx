@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 import { Sparkline } from "../charts/Sparkline";
+import { useNarrow } from "../useNarrow";
 import { EASE_IN, EASE_OUT, canAnimate, cancelScripts, currentPose, currentTranslateY, reducedMotion } from "../lib/motion";
 
 /*
@@ -628,9 +629,66 @@ function KpiReady({
             </span>
           )}
         </div>
-        {caption && <div className="kpi-cap">{caption}</div>}
+        {caption && <KpiCaption label={label} lines={place ? 2 : 1}>{caption}</KpiCaption>}
       </div>
       {series && <Sparkline values={series} partial={partial} />}
+    </div>
+  );
+}
+
+/**
+ * A KPI card's caption: its quiet lines under the figure. The card's
+ * tooltip carries every line, so each is readable without the room to
+ * stand.
+ *
+ * On a phone a card is one caption line tall (the hero: two). When the
+ * lines would need more than that, the secondary ones go first, those
+ * marked `data-secondary` (the "Today ..." lines). A line that qualifies
+ * the figure never drops: it stays, and the card grows a line if it must.
+ * Anywhere else a caption wraps as it pleases and nothing drops.
+ */
+function KpiCaption({ children, lines, label }: { children: ReactNode; lines: number; label: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const narrow = useNarrow();
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const own = el?.closest<HTMLElement>(".kpi");
+    if (!el || !own) return;
+    const items = [...el.children] as HTMLElement[];
+    // the tooltip: the label and every line, the dropped ones included
+    const text = items.map((c) => (c.textContent ?? "").trim()).filter(Boolean).join(" · ") || (el.textContent ?? "").trim();
+    own.title = text ? `${label} · ${text}` : label;
+    const secondary = items.filter((c) => c.hasAttribute("data-secondary"));
+    if (!secondary.length) return;
+    secondary.forEach((c) => {
+      c.hidden = false;
+    });
+    const used = new Set(items.map((c) => c.offsetTop)).size;
+    if (narrow && used > lines) secondary.forEach((c) => (c.hidden = true));
+  });
+  // a phone turned sideways, a window dragged: the card's width is not a
+  // render, so the caption is read again when the box changes
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const fit = () => {
+      const items = [...el.children] as HTMLElement[];
+      const secondary = items.filter((c) => c.hasAttribute("data-secondary"));
+      if (!secondary.length) return;
+      secondary.forEach((c) => {
+        c.hidden = false;
+      });
+      if (window.matchMedia("(max-width: 639px)").matches && new Set(items.map((c) => c.offsetTop)).size > lines) {
+        secondary.forEach((c) => (c.hidden = true));
+      }
+    };
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [lines]);
+  return (
+    <div ref={ref} className="kpi-cap">
+      {children}
     </div>
   );
 }
