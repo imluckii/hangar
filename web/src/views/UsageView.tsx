@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ApiError, api } from "../api/client";
-import { BOARD_FOLD_TOKENS, BOARD_PEEK_PX, foldBoard, showMore } from "../lib/fold";
+import { api } from "../api/client";
+import { BOARD_FOLD_TOKENS, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
-import { isAll, parseDay, periodName, rangeKey, resolveWindow, sumRows, type Range, type Window } from "../lib/ranges";
+import { isAll, parseDay, periodName, rangeKey, rangeLabel, resolveWindow, sumRows, type Range, type Window } from "../lib/ranges";
 import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
@@ -10,17 +10,14 @@ import { useBox } from "../charts/useMeasure";
 import { useOverlayInterval } from "../charts/overlay";
 import { providerColor, providerLabel, providerOrder, tailCode } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
-import { Dot, Empty, Fold, Glyph, KpiCard, MenuButton, QuotaWindowRow, RankRow, Segmented } from "../components/ui";
+import { Dot, Empty, Failed, Fold, Glyph, KpiCard, MenuButton, Notice, QuotaWindowRow, RankRow, Segmented, Skeleton, Switch, useNarrow } from "../components/ui";
+import { FALLBACK_RANGE, failureNote, isThirtyDays, isTimeout } from "../resilience";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
 
 type Metric = "tokens" | "requests";
 type SpeedMetric = "latency" | "ttft" | "tok/s";
 type GroupBy = "none" | "provider" | "model" | "key" | "account" | "error_kind";
-
-/** How many keys show before "Show all"; the token boards fold by volume
- *  instead (BOARD_FOLD_TOKENS). */
-const KEYS_PREVIEW = 10;
 
 /** Wire row plus the fields the new contract carries but api/types may lag on. */
 type Row = WireRow & { ttft_count?: number };
@@ -32,13 +29,35 @@ interface UsageReply {
   data_start?: number;
 }
 
-interface Loaded {
-  provider: Row[];
-  model: Row[];
-  key: Row[];
-  account: Row[];
-  errorKind: Row[];
-}
+type PartName = "provider" | "model" | "key" | "account" | "errorKind";
+
+/**
+ * Where one sub-query's data is. Every section of the page renders on its
+ * own data the moment that arrives; a sub-query that failed leaves its
+ * section in place with a retry, and everything else keeps what it has.
+ */
+type Part<T> = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "ready"; value: T };
+type Parts = Record<PartName, Part<Row[]>>;
+
+const STILL_LOADING: Part<Row[]> = { kind: "loading" };
+const LOADING: Parts = {
+  provider: STILL_LOADING,
+  model: STILL_LOADING,
+  key: STILL_LOADING,
+  account: STILL_LOADING,
+  errorKind: STILL_LOADING,
+};
+/** The five sub-queries the page is drawn from, and the engine's name for each. */
+const ALL_PARTS: PartName[] = ["provider", "model", "key", "account", "errorKind"];
+const GROUP_OF: Record<PartName, GroupBy> = {
+  provider: "provider",
+  model: "model",
+  key: "key",
+  account: "account",
+  errorKind: "error_kind",
+};
+
+const OFFLINE = "The engine didn’t answer. Try again in a moment";
 
 /** summary() grew today/window_5m; keep the panel compiling against either. */
 type SummaryX = Summary & {
@@ -146,20 +165,39 @@ const KIND_BUCKET: Record<string, string> = {
   transient: "transient",
 };
 
-export default function UsageView({ range, cumulative }: { range: Range; cumulative: boolean }) {
+export default function UsageView({
+  range,
+  cumulative,
+  setCumulative,
+}: {
+  range: Range;
+  cumulative: boolean;
+  setCumulative: (v: boolean) => void;
+}) {
   // the clock ticks: a panel left open must not report yesterday's window.
   // It stops while a menu or a sheet covers the page and ticks once that
   // closes (useOverlayInterval): nothing re-renders under a fixed card.
   const [now, setNow] = useState(() => new Date());
   useOverlayInterval(() => setNow(new Date()), 60_000);
-  // the range is the shell's: Usage and Insights read the same window
-  const win = useMemo(() => resolveWindow(range, now), [range, now]);
 
-  const [data, setData] = useState<Loaded | null>(null);
+  // the range is the shell's: Usage and Insights read the same window. When
+  // a month's series overran the engine's budget the page reads the last 7
+  // days instead (once) and says so; the range itself is not changed.
+  const key = rangeKey(range);
+  const [fallbackFor, setFallbackFor] = useState<string | null>(null);
+  const fallen = fallbackFor === key && isThirtyDays(range);
+  const shownRange: Range = fallen ? FALLBACK_RANGE : range;
+  const win = useMemo(() => resolveWindow(shownRange, now), [shownRange, now]);
+
+  const [parts, setParts] = useState<Parts>(LOADING);
+  const partsRef = useRef<Parts>(LOADING);
+  /** What the sub-queries said about the store, each as it answered: where
+   *  the retained data starts and whether the row cap cut its result. */
+  const meta = useRef<{ start: number; truncated: Partial<Record<PartName, boolean>> }>({ start: 0, truncated: {} });
   const [dataStart, setDataStart] = useState(0);
   const [truncated, setTruncated] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  /** A refresh failed while the last good numbers stayed on screen. */
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [metric, setMetric] = useState<Metric>("tokens");
   const [groupBy, setGroupBy] = useState<"provider" | "model">("provider");
@@ -172,10 +210,14 @@ export default function UsageView({ range, cumulative }: { range: Range; cumulat
   const [summary, setSummary] = useState<SummaryX | null>(null);
   const [prev, setPrev] = useState<Prev | null>(null);
   /** The main chart's draw-in is the page's one reveal and plays once. The
-   *  body remounts on every range change (skeleton, then content), so the
-   *  flag that retires the draw lives here, above that cycle. */
+   *  chart mounts whenever its data arrives, so the flag that retires the
+   *  draw lives here, above that cycle. */
   const [drawn, setDrawn] = useState(false);
   const periodRef = useRef("");
+  /** "Try 30 days again": that one read gets no fallback. */
+  const insist = useRef(false);
+  /** The read in flight; an older one landing late is dropped. */
+  const generation = useRef(0);
 
   // accounts: the first read on mount, then every 30 s, paused while a popup
   // covers the page
@@ -208,8 +250,6 @@ export default function UsageView({ range, cumulative }: { range: Range; cumulat
     };
   }, [loadAccounts]);
 
-  const reload = () => setNonce((n) => n + 1);
-
   // refresh when the tab regains focus — a dashboard left in a background
   // tab should not keep showing numbers from an hour ago
   useEffect(() => {
@@ -218,53 +258,82 @@ export default function UsageView({ range, cumulative }: { range: Range; cumulat
     return () => window.removeEventListener("focus", onFocus);
   }, []);
 
-  // everything the page draws comes from these five queries. The engine
-  // buckets by UTC day, so the panel always asks for HOUR rows and
-  // re-aggregates into the browser's own calendar days client-side.
+  /**
+   * Reads the given sub-queries for the window on screen and files each
+   * answer where it belongs. A section whose data is already on screen keeps
+   * it through a failed refresh (the page then says so once); a section that
+   * never got its data says so itself and offers its own retry.
+   *
+   * The engine buckets by UTC day, so the panel always asks for HOUR rows
+   * and re-aggregates into the browser's own calendar days client-side.
+   */
+  const read = useCallback(
+    async (names: PartName[]) => {
+      const mine = ++generation.current;
+      const q = { from: win.from, to: win.to, bucket: "hour" as const };
+      const answers = await Promise.all(
+        names.map(async (name) => {
+          try {
+            return { name, ok: true as const, reply: await fetchUsage({ ...q, group_by: GROUP_OF[name] }) };
+          } catch (err) {
+            return { name, ok: false as const, err };
+          }
+        }),
+      );
+      if (mine !== generation.current) return; // a newer read supersedes this one
+      // The series themselves ran out of time on a month: read the last 7
+      // days instead, once. Never a loop, and never against an explicit
+      // "again".
+      const seriesTimedOut = answers.some(
+        (a) => !a.ok && isTimeout(a.err) && (a.name === "provider" || a.name === "model"),
+      );
+      if (seriesTimedOut && !fallen && isThirtyDays(range) && !insist.current) {
+        setFallbackFor(key);
+        return;
+      }
+      insist.current = false;
+      const before = partsRef.current;
+      const next = { ...before };
+      let missed: string | null = null;
+      for (const a of answers) {
+        if (a.ok) {
+          next[a.name] = { kind: "ready", value: normalize(a.reply.rows) };
+          meta.current.truncated[a.name] = Boolean(a.reply.truncated);
+          if (a.name === "provider") meta.current.start = a.reply.data_start ?? 0;
+        } else if (before[a.name].kind === "ready") {
+          missed = failureNote(a.err, OFFLINE);
+        } else {
+          next[a.name] = { kind: "failed", message: failureNote(a.err, OFFLINE) };
+        }
+      }
+      partsRef.current = next;
+      setParts(next);
+      setDataStart(meta.current.start);
+      setTruncated(Object.values(meta.current.truncated).some(Boolean));
+      setRefreshError(missed);
+    },
+    [win, fallen, range, key],
+  );
+
   useEffect(() => {
-    let dead = false;
     // A minute tick moves `to` but not the period: refresh quietly instead of
     // flashing a skeleton every 60 seconds.
-    const periodKey = `${rangeKey(range)}|${win.from.getTime()}`;
-    if (periodRef.current !== periodKey) setLoading(true);
-    setError(null);
-    const q = { from: win.from, to: win.to, bucket: "hour" as const };
-    Promise.all([
-      fetchUsage({ ...q, group_by: "provider" }),
-      fetchUsage({ ...q, group_by: "model" }),
-      fetchUsage({ ...q, group_by: "key" }),
-      fetchUsage({ ...q, group_by: "account" }),
-      fetchUsage({ ...q, group_by: "error_kind" }),
-    ])
-      .then(([p, m, k, a, e]) => {
-        if (dead) return;
-        setData({
-          provider: normalize(p.rows),
-          model: normalize(m.rows),
-          key: normalize(k.rows),
-          account: normalize(a.rows),
-          errorKind: normalize(e.rows),
-        });
-        setDataStart(p.data_start ?? 0);
-        setTruncated(Boolean(p.truncated || m.truncated || k.truncated || a.truncated || e.truncated));
-        periodRef.current = periodKey;
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (dead) return;
-        const message = err instanceof ApiError ? err.message : "";
-        setError(message || "The engine didn’t answer. Try again in a moment");
-        // a failed period change must not leave another period's numbers
-        // sitting under the new title
-        if (periodRef.current !== periodKey) setData(null);
-        setLoading(false);
-      });
+    const periodKey = `${rangeKey(shownRange)}|${win.from.getTime()}`;
+    if (periodRef.current !== periodKey) {
+      // a new period: nothing of another period's numbers may stay under it
+      periodRef.current = periodKey;
+      meta.current = { start: 0, truncated: {} };
+      partsRef.current = LOADING;
+      setParts(LOADING);
+      setRefreshError(null);
+    }
+    void read(ALL_PARTS);
     return () => {
-      dead = true;
+      generation.current += 1; // what this read started is no longer wanted
     };
-  }, [win, range, nonce]);
+  }, [win, shownRange, nonce, read]);
 
-  // today strip: one cheap row from summary()
+  // today's figures: one cheap row from summary()
   useEffect(() => {
     let dead = false;
     api
@@ -285,7 +354,7 @@ export default function UsageView({ range, cumulative }: { range: Range; cumulat
   // and it held traffic — otherwise the line is omitted, never guessed.
   useEffect(() => {
     setPrev(null);
-    if (isAll(range)) return; // nothing upstream of "All" to compare with
+    if (isAll(shownRange)) return; // nothing upstream of "All" to compare with
     const end = win.from.getTime();
     const start = end - (win.to.getTime() - end);
     if (dataStart > 0 && dataStart > start) return;
@@ -301,7 +370,7 @@ export default function UsageView({ range, cumulative }: { range: Range; cumulat
           errors: t.errors,
           latencySum: t.latencySum,
           speed: t.latencySum > 0 ? t.out / (t.latencySum / 1000) : null,
-          period: periodName(range, now),
+          period: periodName(shownRange, now),
         });
       })
       .catch(() => {
@@ -310,88 +379,52 @@ export default function UsageView({ range, cumulative }: { range: Range; cumulat
     return () => {
       dead = true;
     };
-  }, [win, range, dataStart, now, nonce]);
+  }, [win, shownRange, dataStart, now, nonce]);
+
+  const reload = () => setNonce((n) => n + 1);
+  /** The month was swapped for a week: read the month again, as asked. */
+  const tryAgain = () => {
+    insist.current = true;
+    setFallbackFor(null);
+    reload();
+  };
+  /** One section's own retry: only what it is missing is read again. */
+  const retryPart = (name: PartName) => void read([name]);
 
   return (
     <div className="view">
       <h1 className="sr-only">Usage</h1>
-      {error && !data ? (
-        <div className="card">
-          <Empty
-            note={error}
-            action={
-              <button type="button" className="btn btn-secondary" onClick={reload}>
-                <Glyph name="retry" />
-                Retry
-              </button>
-            }
-          />
-        </div>
-      ) : loading || !data ? (
-        /* per-card skeletons that mirror the final shapes — no layout jump
-           when the data lands */
-        <div>
-          <h2 className="sec-title mb-2">Overview</h2>
-          <div className="kpi-grid">
-            {Array.from({ length: 5 }, (_, i) => (
-              <div key={i} className={`skeleton kpi-skel${i === 0 ? " kpi--lead" : ""}`} />
-            ))}
-          </div>
-          <div className="skeleton mt-3" style={{ height: 384 }} />
-          <div className="duo">
-            <div className="sec span-7">
-              <h2 className="sec-title mb-2">Reliability</h2>
-              <div className="stack">
-                <div className="skeleton" style={{ height: 372 }} />
-                <div className="skeleton" style={{ height: 120 }} />
-              </div>
-            </div>
-            <div className="sec span-5">
-              <h2 className="sec-title mb-2">Quota</h2>
-              <div className="stack">
-                <div className="skeleton" style={{ height: 128 }} />
-                <div className="skeleton" style={{ height: 128 }} />
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <>
-          {/* a failed refresh keeps the last good numbers on screen */}
-          {error && (
-            <div role="status" className="banner banner--warn mb-4">
-              <Glyph name="alert" />
-              <span className="flex-1 min-w-0">{error}</span>
-              <button type="button" onClick={reload} className="btn btn-secondary btn-sm">
-                Retry
-              </button>
-            </div>
-          )}
-          <Body
-            win={win}
-            range={range}
-            dataStart={dataStart}
-            truncated={truncated}
-            metric={metric}
-            setMetric={setMetric}
-            groupBy={groupBy}
-            setGroupBy={setGroupBy}
-            speedMetric={speedMetric}
-            setSpeedMetric={setSpeedMetric}
-            cumulative={cumulative}
-            data={data}
-            accounts={accounts}
-            accountsError={accountsError}
-            quotaReporters={quotaReporters}
-            keys={keys}
-            models={models}
-            summary={summary}
-            prev={prev}
-            draw={!drawn}
-            onDrawn={() => setDrawn(true)}
-          />
-        </>
+      {fallen && (
+        <Notice fallback action={{ label: "Try 30 days again", onClick: tryAgain }}>
+          30 days took too long, showing the last 7 days
+        </Notice>
       )}
+      {refreshError && <Notice warn action={{ label: "Retry", onClick: reload }}>{refreshError}</Notice>}
+      <Body
+        win={win}
+        range={shownRange}
+        dataStart={dataStart}
+        truncated={truncated}
+        metric={metric}
+        setMetric={setMetric}
+        groupBy={groupBy}
+        setGroupBy={setGroupBy}
+        speedMetric={speedMetric}
+        setSpeedMetric={setSpeedMetric}
+        cumulative={cumulative}
+        setCumulative={setCumulative}
+        parts={parts}
+        retry={retryPart}
+        accounts={accounts}
+        accountsError={accountsError}
+        quotaReporters={quotaReporters}
+        keys={keys}
+        models={models}
+        summary={summary}
+        prev={prev}
+        draw={!drawn}
+        onDrawn={() => setDrawn(true)}
+      />
     </div>
   );
 }
@@ -410,7 +443,9 @@ function Body({
   speedMetric,
   setSpeedMetric,
   cumulative,
-  data,
+  setCumulative,
+  parts,
+  retry,
   accounts,
   accountsError,
   quotaReporters,
@@ -435,7 +470,11 @@ function Body({
    *  stacked. The switch lives in the tab strip (App); the caption that says
    *  what the drawing shows stays with the chart. */
   cumulative: boolean;
-  data: Loaded;
+  setCumulative: (v: boolean) => void;
+  /** Every sub-query's data, each on its own clock. */
+  parts: Parts;
+  /** Reads one sub-query again (a section's own retry). */
+  retry: (name: PartName) => void;
   accounts: Account[] | null;
   accountsError: boolean;
   quotaReporters: QuotaReport[];
@@ -450,11 +489,18 @@ function Body({
   const [modelsOpen, setModelsOpen] = useState(false);
   const [providersOpen, setProvidersOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
-  const provRows = data.provider;
-  const modelRows = data.model;
-  const keyRows = data.key;
-  const acctRows = data.account;
-  const errRows = data.errorKind;
+  // a phone in the hand shows fewer whole rows, and the chart's controls on
+  // their own lines
+  const narrow = useNarrow();
+  // a section draws on the rows its own sub-query brought; until they
+  // arrive (or if they never do) it shows its own state, not another's zeros
+  const rows = (name: PartName): Row[] => (parts[name].kind === "ready" ? parts[name].value : []);
+  const state = (name: PartName) => parts[name].kind;
+  const provRows = rows("provider");
+  const modelRows = rows("model");
+  const keyRows = rows("key");
+  const acctRows = rows("account");
+  const errRows = rows("errorKind");
 
   const totals = sumRows(provRows.map(toAgg));
   const tokenTotal = totals.in + totals.out;
@@ -587,10 +633,13 @@ function Body({
       />
     );
   };
+  // a provider's row (and an account's, through its provider) wears the
+  // provider's own series color on its dot and its bar
   const providerRow = (r: Row) => (
     <RankRow
       key={r.group || "other"}
       icon={r.group}
+      barColor={providerColor(r.group)}
       title={providerLabel(r.group)}
       value={fmtCompact(tok(r))}
       share={providerSum ? tok(r) / providerSum : 0}
@@ -601,11 +650,13 @@ function Body({
   const accountRow = (r: Row) => {
     const acct = accountById.get(r.group);
     const prov = providerForAccount(r.group, acct);
+    const series = prov === "cursor" ? "other" : prov;
     return (
       <RankRow
         key={r.group || "unknown"}
-        icon={prov === "cursor" ? "other" : prov}
-        title={displayAccountName(acct?.label, acct?.provider ?? providerForAccount(r.group, acct))}
+        icon={series}
+        barColor={providerColor(series)}
+        title={displayAccountName(acct?.label, acct?.provider ?? prov)}
         meta={`${fmtInt(r.requests)} req`}
         value={fmtCompact(tok(r))}
         share={accountSum ? tok(r) / accountSum : 0}
@@ -729,7 +780,7 @@ function Body({
   /* --- per-model chart gating: models under 1M tokens in the selected
         range stay out of the Usage chart. The Models board and the latency
         series keep their own rules. --- */
-  const modelChartSource = data.model.map((r) => ({ ...r, group: dedupeModelKey(r.group) }));
+  const modelChartSource = modelRows.map((r) => ({ ...r, group: dedupeModelKey(r.group) }));
   const modelChartGroups = eligibleModelGroups(modelChartSource, {
     groupOf: (r) => r.group,
     tokensOf: tok,
@@ -748,7 +799,7 @@ function Body({
           (g) => providerForModel(g),
         )
       : stackSet(
-          data.provider,
+          provRows,
           groups.map((g) => g.key),
           keyOf,
           pick,
@@ -782,7 +833,9 @@ function Body({
     return lat > 0 ? output / (lat / 1000) : null;
   };
   const speedLines: (Line & { avg: number | null })[] = (() => {
-    if (totals.requests === 0 || groups.length < 2) return [];
+    // no traffic in the range, no lines (read off the model rows this chart
+    // is drawn from, whatever another sub-query is doing)
+    if (!modelRows.some((r) => r.requests > 0) || groups.length < 2) return [];
     return seriesKeys
       .map((key) => {
         const rows = modelRows.filter((r) => dedupeModelKey(r.group) === key);
@@ -841,6 +894,17 @@ function Body({
     speedMetric === "latency" ? "Response time" : speedMetric === "ttft" ? "Time to first token" : "Output per second";
   const today = summary?.today;
   const visibleModels = models?.filter((m) => m.visible).length ?? 0;
+  // phones and desks show different whole rows before "Show more"
+  const shownRows = narrow ? 4 : 5;
+  const chartPart: PartName = groupBy === "model" ? "model" : "provider";
+  const chartData = parts[chartPart];
+  const modelPart = parts.model;
+  const errorPart = parts.errorKind;
+  // the range on screen, as the strip's button names it (and, on a phone
+  // where that button is only a glyph, as a caption under the chart's head)
+  const rangeCaption = isAll(range)
+    ? rangeLabel(range)
+    : `${rangeLabel(range)} · ${fmtDay(win.from)} - ${fmtDay(win.to)}`;
 
   /* --- quota: one card per account, one line per real usage window. The
         depth (forecast, cycles, change history) lives in Insights. --- */
@@ -870,17 +934,125 @@ function Body({
       )}
     </>
   );
-  const quotaHead = (
-    <div className="sec-head">
-      <h2 className="sec-title">Quota</h2>
-      {accountsError && (
-        <span role="status" className="sec-note text-warn flex items-center gap-1">
-          <Glyph name="alert" />
-          Stale reading
-        </span>
-      )}
+
+  const groupByControl = (
+    <div className="groupby">
+      <span>Group by</span>
+      <MenuButton
+        ariaLabel="Group by"
+        caret="select"
+        items={[
+          { value: "provider", label: "Provider" },
+          { value: "model", label: "Model" },
+        ]}
+        value={groupBy}
+        onChange={(v) => setGroupBy(v as "provider" | "model")}
+      />
     </div>
   );
+
+  /** One leaderboard: its title in the head, whole rows under it, the rest
+   *  behind "Show more". A section still loading holds its card; one whose
+   *  read failed says so where the rows would be. */
+  const board = (
+    name: PartName,
+    title: string,
+    emptyNote: string,
+    rows: ReactNode[],
+    hidden: ReactNode[],
+    open: boolean,
+    toggle: () => void,
+    more: string,
+    rest?: ReactNode,
+  ) => {
+    const part = parts[name];
+    if (part.kind === "loading") return <Skeleton rows={4} />;
+    if (part.kind === "failed") return <Failed note={part.message} onRetry={() => retry(name)} />;
+    if (rows.length + hidden.length === 0) {
+      return (
+        <div className="card">
+          <Empty note={emptyNote} />
+        </div>
+      );
+    }
+    return (
+      <div className="card barlist list-cq">
+        <div className="list-head">
+          <span>{title}</span>
+        </div>
+        {rows}
+        {hidden.length > 0 && (
+          <Fold
+            open={open}
+            // whole rows only, up to the count this screen shows: never a
+            // half row under the button
+            peekRows={Math.max(1, shownRows - rows.length)}
+            moreLabel={more}
+            lessLabel="Show fewer"
+            onToggle={toggle}
+          >
+            {hidden}
+          </Fold>
+        )}
+        {rest}
+      </div>
+    );
+  };
+
+  /** Top keys: the first rows whole, then "Show all" for the rest (the
+      list is read, never folded by volume). */
+  const keysCard = () => {
+    const part = parts.key;
+    if (part.kind === "loading") return <Skeleton rows={4} />;
+    if (part.kind === "failed") return <Failed note={part.message} onRetry={() => retry("key")} />;
+    if (activeKeys.length === 0 && revokedKeys.length === 0) {
+      return (
+        <div className="card">
+          <Empty note="No keys yet. Machines need one to send traffic" />
+        </div>
+      );
+    }
+    return (
+      <div className="card barlist list-cq">
+        <div className="list-head">
+          <span>Top keys</span>
+        </div>
+        {(showAllKeys ? activeKeys : activeKeys.slice(0, shownRows)).map((r) => (
+          <KeyRow key={r.group || "unknown"} row={r} top={keyTop} />
+        ))}
+        {activeKeys.length > shownRows && (
+          <button onClick={() => setShowAllKeys((v) => !v)} className="link-btn link-btn--quiet">
+            {showAllKeys ? "Show fewer" : `Show all ${fmtInt(activeKeys.length)} keys`}
+          </button>
+        )}
+        {revokedKeys.length > 0 && (
+          <button onClick={() => setShowRevokedKeys((v) => !v)} className="link-btn link-btn--quiet">
+            {showRevokedKeys ? "Hide" : "Show"} {fmtInt(revokedKeys.length)} revoked
+          </button>
+        )}
+        {showRevokedKeys && revokedKeys.map((r) => <KeyRow key={r.group || "unknown"} row={r} top={keyTop} revoked />)}
+        <p className="list-foot list-foot--line">Revoke and enable live in Settings. This list reads traffic only</p>
+      </div>
+    );
+  }
+
+  /* --- the main chart's key: dot, name, value, one chip per series --- */
+  const chartLegend = chartEmpty ? null : (
+    <div className={`legend${narrow ? " legend--scroll" : ""}`}>
+      {chartStacks.map((st, i) => (
+        <span key={st.key}>
+          <Dot color={st.color} />
+          <span className="legend-name">{st.label}</span>
+          <span className="legend-value tnum">{valueFmt(legendTotals[i])}</span>
+        </span>
+      ))}
+    </div>
+  );
+  const cumulativeNote = cumulative && !chartEmpty ? (
+    <p className="legend-note">
+      Running total, ends at {metric === "tokens" ? fmtCompact(shownTotal) : fmtInt(shownTotal)}
+    </p>
+  ) : null;
 
   return (
     <div>
@@ -899,6 +1071,8 @@ function Body({
             lead
             label="Tokens"
             figure={fmtCompact(tokenTotal)}
+            state={state("provider")}
+            onRetry={() => retry("provider")}
             delta={delta(tokenTotal, prev?.tokens, period)}
             caption={
               <>
@@ -925,6 +1099,8 @@ function Body({
           <KpiCard
             label="Requests"
             figure={fmtInt(totals.requests)}
+            state={state("provider")}
+            onRetry={() => retry("provider")}
             delta={delta(totals.requests, prev?.requests, period)}
             caption={
               <>
@@ -940,6 +1116,8 @@ function Body({
           <KpiCard
             label="Response time"
             figure={meanLatency == null ? "—" : fmtMs(meanLatency)}
+            state={state("provider")}
+            onRetry={() => retry("provider")}
             delta={meanLatency == null ? null : delta(meanLatency, prev && prev.requests > 0 ? prev.latencySum / prev.requests : null, period)}
             caption={
               <>
@@ -955,6 +1133,8 @@ function Body({
           <KpiCard
             label="Models"
             figure={fmtInt(modelBoard.length)}
+            state={state("model")}
+            onRetry={() => retry("model")}
             caption={
               models && models.length > 0 ? (
                 <span title={`${fmtInt(modelBoard.length)} models with traffic`}>
@@ -970,6 +1150,8 @@ function Body({
           <KpiCard
             label="Failures"
             figure={fmtInt(totals.errors)}
+            state={state("provider")}
+            onRetry={() => retry("provider")}
             delta={delta(totals.errors, prev?.errors, period)}
             caption={
               <>
@@ -985,37 +1167,48 @@ function Body({
         </div>
       </section>
 
-      {/* 2 · the main chart, the whole row: its two selectors in the head,
-          its key as chips above the plot. */}
+      {/* 2 · the main chart, the whole row. Desk: its title and its two
+          selectors on one line, the key under them. Phone: the title and
+          the metric on the first line, Group by and the key as one row that
+          scrolls, then the range and the Cumulative switch (the strip's
+          "..." card has no room there). */}
       <div className="card chart-card mt-3">
-        <div className="card-head">
-          <div className="card-title">{metric === "tokens" ? "Tokens" : "Requests"} over time</div>
-          <div className="card-tools">
-            <div className="groupby">
-              <span>Group by</span>
-              <MenuButton
-                ariaLabel="Group by"
-                caret="select"
-                items={[
-                  { value: "provider", label: "Provider" },
-                  { value: "model", label: "Model" },
+        <div className="chart-head">
+          <div className="chart-head-row">
+            <div className="card-title">{metric === "tokens" ? "Tokens" : "Requests"} over time</div>
+            <div className="card-tools">
+              {narrow ? null : groupByControl}
+              <Segmented
+                ariaLabel="Metric"
+                options={[
+                  { value: "tokens", label: "Tokens" },
+                  { value: "requests", label: "Requests" },
                 ]}
-                value={groupBy}
-                onChange={(v) => setGroupBy(v as "provider" | "model")}
+                value={metric}
+                onChange={setMetric}
               />
             </div>
-            <Segmented
-              ariaLabel="Metric"
-              options={[
-                { value: "tokens", label: "Tokens" },
-                { value: "requests", label: "Requests" },
-              ]}
-              value={metric}
-              onChange={setMetric}
-            />
           </div>
+          <div className={`chart-head-row${narrow ? " chart-head-row--scroll" : ""}`}>
+            {narrow && groupByControl}
+            {chartData.kind === "ready" ? chartLegend : <SkLine wide />}
+          </div>
+          {cumulativeNote}
+          {narrow && (
+            <div className="chart-head-row chart-head-row--sub">
+              <span className="range-cap tnum">{rangeCaption}</span>
+              <label className="cum-toggle">
+                Cumulative
+                <Switch checked={cumulative} onChange={setCumulative} label="Cumulative graph" />
+              </label>
+            </div>
+          )}
         </div>
-        {chartEmpty ? (
+        {chartData.kind === "loading" ? (
+          <SkLines tall />
+        ) : chartData.kind === "failed" ? (
+          <Failed note={chartData.message} onRetry={() => retry(chartPart)} />
+        ) : chartEmpty ? (
           <Empty
             note={
               groupBy === "model" && modelChartSource.length > 0
@@ -1024,46 +1217,36 @@ function Body({
             }
           />
         ) : (
-          <>
-            <div className="legend">
-              {chartStacks.map((st, i) => (
-                <span key={st.key}>
-                  <Dot color={st.color} />
-                  <span className="legend-name">{st.label}</span>
-                  <span className="legend-value tnum">{valueFmt(legendTotals[i])}</span>
-                </span>
-              ))}
-            </div>
-            {cumulative && (
-              <p className="legend-note">
-                Running total, ends at {metric === "tokens" ? fmtCompact(shownTotal) : fmtInt(shownTotal)}
-              </p>
-            )}
-            <div className="mt-3">
-              <UsageChart
-                groups={groups}
-                stacks={shownStacks}
-                valueFmt={valueFmt}
-                ariaLabel={`${cumulative ? "cumulative " : ""}${metric} by ${groupBy} for the selected range`}
-                partial={partial}
-                draw={draw}
-                onDrawn={onDrawn}
-              />
-            </div>
-          </>
+          <div className={narrow ? "chart-phone" : ""}>
+            <UsageChart
+              groups={groups}
+              stacks={shownStacks}
+              valueFmt={valueFmt}
+              ariaLabel={`${cumulative ? "cumulative " : ""}${metric} by ${groupBy} for the selected range`}
+              partial={partial}
+              draw={draw}
+              onDrawn={onDrawn}
+            />
+          </div>
         )}
       </div>
 
-      {/* 3 + 4 · reliability beside quota — a wide chart and the failures
-          ledger next to a column of meters. */}
-      {speedLines.length > 0 || totals.errors > 0 ? (
-        <div className="duo">
-          <section className="sec span-7">
-            <h2 className="sec-title mb-2">Reliability</h2>
-            <div className="stack">
-              {speedLines.length > 0 && (
-                <div className="card chart-card">
-                  <div className="card-head">
+      {/* 3 + 4 · reliability beside quota: one column ratio for every pair
+          on the page, both columns ending on one line. */}
+      <div className="duo">
+        <section className="sec span-7">
+          <div className="sec-head">
+            <h2 className="sec-title">Reliability</h2>
+          </div>
+          {modelPart.kind === "loading" ? (
+            <Skeleton rows={2} className="sk--tall" />
+          ) : modelPart.kind === "failed" ? (
+            <Failed note={modelPart.message} onRetry={() => retry("model")} />
+          ) : (
+            speedLines.length > 0 && (
+              <div className="card chart-card">
+                <div className="chart-head">
+                  <div className="chart-head-row">
                     <div className="card-title">{speedTitle}</div>
                     <div className="card-tools">
                       <Segmented
@@ -1080,7 +1263,7 @@ function Body({
                   </div>
                   {/* the key, same row style as the Usage chart's: the plot
                       below keeps the whole card width for its lines */}
-                  <div className="legend">
+                  <div className={`legend${narrow ? " legend--scroll" : ""}`}>
                     {speedLines.map((line) => {
                       const measured = line.values.some((v) => typeof v === "number" && Number.isFinite(v));
                       return (
@@ -1097,149 +1280,74 @@ function Body({
                     })}
                   </div>
                   {speedMetric === "ttft" && <p className="legend-note">May include non-streaming samples</p>}
-                  <div className="mt-3">
-                    <SpeedChart
-                      groups={groups}
-                      lines={speedLines}
-                      valueFmt={speedFmt}
-                      ariaLabel={`${speedMetric === "ttft" ? "TTFT" : speedMetric} per model over the window`}
-                      partial={partial}
-                    />
-                  </div>
                 </div>
-              )}
-              {/* failures by kind — headed, period-scoped, totals up front;
-                  zero and duplicate rows never appear. Collapsed to the first
-                  rows with a fade; expands in place. */}
-              {totals.errors > 0 && <ErrorsCard kindRows={kindRows.filter((r) => r.errors > 0)} total={totals.errors} requests={totals.requests} />}
-            </div>
-          </section>
-          <section className="sec span-5">
-            {quotaHead}
-            {quota}
-          </section>
-        </div>
-      ) : (
-        <section className="sec">
-          {quotaHead}
-          {quota}
+                <div className={narrow ? "chart-phone" : ""}>
+                  <SpeedChart
+                    groups={groups}
+                    lines={speedLines}
+                    valueFmt={speedFmt}
+                    ariaLabel={`${speedMetric === "ttft" ? "TTFT" : speedMetric} per model over the window`}
+                    partial={partial}
+                    duration={speedMetric !== "tok/s"}
+                  />
+                </div>
+              </div>
+            )
+          )}
+          {/* failures by kind — headed, period-scoped, totals up front; zero
+              and duplicate rows never appear. Whole rows, then "Show more". */}
+          {errorPart.kind === "loading" ? (
+            <Skeleton rows={3} />
+          ) : errorPart.kind === "failed" ? (
+            <Failed note={errorPart.message} onRetry={() => retry("errorKind")} />
+          ) : (state("provider") === "ready" ? totals.errors > 0 : kindRows.length > 0) ? (
+            <ErrorsCard
+              kindRows={kindRows.filter((r) => r.errors > 0)}
+              total={totals.errors}
+              requests={totals.requests}
+              narrow={narrow}
+            />
+          ) : null}
         </section>
-      )}
+
+        <section className="sec span-5">
+          <div className="sec-head">
+            <h2 className="sec-title">Quota</h2>
+            {accountsError && (
+              <span role="status" className="sec-note text-warn flex items-center gap-1">
+                <Glyph name="alert" />
+                Stale reading
+              </span>
+            )}
+          </div>
+          {accounts === null && !accountsError ? (
+            <div className="quota-grid quota-grid--pair">
+              <Skeleton rows={2} />
+              <Skeleton rows={3} />
+            </div>
+          ) : (
+            quota
+          )}
+        </section>
+      </div>
 
       {/* 5 · models + providers — one row, one row component. */}
       <div className="duo">
         <section className="sec span-7">
-          {modelBoard.length === 0 ? (
-            <div className="card">
-              <Empty note="No traffic in this window" />
-            </div>
-          ) : (
-            <div className="card barlist list-cq">
-              <div className="list-head">
-                <span>Top models</span>
-              </div>
-              {modelFold.shown.map(modelRow)}
-              {modelFold.hidden.length > 0 && (
-                <Fold
-                  open={modelsOpen}
-                  collapsedPx={BOARD_PEEK_PX}
-                  board
-                  moreLabel={showMore(modelFold.hidden.length, "model")}
-                  lessLabel="Show fewer"
-                  onToggle={() => setModelsOpen((v) => !v)}
-                >
-                  {modelFold.hidden.map(modelRow)}
-                </Fold>
-              )}
-            </div>
-          )}
+          {board("model", "Top models", "No traffic in this window", modelFold.shown.map(modelRow), modelFold.hidden.map(modelRow), modelsOpen, () => setModelsOpen((v) => !v), showMore(modelFold.hidden.length, "model"))}
         </section>
-
         <section className="sec span-5">
-          {providerBoard.length === 0 ? (
-            <div className="card">
-              <Empty note="No traffic in this window" />
-            </div>
-          ) : (
-            <div className="card barlist list-cq">
-              <div className="list-head">
-                <span>Top providers</span>
-              </div>
-              {providerFold.shown.map(providerRow)}
-              {providerFold.hidden.length > 0 && (
-                <Fold
-                  open={providersOpen}
-                  collapsedPx={BOARD_PEEK_PX}
-                  board
-                  moreLabel={showMore(providerFold.hidden.length, "provider")}
-                  lessLabel="Show fewer"
-                  onToggle={() => setProvidersOpen((v) => !v)}
-                >
-                  {providerFold.hidden.map(providerRow)}
-                </Fold>
-              )}
-            </div>
-          )}
+          {board("provider", "Top providers", "No traffic in this window", providerFold.shown.map(providerRow), providerFold.hidden.map(providerRow), providersOpen, () => setProvidersOpen((v) => !v), showMore(providerFold.hidden.length, "provider"))}
         </section>
       </div>
 
       {/* 6 + 7 · accounts, and the keys that traffic came in on. */}
       <div className="duo">
         <section className="sec span-7">
-          {accountBoard.length === 0 ? (
-            <div className="card">
-              <Empty note="No traffic in this window" />
-            </div>
-          ) : (
-            <div className="card barlist list-cq">
-              <div className="list-head">
-                <span>Top accounts</span>
-              </div>
-              {accountFold.shown.map(accountRow)}
-              {accountFold.hidden.length > 0 && (
-                <Fold
-                  open={accountsOpen}
-                  collapsedPx={BOARD_PEEK_PX}
-                  board
-                  moreLabel={showMore(accountFold.hidden.length, "account")}
-                  lessLabel="Show fewer"
-                  onToggle={() => setAccountsOpen((v) => !v)}
-                >
-                  {accountFold.hidden.map(accountRow)}
-                </Fold>
-              )}
-            </div>
-          )}
+          {board("account", "Top accounts", "No traffic in this window", accountFold.shown.map(accountRow), accountFold.hidden.map(accountRow), accountsOpen, () => setAccountsOpen((v) => !v), showMore(accountFold.hidden.length, "account"))}
         </section>
-
         <section className="sec span-5">
-          {activeKeys.length === 0 && revokedKeys.length === 0 ? (
-            <div className="card">
-              <Empty note="No keys yet. Machines need one to send traffic" />
-            </div>
-          ) : (
-            <div className="card barlist list-cq">
-              <div className="list-head">
-                <span>Top keys</span>
-              </div>
-              {(showAllKeys ? activeKeys : activeKeys.slice(0, KEYS_PREVIEW)).map((r) => (
-                <KeyRow key={r.group || "unknown"} row={r} top={keyTop} />
-              ))}
-              {activeKeys.length > KEYS_PREVIEW && (
-                <button onClick={() => setShowAllKeys((v) => !v)} className="link-btn">
-                  {showAllKeys ? "Show fewer" : `Show all ${fmtInt(activeKeys.length)} keys`}
-                </button>
-              )}
-              {revokedKeys.length > 0 && (
-                <button onClick={() => setShowRevokedKeys((v) => !v)} className="link-btn">
-                  {showRevokedKeys ? "Hide" : "Show"} {fmtInt(revokedKeys.length)} revoked
-                </button>
-              )}
-              {showRevokedKeys &&
-                revokedKeys.map((r) => <KeyRow key={r.group || "unknown"} row={r} top={keyTop} revoked />)}
-              <p className="list-foot list-foot--line">Revoke and enable live in Settings. This list reads traffic only</p>
-            </div>
-          )}
+          {keysCard()}
         </section>
       </div>
     </div>
@@ -1249,10 +1357,26 @@ function Body({
 /* ---------- pieces ---------- */
 
 /** A plot fills whatever CSS gives `.chart-fill`: a share of the width on
- *  its own, or the whole height beside a taller column (see index.css). */
+ *  its own, or the room a column has beside a taller one (see index.css). */
 function Plot({ children }: { children: (height: number) => ReactNode }) {
   const { ref, height } = useBox<HTMLDivElement>();
   return <div ref={ref} className="chart-fill">{children(Math.max(140, height))}</div>;
+}
+
+/** Lines where a chart is still arriving: a text line and a bar, and the
+ *  room the plot will take. */
+function SkLines({ tall = false }: { tall?: boolean }) {
+  return (
+    <div className={`sk sk--flush${tall ? " sk--tall" : ""}`} aria-hidden="true">
+      <span className="skeleton sk-text" />
+      <span className="skeleton sk-bar" />
+    </div>
+  );
+}
+
+/** One line where a legend or a title is still arriving. */
+function SkLine({ wide = false }: { wide?: boolean }) {
+  return <span className={`skeleton sk-text sk-text--loose${wide ? " sk-text--wide" : ""}`} aria-hidden="true" />;
 }
 
 function UsageChart({
@@ -1297,17 +1421,30 @@ function SpeedChart({
   valueFmt,
   ariaLabel,
   partial,
+  duration,
 }: {
   groups: { key: string; label: string }[];
   lines: Line[];
   valueFmt: (n: number) => string;
   ariaLabel: string;
   partial: number;
+  /** The values are milliseconds: the axis reads as a duration. */
+  duration: boolean;
 }) {
   return (
     <Plot>
       {(height) => (
-        <LineChart groups={groups} lines={lines} height={height} valueFmt={valueFmt} ariaLabel={ariaLabel} partial={partial} />
+        <LineChart
+          groups={groups}
+          lines={lines}
+          height={height}
+          valueFmt={valueFmt}
+          ariaLabel={ariaLabel}
+          partial={partial}
+          // a duration axis reads in one unit for the whole scale: 45s, 30s,
+          // 15s (ms under a second), never a raw count of milliseconds
+          duration={duration}
+        />
       )}
     </Plot>
   );
@@ -1332,24 +1469,26 @@ function KeyRow({ row, top, revoked }: { row: { group: string; lastUsed: string;
 
 /* ---------- fold ---------- */
 
-/** Collapsed-height rows before the fade hides the rest. */
-const ERRORS_COLLAPSED_PX = 92;
+/** Whole rows before "Show more" on a phone; a desk shows one more. */
+const ERROR_ROWS_PHONE = 3;
+const ERROR_ROWS_DESK = 4;
 
 /** The failures ledger as a bar list: every kind on one line, its count, and
- *  a track proportional to the worst kind — collapsed behind the fade and
- *  expanding in place. Three kinds or fewer fit the collapsed height whole,
- *  so only a longer ledger gets the toggle. */
+ *  a track proportional to the worst kind — whole rows, then "Show more",
+ *  expanding in place. A ledger that fits shows no toggle. */
 function ErrorsCard({
   kindRows,
   total,
   requests,
+  narrow,
 }: {
   kindRows: { key: string; raw: string; label: string; errors: number }[];
   total: number;
   requests: number;
+  narrow: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const folds = kindRows.length > 3;
+  const shown = narrow ? ERROR_ROWS_PHONE : ERROR_ROWS_DESK;
   const most = kindRows[0]?.errors ?? 1;
 
   return (
@@ -1362,11 +1501,11 @@ function ErrorsCard({
         </span>
       </div>
       <Fold
-        open={open || !folds}
-        collapsedPx={ERRORS_COLLAPSED_PX}
+        open={open || kindRows.length <= shown}
+        peekRows={shown}
         moreLabel="Show more"
         lessLabel="Show less"
-        onToggle={folds ? () => setOpen((v) => !v) : undefined}
+        onToggle={kindRows.length > shown ? () => setOpen((v) => !v) : undefined}
       >
         {kindRows.map((r) => (
           <RankRow

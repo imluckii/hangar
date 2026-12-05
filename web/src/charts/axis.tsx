@@ -9,6 +9,8 @@ interface YGridProps {
   right: number;
   yMax: number;
   y: (v: number) => number;
+  /** How a tick reads: a compact count, or a duration in one unit. */
+  fmt?: (v: number) => string;
 }
 
 /** The grid: three dashed hairlines in the card's own line color, no
@@ -17,7 +19,7 @@ interface YGridProps {
  *  always compact — never a raw float off the tick division. A scale change
  *  moves the labels through a dip (useDip): the lines keep their places, the
  *  words do not. */
-export function YGrid({ width, left, right, yMax, y }: YGridProps) {
+export function YGrid({ width, left, right, yMax, y, fmt = axisLabel }: YGridProps) {
   const x2 = Math.max(left, width - right);
   const ticks = axisTicks(yMax, GRID_LINES);
   const { shown, ref } = useDip(yMax, String(yMax));
@@ -46,7 +48,7 @@ export function YGrid({ width, left, right, yMax, y }: YGridProps) {
             {/* the tick dash beside its label */}
             <line x1={left - 7} x2={left - 3} y1={y(v)} y2={y(v)} stroke={TICK_STROKE} strokeWidth={1} />
             <text x={left - 11} y={y(v) + 4} textAnchor="end" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT} fill="var(--color-ink-3)">
-              {labels[i] <= 0 ? "0" : axisLabel(labels[i])}
+              {labels[i] <= 0 ? "0" : fmt(labels[i])}
             </text>
           </g>
         ))}

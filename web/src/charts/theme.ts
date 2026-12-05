@@ -71,11 +71,23 @@ export function axisLabel(v: number): string {
   return Number.isInteger(r) ? String(r) : r.toFixed(1);
 }
 
+/**
+ * Tick labels for an axis in milliseconds, in ONE unit for the whole scale:
+ * milliseconds under a second ("820ms"), seconds up to two minutes ("45s",
+ * "22.5s"), minutes beyond ("3m"). A duration never reads as a raw count
+ * ("45k").
+ */
+export function durationTicks(top: number): (v: number) => string {
+  if (top < 1000) return (v) => `${Math.round(v)}ms`;
+  if (top < 120_000) return (v) => `${axisLabel(v / 1000)}s`;
+  return (v) => `${axisLabel(v / 60_000)}m`;
+}
+
 /** Left gutter that always fits the widest axis label — ticks like "16.7k"
- *  must never start left of the svg edge. */
-export function axisLeft(yMax: number, lines: number): number {
+ *  or "120ms" must never start left of the svg edge. */
+export function axisLeft(yMax: number, lines: number, fmt: (v: number) => string = axisLabel): number {
   const ticks = Array.from({ length: lines + 1 }, (_, i) => (yMax * i) / lines);
-  const widest = Math.max(...ticks.map((t) => axisLabel(t).length), 1);
+  const widest = Math.max(...ticks.map((t) => fmt(t).length), 1);
   return Math.max(CHART_MARGIN.left, 12 + widest * AXIS_CHAR_W);
 }
 

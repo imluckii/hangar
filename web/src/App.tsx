@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
-import { Brand, Glyph, KebabMenu, Switch } from "./components/ui";
+import { Brand, Glyph, KebabMenu, Switch, useNarrow } from "./components/ui";
 import { RangePicker } from "./components/RangePicker";
 import { fmtInt } from "./lib/format";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
@@ -503,7 +503,7 @@ export default function App() {
           <div ref={(el) => {
               hosts.current.usage = el;
             }} className={`view-host${shell === "usage" ? "" : " hidden"}`}>
-            <UsageView range={range} cumulative={cumulative} />
+            <UsageView range={range} cumulative={cumulative} setCumulative={setCumulative} />
           </div>
           <div ref={(el) => {
               hosts.current.insights = el;
@@ -603,6 +603,9 @@ function TabStrip({
   cumulative: boolean;
   setCumulative: (v: boolean) => void;
 }) {
+  // a phone keeps one 44px row: the range control is a bare calendar glyph
+  // and the chart's "..." card gives way to a switch in the chart card's head
+  const narrow = useNarrow();
   return (
     <nav className="tabstrip" aria-label="Views">
       <div className="shell-row tabstrip-row">
@@ -619,7 +622,7 @@ function TabStrip({
         {(showRange || showChartOptions) && (
           <div className="tab-tools">
             {showRange && <RangePicker range={range} onChange={setRange} />}
-            {showChartOptions && (
+            {showChartOptions && !narrow && (
               <KebabMenu label="Chart options">
                 <div className="kebab-row">
                   <span>Cumulative</span>

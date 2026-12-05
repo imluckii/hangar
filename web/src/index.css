@@ -129,9 +129,12 @@
     -webkit-text-size-adjust: 100%;
     scrollbar-width: thin;
     scrollbar-color: rgb(255 255 255 / 0.18) transparent;
-    /* the top bar and the tab strip stay pinned: anything scrolled into view
-       by the browser (a focused control) must clear them */
-    scroll-padding-top: calc(92px + env(safe-area-inset-top, 0px));
+    /* the pinned chrome's height: the top bar and the tab strip. Anything
+       scrolled into view by the browser (a focused control) and anything
+       that sticks below the strip read it. */
+    --chrome-top: calc(48px + env(safe-area-inset-top, 0px));
+    --chrome-h: calc(var(--chrome-top) + 44px);
+    scroll-padding-top: calc(var(--chrome-h) + 4px);
   }
   body {
     @apply bg-page text-ink font-sans text-body antialiased;
@@ -182,12 +185,6 @@
       font-size: 16px; /* Safari never zooms a 16px field */
     }
   }
-  /* a phone's tab strip carries its controls on a second row */
-  @media (max-width: 531px) {
-    html {
-      scroll-padding-top: calc(144px + env(safe-area-inset-top, 0px));
-    }
-  }
 }
 
 @layer components {
@@ -202,9 +199,6 @@
     max-width: 1240px;
     margin-inline: auto;
     padding: 20px 20px 64px;
-  }
-  .view--narrow {
-    max-width: 920px;
   }
 
   .sec {
@@ -251,6 +245,16 @@
     max-width: 72ch;
     margin: 0 0 12px;
   }
+  /* what follows an intro sits 12px under it (the block's own 20px
+     margin-top would otherwise win the collapsed margin) */
+  .sec-intro + .duo,
+  .sec-intro + .stack,
+  .sec-intro + .card,
+  .sec-intro + .quota-grid,
+  .sec-intro + .plan-grid,
+  .sec-intro + .kpi-grid {
+    margin-top: 0;
+  }
   .stack {
     display: flex;
     flex-direction: column;
@@ -271,12 +275,46 @@
     .span-4 .quota-grid--pair {
       grid-template-columns: minmax(0, 1fr);
     }
-    /* four figures in a narrow column read as a 2x2 */
-    .span-4.kpi-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
     .duo--flush {
       margin-top: 0;
+    }
+    /* both columns of a pair end on one line: each is a stack whose cards
+       share the row's height (the taller column sets it) */
+    .duo > .sec {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+    .duo > .sec > .sec-head {
+      margin-bottom: 8px;
+    }
+    .duo > .sec > .card,
+    .duo > .sec > .quota-grid {
+      flex: 1 1 auto;
+    }
+    /* a column with a chart shares the spare height: the plot takes most
+       of it (the box it measures is sized here), the list beside it less,
+       so neither carries a long blank tail */
+    .duo > .sec > .card.chart-card {
+      display: flex;
+      flex-direction: column;
+      flex: 2 1 auto;
+    }
+    .duo > .sec > .card.chart-card .chart-fill {
+      flex: 1 1 auto;
+      height: auto;
+      min-height: clamp(200px, 28cqw, 320px);
+    }
+    .duo > .sec > * + .card,
+    .duo > .sec > .sec-head + .quota-grid {
+      margin-top: 12px;
+    }
+    /* a column of quota cards stretches its cards evenly to the row's
+       height (in this column there is one card per row, so no card is
+       stretched beside a shorter neighbour) */
+    .duo > .sec > .quota-grid {
+      align-items: stretch;
+      grid-auto-rows: minmax(auto, 1fr);
     }
     .span-4 {
       grid-column: span 4;
@@ -423,8 +461,10 @@
     align-items: center;
     justify-content: center;
     width: 100%;
-    min-height: 40px;
-    padding: 8px var(--pad, 16px);
+    /* a fine pointer's control (40 under a coarse one, at the end of the
+       file) */
+    min-height: 32px;
+    padding: 6px var(--pad, 16px);
     font-size: 13px;
     line-height: 20px;
     font-weight: 500;
@@ -441,6 +481,12 @@
   .link-btn:active {
     color: var(--color-ink);
     background: var(--color-fill);
+  }
+  /* a fold's "Show more" is a quiet full-width text row: no hairline above
+     it, and at the foot of a card that stretched to its neighbour */
+  .link-btn--quiet {
+    border-top: 0;
+    margin-top: auto;
   }
 
   /* the head of a chart card: its title, and the controls that shape it */
@@ -475,6 +521,10 @@
   .groupby {
     display: inline-flex;
     align-items: center;
+    /* in a phone's scrolling head row it keeps its width: the words never
+       break, the row scrolls instead */
+    flex: none;
+    white-space: nowrap;
     gap: 8px;
     font-size: 13px;
     line-height: 20px;
@@ -506,6 +556,31 @@
     gap: 6px;
     min-width: 0;
     max-width: 100%;
+    white-space: nowrap;
+  }
+  /* on a phone the key is one run of chips that never wraps. In a head
+     row that scrolls itself it keeps its natural width; alone in a card's
+     head (the Reliability chart's) it is the row that scrolls, out to the
+     card's edges. Either way a chip is never squeezed into its neighbour. */
+  .legend--scroll {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 16px;
+    margin-top: 0;
+    min-width: 0;
+  }
+  .legend--scroll > span {
+    flex: none;
+    max-width: none;
+  }
+  .chart-head > .legend--scroll {
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-inline: calc(-1 * var(--pad));
+    padding-inline: var(--pad);
+  }
+  .chart-head > .legend--scroll::-webkit-scrollbar {
+    display: none;
   }
   .legend .dot {
     width: 8px;
@@ -622,42 +697,68 @@
   /* ------------------------------------------------------------------ */
   /* KPI strip: the signature                                            */
   /* ------------------------------------------------------------------ */
-  /* Five cards in one row on a desk. Narrower, a 2x2 grid under the lead
-     card, which spans both columns — on a phone the strip must never push
-     the main chart below the first screen. */
+  /* Five cards, laid out by the width the view actually has:
+       - 1024 and up (a view of 984): five in one row;
+       - 640 to 1023: the Tokens card as a hero row on top (its sparkline
+         fills the right half), then the other four in one row when each
+         gets 150px, else a 2x2;
+       - under 640: the hero row, then a 2x2 of 88px cards.
+     Nothing is ever orphaned, and on a phone the strip never pushes the
+     main chart below the first screen. */
   .kpi-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
     min-width: 0;
   }
-  /* its skeleton: a card of one caption line (two on a desk, where the
-     Tokens card's facts wrap) */
-  .kpi-skel {
-    height: 128px;
-  }
-  @container view (width >= 860px) {
-    .kpi-skel {
-      height: 144px;
-    }
-  }
-  .kpi-grid > .kpi--lead {
+  .kpi-grid > .kpi--lead,
+  .kpi-grid > .sk.kpi--lead {
     grid-column: 1 / -1;
   }
-  @container view (width >= 860px) {
+  @container view (width >= 636px) {
+    .kpi-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  @container view (width >= 984px) {
     .kpi-grid {
       grid-template-columns: repeat(5, minmax(0, 1fr));
     }
-    .kpi-grid > .kpi--lead {
+    .kpi-grid > .kpi--lead,
+    .kpi-grid > .sk.kpi--lead {
       grid-column: auto;
     }
   }
+  /* a strip with no lead card (four figures that fill their row) */
+  .kpi-grid--even {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  @container view (width >= 636px) {
+    .kpi-grid--even {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  /* inside a narrow column four figures read as a 2x2 */
+  @container view (width >= 1056px) {
+    .span-4.kpi-grid,
+    .span-4.kpi-grid--even {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
   .kpi {
+    /* the inline padding the sparkline runs out to (the card's edge) */
+    --kpi-x: var(--pad);
     display: flex;
     flex-direction: column;
     min-width: 0;
-    padding: var(--pad) var(--pad) 0;
+    padding: var(--pad) var(--kpi-x) 0;
     overflow: hidden;
+  }
+  .kpi-body {
+    /* the words' own room is a query container: how many caption lines a
+       card keeps is read off it, not the viewport's width */
+    container: kpi / inline-size;
+    min-width: 0;
   }
   .kpi-label {
     font-size: 12px;
@@ -717,7 +818,7 @@
     display: block;
     flex: none;
     height: 36px;
-    margin: auto calc(-1 * var(--pad)) 0;
+    margin: auto calc(-1 * var(--kpi-x)) 0;
   }
   .kpi-spark svg {
     display: block;
@@ -726,10 +827,130 @@
   .kpi--bare {
     padding-bottom: var(--pad);
   }
+  /* the hero row: the words on the left, the sparkline filling the right
+     half from top to bottom */
+  .kpi--lead {
+    flex-direction: row;
+    align-items: stretch;
+    gap: 12px;
+    min-height: 104px;
+  }
+  .kpi--lead .kpi-body {
+    flex: 1 1 50%;
+    display: flex;
+    flex-direction: column;
+    padding: 2px 0 8px;
+  }
+  .kpi--lead .kpi-spark {
+    flex: 1 1 50%;
+    height: auto;
+    min-height: 48px;
+    margin: 0 calc(-1 * var(--kpi-x)) 0 0;
+  }
+  @container view (width >= 984px) {
+    .kpi--lead {
+      flex-direction: column;
+      gap: 0;
+      min-height: 0;
+    }
+    .kpi--lead .kpi-body {
+      flex: 0 1 auto;
+      padding: 0;
+    }
+    .kpi--lead .kpi-spark {
+      flex: none;
+      height: 36px;
+      min-height: 0;
+      margin: auto calc(-1 * var(--kpi-x)) 0;
+    }
+  }
+  /* a card too narrow for its captions keeps the first line whole rather
+     than growing a second (or third): a small card with under 150px of
+     room shows one caption, a hero whose words have under 250px shows two.
+     What drops off is on the desk, and in each line's tooltip. */
+  @container kpi (width < 150px) {
+    .kpi:not(.kpi--lead) .kpi-cap > span:nth-child(n + 2) {
+      display: none;
+    }
+  }
+  @container view (width < 984px) {
+    @container kpi (width < 250px) {
+      .kpi--lead .kpi-cap > span:nth-child(n + 3) {
+        display: none;
+      }
+    }
+    @container kpi (width < 140px) {
+      .kpi--lead .kpi-cap > span:nth-child(n + 2) {
+        display: none;
+      }
+    }
+  }
 
   /* a chart card: its head, its key, its plot, all on one padding */
   .chart-card {
     padding: var(--pad);
+  }
+  /* the head of a chart card: the title and its controls on one line, the
+     key under them. On a phone the first line holds the title and the
+     metric, the second is ONE row that scrolls (Group by, then the key as
+     chips), and a third carries the range and the Cumulative switch. */
+  .chart-head {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 12px;
+    min-width: 0;
+  }
+  @media (pointer: coarse) {
+    /* rows that are each a 44px control need less between them */
+    .chart-head {
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+  }
+  .chart-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    min-width: 0;
+  }
+  .chart-head-row--scroll {
+    flex-wrap: nowrap;
+    gap: 12px;
+    /* the row scrolls out to the card's edges, under its padding */
+    margin-inline: calc(-1 * var(--pad));
+    padding-inline: var(--pad);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .chart-head-row--scroll::-webkit-scrollbar {
+    display: none;
+  }
+  .chart-head-row--sub {
+    margin-top: -2px;
+  }
+  .chart-head-row .legend {
+    margin-top: 0;
+  }
+  /* the range as a caption, where the strip's button is only a glyph */
+  .range-cap {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    white-space: nowrap;
+  }
+  /* a labelled switch: the words and the track are one target */
+  .cum-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    cursor: pointer;
   }
 
   /* ------------------------------------------------------------------ */
@@ -740,8 +961,8 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    height: 36px;
-    padding: 0 14px;
+    height: 32px;
+    padding: 0 12px;
     border-radius: var(--radius-ctrl);
     font-size: 13px;
     line-height: 20px;
@@ -798,11 +1019,25 @@
     padding: 0 10px;
   }
   .btn-icon {
-    width: 36px;
+    width: 32px;
     padding: 0;
   }
   .btn-icon.btn-sm {
     width: 28px;
+  }
+  /* a section head's action (+, Create key, Edit visibility, Save): every
+     one of them the same height, whatever its words or its icon (the
+     phone height is in the coarse-pointer block at the end of the file) */
+  .sec-head > .btn,
+  .sec-head > .btn.btn-sm {
+    height: 36px;
+    min-height: 36px;
+    padding: 0 12px;
+  }
+  .sec-head > .btn.btn-icon,
+  .sec-head > .btn.btn-icon.btn-sm {
+    width: 36px;
+    padding: 0;
   }
   .btn-full {
     width: 100%;
@@ -872,7 +1107,7 @@
     align-items: center;
     justify-content: center;
     width: 44px;
-    height: 36px;
+    height: 32px;
     padding: 0;
     margin-right: -2px;
     background: none;
@@ -968,7 +1203,9 @@
     background: var(--color-fill);
     border-radius: var(--radius-ctrl);
     padding: 0 12px;
-    height: 36px;
+    /* a fine pointer's control: 28 to 32 (44 under a coarse one, at the
+       end of the file) */
+    height: 32px;
     font-size: 13px;
     line-height: 20px;
     color: var(--color-ink);
@@ -1079,7 +1316,8 @@
        inside a sheet (the add-account flow) — and below the toast host (100). */
     z-index: 92;
     min-width: 200px;
-    max-width: min(92vw, 340px);
+    /* never wider than the viewport less 16px, whatever it has to say */
+    max-width: min(calc(100vw - 16px), 340px);
     padding: 4px;
     border-radius: var(--radius-menu);
     background: var(--color-float);
@@ -1872,6 +2110,15 @@
   /* A bar list card has no padding of its own: its rows run edge to edge,
      so a hovered row lights the card's whole width, and its title sits on
      the same inner edge as the rows' text. */
+  .barlist {
+    display: flex;
+    flex-direction: column;
+    --value-w: 64px; /* the figure's column: one width across a row of cards */
+  }
+  .barlist > .list-head,
+  .barlist > .list-foot {
+    flex: none;
+  }
   .barlist .list-head {
     min-height: 0;
     padding: 12px var(--pad) 6px;
@@ -1960,8 +2207,13 @@
     overflow-wrap: anywhere;
   }
   .rk-value {
-    flex: none;
-    min-width: 48px;
+    flex: 0 0 auto;
+    min-width: 64px;
+    /* a bar list fixes it (--value-w): one width across a row of cards;
+       any other list lets the figure take its own */
+    width: var(--value-w, auto);
+    /* "2291 tok/s" is one figure: never two lines */
+    white-space: nowrap;
     font-size: 13px;
     line-height: 20px;
     font-weight: 500;
@@ -2010,6 +2262,9 @@
     display: block;
     width: 100%;
     margin-top: 6px;
+  }
+  .rk-narrow .rk-value {
+    width: auto;
   }
   .list-cq {
     container-type: inline-size;
@@ -2061,6 +2316,145 @@
     gap: 12px;
     align-items: start; /* a card takes its windows' height, no blank tail */
   }
+  /* the plan-limit cards, laid out by the viewport: one per row on a
+     phone, three (the last row's cards stretched across it) from 640, and
+     five in a row from 1280. A last row never orphans: its cards stretch
+     to fill it. */
+  .plan-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: stretch;
+    min-width: 0;
+  }
+  .plan-grid > * {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  @media (min-width: 640px) {
+    .plan-grid > * {
+      flex-basis: calc(50% - 6px);
+    }
+  }
+  /* three up from a small tablet: with five plans that is 3 + 2, the two
+     stretched across their row (never a lone card under two pairs) */
+  @media (min-width: 640px) {
+    .plan-grid > * {
+      flex-basis: calc(33.333% - 8px);
+    }
+  }
+  @media (min-width: 1280px) {
+    .plan-grid > * {
+      flex-basis: calc(20% - 9.6px);
+    }
+  }
+  /* one window inside a plan-limit card, read top down: its name and its
+     percent (the one bright figure), the meter, one line of status, then
+     two quiet 12px lines at most */
+  .plan-window {
+    padding: 6px 0 10px;
+  }
+  .plan-window + .plan-window {
+    margin-top: 4px;
+    padding-top: 10px;
+    border-top: 1px solid var(--color-line);
+  }
+  .plan-window-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px 12px;
+    min-width: 0;
+  }
+  .plan-window-name {
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink);
+    overflow-wrap: anywhere;
+  }
+  .plan-window-pct {
+    flex: none;
+    min-width: 44px;
+    text-align: right;
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .plan-window > .pctbar {
+    display: block;
+    margin-top: 6px;
+  }
+  .plan-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 6px;
+    margin-top: 8px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  /* the verdict inside the status line: the one phrase that carries a
+     tone, in the bright ink unless the state says otherwise */
+  .plan-tone {
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+  .plan-tone--ok {
+    color: var(--color-ok);
+  }
+  .plan-tone--bad {
+    color: var(--color-bad-ink);
+  }
+  .plan-quiet {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 6px;
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .plan-quiet > span {
+    min-width: 0;
+  }
+  .plan-quiet--stale {
+    color: var(--color-warn);
+  }
+  .plan-window > .disclosure {
+    min-height: 28px;
+    font-weight: 400;
+  }
+  /* its second phrase may wrap under the first: the chevron stays on the
+     first line, beside the count it opens */
+  .plan-window > .disclosure {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    text-align: left;
+  }
+  .plan-window > .disclosure svg {
+    margin-top: 2px;
+  }
+  /* a card too narrow for a status line of two parts: the countdown takes
+     its own line, whole */
+  @container (width < 300px) {
+    .plan-status {
+      flex-direction: column;
+      gap: 0;
+    }
+    .plan-status > [aria-hidden] {
+      display: none;
+    }
+  }
+
   @container view (width >= 640px) {
     .quota-grid--pair {
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2113,8 +2507,10 @@
   }
   .quota-row {
     display: grid;
-    /* fixed label / percent / reset columns: every bar in the card starts and ends at the same x */
-    grid-template-columns: 96px minmax(48px, 1fr) 44px 64px;
+    /* fixed label / percent / reset columns: the label holds "5-hour
+       window" on one line, every bar starts and ends at the same x, and so
+       does every percent and reset time in the card */
+    grid-template-columns: 108px minmax(48px, 1fr) 48px 64px;
     align-items: center;
     column-gap: 12px;
     min-height: 28px;
@@ -2146,7 +2542,7 @@
      (a card in a two- or three-column grid, a 320px phone) */
   @container (width < 292px) {
     .quota-row {
-      grid-template-columns: 88px minmax(36px, 1fr) 40px 56px;
+      grid-template-columns: 108px minmax(32px, 1fr) 44px 60px;
       column-gap: 8px;
     }
   }
@@ -2203,17 +2599,10 @@
   .expandable.clamped .fold-fade {
     opacity: 1;
   }
-  .board-fold {
-    --fold-band: 85%;
-  }
-  .board-fold::before {
-    content: "";
-    position: absolute;
-    left: var(--pad, 16px);
-    right: 0;
-    top: 0;
-    height: 1px;
-    background: var(--color-line);
+  /* a fold that keeps whole rows has no fade: nothing under the button is
+     half seen */
+  .expandable--whole.clamped {
+    overflow: hidden;
   }
 
   /* disclosure rows (a window's cycles) */
@@ -2221,7 +2610,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    min-height: 36px;
+    min-height: 32px;
     /* no leading padding, and the glyph's own side bearing is pulled out, so
        the chevron's ink sits on the same edge as the content under it */
     padding: 0 8px 0 0;
@@ -2295,8 +2684,13 @@
   .feed-grid {
     display: none;
   }
+  /* the two-line request: its lines stacked and centred in the row */
   .feed-compact {
-    display: block;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 0;
+    min-height: 42px;
   }
   @container (width >= 760px) {
     .feed-grid {
@@ -2313,9 +2707,14 @@
     gap: 16px;
     align-items: center;
   }
+  /* the column header stays under the pinned chrome while the list scrolls */
   .ledger-head {
-    min-height: 36px;
+    position: sticky;
+    top: var(--chrome-h);
+    z-index: 2;
+    min-height: 40px;
     padding: 8px var(--pad);
+    background: var(--color-card);
     font-size: 12px;
     line-height: 16px;
     color: var(--color-ink-3);
@@ -2325,8 +2724,10 @@
   .ledger-head > span:not(:first-child) {
     text-align: right;
   }
-  .ledger-row {
+  .row.ledger-row {
     min-height: 40px;
+    padding-top: 2px;
+    padding-bottom: 2px;
   }
   .ledger-sep {
     justify-content: flex-start;
@@ -2363,38 +2764,166 @@
   .pill--mute {
     color: var(--color-ink-3);
   }
-  .live-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
+  /* a plain answer (2xx) is plain text: a pill on every row was noise */
+  .ledger-status {
+    color: var(--color-ink-2);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
-  /* the filters: bordered icon-and-text buttons in a row, each opening its
-     list. A name wraps inside its button; it is never cut. */
-  .live-filters {
+  /* the controls. A desk wide enough (1024 and up) keeps one row: a 320px
+     search, All | Errors, pause, then the three filters. Narrower, the
+     filters take their own row under the search; on a phone the search has
+     row 1 to itself, All | Errors and the pause share row 2, and the three
+     filters are one row of chips that scrolls sideways out to the page's
+     edges (so one never wraps alone). */
+  .live-controls {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    margin-top: 8px;
+    min-width: 0;
+  }
+  .live-search {
+    flex: 1 1 320px;
+    min-width: 0;
+  }
+  .live-filters {
+    display: flex;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
     min-width: 0;
   }
   .live-filters > div {
     min-width: 0;
     max-width: 100%;
   }
+  /* the filters: bordered icon-and-text buttons, each opening its list.
+     A name is never cut inside its button. */
   .live-filters .menu-btn {
-    height: auto;
+    height: 32px;
     min-height: 32px;
     max-width: 100%;
-    padding: 6px 8px 6px 10px;
-    white-space: normal;
+    padding: 0 8px 0 10px;
+    white-space: nowrap;
     text-align: left;
     font-weight: 400;
-    overflow-wrap: anywhere;
   }
   .live-filters .menu-btn > .mi-caret {
     margin-left: auto;
+  }
+  @media (min-width: 1024px) {
+    .live-controls {
+      flex-wrap: nowrap;
+    }
+    .live-search {
+      flex: 0 0 320px;
+    }
+    .live-filters {
+      flex: 1 1 auto;
+      flex-wrap: nowrap;
+    }
+    /* the row is short of room for all three names: a button lets its name
+       go before it pushes its neighbour off the row */
+    .live-filters .menu-btn {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+  @media (max-width: 639px) {
+    .live-search {
+      flex: 1 1 100%;
+    }
+    .live-filters {
+      flex-wrap: nowrap;
+      /* the chip row runs out to the page's edges and scrolls under them */
+      margin-inline: -16px;
+      padding-inline: 16px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .live-filters::-webkit-scrollbar {
+      display: none;
+    }
+    .live-filters .menu-btn {
+      flex: none;
+      max-width: calc(100vw - 32px);
+    }
+  }
+
+  /* a request on a narrow card is two lines: line 1 the time, the
+     provider's dot, the model's name and the status; line 2 the tail
+     code, the environment, the tokens, the TTFT and the latency (the
+     block itself is styled with the ledger, above) */
+  .feed-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .feed-time {
+    flex: none;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--color-ink-3);
+  }
+  .feed-model {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--color-ink);
+    /* a name wraps inside the room it has, at its own break points (a
+       hyphen, a space); it is broken mid-word only when a single word
+       cannot fit a line by itself */
+    overflow-wrap: break-word;
+  }
+  .feed-status {
+    flex: none;
+    margin-left: auto;
+  }
+  .feed-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 10px;
+    margin-top: 2px;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .feed-meta > * {
+    flex: none;
+    min-width: 0;
+  }
+  .feed-meta > .tail {
+    font-size: 12px;
+    line-height: 20px;
+  }
+  .row.ledger-row .feed-compact {
+    padding: 2px 0;
+  }
+  /* under 400 the two lines get their air: a 64px row */
+  @media (max-width: 399px) {
+    .row.ledger-row .feed-compact {
+      padding: 10px 0;
+    }
+  }
+  /* the wide ledger's figures sit over their headers, on the right */
+  .feed-cols > .feed-num,
+  .ledger-head > .feed-num {
+    text-align: right;
+  }
+  .feed-cols > .feed-status {
+    justify-self: end;
+  }
+  .feed-cols > .feed-env,
+  .feed-cols > .feed-model {
+    overflow-wrap: anywhere;
   }
 
   /* ------------------------------------------------------------------ */
@@ -2418,14 +2947,16 @@
     min-height: 44px;
     padding-inline: var(--edge);
   }
+  /* The hairlines are box-shadows, not borders: they take no height, so
+     the pinned chrome is exactly its two rows. */
   .topbar {
     position: sticky;
     top: 0;
     z-index: 40;
-    height: calc(48px + env(safe-area-inset-top, 0px));
+    height: var(--chrome-top);
     padding: env(safe-area-inset-top, 0px) 0 0;
     background: var(--color-canvas);
-    border-bottom: 1px solid var(--color-line);
+    box-shadow: inset 0 -1px 0 var(--color-line);
   }
   .topbar > .shell-row {
     min-height: 48px;
@@ -2469,14 +3000,15 @@
   }
   .tabstrip {
     position: sticky;
-    top: calc(48px + env(safe-area-inset-top, 0px));
+    top: var(--chrome-top);
     z-index: 40;
     background: var(--color-canvas);
-    border-bottom: 1px solid var(--color-line);
+    box-shadow: inset 0 -1px 0 var(--color-line);
   }
   .tabstrip-row {
     flex-wrap: wrap;
     align-content: center;
+    min-height: 44px;
   }
   /* the views: one bordered group of transparent tabs; the active tab is
      the raised surface. The group scrolls sideways before it ever clips. */
@@ -2529,7 +3061,8 @@
     color: var(--color-ink);
   }
   /* the strip's right side: the range and whatever else shapes the view.
-     Narrower than both together, the controls take a second row. */
+     Between a phone and a desk, narrower than both together, the controls
+     take a second row. */
   .tab-tools {
     display: flex;
     align-items: center;
@@ -2558,11 +3091,63 @@
       --edge: 16px;
     }
   }
-  /* narrower than the tabs and the controls together: the controls take
-     their own row, and the range button fills it */
-  @media (max-width: 531px) {
+  @media (min-width: 640px) and (max-width: 767px) {
+    /* narrower than the tabs and the controls together: the controls take
+       their own row, and the range button fills it */
     .tab-tools > .range-btn {
       flex: 1 1 auto;
+    }
+  }
+  /* A phone keeps ONE 44px row under a 44px top bar: 88px of chrome in
+     all. The range control is a bare calendar glyph at the right edge (the
+     range reads as a caption in the chart card's head instead), the tab
+     group scrolls sideways before it ever clips, and the chart's "..."
+     card gives way to a switch inside the chart card. */
+  @media (max-width: 639px) {
+    html {
+      --chrome-top: calc(44px + env(safe-area-inset-top, 0px));
+    }
+    .topbar > .shell-row {
+      min-height: 44px;
+    }
+    .brand-name {
+      font-size: 18px;
+      line-height: 24px;
+    }
+    .tabstrip-row {
+      flex-wrap: nowrap;
+      gap: 0 8px;
+      min-height: 44px;
+    }
+    .tab-group {
+      flex: 1 1 auto;
+      margin: 0;
+      padding: 2px;
+      border: 0;
+      box-shadow: inset 0 0 0 1px var(--color-line-2);
+    }
+    /* a 40px tab inside the 2px-padded group: the group, the range button
+       and so the whole strip are one 44px row (a 40px target clears the
+       coarse-pointer floor) */
+    .tabstrip .tab {
+      height: 40px;
+      padding: 0 10px;
+    }
+    .tab-tools {
+      flex: 0 0 auto;
+      min-height: 44px;
+      margin-left: 0;
+    }
+    .tab-tools > .range-btn {
+      width: 44px;
+      padding: 0;
+      justify-content: center;
+    }
+    .range-btn > .range-glyph {
+      color: var(--color-ink);
+    }
+    .range-label {
+      display: none;
     }
   }
 
@@ -2624,13 +3209,75 @@
   /* ------------------------------------------------------------------ */
   /* loading                                                             */
   /* ------------------------------------------------------------------ */
+  /* A card still loading reads the way its content will stand: a short
+     text line where the first words go (a whisper of the muted ink) and a
+     60% bar where the figure will, on a gentle pulse. Under reduced motion
+     nothing pulses. Never a plain dark rectangle.
+     `.skeleton` on each line is what dissolve.ts and the reduced-motion
+     rule look for; a `.skeleton` on its own still stands in for a control
+     (a button's box) with the fill alone. */
   .skeleton {
-    /* one step above whatever it sits on, card or page: the card's own
-       colour here vanished into the card, and a view that was still
-       loading looked like a view with nothing in it */
     background: var(--color-fill-2);
     border-radius: var(--radius-card);
     animation: skeleton 1.6s var(--ease-out) infinite alternate;
+  }
+  .sk {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: var(--pad);
+    pointer-events: none;
+  }
+  .sk-text {
+    width: 38%;
+    height: 12px;
+    border-radius: 6px;
+    background: rgb(138 138 138 / 0.38);
+  }
+  .sk-bar {
+    width: 60%;
+    height: 8px;
+    border-radius: 4px;
+    background: rgb(138 138 138 / 0.2);
+  }
+  /* one line on its own (a label, a title): it stands in the flow */
+  .sk-text--loose {
+    display: block;
+    width: 26%;
+    height: 14px;
+  }
+  .sk-text--wide {
+    width: 48%;
+  }
+  .sk-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: rgb(138 138 138 / 0.38);
+  }
+  /* a list row still loading: a dot, a name, a short figure at the end */
+  .sk-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 28px;
+  }
+  .sk-row > .sk-text {
+    flex: 0 0 30%;
+  }
+  .sk-row > .sk-text--end {
+    flex: 0 0 12%;
+    margin-left: auto;
+  }
+  /* a card that will hold a chart keeps its height while it loads */
+  .sk--tall {
+    min-height: 260px;
+  }
+  /* what a KPI card weighs while it loads: the card it will become */
+  .kpi.sk,
+  .kpi-grid > .sk {
+    min-height: 128px;
   }
   /* A skeleton taken off the screen is drawn again here for a moment, in
      the layer under the content that replaces it, and fades out while that
@@ -2647,6 +3294,90 @@
   .exit-ghost .skeleton {
     animation: none;
     opacity: 0.8;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* a section without its data, and the view's notices                 */
+  /* ------------------------------------------------------------------ */
+  /* A failed read never blanks a view: the card keeps its place, says so
+     in one quiet line, and offers the retry; everything else on the page
+     keeps what it has. */
+  .fail {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    min-height: 56px;
+    padding: 8px var(--pad);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+  }
+  .fail > svg {
+    flex: none;
+    color: var(--color-ink-3);
+  }
+  .fail-retry {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    min-height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-ctrl);
+    background: var(--color-card);
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    transition: background-color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .fail-retry:hover {
+      background: var(--color-raised);
+    }
+  }
+  /* a quiet notice above a view's first section: what happened, and the
+     way back as a text action */
+  .notice-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    min-height: 28px;
+    margin-bottom: 12px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+  }
+  .notice-line > svg {
+    flex: none;
+    color: var(--color-ink-3);
+  }
+  .notice-line--warn > svg {
+    color: var(--color-warn);
+  }
+  .notice-act {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    /* at the end of its line: beside the words where they fit, on a line
+       of its own (still at the right) on a phone */
+    margin-left: auto;
+    min-height: 28px;
+    padding: 0 6px;
+    border-radius: var(--radius-ctrl);
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-accent-ink);
+    transition: background-color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .notice-act:hover {
+      background: var(--color-fill);
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -2786,7 +3517,8 @@
 }
 
 /*
-   Phones: a narrower page edge, the notch's safe area, a card 2px tighter.
+   Phones (under 640): a narrower page edge, the notch's safe area, a card
+   2px tighter, and the tighter figures of a screen held in one hand.
 */
 @media (max-width: 767px) {
   .view {
@@ -2794,27 +3526,6 @@
   }
   .card {
     --pad: 14px;
-  }
-  .quota-card {
-    padding: 12px var(--pad) 8px;
-  }
-  .quota-row {
-    grid-template-columns: 88px minmax(40px, 1fr) 40px 60px;
-    column-gap: 8px;
-  }
-  /* a setting's control drops under its name and explanation */
-  .setting {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-  }
-  .setting > .menu-btn,
-  .setting > .switch,
-  .setting > input {
-    align-self: flex-end;
-  }
-  .setting > input {
-    width: 96px;
   }
   .sheet-head {
     padding: 4px 4px 4px 4px;
@@ -2828,13 +3539,91 @@
     padding-left: 16px;
   }
 }
+@media (max-width: 639px) {
+  /* quota rows: the label column holds "5-hour window" on one line, the
+     row is a finger's height, and the percent and the reset time sit in
+     fixed right-aligned columns so every card lines up */
+  .quota-row {
+    grid-template-columns: 112px minmax(40px, 1fr) 52px 64px;
+    column-gap: 8px;
+    min-height: 36px;
+  }
+  .sec-title {
+    font-size: 15px;
+  }
+  .sec-intro {
+    font-size: 13px;
+  }
+  /* KPI cards: a hero row, then a 2x2 of 88px cards (see the KPI strip) */
+  .kpi-grid {
+    gap: 12px;
+  }
+  /* 88px with the card's hairline: 6 + a 14px label + 2 + a 24px figure
+     + 2 + one 14px caption + a 24px sparkline */
+  .kpi {
+    --kpi-x: 12px;
+    padding: 6px 12px 0;
+  }
+  .kpi-label {
+    line-height: 14px;
+  }
+  .kpi-line {
+    margin-top: 2px;
+  }
+  .kpi-figure {
+    line-height: 24px;
+  }
+  .kpi-cap {
+    margin: 2px 0 0;
+    line-height: 14px;
+  }
+  .kpi:not(.kpi--lead) {
+    min-height: 88px;
+  }
+  /* 96px with the hairline: 8 + a 14px label + 2 + a 28px figure + 2 + two
+     14px caption lines + 8 */
+  .kpi--lead {
+    min-height: 96px;
+  }
+  .kpi--lead .kpi-figure {
+    line-height: 28px;
+  }
+  .kpi-spark {
+    height: 24px;
+  }
+  .kpi--lead .kpi-spark {
+    height: auto;
+  }
+  /* a figure with a caption and no sparkline (Insights' totals): 96px.
+     Written `.kpi.kpi--bare` so it outranks the 88px rule above it. */
+  .kpi.kpi--bare {
+    min-height: 96px;
+    padding-bottom: 8px;
+    justify-content: center;
+  }
+  .kpi-grid > .sk.kpi--bare {
+    min-height: 96px;
+  }
+  .kpi.sk,
+  .kpi-grid > .sk {
+    min-height: 88px;
+  }
+  .kpi-grid > .sk.kpi--lead {
+    min-height: 96px;
+  }
+  /* the chart card's plot keeps a finger-scroll's height on a phone */
+  .chart-phone .chart-fill {
+    height: 240px;
+  }
+}
 
 /*
-   Touch: every control is a 44px target, on a phone and on any screen
-   without a fine pointer (a tablet in landscape keeps the desk layout but
-   not the desk's 32px rows).
+   Touch: under a coarse pointer every control is at least a 40px target
+   (44 where the rows are lists), on a phone and on any screen without a
+   fine pointer (a tablet in landscape keeps the desk layout but not the
+   desk's 32px controls). Under a fine pointer nothing here applies.
 */
-@media (max-width: 767px), (hover: none) and (pointer: coarse) {
+@media (pointer: coarse) {
   .row {
     min-height: 44px;
   }
@@ -2842,30 +3631,28 @@
   .row.ledger-sep {
     min-height: 28px;
   }
-  /* a request on a phone is two lines: they hug, and the 6px lets one
-     request part from the next across the hairline */
-  .row.ledger-row {
-    padding-top: 6px;
-    padding-bottom: 6px;
-  }
   .link-btn {
-    min-height: 44px;
+    min-height: 40px;
   }
   .btn,
-  .btn-sm {
+  .btn-sm,
+  .btn--head,
+  .btn--head.btn-sm {
     min-height: 44px;
   }
   .btn-icon,
-  .btn-icon.btn-sm {
+  .btn-icon.btn-sm,
+  .btn--head.btn-icon,
+  .btn--head.btn-icon.btn-sm {
     width: 44px;
     height: 44px;
   }
   .seg {
-    height: 48px;
+    height: 44px;
   }
   .seg > button {
-    min-height: 44px;
-    min-width: 44px;
+    min-height: 40px;
+    min-width: 40px;
   }
   .menu-btn,
   .strip-btn,
@@ -2880,17 +3667,23 @@
   .live-filters .menu-btn {
     min-height: 44px;
   }
-  .tab {
-    height: 44px;
+  /* the tab strip stays one 44px row: a 40px tab inside its group's 2px
+     padding (40 clears the floor), the group's hairline a shadow so it
+     takes no height, like the range button beside it */
+  .tabstrip .tab {
+    height: 40px;
   }
   .tab-group {
     margin: 0;
+    padding: 2px;
+    border: 0;
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
   }
   .menu-item {
     min-height: 44px;
   }
   .chip {
-    height: 44px;
+    height: 40px;
     padding: 0 14px;
   }
   .field {
@@ -2919,6 +3712,37 @@
   .sheet-head {
     min-height: 56px;
   }
+  /* the smaller standing controls: a retry, a notice's action, a calendar's
+     arrows, a toast's dismiss */
+  .fail-retry,
+  .notice-act,
+  .range-back,
+  .rcal-nav,
+  .toast-dismiss {
+    min-height: 40px;
+  }
+  .rcal-nav {
+    justify-content: center;
+  }
+  .cum-toggle {
+    min-height: 44px;
+  }
+  /* a section head's action: the one height every control has here */
+  .sec-head > .btn,
+  .sec-head > .btn.btn-sm {
+    height: 44px;
+    min-height: 44px;
+  }
+  .sec-head > .btn.btn-icon,
+  .sec-head > .btn.btn-icon.btn-sm {
+    width: 44px;
+  }
+}
+/* A ledger row is not a control (nothing to tap): under a coarse pointer
+   too it keeps the desk's 40px. (Outside the layers, so it wins over the
+   `.row` rule above.) */
+.row.ledger-row {
+  min-height: 40px;
 }
 
 /* ---------- config file mask (Ops > Config file) ---------- */
@@ -2951,6 +3775,91 @@
 @media (max-width: 767px), (hover: none) and (pointer: coarse) {
   .config-eye {
     right: 8px;
+  }
+}
+
+/* ---------- a setting (Ops > Routing, a key's detail) ---------- */
+
+/* One block per setting: its name and its control on one row (the control
+   at the right edge), what it does under the name. 66px on a desk; on a
+   phone the row is the control's 44px. These blocks sit outside the layers
+   so they win over the `.row` rules a setting used to carry. */
+.setting {
+  position: relative;
+  min-width: 0;
+  padding: 6px var(--pad, 16px) 8px;
+}
+.setting:not(:first-child)::before {
+  content: "";
+  position: absolute;
+  left: var(--pad, 16px);
+  right: 0;
+  top: 0;
+  height: 1px;
+  background: var(--color-line);
+}
+.setting-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+  min-height: 32px;
+}
+.setting-head > .row-title {
+  min-width: 0;
+  /* a name wraps between its words and never inside one: on a narrow phone
+     it is the control that gives (its own words wrap inside it) */
+  overflow-wrap: normal;
+}
+/* a name that labels the control beside it (the cooldown's input) is that
+   control's target too: the row's full height, not a 20px line of text */
+.setting-head > label.row-title {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+}
+.setting-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-left: auto;
+}
+.setting-ctrl > * {
+  min-width: 0;
+}
+/* a menu in a setting gives its words room to wrap before it pushes the
+   setting's name off its own line */
+.setting-ctrl .menu-btn {
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  padding-block: 6px;
+  white-space: normal;
+  text-align: left;
+}
+.setting-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--color-ink-2);
+  overflow-wrap: anywhere;
+}
+/* a phone: the control may take most of the row, so a long name wraps in
+   the room it has and the description runs the card's full width; under a
+   coarse pointer the menu is the 44px every control is */
+@media (max-width: 639px) {
+  .setting-head {
+    min-height: 44px;
+  }
+  .setting-desc {
+    max-width: none;
+  }
+}
+@media (pointer: coarse) {
+  .setting-ctrl .menu-btn {
+    min-height: 44px;
   }
 }
 

@@ -4,7 +4,7 @@ import { axisMax } from "../../charts/scale";
 import { providerColor } from "../../lib/palette";
 import { speedRange, streamTotals, toCount } from "../../lib/insights";
 import { fmtInt, fmtMs, fmtPct, fmtRate } from "../../lib/format";
-import { BOARD_PEEK_PX, showMore } from "../../lib/fold";
+import { showMore } from "../../lib/fold";
 import { Empty, Fold, KpiCard, RankRow } from "../../components/ui";
 import { ModelTitle } from "./ModelTitle";
 
@@ -110,8 +110,7 @@ export function StreamSection({ streams }: { streams: StreamInsight[] }) {
           {streams.length > SHOWN && (
             <Fold
               open={gapsOpen}
-              collapsedPx={BOARD_PEEK_PX}
-              board
+              peekRows={1}
               moreLabel={showMore(streams.length - SHOWN, "model")}
               lessLabel="Show fewer"
               onToggle={() => setGapsOpen((v) => !v)}
@@ -148,8 +147,7 @@ export function StreamSection({ streams }: { streams: StreamInsight[] }) {
         {bySpeed.length > SHOWN && (
           <Fold
             open={speedOpen}
-            collapsedPx={BOARD_PEEK_PX}
-            board
+            peekRows={1}
             moreLabel={showMore(bySpeed.length - SHOWN, "model")}
             lessLabel="Show fewer"
             onToggle={() => setSpeedOpen((v) => !v)}

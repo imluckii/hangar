@@ -2,7 +2,7 @@ import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, clampHover } from "./scale";
 import { areaPath, runPath, type Point } from "./smooth";
-import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, axisLeft, MORPH_MS, gidSlug } from "./theme";
+import { axisLabel, CHART_MARGIN, durationTicks, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, axisLeft, MORPH_MS, gidSlug } from "./theme";
 import { GRID_LINES } from "./theme";
 import { useMeasure } from "./useMeasure";
 import { useOwnedTouch, useScrubDismiss } from "./scrub";
@@ -27,6 +27,10 @@ interface Props {
   /** How many of the trailing buckets are still filling in (0 or 1): the
    *  line continues into them as a dash. */
   partial?: number;
+  /** The values are milliseconds: the y-axis reads as a duration, in one
+   *  unit for the whole scale (45s, 30s, 15s; ms under a second), never as
+   *  a raw count of milliseconds. */
+  duration?: boolean;
 }
 
 /** A measured bucket value. Anything else (null, NaN) is "no data": the
@@ -41,7 +45,7 @@ const hasValue = (v: number | null | undefined): v is number =>
  * in the legend row the caller renders above it (same key as the stacked
  * chart), never in a column that eats the plot.
  */
-export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, partial = 0 }: Props) {
+export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, partial = 0, duration = false }: Props) {
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
   const hitRef = useRef<SVGRectElement>(null);
   const hintId = useId();
@@ -56,7 +60,8 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
 
   // the y-axis gutter sizes to its labels; the plot runs to the card's right
   // edge (names live in the legend row, not in a column beside the plot)
-  const m = { ...CHART_MARGIN, left: axisLeft(yMax, GRID_LINES) };
+  const ticks = duration ? durationTicks(yMax) : axisLabel;
+  const m = { ...CHART_MARGIN, left: axisLeft(yMax, GRID_LINES, ticks) };
   const plotW = Math.max(0, width - m.left - m.right);
   const plotH = Math.max(1, height - m.top - m.bottom);
   const band = groups.length ? plotW / groups.length : plotW;
@@ -191,7 +196,7 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
               </linearGradient>
             </defs>
           )}
-          <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} />
+          <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} fmt={ticks} />
 
           {series.map((l) => (
             <g key={l.key} className="chart-layer">

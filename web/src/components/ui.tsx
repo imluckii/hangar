@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 import { Sparkline } from "../charts/Sparkline";
@@ -96,6 +96,22 @@ export function Brand({ size = 22 }: { size?: number }) {
  */
 export function Dot({ color, className = "" }: { color: string; className?: string }) {
   return <i className={`dot ${className}`} style={{ background: color }} aria-hidden="true" />;
+}
+
+/* ---------- the viewport ---------- */
+
+const NARROW = "(max-width: 639px)";
+const subscribeNarrow = (onChange: () => void) => {
+  const mq = window.matchMedia(NARROW);
+  mq.addEventListener("change", onChange);
+  return () => mq.removeEventListener("change", onChange);
+};
+
+/** True while the viewport is under 640px wide (a phone in the hand),
+ *  following it live. What cannot be a container query (how many rows a
+ *  list shows, which controls a card head carries) reads this. */
+export function useNarrow(): boolean {
+  return useSyncExternalStore(subscribeNarrow, () => window.matchMedia(NARROW).matches, () => false);
 }
 
 /* ---------- type helpers ---------- */
@@ -259,36 +275,41 @@ export function RankRow({
 /* ---------- fold ---------- */
 
 /**
- * A list's tail behind a fade, expanded in place: the Errors ledger's
- * collapse, shared with the Usage boards and the Insights lists. The height
- * animates; the numbers themselves never tween. Collapsed, the tail is
- * inert, so its rows (the Models board's are pin switches) never take focus
- * while clipped away. `board` is the one-row peek (lib/fold's
- * BOARD_PEEK_PX) a ranked list opens on.
+ * A list's tail behind a fold, expanded in place: the Errors ledger's
+ * collapse, shared with the Usage boards and the Insights lists. Collapsed,
+ * the tail is inert, so its rows (the Models board's are pin switches) never
+ * take focus while clipped away.
+ *
+ * What the collapsed fold keeps is either `collapsedPx` (a ledger: a row and
+ * a fade over what follows) or `peekRows` (a board: that many WHOLE rows of
+ * the tail, measured off the rows themselves, so nothing is ever cut in
+ * half under the button).
  */
 export function Fold({
   open,
   collapsedPx,
+  peekRows,
   moreLabel,
   lessLabel,
   onToggle,
-  board,
   children,
 }: {
   open: boolean;
   /** Height the tail keeps while collapsed, under the fade. */
-  collapsedPx: number;
+  collapsedPx?: number;
+  /** Whole rows of the tail kept while collapsed (a board). */
+  peekRows?: number;
   moreLabel: string;
   lessLabel: string;
   /** Omitted where the tail is never long enough to fold. */
   onToggle?: () => void;
-  /** A one-row peek under a top-to-bottom fade, opened on a row's hairline. */
-  board?: boolean;
   children: ReactNode;
 }) {
   const innerRef = useRef<HTMLDivElement>(null);
   /** The tail's natural height — what `open` animates to. */
   const [fullH, setFullH] = useState(0);
+  /** The height of the first `peekRows` rows, as laid out right now. */
+  const [peekH, setPeekH] = useState(0);
 
   // Read from the tail's own size, never on click: a refresh can add rows
   // and a resize can switch the row idiom while the fold is open. The
@@ -296,24 +317,34 @@ export function Fold({
   useEffect(() => {
     const el = innerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => setFullH(Math.ceil(el.getBoundingClientRect().height)));
+    const measure = () => {
+      setFullH(Math.ceil(el.getBoundingClientRect().height));
+      if (peekRows == null) return;
+      let h = 0;
+      const rows = el.children;
+      for (let i = 0; i < Math.min(peekRows, rows.length); i++) h += (rows[i] as HTMLElement).offsetHeight;
+      setPeekH(h);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [peekRows]);
+  const whole = peekRows != null;
 
   return (
     <>
       <div
-        className={`expandable${open ? "" : " clamped"}${board ? " board-fold" : ""}`}
+        className={`expandable${open ? "" : " clamped"}${whole ? " expandable--whole" : ""}`}
         inert={!open}
-        style={{ maxHeight: open ? fullH || undefined : collapsedPx }}
+        style={{ maxHeight: open ? fullH || undefined : whole ? peekH || undefined : collapsedPx }}
       >
         <div ref={innerRef}>{children}</div>
         {/* the fade over the tail's bottom edge (see .fold-fade) */}
-        <span className="fold-fade" aria-hidden />
+        {!whole && <span className="fold-fade" aria-hidden />}
       </div>
       {onToggle && (
-        <button type="button" onClick={onToggle} aria-expanded={open} className="link-btn">
+        <button type="button" onClick={onToggle} aria-expanded={open} className="link-btn link-btn--quiet">
           {open ? lessLabel : moreLabel}
         </button>
       )}
@@ -360,8 +391,82 @@ export function Empty({ note, action }: { note: ReactNode; action?: ReactNode })
   );
 }
 
-export function Skeleton({ h = 250 }: { h?: number }) {
-  return <div className="skeleton w-full" style={{ height: h }} />;
+/**
+ * A card still loading, the way its content will stand: a short text line
+ * where the first words go and a 60% bar where the figure will; a list
+ * (`rows`) gets one line per row. A gentle pulse, none under reduced
+ * motion. Never a plain dark rectangle.
+ */
+export function Skeleton({ h, rows = 0, className = "" }: { h?: number; rows?: number; className?: string }) {
+  return (
+    <div className={`card sk ${className}`} style={h ? { minHeight: h } : undefined} aria-hidden="true">
+      {rows > 0
+        ? Array.from({ length: rows }, (_, i) => (
+            <div key={i} className="sk-row">
+              <span className="skeleton sk-dot" />
+              <span className="skeleton sk-text" />
+              <span className="skeleton sk-text sk-text--end" />
+            </div>
+          ))
+        : (
+          <>
+            <span className="skeleton sk-text" />
+            <span className="skeleton sk-bar" />
+          </>
+        )}
+    </div>
+  );
+}
+
+/**
+ * A section whose data did not arrive. Its card keeps the place the content
+ * would have taken, says so in one quiet line, and offers the retry; every
+ * other section on the page keeps what it has. A failed read never blanks a
+ * view.
+ */
+export function Failed({ note, onRetry, className = "" }: { note: ReactNode; onRetry?: () => void; className?: string }) {
+  return (
+    <div className={`card fail ${className}`} data-failed role="status">
+      <Glyph name="alert" />
+      <span className="min-w-0">{note}</span>
+      {onRetry && (
+        <button type="button" className="fail-retry" onClick={onRetry}>
+          <Glyph name="retry" />
+          Retry
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A quiet notice above a view's first section: what happened, and the way
+ * back as a text action. One line of the secondary ink; a warning tints its
+ * glyph, never the words.
+ */
+export function Notice({
+  children,
+  action,
+  warn = false,
+  fallback = false,
+}: {
+  children: ReactNode;
+  action?: { label: string; onClick: () => void };
+  warn?: boolean;
+  /** Marks the notice that says a narrower window is on screen. */
+  fallback?: boolean;
+}) {
+  return (
+    <div className={`notice-line${warn ? " notice-line--warn" : ""}`} role="status" data-fallback={fallback || undefined}>
+      <Glyph name={warn ? "alert" : "clock"} />
+      <span className="min-w-0">{children}</span>
+      {action && (
+        <button type="button" className="notice-act" onClick={action.onClick}>
+          {action.label}
+        </button>
+      )}
+    </div>
+  );
 }
 
 /** Status word with its meaning: on / attention / failure. */
@@ -394,7 +499,8 @@ export function StatStrip({
   return (
     <div className="stat-strip">
       <div className="stat-strip-label">{label}</div>
-      <div className="kpi-grid">
+      {/* four cards that fill their row, never a fifth column left empty */}
+      <div className="kpi-grid kpi-grid--even">
         {cells.map((c) => (
           <div key={c.label} className="card kpi kpi--bare">
             <div className="kpi-label">{c.label}</div>
@@ -417,12 +523,14 @@ export function StatStrip({
  * delta beside it, a line of quiet facts, and the metric's own series as a
  * sparkline along the card's bottom edge.
  *
- * The figure fades in once, when it mounts (the page's one reveal). When its
- * value changes later it lifts out of the muted ink instead: the number
- * itself never tweens, and colour, never opacity, because an opacity
- * animation promotes text to its own composited layer and text that changes
- * in the same frame showed old and new digits doubled on the owner's
- * Android (see Figure).
+ * The card is a small state machine: while its own data is still loading it
+ * is a skeleton in the same place; when the read failed it says so and
+ * offers its retry; the view around it is never blanked. The figure fades
+ * in once, when it mounts (the page's one reveal). When its value changes
+ * later it lifts out of the muted ink instead: the number itself never
+ * tweens, and colour, never opacity, because an opacity animation promotes
+ * text to its own composited layer and text that changes in the same frame
+ * showed old and new digits doubled on the owner's Android (see Figure).
  */
 export function KpiCard({
   label,
@@ -433,11 +541,13 @@ export function KpiCard({
   partial = 0,
   tone,
   lead = false,
+  state = "ready",
+  onRetry,
 }: {
   label: string;
   figure: ReactNode;
   /** The change against the previous equal window: the share on show, what
-   *  it compares against as its tooltip. Absent when there is nothing real
+   *  it compares against as the tooltip. Absent when there is nothing real
    *  to compare with. */
   delta?: { pct: number; text: string } | null;
   /** Quiet facts under the figure, in the muted ink. */
@@ -450,6 +560,57 @@ export function KpiCard({
   tone?: string;
   /** The lead card spans the full row of a phone's two-column grid. */
   lead?: boolean;
+  /** Where the card's own data is: still loading, not arrived (the card
+   *  says so and offers its retry), or on screen. */
+  state?: "ready" | "loading" | "failed";
+  onRetry?: () => void;
+}) {
+  const place = lead ? " kpi--lead" : "";
+  if (state === "loading") {
+    return (
+      <div className={`card kpi sk${place}`} aria-hidden="true">
+        <span className="skeleton sk-text" />
+        <span className="skeleton sk-bar" />
+      </div>
+    );
+  }
+  if (state === "failed") {
+    return (
+      <div className={`card kpi fail${place}`} data-failed role="status">
+        <Glyph name="alert" />
+        <span>Didn’t load</span>
+        {onRetry && (
+          <button type="button" className="fail-retry" onClick={onRetry}>
+            <Glyph name="retry" />
+            Retry
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <KpiReady label={label} figure={figure} delta={delta} caption={caption} series={series} partial={partial} tone={tone} place={place} />
+  );
+}
+
+function KpiReady({
+  label,
+  figure,
+  delta,
+  caption,
+  series,
+  partial,
+  tone,
+  place,
+}: {
+  label: string;
+  figure: ReactNode;
+  delta?: { pct: number; text: string } | null;
+  caption?: ReactNode;
+  series?: (number | null)[];
+  partial: number;
+  tone?: string;
+  place: string;
 }) {
   const figureRef = useRef<HTMLDivElement>(null);
   const lastText = useRef<string | null>(null);
@@ -465,24 +626,26 @@ export function KpiCard({
     el.animate([{ color: "var(--color-ink-3)" }, { color: ink }], { duration: 360, easing: EASE_OUT });
   });
   return (
-    <div className={`card kpi${lead ? " kpi--lead" : ""}${series ? "" : " kpi--bare"}`}>
-      <div className="kpi-label">{label}</div>
-      <div className="kpi-line">
-        <div ref={figureRef} className="kpi-figure tnum kpi-in" style={tone ? { color: tone } : undefined}>
-          {figure}
+    <div className={`card kpi${place}${series ? "" : " kpi--bare"}`}>
+      <div className="kpi-body">
+        <div className="kpi-label">{label}</div>
+        <div className="kpi-line">
+          <div ref={figureRef} className="kpi-figure tnum kpi-in" style={tone ? { color: tone } : undefined}>
+            {figure}
+          </div>
+          {delta && (
+            <span className="kpi-delta" title={delta.text}>
+              {delta.pct > 0 ? (
+                <Glyph name="arrowUpRight" size={14} strokeWidth={2} />
+              ) : delta.pct < 0 ? (
+                <Glyph name="arrowDownRight" size={14} strokeWidth={2} />
+              ) : null}
+              {Math.abs(delta.pct)}%
+            </span>
+          )}
         </div>
-        {delta && (
-          <span className="kpi-delta" title={delta.text}>
-            {delta.pct > 0 ? (
-              <Glyph name="arrowUpRight" size={14} strokeWidth={2} />
-            ) : delta.pct < 0 ? (
-              <Glyph name="arrowDownRight" size={14} strokeWidth={2} />
-            ) : null}
-            {Math.abs(delta.pct)}%
-          </span>
-        )}
+        {caption && <div className="kpi-cap">{caption}</div>}
       </div>
-      {caption && <div className="kpi-cap">{caption}</div>}
       {series && <Sparkline values={series} partial={partial} />}
     </div>
   );

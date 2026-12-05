@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { ToolCount, ToolInsight } from "../../api/types";
 import { toCount, toolLeaderboard, toolsCapped, type ToolLead } from "../../lib/insights";
 import { fmtCompact, fmtInt } from "../../lib/format";
-import { BOARD_PEEK_PX, showMore } from "../../lib/fold";
+import { showMore } from "../../lib/fold";
 import { Empty, Fold, Glyph, RankRow, StatStrip } from "../../components/ui";
 import { ModelTitle } from "./ModelTitle";
 
@@ -114,8 +114,7 @@ export function ToolsSection({ tools }: { tools: ToolInsight[] }) {
             {m.tools.length > TOOL_SHOWN && (
               <Fold
                 open={Boolean(openFolds[key])}
-                collapsedPx={BOARD_PEEK_PX}
-                board
+                peekRows={1}
                 moreLabel={showMore(m.tools.length - TOOL_SHOWN, "tool")}
                 lessLabel="Show fewer"
                 onToggle={() => setOpenFolds((o) => ({ ...o, [key]: !o[key] }))}
@@ -152,8 +151,7 @@ export function ToolsSection({ tools }: { tools: ToolInsight[] }) {
           {lead.length > LEAD_SHOWN && (
             <Fold
               open={leadOpen}
-              collapsedPx={BOARD_PEEK_PX}
-              board
+              peekRows={1}
               moreLabel={showMore(lead.length - LEAD_SHOWN, "tool")}
               lessLabel="Show fewer"
               onToggle={() => setLeadOpen((v) => !v)}
@@ -172,8 +170,7 @@ export function ToolsSection({ tools }: { tools: ToolInsight[] }) {
           {models.length > MODEL_SHOWN && (
             <Fold
               open={modelsOpen}
-              collapsedPx={BOARD_PEEK_PX}
-              board
+              peekRows={1}
               moreLabel={showMore(models.length - MODEL_SHOWN, "model")}
               lessLabel="Show fewer"
               onToggle={() => setModelsOpen((v) => !v)}

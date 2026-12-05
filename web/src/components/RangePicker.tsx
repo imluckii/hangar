@@ -15,19 +15,29 @@ import {
 } from "../lib/ranges";
 import { fmtDay, localDayKey } from "../lib/format";
 import { RangeCalendar } from "./RangeCalendar";
-import { Glyph } from "./ui";
+import { Glyph, Sheet } from "./ui";
+
+/** Under this width the picker is one bottom sheet, not a card under the
+ * trigger (the trigger is a 44px glyph at the strip's right edge there). */
+const SHEET_BELOW = "(max-width: 639px)";
 
 /**
- * The time filter: four honest presets and a custom day span in one card,
- * opened from a bordered trigger in the tab strip that names the window on
- * screen.
+ * The time filter: four honest presets and a custom day span.
  *
- * The card is position:fixed off the trigger's rect (like MenuButton), so
- * cards with overflow:hidden never clip it. Every way of closing (preset,
+ * On a desk it is one card opened from the bordered trigger in the tab
+ * strip, position:fixed off the trigger's rect (like MenuButton), so cards
+ * with overflow:hidden never clip it. Every way of closing (preset,
  * calendar span, Escape, outside press, scroll, resize) runs the same exit.
+ *
+ * On a phone (under 640px) it is one bottom sheet: the presets on top, the
+ * calendar below them, the exact days and the day count at the foot. The
+ * Sheet gives it the slide, the backdrop, the drag to dismiss and the
+ * history entry every phone sheet has.
  */
 export function RangePicker({ range, onChange }: { range: Range; onChange: (r: Range) => void }) {
   const [open, setOpen] = useState(false);
+  /** The phone sheet is up. */
+  const [sheet, setSheet] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -97,7 +107,8 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
 
   const openPanel = () => {
     if (!closing.current) {
-      setOpen(true);
+      if (window.matchMedia(SHEET_BELOW).matches) setSheet(true);
+      else setOpen(true);
       return;
     }
     closing.current = false;
@@ -247,6 +258,12 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
     close();
     btnRef.current?.focus({ preventScroll: true });
   };
+  /** A preset picked in the phone sheet: the sheet's own exit puts the focus
+   *  back on the trigger. */
+  const pickSheet = (id: RangeId) => {
+    onChange(presetRange(id));
+    setSheet(false);
+  };
 
   const applySpan = (from: string, to: string) => {
     const next: CustomRange = { kind: "custom", from, to };
@@ -263,7 +280,7 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
           type="button"
           className="menu-btn strip-btn range-btn"
           aria-haspopup="dialog"
-          aria-expanded={open}
+          aria-expanded={open || sheet}
           aria-label="Time range"
           // the exact days the card is reading, for whoever hovers the label
           title={isAll(range) ? "everything kept" : `${fmtDay(win.from)} → ${fmtDay(win.to)}`}
@@ -272,9 +289,44 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
           <span className="range-glyph" aria-hidden>
             <Glyph name="calendar" />
           </span>
-          <span className="min-w-0">{rangeLabel(range)}</span>
+          {/* on a phone the label gives way to the glyph: the range reads
+              as a caption under the main chart's title instead */}
+          <span className="range-label min-w-0">{rangeLabel(range)}</span>
         </button>
       </div>
+      {sheet && (
+        <Sheet
+          title="Time range"
+          sub={<span className="range-note tnum">{summary}</span>}
+          onClose={() => setSheet(false)}
+          label="Time range"
+        >
+          <div ref={listRef} className="range-list" role="group" aria-label="Ranges" onKeyDown={onListKey}>
+            {RANGES.map((r) => {
+              const on = range.kind === "preset" && range.id === r.id;
+              return (
+                <button key={r.id} type="button" className="range-option" aria-pressed={on} onClick={() => pickSheet(r.id)}>
+                  <span className="mi-check" aria-hidden>
+                    <Glyph name="check" />
+                  </span>
+                  <span className="range-name min-w-0 flex-1">{r.label}</span>
+                  <span className="mi-note shrink-0">{r.note}</span>
+                </button>
+              );
+            })}
+          </div>
+          <RangeCalendar
+            from={seed.from}
+            to={seed.to}
+            min={earliest}
+            max={today}
+            onApply={(from, to) => {
+              onChange({ kind: "custom", from, to });
+              setSheet(false);
+            }}
+          />
+        </Sheet>
+      )}
       {open && pos &&
         createPortal(
           <div

@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
-import { ApiError, api } from "../api/client";
-import type { Account, ForecastWindow } from "../api/types";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { api } from "../api/client";
+import type { Account, ForecastWindow, InsightsReply } from "../api/types";
 import { rangeKey, type Range } from "../lib/ranges";
 import { normalizeInsights, type TrackingDepth } from "../lib/insights";
-import { Empty, Glyph } from "../components/ui";
+import { Failed, Notice, Skeleton } from "../components/ui";
 import { overlayOpen, useOverlayInterval } from "../charts/overlay";
+import { FALLBACK_RANGE, failureNote, isThirtyDays, isTimeout } from "../resilience";
 import { StreamSection } from "./insights/StreamSection";
 import { ToolsSection } from "./insights/ToolsSection";
 import { PlansSection } from "./insights/PlansSection";
@@ -18,18 +19,26 @@ import { PlansSection } from "./insights/PlansSection";
  * The reply is a store scan with percentiles, so it is read when this view is
  * first shown, on a range change, on focus, and on a calm interval — and
  * only while the view is on screen. Nothing is polled for a hidden tab.
+ *
+ * The scan has an engine budget a busy month can overrun. When it does the
+ * view reads the last 7 days instead, once, and says so above the first
+ * section; a read that fails outright leaves every section in place with its
+ * own retry, and a refresh that fails keeps the last good reply on screen.
+ * Nothing here ever blanks the view.
  */
 const REFRESH_MS = 5 * 60_000;
 
-/** One reply, tagged with the range it answers. */
+const OFFLINE = "The engine didn’t answer. Try again in a moment";
+
+/** The reply on screen, tagged with the range it answers. */
 interface Loaded {
   range: string;
   data: TrackingDepth;
-  /** The configured accounts, for display names; null when that read failed. */
-  accounts: Account[] | null;
-  /** The quota forecast (its own endpoint); null when that read failed. */
-  forecast: ForecastWindow[] | null;
+  /** True while the view shows the fallback window for a month that timed out. */
+  fallback: boolean;
 }
+
+type State = "ready" | "failed" | "loading";
 
 export default function InsightsView({
   active,
@@ -45,17 +54,51 @@ export default function InsightsView({
   const [now, setNow] = useState(() => new Date());
   useOverlayInterval(() => setNow(new Date()), 60_000);
 
+  const key = rangeKey(range);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
+  // Only the reply for the range on screen may render: a range change shows
+  // the skeletons until that range's reply lands, so one range's numbers
+  // never sit under another range's title. A same-range refresh keeps the
+  // data on screen, and a failed one keeps the last good reply and says so.
+  const current = loaded && loaded.range === key ? loaded : null;
+  /** The range's first read failed outright: every section says so. */
   const [error, setError] = useState<string | null>(null);
+  /** A refresh failed while the last good reply stayed on screen. */
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  // A failed account read is only missing names, and a failed forecast is
+  // only missing the projection lines: windows fall back to the provider's
+  // name either way, so neither takes the sections down with it.
+  const [accounts, setAccounts] = useState<{ done: boolean; list: Account[] | null }>({ done: false, list: null });
+  const [forecast, setForecast] = useState<ForecastWindow[] | null>(null);
   const [nonce, setNonce] = useState(0);
+  /** "Try 30 days again": that one read gets no fallback. */
+  const insist = useRef(false);
+  const shown = useRef<Loaded | null>(null);
+  shown.current = current;
 
   useEffect(() => {
     if (!active) return;
     let dead = false;
-    // A failed account read is only missing names, and a failed forecast is
-    // only missing the projection lines: windows fall back to the provider's
-    // name either way, so neither takes the sections down with it.
     let retry = 0;
+    const read = (r: Range) =>
+      api.insights(r).then(
+        (reply) => ({ ok: true as const, reply, r }),
+        (err: unknown) => ({ ok: false as const, err, r }),
+      );
+    const show = (reply: InsightsReply, r: Range) => {
+      if (dead) return;
+      insist.current = false;
+      setLoaded({ range: key, data: normalizeInsights(reply), fallback: r !== range });
+      setError(null);
+      setRefreshError(null);
+    };
+    const fail = (err: unknown) => {
+      if (dead) return;
+      insist.current = false;
+      const note = failureNote(err, OFFLINE);
+      if (shown.current) setRefreshError(note);
+      else setError(note);
+    };
     const load = () => {
       // a reply landing under an open menu would redraw the page beneath it
       // (a card on its way out counts as open): read the moment it is gone,
@@ -65,107 +108,74 @@ export default function InsightsView({
         retry = window.setTimeout(load, 400);
         return;
       }
-      Promise.all([
-        api.insights(range),
-        api.accounts().then((r) => r.accounts).catch(() => null),
-        api.forecast().then((r) => r.forecast ?? null).catch(() => null),
-      ])
-        .then(([reply, accounts, forecast]) => {
-          if (dead) return;
-          setLoaded({ range: rangeKey(range), data: normalizeInsights(reply), accounts, forecast });
-          setError(null);
-        })
-        .catch((err) => {
-          if (dead) return;
-          const message = err instanceof ApiError ? err.message : "";
-          setError(message || "The engine didn’t answer. Try again in a moment");
-        });
+      read(range).then((first) => {
+        if (dead) return;
+        if (first.ok) {
+          show(first.reply, range);
+          return;
+        }
+        // a month overran the engine's budget: read the last 7 days instead,
+        // once; never a loop, and never against an explicit "again"
+        if (isTimeout(first.err) && isThirtyDays(range) && !insist.current) {
+          read(FALLBACK_RANGE).then((second) => {
+            if (second.ok) show(second.reply, FALLBACK_RANGE);
+            else fail(second.err);
+          });
+          return;
+        }
+        fail(first.err);
+      });
     };
     void load();
+    api
+      .accounts()
+      .then((r) => {
+        if (!dead) setAccounts({ done: true, list: r.accounts });
+      })
+      .catch(() => {
+        if (!dead) setAccounts({ done: true, list: null });
+      });
+    api
+      .forecast()
+      .then((r) => {
+        if (!dead) setForecast(r.forecast ?? null);
+      })
+      .catch(() => {
+        if (!dead) setForecast(null);
+      });
     const timer = window.setInterval(load, REFRESH_MS);
     return () => {
       dead = true;
       window.clearInterval(timer);
       window.clearTimeout(retry);
     };
-  }, [active, range, nonce]);
-
-  // refresh when the tab regains focus, like the Usage boards
-  useEffect(() => {
-    const onFocus = () => setNonce((n) => n + 1);
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
+  }, [active, range, key, nonce]);
 
   const reload = () => setNonce((n) => n + 1);
+  /** The month was swapped for a week: read the month again, as asked. */
+  const tryAgain = () => {
+    insist.current = true;
+    reload();
+  };
 
-  // Only the reply for the range on screen may render: a range change shows
-  // the skeletons until that range's reply lands, so one range's numbers
-  // never sit under another range's title. A same-range refresh keeps the
-  // data on screen, and a failed one keeps the last good reply and says so.
-  const current = loaded && loaded.range === rangeKey(range) ? loaded : null;
+  const state: State = current ? "ready" : error ? "failed" : "loading";
+  const section = (ready: ReactNode, skeleton: ReactNode) =>
+    state === "ready" ? ready : state === "failed" ? <Failed note={error} onRetry={reload} /> : skeleton;
 
   return (
     <div className="view">
       <h1 className="sr-only">Insights</h1>
-      {current ? (
-        <>
-          {error && (
-            <div className="card mb-4" role="status">
-              <p className="row text-footnote text-warn">{error}; showing the last good reading</p>
-              <button type="button" className="link-btn" onClick={reload}>
-                Retry
-              </button>
-            </div>
-          )}
-          <Body data={current.data} accounts={current.accounts} forecast={current.forecast} now={now.getTime()} />
-        </>
-      ) : error ? (
-        <div className="card">
-          <Empty
-            note={error}
-            action={
-              <button type="button" className="btn btn-secondary" onClick={reload}>
-                <Glyph name="retry" />
-                Retry
-              </button>
-            }
-          />
-        </div>
-      ) : (
-        /* per-section skeletons that mirror the final shapes — no layout
-           jump when the data lands */
-        <div>
-          <h2 className="sec-title mb-1">Streaming quality</h2>
-          <div className="skeleton mb-3" style={{ height: 20, width: "min(560px, 100%)" }} />
-          <div className="stack">
-            <div className="skeleton" style={{ height: 328 }} />
-            <div className="skeleton" style={{ height: 132 }} />
-          </div>
-          <h2 className="sec-title mb-1 mt-5">Tool usage</h2>
-          <div className="skeleton mb-3" style={{ height: 20, width: "min(520px, 100%)" }} />
-          <div className="stack">
-            <div className="skeleton" style={{ height: 104 }} />
-            <div className="skeleton" style={{ height: 262 }} />
-          </div>
-          <div className="sec-head mt-5 mb-1">
-            <h2 className="sec-title">Plan limits</h2>
-            <span className="sec-note">Last 30 days</span>
-          </div>
-          <div className="skeleton mb-3" style={{ height: 20, width: "min(600px, 100%)" }} />
-          <div className="stack">
-            <div className="skeleton" style={{ height: 196 }} />
-            <div className="skeleton" style={{ height: 132 }} />
-          </div>
-        </div>
+      {current?.fallback && (
+        <Notice fallback action={{ label: "Try 30 days again", onClick: tryAgain }}>
+          30 days took too long, showing the last 7 days
+        </Notice>
       )}
-    </div>
-  );
-}
+      {refreshError && current && (
+        <Notice warn action={{ label: "Retry", onClick: reload }}>
+          {refreshError}; showing the last good reading
+        </Notice>
+      )}
 
-function Body({ data, accounts, forecast, now }: { data: TrackingDepth; accounts: Account[] | null; forecast: ForecastWindow[] | null; now: number }) {
-  return (
-    <>
       {/* 1 · streaming quality — the gap chart leads the page. One line up
           front says how to read it; the section itself stays figures. */}
       <section>
@@ -173,14 +183,20 @@ function Body({ data, accounts, forecast, now }: { data: TrackingDepth; accounts
         <p className="sec-intro">
           How steadily each model streamed: p50 is the typical gap between tokens, p95 the worst stretch
         </p>
-        <StreamSection streams={data.streams} />
+        {section(
+          current && <StreamSection streams={current.data.streams} />,
+          <StreamSkeleton />,
+        )}
       </section>
 
       {/* 2 · tool usage — the totals, the leaderboard, the per-model breakdown */}
       <section className="sec">
         <h2 className="sec-title mb-1">Tool usage</h2>
         <p className="sec-intro">Tools the models called. Calls count every use; requests only the turns that used one</p>
-        <ToolsSection tools={data.tools} />
+        {section(
+          current && <ToolsSection tools={current.data.tools} />,
+          <ToolsSkeleton />,
+        )}
       </section>
 
       {/* 3 · plan limits — the quota depth: current windows, their forecast,
@@ -195,8 +211,73 @@ function Body({ data, accounts, forecast, now }: { data: TrackingDepth; accounts
           Quota as each provider reports it: percent used, never an absolute allowance. Usage checks run every 5
           minutes; Codex reports on its next request
         </p>
-        <PlansSection plan={data.plan_limits} accounts={accounts} forecast={forecast} now={now} />
+        {current && !accounts.done ? (
+          <PlansSkeleton />
+        ) : (
+          section(
+            current && (
+              <PlansSection plan={current.data.plan_limits} accounts={accounts.list} forecast={forecast} now={now.getTime()} />
+            ),
+            <PlansSkeleton />,
+          )
+        )}
       </section>
+    </div>
+  );
+}
+
+/* ---------- skeletons: the cards where the sections' cards will stand ---------- */
+
+/** Four figures, the way the streaming totals and the tool strip stand:
+ *  a 2x2 on a phone, one row on a desk. */
+function FigureSkeletons({ className = "" }: { className?: string }) {
+  return (
+    <div className={`kpi-grid kpi-grid--even ${className}`}>
+      {Array.from({ length: 4 }, (_, i) => (
+        <div key={i} className="card kpi sk kpi--bare">
+          <span className="skeleton sk-text" />
+          <span className="skeleton sk-bar" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function StreamSkeleton() {
+  return (
+    <div className="duo duo--flush">
+      <Skeleton className="span-8" rows={7} />
+      <FigureSkeletons />
+      <Skeleton className="span-12" rows={7} />
+    </div>
+  );
+}
+
+function ToolsSkeleton() {
+  return (
+    <div className="stack">
+      {/* the strip of totals: its one-line label, then four cards */}
+      <div className="stack stack--tight" aria-hidden="true">
+        <span className="skeleton sk-text sk-text--loose" />
+        <FigureSkeletons />
+      </div>
+      <div className="duo duo--flush">
+        <Skeleton className="span-5" rows={8} />
+        <Skeleton className="span-7" rows={9} />
+      </div>
+    </div>
+  );
+}
+
+function PlansSkeleton() {
+  return (
+    <>
+      <div className="plan-grid">
+        {Array.from({ length: 5 }, (_, i) => (
+          <Skeleton key={i} rows={2} h={150} />
+        ))}
+      </div>
+      <Skeleton className="mt-3" rows={4} />
     </>
   );
 }
