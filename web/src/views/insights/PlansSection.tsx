@@ -13,11 +13,11 @@ import {
   type PlanEventKind,
 } from "../../lib/insights";
 import { showMore } from "../../lib/fold";
+import { forecastView } from "../../lib/forecast";
 import { EASE_OUT, reducedMotion } from "../../lib/motion";
 import { lampBar, lampInk, providerColor, quotaLamp } from "../../lib/palette";
 import { fmtCompact, fmtDayTime, fmtInt, fmtSpan, fmtStamp, resetSpan } from "../../lib/format";
-import { Dot, Empty, Fold, Glyph, QuotaWindowRow, RankRow } from "../../components/ui";
-import { ForecastLine } from "../../components/ForecastLine";
+import { Dot, Empty, Fold, Glyph, RankRow } from "../../components/ui";
 
 /** Cycles on the first view of an opened window, then one block of
  *  CYCLE_STEP more per press; changes on the first view of the timeline fold. */
@@ -26,6 +26,9 @@ const CYCLE_STEP = 50;
 const EVENT_SHOWN = 6;
 /** Collapsed, a folded list keeps one more row under the fade. */
 const PEEK_PX = 44;
+
+/** A phrase that must not break inside itself ("4h 55m", "Dec 5 06:07"). */
+const nb = (text: string) => text.replace(/ /g, "\u00A0");
 /** The engine's own cap on the changes it reports. */
 const EVENT_CAP = 50;
 
@@ -154,10 +157,9 @@ export function PlansSection({
           <Empty note="No polled quota windows in the last 30 days" />
         </div>
       ) : (
-        <div className="quota-grid quota-grid--fill">
+        <div className="plan-grid">
           {groups.map((g) => {
             const name = accountName(g.account_id, g.provider);
-            const hasReset = g.windows.some((w) => Number.isFinite(tsMs(w.resets_at)));
             // this account's projections, keyed to its windows
             const frows = (forecast ?? []).filter((f) => f.account_id === g.account_id);
             return (
@@ -167,7 +169,6 @@ export function PlansSection({
                     <Dot color={providerColor(g.provider)} />
                     <span className="quota-card-name" title={name}>{name}</span>
                   </span>
-                  {hasReset && <span className="quota-reset-hint">resets in</span>}
                 </div>
                 {g.windows.map((w) => (
                   <PlanWindow
@@ -226,13 +227,15 @@ export function PlansSection({
 }
 
 /** One window as it stands — the same meter the Usage quota cards draw —
- *  with when its cycle began and how many samples back it, and (when the
- *  engine can see it) the forecast of where this cycle's burn lands. Its
- *  completed cycles open in place: a 5-hour window holds well over a
- *  hundred in 30 days, so they are never dumped on the page. The first view
- *  mounts a handful; each press mounts one more block, whole, with a short
- *  entrance and no height animation (527 rows once unfolded 36,000px of
- *  max-height, a long task per frame on a phone). */
+ *  read top down: its name and its percent (the one bright figure), the
+ *  meter, one line of status ("resets in 2d 3h", "full now" in red, or
+ *  where the projection lands), then two quiet lines at most: how far to
+ *  trust the projection, and when its cycle began. Its completed cycles
+ *  open in place: a 5-hour window holds well over a hundred in 30 days, so
+ *  they are never dumped on the page. The first view mounts a handful; each
+ *  press mounts one more block, whole, with a short entrance and no height
+ *  animation (527 rows once unfolded 36,000px of max-height, a long task
+ *  per frame on a phone). */
 function PlanWindow({
   window: w,
   cycles,
@@ -258,6 +261,17 @@ function PlanWindow({
     setShown(CYCLE_SHOWN); // every opening starts from the first view
   };
 
+  // the meter, and the projection when the engine has one for this window
+  const fill = Math.max(0, Math.min(100, toCount(w.percent_used)));
+  const meterLamp = quotaLamp(fill);
+  const label = w.window_label || w.window_key;
+  const v = forecast ? forecastView(forecast, now) : null;
+  // a projection is an estimate (a window already full is a reading)
+  const estimate = v?.state === "draining" || v?.state === "resets";
+  // "full now" in red is the forecast's own verdict, or the meter's: 100%
+  const fullNow = v?.state === "full" || (!v && fill >= 100);
+  const tone = fullNow ? "bad" : v?.tone === "green" ? "ok" : v?.state === "draining" ? "ink" : null;
+
   const cycleRow = (c: PlanLimitCycle) => {
     const from = tsMs(c.start_ts);
     const to = tsMs(c.end_ts);
@@ -281,16 +295,68 @@ function PlanWindow({
     );
   };
 
+  // The status line: the verdict first when there is one ("full now" in
+  // red, where the cycle lands, or that it resets first), then the
+  // countdown. Its two parts are units: in a narrow card the countdown
+  // drops to its own line whole, never a dangling separator.
+  const countdown = reset
+    ? v?.state === "resets"
+      ? nb(`in ${reset}`)
+      : nb(`resets in ${reset}`)
+    : "";
+  const verdict = fullNow ? "full now" : v ? v.headline : null;
+  // The quiet lines are runs of units too: every unit after the first
+  // carries its own separator, so a wrapped line never ends in a lone "·".
+  const quiet: ReactNode[] = [];
+  if (v) {
+    const units = (
+      [
+        v.rate,
+        estimate ? "estimate" : null,
+        `${v.confidence} confidence`,
+        v.confidence === "low" && v.samples > 0 ? `${fmtInt(v.samples)} ${v.samples === 1 ? "sample" : "samples"}` : null,
+      ] as (string | null)[]
+    ).filter((text): text is string => Boolean(text));
+    quiet.push(
+      <p key="fc" className="plan-quiet">
+        {units.map((text, i) => (text ? <span key={i}>{i ? `· ${text}` : text}</span> : null))}
+        <span className={v.stale ? "plan-quiet--stale" : undefined}>· {v.seen}</span>
+      </p>,
+    );
+  }
+  const checks = fmtInt(toCount(w.observations));
+  quiet.push(
+    <p key="since" className="plan-quiet">
+      <span>cycle began {Number.isFinite(since) ? nb(fmtDayTime(new Date(since))) : "—"}</span>
+      <span>
+        · {checks} {toCount(w.observations) === 1 ? "check" : "checks"}
+      </span>
+    </p>,
+  );
+
   return (
-    <div>
-      <QuotaWindowRow label={w.window_label || w.window_key} pct={toCount(w.percent_used)} reset={reset} />
-      {forecast && <ForecastLine forecast={forecast} now={now} />}
-      <p className="plan-since">
-        cycle began {Number.isFinite(since) ? fmtDayTime(new Date(since)) : "—"} · {fmtInt(toCount(w.observations))}{" "}
-        {toCount(w.observations) === 1 ? "check" : "checks"}
-      </p>
+    <div className="plan-window">
+      <div className="plan-window-head">
+        <span className="plan-window-name" title={label}>
+          {label}
+        </span>
+        <span className="plan-window-pct" style={{ color: lampInk[meterLamp] }}>
+          {Math.round(fill)}%
+        </span>
+      </div>
+      <span className="pctbar" title={`${Math.round(fill)}% of the ${label} used`}>
+        <i style={{ transform: `scaleX(${fill / 100})`, background: lampBar[meterLamp] }} />
+      </span>
+      {(verdict || countdown) && (
+        <p className="plan-status">
+          {verdict && <span className={`plan-tone${tone ? ` plan-tone--${tone}` : ""}`}>{verdict}</span>}
+          {verdict && countdown && <span aria-hidden>·</span>}
+          {countdown}
+        </p>
+      )}
+      {quiet}
       {rows.length === 0 ? (
-        <p className="plan-since pt-0">No completed cycle yet</p>
+        <p className="plan-quiet">No completed cycle yet</p>
       ) : (
         <>
           <button
@@ -301,8 +367,9 @@ function PlanWindow({
             onClick={toggleCycles}
           >
             <Glyph name="chevron" />
-            <span>{fmtInt(rows.length)} completed cycles</span>
-            {cycles?.peak != null && <span className="tnum">· busiest {Math.round(cycles.peak)}%</span>}
+            {/* each phrase a unit: a narrow card wraps the second whole under the first */}
+            <span className="whitespace-nowrap">{fmtInt(rows.length)} completed cycles</span>
+            {cycles?.peak != null && <span className="tnum whitespace-nowrap">· busiest {Math.round(cycles.peak)}%</span>}
           </button>
           {open && (
             <div id={id} className="hairtop bleed mt-1">
