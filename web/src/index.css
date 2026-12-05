@@ -3492,11 +3492,13 @@
   animation: chart-draw calc(500ms * var(--entrance-speed, .6)) var(--ease-out) both;
 }
 .chart-draw-fill {
-  animation: chart-draw-fill 120ms var(--ease-out) calc(500ms * var(--entrance-speed, .6)) backwards;
+  /* the stroke's ease-out has it in place well before its last milliseconds:
+     the area starts under its last 40ms and is in by 580ms */
+  animation: chart-draw-fill 120ms var(--ease-out) calc(460ms * var(--entrance-speed, .6)) backwards;
 }
 .view-host[data-entrance="fast"] .chart-draw-fill {
   animation-duration: 120ms;
-  animation-delay: 300ms;
+  animation-delay: 280ms;
 }
 .plot-grid--draw {
   transform-origin: left;
