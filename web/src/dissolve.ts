@@ -29,13 +29,14 @@ export function dissolveRemovedSkeletons(root: HTMLElement): SkeletonDissolve {
         if (box.width) boxes.set(el, box);
       }
     }
+    const hosts = new Set([...next].filter((el) => el.parentElement === root && boxes.has(el)));
     for (const el of observed) {
-      if (!next.has(el)) {
+      if (!hosts.has(el)) {
         resize.unobserve(el);
         observed.delete(el);
       }
     }
-    for (const el of next) {
+    for (const el of hosts) {
       if (observed.has(el)) continue;
       resize.observe(el);
       observed.add(el);
@@ -47,7 +48,7 @@ export function dissolveRemovedSkeletons(root: HTMLElement): SkeletonDissolve {
   };
   const resize = new ResizeObserver(schedule);
 
-  const dissolve = (node: Element, parent: Node) => {
+  const dissolve = (node: Element, parent: Node): (() => void) | undefined => {
     const box = boxes.get(node);
     if (!box || box.bottom < 0 || box.top > window.innerHeight) return;
     const ghost = document.createElement("div");
@@ -69,47 +70,51 @@ export function dissolveRemovedSkeletons(root: HTMLElement): SkeletonDissolve {
 
     // KPI bars travel above the arriving card. Their destination is the
     // real figure and caption, measured after React commits the content.
-    if (replacement) {
-      ghost.classList.add("exit-ghost--kpi");
-      const bars = node.querySelectorAll(SELECTOR);
-      const positions = [".kpi-cap", ".kpi-figure"];
-      clone.querySelectorAll(SELECTOR).forEach((el, i) => {
-        const first = boxes.get(bars[i]);
-        const last = replacement.querySelector(positions[i])?.getBoundingClientRect();
-        if (!first || !last || !last.width) return;
-        const bar = el as HTMLElement;
-        Object.assign(bar.style, {
-          position: "absolute",
-          left: `${first.left - box.left}px`,
-          top: `${first.top - box.top}px`,
-          width: `${first.width}px`,
-          height: `${first.height}px`,
-          transformOrigin: "top left",
+    const moves = replacement ? [...node.querySelectorAll(SELECTOR)].map((bar, i) => ({
+      first: boxes.get(bar),
+      last: replacement.querySelector([".kpi-cap", ".kpi-figure"][i])?.getBoundingClientRect(),
+    })) : [];
+    return () => {
+      if (replacement) {
+        ghost.classList.add("exit-ghost--kpi");
+        clone.querySelectorAll<HTMLElement>(SELECTOR).forEach((bar, i) => {
+          const { first, last } = moves[i];
+          if (!first?.width || !first.height || !last?.width) return;
+          Object.assign(bar.style, {
+            position: "absolute",
+            left: `${first.left - box.left}px`,
+            top: `${first.top - box.top}px`,
+            width: `${first.width}px`,
+            height: `${first.height}px`,
+            transformOrigin: "top left",
+          });
+          bar.animate([
+            { transform: "none" },
+            { transform: `translate(${last.left - first.left}px, ${last.top - first.top + scrollDelta}px) scale(${last.width / first.width}, ${last.height / first.height})` },
+          ], { duration: SKELETON_FADE_MS, easing: EASE_OUT, fill: "forwards" });
         });
-        bar.animate([
-          { transform: "none" },
-          { transform: `translate(${last.left - first.left}px, ${last.top - first.top + scrollDelta}px) scale(${last.width / first.width}, ${last.height / first.height})` },
-        ], { duration: SKELETON_FADE_MS, easing: EASE_OUT, fill: "forwards" });
+      }
+      (root.parentElement ?? document.body).append(ghost);
+      ghosts.add(ghost);
+      const fade = ghost.animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration: SKELETON_FADE_MS, easing: EASE_OUT, fill: "forwards",
       });
-    }
-    (root.parentElement ?? document.body).append(ghost);
-    ghosts.add(ghost);
-    const fade = ghost.animate([{ opacity: 1 }, { opacity: 0 }], {
-      duration: SKELETON_FADE_MS, easing: EASE_OUT, fill: "forwards",
-    });
-    fade.onfinish = () => {
-      ghost.remove();
-      ghosts.delete(ghost);
+      fade.onfinish = () => {
+        ghost.remove();
+        ghosts.delete(ghost);
+      };
     };
   };
 
   const observer = new MutationObserver((records) => {
     if (reducedMotion()) return;
     let changed = false;
+    const writes: (() => void)[] = [];
     for (const record of records) {
       for (const node of record.removedNodes) {
         if (node instanceof Element && boxes.has(node)) {
-          dissolve(node, record.target);
+          const write = dissolve(node, record.target);
+          if (write) writes.push(write);
           changed = true;
         }
       }
@@ -118,6 +123,7 @@ export function dissolveRemovedSkeletons(root: HTMLElement): SkeletonDissolve {
           node instanceof Element && (node.matches(SELECTOR) || node.querySelector(SELECTOR)));
       }
     }
+    for (const write of writes) write();
     if (changed) schedule();
   });
   const clear = () => {

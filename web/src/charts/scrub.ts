@@ -7,7 +7,7 @@
  * band above the plot) is page: a swipe there scrolls the page like anywhere
  * else.
  */
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 
 /**
  * The plot keeps its touch. A scrub on a phone has to outlive its own
@@ -34,6 +34,47 @@ export function useOwnedTouch(ref: RefObject<Element | null>, mounted: boolean):
     el.addEventListener("touchstart", own, { passive: false });
     return () => el.removeEventListener("touchstart", own);
   }, [ref, mounted]);
+}
+
+/** Queue pointer coordinates once per frame. React only receives an update
+ * when the readout crosses a data bucket. The first pointerdown is immediate. */
+export function useScrubPointer(band: number, count: number, signature: string, select: (index: number | null) => void) {
+  const pointer = useRef<{ rect?: DOMRect; index: number | null; frame: number }>({ index: null, frame: 0 });
+  useEffect(() => {
+    const reset = () => { pointer.current.rect = undefined; };
+    window.addEventListener("scroll", reset, { capture: true, passive: true });
+    window.addEventListener("resize", reset);
+    return () => {
+      window.removeEventListener("scroll", reset, true);
+      window.removeEventListener("resize", reset);
+    };
+  }, []);
+  useEffect(() => {
+    const state = pointer.current;
+    state.rect = undefined;
+    state.index = null;
+    return () => cancelAnimationFrame(state.frame);
+  }, [band, signature]);
+
+  const pick = (event: ReactPointerEvent<SVGRectElement>, immediate = false) => {
+    const state = pointer.current;
+    const rect = immediate || !state.rect ? event.currentTarget.getBoundingClientRect() : state.rect;
+    state.rect = rect;
+    if (!band || !rect.width || !count) return;
+    const next = Math.max(0, Math.min(count - 1, Math.round((event.clientX - rect.left) / band - 0.5)));
+    if (state.index === next && !immediate) return;
+    state.index = next;
+    cancelAnimationFrame(state.frame);
+    if (immediate) select(next);
+    else state.frame = requestAnimationFrame(() => select(next));
+  };
+  const cancel = () => {
+    cancelAnimationFrame(pointer.current.frame);
+    pointer.current.rect = undefined;
+    pointer.current.index = null;
+    select(null);
+  };
+  return { pick, cancel };
 }
 
 /**

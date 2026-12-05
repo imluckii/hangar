@@ -153,6 +153,31 @@ export function scrollSettled(): void {
 /** Web Animations exist on this page at all (constant for the page). */
 const WAAPI = typeof Element !== "undefined" && typeof Element.prototype.animate === "function";
 
+/** Queue measurements together, then write styles without forcing the
+ * next item to lay the document out again. */
+const measurements = new Set<() => (() => void) | void>();
+let measureFrame = 0;
+function flushLayout() {
+  measureFrame = 0;
+  const reads = [...measurements];
+  measurements.clear();
+  const writes = reads.map((measure) => measure());
+  for (const write of writes) write?.();
+}
+
+export function batchLayout(read: () => (() => void) | void): () => void {
+  measurements.add(read);
+  if (!measureFrame) measureFrame = requestAnimationFrame(flushLayout);
+  return () => { measurements.delete(read); };
+}
+
+/** A parent can finish its children's initial geometry before first paint. */
+export function settleLayout(): void {
+  if (!measureFrame) return;
+  cancelAnimationFrame(measureFrame);
+  flushLayout();
+}
+
 /** One selection surface that follows the pressed button. Write its final
  * geometry once, then FLIP from its on-screen box, including mid-slide. */
 export function useSelectionThumb(selection: string) {
@@ -160,31 +185,25 @@ export function useSelectionThumb(selection: string) {
   const thumb = useRef<HTMLSpanElement>(null);
   const slide = useRef<Animation | null>(null);
   const previous = useRef<string | null>(null);
-  const place = useCallback((animate: boolean) => {
+  const layout = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
+  const place = useCallback((animate: boolean) => batchLayout(() => {
     const active = group.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
     const node = thumb.current;
-    if (!active || !node || !active.offsetWidth) return;
-    const x = active.offsetLeft;
-    const w = active.offsetWidth;
-    const h = active.offsetHeight;
-    const y = active.offsetTop;
-    const unchanged = node.style.width === `${w}px` && node.style.left === `${x}px` && node.style.height === `${h}px` && node.style.top === `${y}px`;
-    if (unchanged) return;
-    const before = animate && !reducedMotion() && canAnimate(node) ? node.getBoundingClientRect() : null;
-    slide.current?.cancel();
-    node.style.width = `${w}px`;
-    node.style.height = `${h}px`;
-    node.style.left = `${x}px`;
-    node.style.top = `${y}px`;
-    node.style.visibility = "visible";
-    if (before && before.width > 0) {
-      const after = node.getBoundingClientRect();
-      slide.current = node.animate(
-        [{ transform: `translate(${before.left - after.left}px, ${before.top - after.top}px) scale(${before.width / w}, ${before.height / h})` }, { transform: "none" }],
-        { duration: 280, easing: SNAPPY },
-      );
-    }
-  }, []);
+    if (!active || !node) return;
+    const { offsetLeft: x, offsetTop: y, offsetWidth: w, offsetHeight: h } = active;
+    const before = layout.current;
+    if (!w || (before && before.x === x && before.y === y && before.w === w && before.h === h)) return;
+    const running = slide.current?.playState === "running" ? getComputedStyle(node).transform : "none";
+    const pose = new DOMMatrixReadOnly(running === "none" ? undefined : running);
+    layout.current = { x, y, w, h };
+    return () => {
+      slide.current?.cancel();
+      Object.assign(node.style, { width: `${w}px`, height: `${h}px`, left: `${x}px`, top: `${y}px`, visibility: "visible" });
+      if (!animate || !before || reducedMotion()) return;
+      const transform = `translate(${before.x + pose.m41 - x}px, ${before.y + pose.m42 - y}px) scale(${before.w * pose.a / w}, ${before.h * pose.d / h})`;
+      slide.current = node.animate([{ transform }, { transform: "none" }], { duration: 280, easing: SNAPPY });
+    };
+  }), []);
   const groupRef = useCallback((node: HTMLElement | null) => {
     group.current = node;
     if (!node) return;
@@ -194,8 +213,9 @@ export function useSelectionThumb(selection: string) {
     return () => observer.disconnect();
   }, [place]);
   useLayoutEffect(() => {
-    place(previous.current !== null && previous.current !== selection);
+    const cancel = place(previous.current !== null && previous.current !== selection);
     previous.current = selection;
+    return cancel;
   }, [place, selection]);
   return { groupRef, thumb };
 }
@@ -206,7 +226,7 @@ export function useFlipPosition<T extends HTMLElement>() {
   const ref = useRef<T>(null);
   const previous = useRef<{ x: number; y: number; parent: Element | null } | null>(null);
   const flight = useRef<Animation | null>(null);
-  useLayoutEffect(() => {
+  useLayoutEffect(() => batchLayout(() => {
     const row = ref.current;
     if (!row?.offsetWidth) return;
     const before = previous.current;
@@ -215,12 +235,14 @@ export function useFlipPosition<T extends HTMLElement>() {
     if (!before || before.parent !== after.parent || (before.x === after.x && before.y === after.y) || reducedMotion()) return;
     const onScreen = flight.current?.playState === "running" ? getComputedStyle(row).transform : "none";
     const m = new DOMMatrixReadOnly(onScreen === "none" ? undefined : onScreen);
-    flight.current?.cancel();
-    flight.current = row.animate(
-      [{ transform: `translate(${before.x - after.x + m.m41}px, ${before.y - after.y + m.m42}px)` }, { transform: "none" }],
-      { duration: 320, easing: SNAPPY },
-    );
-  });
+    return () => {
+      flight.current?.cancel();
+      flight.current = row.animate(
+        [{ transform: `translate(${before.x - after.x + m.m41}px, ${before.y - after.y + m.m42}px)` }, { transform: "none" }],
+        { duration: 320, easing: SNAPPY },
+      );
+    };
+  }));
   return ref;
 }
 
@@ -266,8 +288,8 @@ export function observeBelowFold(host: HTMLElement, seen: WeakSet<Element>): () 
 export function openPopover(card: HTMLElement, items: string): void {
   if (reducedMotion() || !canAnimate(card)) return;
   card.animate([
-    { opacity: 0, transform: "translateY(8px) scale(.96)" },
-    { opacity: 1, transform: "none" },
+    { transform: "translateY(8px) scale(.96)" },
+    { transform: "none" },
   ], { duration: 260, easing: SNAPPY });
   staggerItems(card, items);
 }

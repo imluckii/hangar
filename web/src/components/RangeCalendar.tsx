@@ -10,7 +10,7 @@ import {
   stepMonth,
   weekIndex,
 } from "../lib/calendar";
-import { EASE_OUT, SNAPPY, reducedMotion } from "../lib/motion";
+import { EASE_OUT, reducedMotion } from "../lib/motion";
 import { fmtDay } from "../lib/format";
 import { parseDay } from "../lib/ranges";
 import { Glyph } from "./ui";
@@ -78,15 +78,15 @@ export function RangeCalendar({
     old.classList.add("rcal-month-exit");
     mask.append(old);
     leaving.current = old;
-    const travel = job.width * 0.32 * job.direction;
+    const travel = job.width * job.direction;
     const exit = old.animate([
-      { transform: `translateX(${job.from}px)`, opacity: 1 },
-      { transform: `translateX(${-travel}px)`, opacity: 0 },
-    ], { duration: 230, easing: EASE_OUT, fill: "forwards" });
+      { transform: `translateX(${job.from}px)` },
+      { transform: `translateX(${-travel}px)` },
+    ], { duration: 260, easing: EASE_OUT, fill: "forwards" });
     exit.onfinish = () => old.remove();
     motion.current?.cancel();
-    motion.current = grid.animate([{ transform: `translateX(${travel}px)` }, { transform: "none" }], {
-      duration: 260, easing: SNAPPY,
+    motion.current = grid.animate([{ transform: `translateX(${job.from + travel}px)` }, { transform: "none" }], {
+      duration: 260, easing: EASE_OUT,
     });
   }, [view]);
 

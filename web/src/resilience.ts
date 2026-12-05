@@ -19,6 +19,6 @@ export const failureNote = (err: unknown, fallback: string): string =>
   (err instanceof ApiError && err.message) || fallback;
 
 /** The window a month that timed out is read through instead. */
-export const FALLBACK_RANGE: Range = presetRange("7d");
+export const FALLBACK_RANGE: Range = presetRange("week");
 
-export const isThirtyDays = (range: Range): boolean => range.kind === "preset" && range.id === "30d";
+export const isMonth = (range: Range): boolean => range.kind === "preset" && range.id === "month";

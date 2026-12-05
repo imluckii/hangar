@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef } from "react";
 import { useBox } from "./useMeasure";
-import { DATA_TWEEN_MS, EASE_OUT, reducedMotion } from "../lib/motion";
+import { DATA_TWEEN_MS, EASE_OUT, batchLayout, reducedMotion } from "../lib/motion";
 import { gidSlug } from "./theme";
 
 /** A measured bucket value; anything else is "no data". */
@@ -62,11 +62,15 @@ export function Sparkline({
     const before = prior.current;
     prior.current = signature;
     const node = svg.current;
-    if (!node || before === signature || reducedMotion() || !node.getClientRects().length) return;
-    const from = wipe.current?.playState === "running" ? getComputedStyle(node).clipPath : "inset(0 100% 0 0)";
-    wipe.current?.cancel();
-    wipe.current = node.animate([{ clipPath: from }, { clipPath: "inset(0)" }], {
-      duration: DATA_TWEEN_MS, easing: EASE_OUT,
+    if (!node || before === signature || reducedMotion() || node.closest(".hidden")) return;
+    return batchLayout(() => {
+      const from = wipe.current?.playState === "running" ? getComputedStyle(node).clipPath : "inset(0 100% 0 0)";
+      return () => {
+        wipe.current?.cancel();
+        wipe.current = node.animate([{ clipPath: from }, { clipPath: "inset(0)" }], {
+          duration: DATA_TWEEN_MS, easing: EASE_OUT,
+        });
+      };
     });
   }, [signature]);
 

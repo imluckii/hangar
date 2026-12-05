@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax, axisTop, clampHover } from "./scale";
 import { areaPath, sampledPath, smoothPath } from "./smooth";
@@ -6,7 +6,7 @@ import { EASE_OUT, reducedMotion } from "../lib/motion";
 import { CHART_MARGIN, seriesColor, tipPlacement, SCRUB_COLOR, axisLeft, gidSlug } from "./theme";
 import { GRID_LINES, MORPH_MS } from "./theme";
 import { useMeasure } from "./useMeasure";
-import { useOwnedTouch, useScrubDismiss } from "./scrub";
+import { useOwnedTouch, useScrubDismiss, useScrubPointer } from "./scrub";
 import { Dot } from "../components/ui";
 
 export interface Stack {
@@ -34,8 +34,6 @@ interface Props {
   /** True while this is the page's one reveal: every layer's line draws
    *  itself in, left to right, once. */
   draw?: boolean;
-  /** The draw-in has finished (once per chart). */
-  onDrawn?: () => void;
 }
 
 /** A finite, non-negative bucket value; anything else counts as empty. */
@@ -56,7 +54,6 @@ const BAR_GAP = 2;
 const BAR_RADIUS = 2;
 
 /** The paths' shape change, where the browser can interpolate it. */
-const MORPH = { transition: `d ${MORPH_MS}ms var(--ease-out)` };
 const MORPH_FADE = { transition: `d ${MORPH_MS}ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)` };
 
 interface AreaLayer {
@@ -69,13 +66,16 @@ interface AreaLayer {
   flatTopD: string;
   restD: string;
   restTopD: string;
+  restFlatD: string;
+  restFlatTopD: string;
+  partial: boolean;
 }
 
 const SEGMENTS = 48;
 const pathValue = (d: string) => `path("${d}")`;
 const areaStyle = (flat: string): CSSProperties => ({ ...MORPH_FADE, "--series-flat": pathValue(flat) } as CSSProperties);
 
-function StackedLayer({ layer, draw, active, exits }: {
+const StackedLayer = memo(function StackedLayer({ layer, draw, active, exits }: {
   layer: AreaLayer;
   draw: boolean;
   active: boolean;
@@ -103,7 +103,9 @@ function StackedLayer({ layer, draw, active, exits }: {
         if (path.getAttribute("fill") !== "none") path.setAttribute("fill", l.color);
         const area = path.getAttribute("fill") !== "none";
         const from = { ...poses[i], opacity: String(Number(poses[i].opacity) * (area ? 0.09 : 1)) };
-        const target = path.hasAttribute("data-projection") ? from.d : pathValue(area ? l.flatD : l.flatTopD);
+        const projection = path.hasAttribute("data-projection");
+        const flat = projection ? (area ? l.restFlatD : l.restFlatTopD) : (area ? l.flatD : l.flatTopD);
+        const target = pathValue(flat);
         path.animate([from, { d: target, opacity: 0 }], {
           duration: MORPH_MS, easing: EASE_OUT, fill: "forwards",
         });
@@ -112,22 +114,10 @@ function StackedLayer({ layer, draw, active, exits }: {
     };
   }, [exits]);
 
-  const wash = useRef<SVGPathElement>(null);
-  const previous = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    const path = wash.current;
-    const before = previous.current;
-    previous.current = layer.d;
-    if (!path || !before || before === layer.d || draw || reducedMotion()) return;
-    const from = Number(getComputedStyle(path).opacity);
-    path.getAnimations().filter((a) => !(a instanceof CSSTransition)).forEach((a) => a.cancel());
-    path.animate([{ opacity: from * 0.6 }, { opacity: 1 }], { duration: 420, easing: EASE_OUT });
-  }, [layer.d, draw]);
-
   return (
     <g ref={setLayer}>
-      <path ref={wash} d={layer.d} fill={`url(#${layer.grad})`} className={draw ? "chart-draw-fill" : "chart-morph"} style={areaStyle(layer.flatD)} />
-      {layer.restD && <path data-projection="" d={layer.restD} fill={`url(#${layer.grad})`} opacity={0.5} className={draw ? "chart-draw-fill" : undefined} style={MORPH} />}
+      <path d={layer.d} fill={`url(#${layer.grad})`} className={draw ? "chart-draw-fill" : "chart-morph"} style={areaStyle(layer.flatD)} />
+      <path data-projection="" d={layer.restD} fill={`url(#${layer.grad})`} opacity={layer.partial ? 0.5 : 0} className={draw ? "chart-draw-fill" : "chart-morph"} style={areaStyle(layer.restFlatD)} />
       <path
         d={layer.topD}
         fill="none"
@@ -140,14 +130,14 @@ function StackedLayer({ layer, draw, active, exits }: {
         className={draw ? "chart-draw" : "chart-morph"}
         style={areaStyle(layer.flatTopD)}
       />
-      {layer.restTopD && (
+      {(
         <path data-projection="" d={layer.restTopD} fill="none" stroke={layer.color} strokeWidth={1.5}
-          strokeDasharray="4 4" className={draw ? "chart-draw-fill" : undefined} strokeLinecap="round"
-          opacity={active ? 0.4 : 0.8} style={MORPH_FADE} />
+          strokeDasharray="4 4" className={draw ? "chart-draw-fill" : "chart-morph"} strokeLinecap="round"
+          opacity={layer.partial ? (active ? 0.4 : 0.8) : 0} style={areaStyle(layer.restFlatTopD)} />
       )}
     </g>
   );
-}
+});
 
 export function StackChart({
   groups,
@@ -157,9 +147,9 @@ export function StackChart({
   mode = "stack",
   ariaLabel,
   partial = 0,
-  draw = false,
-  onDrawn,
+  draw: initialDraw = false,
 }: Props) {
+  const [draw, setDraw] = useState(initialDraw);
   const [wrapRef, width] = useMeasure<HTMLDivElement>();
   const exiting = useRef<SVGGElement>(null);
   const hitRef = useRef<SVGRectElement>(null);
@@ -254,6 +244,9 @@ export function StackChart({
       const flatTopD = sampledPath(floor, segments);
       const topD = sampledPath(line, segments);
       const back = sampledPath(base.slice(0, cut).reverse(), segments).replace(/^M/, "L");
+      const restTop = cut < n ? top.slice(cut - 1) : [top[n - 1], top[n - 1]];
+      const restBase = cut < n ? base.slice(cut - 1) : [base[n - 1], base[n - 1]];
+      const restFloor = restTop.map(({ x }) => ({ x, y: m.top + plotH }));
       out.push({
         key: st.key,
         color: seriesColor(st.color),
@@ -263,8 +256,11 @@ export function StackChart({
         flatD: `${flatTopD} ${sampledPath([...floor].reverse(), segments).replace(/^M/, "L")} Z`,
         flatTopD,
         // the open bucket shares its first point with the solid part's last
-        restD: cut < n ? areaPath(top.slice(cut - 1), base.slice(cut - 1)) : "",
-        restTopD: cut < n ? smoothPath(top.slice(cut - 1)) : "",
+        restD: areaPath(restTop, restBase),
+        restTopD: smoothPath(restTop),
+        restFlatD: areaPath(restFloor, restFloor),
+        restFlatTopD: smoothPath(restFloor),
+        partial: cut < n,
       });
     }
     return out;
@@ -272,13 +268,7 @@ export function StackChart({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [asBars, stacks, groups, leadKey, yMax, plotH, band, m.left, m.top, partial]);
 
-  const pick = (e: React.PointerEvent<SVGRectElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (!rect.width || !band) return;
-    // clamp to the NEAREST bucket — no dead zone at the plot edges
-    const idx = Math.round((e.clientX - rect.left) / band - 0.5);
-    setHover(clampHover(idx, groups.length));
-  };
+  const { pick, cancel } = useScrubPointer(band, groups.length, groupSig, setHover);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const n = groups.length;
@@ -315,15 +305,36 @@ export function StackChart({
   const singleSeries = Boolean(s0) !== Boolean(s1);
   const barHeight = (v: number | null) => Math.max(0, y(0) - y(v));
 
-  // the draw-in is over once a stroke has landed (the washes fade on their
-  // own count); read through a ref, so the handler never re-binds
-  const drawn = useRef(onDrawn);
-  useLayoutEffect(() => {
-    drawn.current = onDrawn;
-  });
   const onLayerEnd = (e: React.AnimationEvent<SVGGElement>) => {
-    if ((e.target as Element).classList?.contains("chart-draw-fill")) drawn.current?.();
+    if ((e.target as Element).classList?.contains("chart-draw-fill")) setDraw(false);
   };
+  const accessibleData = useMemo(() => (
+      <table className="sr-only">
+        <caption>{ariaLabel ?? "Chart data"}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Bucket</th>
+            {tableCols(mode, s0, s1, stacks).map((st) => (
+              <th key={st.key} scope="col">
+                {st.label}
+              </th>
+            ))}
+            {mode !== "compare" && <th scope="col">Total</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {groups.map((g, gi) => (
+            <tr key={g.key}>
+              <th scope="row">{g.label}</th>
+              {tableCols(mode, s0, s1, stacks).map((st) => (
+                <td key={st.key}>{st.values[gi] == null ? "Unavailable" : valueFmt(pos(st.values[gi]))}</td>
+              ))}
+              {mode !== "compare" && <td>{valueFmt(totals[gi] ?? 0)}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+  ), [ariaLabel, mode, s0, s1, stacks, groups, totals, valueFmt]);
 
   return (
     <div
@@ -462,17 +473,17 @@ export function StackChart({
               } catch {
                 /* pointer already gone — scrubbing still works */
               }
-              pick(e);
+              pick(e, true);
             }}
-            onPointerMove={pick}
+            onPointerMove={(e) => pick(e)}
             // touch: the lift must not kill the tooltip — the pinned value
             // stays until the finger taps elsewhere or the gesture is cancelled
             onPointerUp={(e) => {
-              if (e.pointerType !== "touch") setHover(null);
+              if (e.pointerType !== "touch") cancel();
             }}
-            onPointerCancel={() => setHover(null)}
+            onPointerCancel={cancel}
             onPointerLeave={(e) => {
-              if (e.pointerType !== "touch") setHover(null);
+              if (e.pointerType !== "touch") cancel();
             }}
           />
         </svg>
@@ -512,31 +523,7 @@ export function StackChart({
       <span id={hintId} className="sr-only">
         Use the left and right arrow keys to inspect each bucket.
       </span>
-      <table className="sr-only">
-        <caption>{ariaLabel ?? "Chart data"}</caption>
-        <thead>
-          <tr>
-            <th scope="col">Bucket</th>
-            {tableCols(mode, s0, s1, stacks).map((st) => (
-              <th key={st.key} scope="col">
-                {st.label}
-              </th>
-            ))}
-            {mode !== "compare" && <th scope="col">Total</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {groups.map((g, gi) => (
-            <tr key={g.key}>
-              <th scope="row">{g.label}</th>
-              {tableCols(mode, s0, s1, stacks).map((st) => (
-                <td key={st.key}>{st.values[gi] == null ? "Unavailable" : valueFmt(pos(st.values[gi]))}</td>
-              ))}
-              {mode !== "compare" && <td>{valueFmt(totals[gi] ?? 0)}</td>}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {accessibleData}
     </div>
   );
 }

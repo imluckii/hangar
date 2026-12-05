@@ -4,11 +4,11 @@
  * data — "All" is honest about that: it reads the whole store and the meta
  * line reports where the data actually starts.
  */
-import { addDays, fmtDay, localMidnight, startOfHour } from "./format.ts"; // .ts: see the note in fold.ts
+import { addDays, fmtDay, localDayKey, localMidnight } from "./format.ts"; // .ts: see the note in fold.ts
 
 export type Bucket = "minute" | "hour" | "day";
 
-export type RangeId = "24h" | "7d" | "30d" | "all";
+export type RangeId = "today" | "week" | "month" | "all";
 
 export interface PresetRange {
   kind: "preset";
@@ -28,20 +28,19 @@ export interface CustomRange {
 
 export type Range = PresetRange | CustomRange;
 
-export const DEFAULT_RANGE: Range = { kind: "preset", id: "30d" };
+export const DEFAULT_RANGE: Range = { kind: "preset", id: "all" };
 
 export const RANGES: { id: RangeId; label: string; note: string }[] = [
-  { id: "24h", label: "Last 24 hours", note: "hourly" },
-  { id: "7d", label: "Last 7 days", note: "daily" },
-  { id: "30d", label: "Last 30 days", note: "daily" },
-  { id: "all", label: "All time", note: "kept 30d" },
+  { id: "today", label: "Today", note: "hourly" },
+  { id: "week", label: "This week", note: "daily" },
+  { id: "month", label: "This month", note: "daily" },
+  { id: "all", label: "All time", note: "kept 30 days" },
 ];
 
-/** The period names a delta is measured against ("+12% from last 7 days"). */
 const PRESET_PERIOD: Record<RangeId, string> = {
-  "24h": "last 24 hours",
-  "7d": "last 7 days",
-  "30d": "last 30 days",
+  today: "the same length of time yesterday",
+  week: "the equal-length period before this week",
+  month: "the equal-length period before this month",
   all: "",
 };
 
@@ -64,9 +63,9 @@ export function parseDay(day: string): Date {
   return new Date(y || 1970, (m || 1) - 1, d || 1);
 }
 
-/** The trigger's face and every chart title: "Last 30 days", "Nov 3 → Nov 12". */
+/** The trigger's face and every chart title: "This month", "Nov 3 → Nov 12". */
 export function rangeLabel(range: Range, now = new Date()): string {
-  if (range.kind === "preset") return RANGES.find((r) => r.id === range.id)?.label ?? "Last 30 days";
+  if (range.kind === "preset") return RANGES.find((r) => r.id === range.id)?.label ?? "All time";
   const start = parseDay(range.from);
   const end = parseDay(range.to);
   const sameYear = start.getFullYear() === end.getFullYear();
@@ -113,33 +112,31 @@ export function resolveWindow(range: Range, now: Date): Window {
       title: rangeLabel(range, n),
     };
   }
-  switch (range.id) {
-    case "24h": {
-      // whole hours: 24 buckets, not 25 uneven ones
-      const to = startOfHour(n);
-      return {
-        from: new Date(to.getTime() - 24 * 3600_000),
-        to,
-        bucket: "hour",
-        title: "Last 24 hours",
-      };
-    }
-    case "7d":
-      return {
-        from: localMidnight(addDays(n, -6)),
-        to: n,
-        bucket: "day",
-        title: "Last 7 days",
-      };
-    case "30d":
-    case "all":
-      return {
-        from: localMidnight(addDays(n, -29)),
-        to: n,
-        bucket: "day",
-        title: range.id === "all" ? "All data" : "Last 30 days",
-      };
-  }
+  const from = range.id === "today" ? localMidnight(n)
+    : range.id === "week" ? new Date(n.getFullYear(), n.getMonth(), n.getDate() - (n.getDay() + 6) % 7)
+    : range.id === "month" ? new Date(n.getFullYear(), n.getMonth(), 1)
+    : localMidnight(addDays(n, -29));
+  const short = n.getTime() - from.getTime() < 48 * 3600_000;
+  return { from, to: n, bucket: range.id !== "all" && short ? "hour" : "day", title: rangeLabel(range, n) };
+}
+
+/** The baseline is the same elapsed duration, ending at the displayed start. */
+export function previousWindow(win: Window): { from: Date; to: Date } {
+  const end = win.from.getTime();
+  return { from: new Date(end - (win.to.getTime() - end)), to: win.from };
+}
+
+/** The date(s) actually included by an exclusive end. */
+export function windowDays(win: Window, separator = " – "): string {
+  const end = new Date(Math.max(win.from.getTime(), win.to.getTime() - 1));
+  const start = fmtDay(win.from);
+  return localDayKey(win.from) === localDayKey(end) ? start : `${start}${separator}${fmtDay(end)}`;
+}
+
+export interface RangePresentation {
+  requested: string;
+  applied: Range;
+  window?: Window;
 }
 
 export interface AggRow {

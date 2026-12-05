@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import { BOARD_FOLD_TOKENS, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
-import { isAll, parseDay, periodName, rangeKey, rangeLabel, resolveWindow, sumRows, type Range, type Window } from "../lib/ranges";
+import { isAll, parseDay, periodName, previousWindow, rangeKey, rangeLabel, resolveWindow, sumRows, windowDays, type Range, type RangePresentation, type Window } from "../lib/ranges";
 import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
 import { StackChart, type Stack } from "../charts/StackChart";
 import { LineChart, type Line } from "../charts/LineChart";
@@ -11,11 +11,11 @@ import { useOverlayInterval } from "../charts/overlay";
 import { providerColor, providerLabel, providerOrder, SERIES, tailCode } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
 import { Dot, Empty, Failed, Fold, Glyph, KpiCard, MenuButton, Notice, QuotaWindowRow, RankRow, Segmented, Skeleton, Switch } from "../components/ui";
-import { SNAPPY, reducedMotion, useFlipPosition } from "../lib/motion";
+import { SNAPPY, batchLayout, reducedMotion, settleLayout, useFlipPosition } from "../lib/motion";
 import { MotionNumber, wholeNumber } from "../components/MotionNumber";
 import { useNarrow } from "../useNarrow";
 import { useScrollFade } from "../useScrollFade";
-import { FALLBACK_RANGE, failureNote, isThirtyDays, isTimeout } from "../resilience";
+import { FALLBACK_RANGE, failureNote, isMonth, isTimeout } from "../resilience";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
 
@@ -155,7 +155,7 @@ function delta(cur: number, before: number | null | undefined, period: string): 
  * api/types.ts while it is being retyped in parallel (group_by gained
  * error_kind, replies gained data_start/truncated, rows gained ttft_count).
  */
-function fetchUsage(q: { from: Date; to: Date; bucket: Window["bucket"]; group_by: GroupBy }) {
+function fetchUsage(q: { from: Date; to: Date; bucket: Window["bucket"]; group_by: GroupBy; localDays?: boolean }) {
   return api.usage(q as unknown as UsageArgs) as unknown as Promise<UsageReply>;
 }
 
@@ -176,29 +176,42 @@ export default function UsageView({
   range,
   cumulative,
   setCumulative,
+  onRangeApplied,
 }: {
   range: Range;
   cumulative: boolean;
   setCumulative: (v: boolean) => void;
+  onRangeApplied: (presentation: RangePresentation) => void;
 }) {
-  // the clock ticks: a panel left open must not report yesterday's window.
-  // It stops while a menu or a sheet covers the page and ticks once that
-  // closes (useOverlayInterval): nothing re-renders under a fixed card.
-  const [now, setNow] = useState(() => new Date());
-  useOverlayInterval(() => setNow(new Date()), 60_000);
+  const [clock, setClock] = useState(0);
+  const lastReadAt = useRef<Date | undefined>(undefined);
+  useOverlayInterval(() => {
+    const now = new Date();
+    const last = lastReadAt.current;
+    // A just-selected range already read through now. Closing its sheet
+    // should not launch a second search for the same window.
+    if (!last || now.getTime() - last.getTime() >= 60_000 || localDayKey(now) !== localDayKey(last)) {
+      setClock((tick) => tick + 1);
+    }
+  }, 60_000);
 
   // the range is the shell's: Usage and Insights read the same window. When
-  // a month's series overran the engine's budget the page reads the last 7
-  // days instead (once) and says so; the range itself is not changed.
+  // a month's series overran the engine's budget the page reads this week
+  // once and says so; the range itself is not changed.
   const key = rangeKey(range);
   const [fallbackFor, setFallbackFor] = useState<string | null>(null);
-  const fallen = fallbackFor === key && isThirtyDays(range);
+  useEffect(() => setFallbackFor((prior) => prior === key ? prior : null), [key]);
+  const fallen = fallbackFor === key && isMonth(range);
   const shownRange: Range = fallen ? FALLBACK_RANGE : range;
-  const win = useMemo(() => resolveWindow(shownRange, now), [shownRange, now]);
+  const win = useMemo(() => resolveWindow(shownRange, new Date()), [shownRange, clock]);
 
-  const [display, setDisplay] = useState<{ range: Range; win: Window } | null>(null);
+  const [display, setDisplay] = useState<{ range: Range; win: Window; requested: string } | null>(null);
   const visibleRange = display?.range ?? shownRange;
   const visibleWindow = display?.win ?? win;
+  useLayoutEffect(() => {
+    if (display) onRangeApplied({ requested: display.requested, applied: display.range, window: display.win });
+  }, [display, onRangeApplied]);
+
   const [parts, setParts] = useState<Parts>(LOADING);
   const partsRef = useRef<Parts>(LOADING);
   /** What the sub-queries said about the store, each as it answered: where
@@ -219,12 +232,8 @@ export default function UsageView({
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [summary, setSummary] = useState<SummaryX | null>(null);
   const [prev, setPrev] = useState<(Prev & { from: number; range: string }) | null>(null);
-  /** The main chart's draw-in is the page's one reveal and plays once. The
-   *  chart mounts whenever its data arrives, so the flag that retires the
-   *  draw lives here, above that cycle. */
-  const [drawn, setDrawn] = useState(false);
   const periodRef = useRef("");
-  /** "Try 30 days again": that one read gets no fallback. */
+  /** "Try this month again": that one read gets no fallback. */
   const insist = useRef(false);
   /** The read in flight; an older one landing late is dropped. */
   const generation = useRef(0);
@@ -280,7 +289,8 @@ export default function UsageView({
   const read = useCallback(
     async (names: PartName[]) => {
       const mine = ++generation.current;
-      const q = { from: win.from, to: win.to, bucket: "hour" as const };
+      lastReadAt.current = new Date();
+      const q = { from: win.from, to: win.to, bucket: "hour" as const, localDays: win.bucket === "day" };
       const answers = await Promise.all(
         names.map(async (name) => {
           try {
@@ -291,13 +301,13 @@ export default function UsageView({
         }),
       );
       if (mine !== generation.current) return; // a newer read supersedes this one
-      // The series themselves ran out of time on a month: read the last 7
-      // days instead, once. Never a loop, and never against an explicit
+      // The series themselves ran out of time on a month: read this week
+      // instead, once. Never a loop, and never against an explicit
       // "again".
       const seriesTimedOut = answers.some(
         (a) => !a.ok && isTimeout(a.err) && (a.name === "provider" || a.name === "model"),
       );
-      if (seriesTimedOut && !fallen && isThirtyDays(range) && !insist.current) {
+      if (seriesTimedOut && !fallen && isMonth(range) && !insist.current) {
         setFallbackFor(key);
         return;
       }
@@ -318,7 +328,7 @@ export default function UsageView({
       }
       partsRef.current = next;
       setParts(next);
-      setDisplay({ range: shownRange, win });
+      setDisplay({ range: shownRange, win, requested: key });
       setDataStart(meta.current.start);
       setTruncated(Object.values(meta.current.truncated).some(Boolean));
       setRefreshError(missed);
@@ -364,12 +374,11 @@ export default function UsageView({
   // and it held traffic — otherwise the line is omitted, never guessed.
   useEffect(() => {
     setPrev(null);
-    if (isAll(visibleRange)) return; // nothing upstream of "All" to compare with
-    const end = visibleWindow.from.getTime();
-    const start = end - (visibleWindow.to.getTime() - end);
-    if (dataStart > 0 && dataStart > start) return;
+    if (!display || isAll(visibleRange) || visibleWindow.from >= visibleWindow.to) return; // nothing upstream of "All" to compare with
+    const bounds = previousWindow(visibleWindow);
+    if (dataStart > 0 && dataStart > bounds.from.getTime()) return;
     let dead = false;
-    fetchUsage({ from: new Date(start), to: new Date(end), bucket: "hour", group_by: "none" })
+    fetchUsage({ ...bounds, bucket: "hour", group_by: "none" })
       .then((r) => {
         if (dead || r.truncated) return;
         const t = sumRows(normalize(r.rows).map(toAgg));
@@ -380,7 +389,7 @@ export default function UsageView({
           errors: t.errors,
           latencySum: t.latencySum,
           speed: t.latencySum > 0 ? t.out / (t.latencySum / 1000) : null,
-          period: periodName(visibleRange, now),
+          period: periodName(visibleRange, visibleWindow.to),
           from: visibleWindow.from.getTime(),
           range: rangeKey(visibleRange),
         });
@@ -391,7 +400,7 @@ export default function UsageView({
     return () => {
       dead = true;
     };
-  }, [visibleWindow, visibleRange, dataStart, now, nonce]);
+  }, [display, visibleWindow, visibleRange, dataStart, nonce]);
 
   const reload = () => setNonce((n) => n + 1);
   /** The month was swapped for a week: read the month again, as asked. */
@@ -401,14 +410,17 @@ export default function UsageView({
     reload();
   };
   /** One section's own retry: only what it is missing is read again. */
-  const retryPart = (name: PartName) => void read([name]);
+  const latestRead = useRef(read);
+  useEffect(() => { latestRead.current = read; }, [read]);
+  const retryPart = useCallback((name: PartName) => void latestRead.current([name]), []);
+
 
   return (
     <div className="view">
       <h1 className="sr-only">Usage</h1>
       {fallen && (
-        <Notice fallback action={{ label: "Try 30 days again", onClick: tryAgain }}>
-          30 days took too long, showing the last 7 days
+        <Notice fallback action={{ label: "Try this month again", onClick: tryAgain }}>
+          This month took too long, showing this week
         </Notice>
       )}
       {refreshError && <Notice warn action={{ label: "Retry", onClick: reload }}>{refreshError}</Notice>}
@@ -434,8 +446,6 @@ export default function UsageView({
         models={models}
         summary={summary}
         prev={prev?.from === visibleWindow.from.getTime() && prev.range === rangeKey(visibleRange) ? prev : null}
-        draw={!drawn}
-        onDrawn={() => setDrawn(true)}
       />
     </div>
   );
@@ -443,7 +453,7 @@ export default function UsageView({
 
 /* ---------- body ---------- */
 
-function Body({
+const Body = memo(function Body({
   win,
   range,
   dataStart,
@@ -465,8 +475,6 @@ function Body({
   models,
   summary,
   prev,
-  draw,
-  onDrawn,
 }: {
   win: Window;
   range: Range;
@@ -494,26 +502,48 @@ function Body({
   models: ModelInfo[] | null;
   summary: SummaryX | null;
   prev: Prev | null;
-  /** True while the main chart still owes the page its one draw-in. */
-  draw: boolean;
-  onDrawn: () => void;
 }) {
+  const lower = useRef<HTMLDivElement>(null);
+  const [boardsReady, setBoardsReady] = useState(false);
+  const chartKind = parts.provider.kind;
+  useEffect(() => {
+    const el = lower.current;
+    if (!el || boardsReady || chartKind === "loading") return;
+    const reveal = () => setBoardsReady(true);
+    const timer = window.setTimeout(reveal, !reducedMotion() ? 1100 : 0);
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) reveal();
+    });
+    observer.observe(el);
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [boardsReady, chartKind]);
+
   const bodyRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(settleLayout, [parts, summary]);
   const windowKey = rangeKey(range);
   const previousWindow = useRef(windowKey);
   useLayoutEffect(() => {
     const before = previousWindow.current;
     previousWindow.current = windowKey;
     if (before === windowKey || reducedMotion()) return;
-    for (const bar of bodyRef.current?.querySelectorAll<HTMLElement>(".quota-row .pctbar > i") ?? []) {
-      if (!bar.getClientRects().length) continue;
-      const from = getComputedStyle(bar).transform;
-      const ongoing = bar.getAnimations().find((animation) => !(animation instanceof CSSTransition));
-      ongoing?.cancel();
-      bar.animate([{ transform: ongoing ? from : "scaleX(0)" }, { transform: bar.style.transform }], {
-        duration: 440, easing: SNAPPY,
+    return batchLayout(() => {
+      const body = bodyRef.current;
+      if (!body || body.closest(".hidden")) return;
+      const moves = [...body.querySelectorAll<HTMLElement>(".quota-row .pctbar > i")].map((bar) => {
+        const ongoing = bar.getAnimations().find((animation) => !(animation instanceof CSSTransition));
+        const from = ongoing ? getComputedStyle(bar).transform : "scaleX(0)";
+        return { bar, from, ongoing };
       });
-    }
+      return () => {
+        for (const { bar, from, ongoing } of moves) {
+          ongoing?.cancel();
+          bar.animate([{ transform: from }, { transform: bar.style.transform }], { duration: 440, easing: SNAPPY });
+        }
+      };
+    });
   }, [windowKey]);
 
   const [modelsOpen, setModelsOpen] = useState(false);
@@ -790,7 +820,7 @@ function Body({
   const lastEnd = last
     ? win.bucket === "hour"
       ? (Number(last.key) + 1) * 3600_000
-      : parseDay(last.key).getTime() + 86400_000
+      : new Date(parseDay(last.key).setDate(parseDay(last.key).getDate() + 1)).getTime()
     : 0;
   const partial = lastEnd > win.to.getTime() ? 1 : 0;
 
@@ -939,7 +969,7 @@ function Body({
   // where that button is only a glyph, as a caption under the chart's head)
   const rangeCaption = isAll(range)
     ? rangeLabel(range)
-    : `${rangeLabel(range)} · ${fmtDay(win.from)} - ${fmtDay(win.to)}`;
+    : `${rangeLabel(range)} · ${windowDays(win)}`;
 
   /* --- quota: one card per account, one line per real usage window. The
         depth (forecast, cycles, change history) lives in Insights. --- */
@@ -1101,7 +1131,7 @@ function Body({
           <KpiCard
             lead
             label="Tokens"
-            figure={<MotionNumber value={tokenTotal} format={fmtCompact} countIn />}
+            figure={<MotionNumber value={tokenTotal} format={fmtCompact} />}
             state={state("provider")}
             onRetry={() => retry("provider")}
             delta={delta(tokenTotal, prev?.tokens, period)}
@@ -1129,7 +1159,7 @@ function Body({
           />
           <KpiCard
             label="Requests"
-            figure={<MotionNumber value={totals.requests} format={wholeNumber} countIn />}
+            figure={<MotionNumber value={totals.requests} format={wholeNumber} />}
             state={state("provider")}
             onRetry={() => retry("provider")}
             delta={delta(totals.requests, prev?.requests, period)}
@@ -1148,7 +1178,7 @@ function Body({
           />
           <KpiCard
             label="Response time"
-            figure={meanLatency == null ? "—" : <MotionNumber value={meanLatency} format={fmtMs} countIn />}
+            figure={meanLatency == null ? "—" : <MotionNumber value={meanLatency} format={fmtMs} />}
             state={state("provider")}
             onRetry={() => retry("provider")}
             delta={meanLatency == null ? null : delta(meanLatency, prev && prev.requests > 0 ? prev.latencySum / prev.requests : null, period)}
@@ -1165,7 +1195,7 @@ function Body({
           />
           <KpiCard
             label="Models"
-            figure={<MotionNumber value={modelBoard.length} format={wholeNumber} countIn />}
+            figure={<MotionNumber value={modelBoard.length} format={wholeNumber} />}
             state={state("model")}
             onRetry={() => retry("model")}
             caption={
@@ -1182,7 +1212,7 @@ function Body({
           />
           <KpiCard
             label="Failures"
-            figure={<MotionNumber value={totals.errors} format={wholeNumber} countIn />}
+            figure={<MotionNumber value={totals.errors} format={wholeNumber} />}
             state={state("provider")}
             onRetry={() => retry("provider")}
             delta={delta(totals.errors, prev?.errors, period)}
@@ -1210,7 +1240,10 @@ function Body({
       <div className="card chart-card mt-3" data-main-chart="">
         <div className="chart-head">
           <div className="chart-head-row">
-            <div className="card-title">{metric === "tokens" ? "Tokens" : "Requests"} over time</div>
+            <div className="card-title">
+              {metric === "tokens" ? "Tokens" : "Requests"} over time
+              {!narrow && <span className="range-cap range-cap--desktop tnum">{rangeCaption}</span>}
+            </div>
             <div className="card-tools">
               {narrow ? null : groupByControl}
               <Segmented
@@ -1259,8 +1292,6 @@ function Body({
               valueFmt={valueFmt}
               ariaLabel={`${cumulative ? "cumulative " : ""}${metric} by ${groupBy} for the selected range`}
               partial={partial}
-              draw={draw}
-              onDrawn={onDrawn}
             />
           </div>
         )}
@@ -1366,28 +1397,34 @@ function Body({
         </section>
       </div>
 
-      {/* 5 · models + providers — one row, one row component. */}
-      <div className="duo">
-        <section className="sec span-7">
-          {board("model", "Top models", "No traffic in this window", modelFold.shown.map(modelRow), modelFold.hidden.map(modelRow), modelsOpen, () => setModelsOpen((v) => !v), showMore(modelFold.hidden.length, "model"))}
-        </section>
-        <section className="sec span-5">
-          {board("provider", "Top providers", "No traffic in this window", providerFold.shown.map(providerRow), providerFold.hidden.map(providerRow), providersOpen, () => setProvidersOpen((v) => !v), showMore(providerFold.hidden.length, "provider"))}
-        </section>
-      </div>
+      <div ref={lower}>
+      {boardsReady ? (
+        <>
+          {/* 5 · models + providers — one row, one row component. */}
+          <div className="duo">
+            <section className="sec span-7">
+              {board("model", "Top models", "No traffic in this window", modelFold.shown.map(modelRow), modelFold.hidden.map(modelRow), modelsOpen, () => setModelsOpen((v) => !v), showMore(modelFold.hidden.length, "model"))}
+            </section>
+            <section className="sec span-5">
+              {board("provider", "Top providers", "No traffic in this window", providerFold.shown.map(providerRow), providerFold.hidden.map(providerRow), providersOpen, () => setProvidersOpen((v) => !v), showMore(providerFold.hidden.length, "provider"))}
+            </section>
+          </div>
 
-      {/* 6 + 7 · accounts, and the keys that traffic came in on. */}
-      <div className="duo">
-        <section className="sec span-7">
-          {board("account", "Top accounts", "No traffic in this window", accountFold.shown.map(accountRow), accountFold.hidden.map(accountRow), accountsOpen, () => setAccountsOpen((v) => !v), showMore(accountFold.hidden.length, "account"))}
-        </section>
-        <section className="sec span-5">
-          {keysCard()}
-        </section>
+          {/* 6 + 7 · accounts, and the keys that traffic came in on. */}
+          <div className="duo">
+            <section className="sec span-7">
+              {board("account", "Top accounts", "No traffic in this window", accountFold.shown.map(accountRow), accountFold.hidden.map(accountRow), accountsOpen, () => setAccountsOpen((v) => !v), showMore(accountFold.hidden.length, "account"))}
+            </section>
+            <section className="sec span-5">
+              {keysCard()}
+            </section>
+          </div>
+        </>
+      ) : <Skeleton rows={4} className="mt-3" />}
       </div>
     </div>
   );
-}
+});
 
 function LegendChip({ series, value, format }: { series: Stack; value: number; format: (value: number) => string }) {
   const ref = useFlipPosition<HTMLSpanElement>();
@@ -1431,16 +1468,12 @@ function UsageChart({
   valueFmt,
   ariaLabel,
   partial,
-  draw,
-  onDrawn,
 }: {
   groups: { key: string; label: string }[];
   stacks: Stack[];
   valueFmt: (n: number) => string;
   ariaLabel: string;
   partial: number;
-  draw: boolean;
-  onDrawn: () => void;
 }) {
   return (
     <Plot>
@@ -1453,8 +1486,7 @@ function UsageChart({
           mode="stack"
           ariaLabel={ariaLabel}
           partial={partial}
-          draw={draw}
-          onDrawn={onDrawn}
+          draw
         />
       )}
     </Plot>
@@ -1613,7 +1645,12 @@ function QuotaCard({ account }: { account: QuotaAccountView }) {
 
 function normalize(rows: Row[] | undefined): Row[] {
   // omitempty drops group on empty values; the page keys rows by it
-  return (rows ?? []).map((r) => ({ ...r, group: r.group ?? "", ttft_count: r.ttft_count ?? (r.ttft_ms_sum > 0 ? r.requests : 0) }));
+  if (!rows) return [];
+  for (const r of rows) {
+    r.group ??= "";
+    r.ttft_count ??= r.ttft_ms_sum > 0 ? r.requests : 0;
+  }
+  return rows;
 }
 
 function toAgg(r: Row): AggRow {

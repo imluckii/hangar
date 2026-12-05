@@ -1,19 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
 import { ToastHost } from "./components/Toast";
-import { Brand, Glyph, KebabMenu, Switch } from "./components/ui";
+import { Brand, Glyph, KebabMenu, KpiCard, Skeleton, Switch } from "./components/ui";
 import { useNarrow } from "./useNarrow";
 import { RangePicker } from "./components/RangePicker";
 import { fmtInt } from "./lib/format";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
 import { EASE_OUT, SNAPPY, currentPose, observeBelowFold, reducedMotion, useFlowPresence, useSelectionThumb } from "./lib/motion";
-import { DEFAULT_RANGE, type Range } from "./lib/ranges";
-import LoginView from "./views/Login";
-import UsageView from "./views/UsageView";
-import InsightsView from "./views/InsightsView";
-import OpsView from "./views/OpsView";
-import TowerView from "./views/TowerView";
+import { DEFAULT_RANGE, rangeKey, rangeLabel, type Range, type RangePresentation } from "./lib/ranges";
+const LoginView = lazy(() => import("./views/Login"));
+const UsageView = lazy(() => import("./views/UsageView"));
+const InsightsView = lazy(() => import("./views/InsightsView"));
+const OpsView = lazy(() => import("./views/OpsView"));
+const TowerView = lazy(() => import("./views/TowerView"));
 
 /**
  * The shell's gate. `offline` is only ever a starting state: once the engine
@@ -94,16 +94,26 @@ export default function App() {
   const [initial] = useState(parseHash);
   const [shell, setShell] = useState<Shell>(initial);
   const [opened, setOpened] = useState(() => new Set([initial]));
-  if (!opened.has(shell)) setOpened(new Set([...opened, shell]));
 
   // One range for the two analytics views: Usage and Insights read the same
   // window, so switching between them never changes the story under it. Its
   // control lives in the tab strip, so there is never a second one in a page.
   const [range, setRange] = useState<Range>(DEFAULT_RANGE);
+  const [usageRange, setUsageRange] = useState<RangePresentation>();
+  const [insightsRange, setInsightsRange] = useState<RangePresentation>();
+  const activeRange = shell === "usage" ? usageRange : insightsRange;
+  const requested = rangeKey(range);
+  const rangePending = requested !== (activeRange?.requested ?? rangeKey(DEFAULT_RANGE));
   // The Usage chart's cumulative drawing. Its switch sits beside the range
   // (the strip's "..." card); the chart it shapes reads it from here.
   const [cumulative, setCumulative] = useState(false);
   // the top bar's lamp: the live feed's state, reported by TowerView
+  const [streamEnabled, setStreamEnabled] = useState(false);
+  useEffect(() => {
+    if (gate !== "ok") return;
+    const timer = window.setTimeout(() => setStreamEnabled(true), 360);
+    return () => window.clearTimeout(timer);
+  }, [gate]);
   const [feed, setFeed] = useState<FeedLamp>({ conn: "connecting", paused: false, buffered: 0, stale: false });
 
   // The list and chart entrances play only once for a mounted element.
@@ -141,7 +151,7 @@ export default function App() {
     el.inert = false;
     delete el.dataset.entrance;
     const s = el.style;
-    s.display = s.position = s.top = s.left = s.width = s.zIndex = s.pointerEvents = "";
+    s.display = s.position = s.top = s.left = s.width = s.zIndex = s.pointerEvents = s.background = "";
   }, []);
 
   const switchShell = useCallback(
@@ -154,6 +164,7 @@ export default function App() {
       // A switch landed while the last one was still fading: put that view
       // back under its class before React moves the hidden classes around.
       releaseLeaving();
+      setOpened((views) => views.has(next) ? views : new Set([...views, next]));
       setShell(next);
     },
     [shell, releaseLeaving],
@@ -177,10 +188,9 @@ export default function App() {
     if (typeof host.animate !== "function") return;
     if (reducedMotion()) {
       if (out) delete out.dataset.entrance;
-      if (job) host.animate([{ opacity: 0.6 }, { opacity: 1 }], { duration: 80, easing: EASE_OUT });
       return;
     }
-    if (returning) host.animate([returning, { opacity: 1, transform: "none" }], { duration: 120, easing: SNAPPY });
+    if (returning) host.animate([returning, { transform: "none" }], { duration: 120, easing: SNAPPY });
 
     const r = job?.rect;
     if (out && r && r.bottom > 0 && r.top < window.innerHeight && r.width > 0) {
@@ -192,11 +202,12 @@ export default function App() {
         width: `${r.width}px`,
         zIndex: "30",
         pointerEvents: "none",
+        background: "var(--color-canvas)",
       });
       out.setAttribute("aria-hidden", "true");
       out.inert = true;
       leaving.current = out;
-      const fade = out.animate([job.pose, { opacity: 0, transform: "translateY(-4px)" }], {
+      const fade = out.animate([{ ...job.pose, clipPath: "inset(0)" }, { transform: "translateY(-4px)", clipPath: "inset(0 100% 0 0)" }], {
         duration: 120, easing: EASE_OUT, fill: "forwards",
       });
       fade.onfinish = releaseLeaving;
@@ -396,23 +407,20 @@ export default function App() {
   // the page under it follows (useFlowPresence in lib/motion.ts)
   const strip = useFlowPresence(stale);
 
-  if (gate === "loading") {
-    return <Splash note="Connecting to the engine" />;
-  }
   if (gate === "offline") {
     return <Splash note="Can’t reach the engine. Check the service, then retry" retry={retry} />;
   }
   if (gate === "firstrun") {
     return (
-      <LoginView
+      <Suspense fallback={null}><LoginView
         mode="set"
         onSuccess={onAuthed}
         note="First run: set the admin password to finish setup"
-      />
+      /></Suspense>
     );
   }
   if (gate === "password") {
-    return <LoginView onSuccess={onAuthed} note="This instance uses password auth. Sign in to continue" />;
+    return <Suspense fallback={null}><LoginView onSuccess={onAuthed} note="This instance uses password auth. Sign in to continue" /></Suspense>;
   }
   if (gate === "gateway") {
     return (
@@ -423,6 +431,7 @@ export default function App() {
     );
   }
 
+  const authed = gate === "ok";
   const analytics = shell === "usage" || shell === "insights";
   return (
     <ToastHost>
@@ -434,6 +443,8 @@ export default function App() {
           showRange={analytics}
           showChartOptions={shell === "usage"}
           range={range}
+          presentation={activeRange}
+          rangePending={analytics && rangePending}
           setRange={setRange}
           cumulative={cumulative}
           setCumulative={setCumulative}
@@ -448,26 +459,64 @@ export default function App() {
           <div ref={(el) => {
               hosts.current.usage = el;
             }} className={`view-host${shell === "usage" ? "" : " hidden"}`}>
-            {opened.has("usage") && <UsageView range={range} cumulative={cumulative} setCumulative={setCumulative} />}
+            {opened.has("usage") && (authed ? (
+              <Suspense fallback={<BootView view="usage" range={range} />}>
+                <UsageView range={range} cumulative={cumulative} setCumulative={setCumulative} onRangeApplied={setUsageRange} />
+              </Suspense>
+            ) : <BootView view="usage" range={range} />)}
           </div>
           <div ref={(el) => {
               hosts.current.insights = el;
             }} className={`view-host${shell === "insights" ? "" : " hidden"}`}>
-            {opened.has("insights") && <InsightsView active={shell === "insights"} range={range} />}
+            {opened.has("insights") && (authed ? (
+              <Suspense fallback={<BootView view="insights" range={range} />}>
+                <InsightsView active={shell === "insights"} range={range} onRangeApplied={setInsightsRange} />
+              </Suspense>
+            ) : <BootView view="insights" range={range} />)}
           </div>
           <div ref={(el) => {
               hosts.current.ops = el;
             }} className={`view-host${shell === "ops" ? "" : " hidden"}`}>
-            {opened.has("ops") && <OpsView />}
+            {opened.has("ops") && (authed ? (
+              <Suspense fallback={<BootView view="ops" range={range} />}><OpsView /></Suspense>
+            ) : <BootView view="ops" range={range} />)}
           </div>
           <div ref={(el) => {
               hosts.current.tower = el;
             }} className={`view-host${shell === "tower" ? "" : " hidden"}`}>
-            <TowerView onLamp={setFeed} showLedger={opened.has("tower")} />
+            {authed && (streamEnabled || opened.has("tower")) ? (
+              <Suspense fallback={shell === "tower" ? <BootView view="tower" range={range} /> : null}>
+                <TowerView onLamp={setFeed} showLedger={opened.has("tower")} />
+              </Suspense>
+            ) : shell === "tower" && <BootView view="tower" range={range} />}
           </div>
         </main>
       </div>
     </ToastHost>
+  );
+}
+
+const BOOT_KPIS = ["Tokens", "Requests", "Response time", "Models", "Failures"];
+
+function BootView({ view, range }: { view: Shell; range: Range }) {
+  if (view !== "usage") {
+    return <div className="view" aria-busy="true"><Skeleton rows={5} /></div>;
+  }
+  return (
+    <div className="view boot-usage" aria-busy="true">
+      <div className="sec-head"><h2 className="sec-title">Overview</h2></div>
+      <div className="kpi-grid">
+        {BOOT_KPIS.map((label, index) => <KpiCard key={label} label={label} lead={index === 0} figure={null} state="loading" />)}
+      </div>
+      <div className="card chart-card mt-3" data-main-chart="">
+        <div className="chart-head">
+          <div className="chart-head-row"><div className="card-title">Tokens over time</div></div>
+          <div className="chart-head-row"><span className="skeleton sk-text sk-text--wide" /></div>
+          <div className="chart-head-row chart-head-row--sub boot-range"><span className="range-cap tnum">{rangeLabel(range)}</span></div>
+        </div>
+        <div className="chart-phone"><div className="chart-fill sk sk--flush"><span className="skeleton sk-text" /><span className="skeleton sk-bar" /></div></div>
+      </div>
+    </div>
   );
 }
 
@@ -535,6 +584,8 @@ function TabStrip({
   showRange,
   showChartOptions,
   range,
+  presentation,
+  rangePending,
   setRange,
   cumulative,
   setCumulative,
@@ -544,6 +595,8 @@ function TabStrip({
   showRange: boolean;
   showChartOptions: boolean;
   range: Range;
+  presentation?: RangePresentation;
+  rangePending: boolean;
   setRange: (r: Range) => void;
   cumulative: boolean;
   setCumulative: (v: boolean) => void;
@@ -568,7 +621,7 @@ function TabStrip({
         </div>
         {(showRange || showChartOptions) && (
           <div className="tab-tools">
-            {showRange && <RangePicker range={range} onChange={setRange} />}
+            {showRange && <RangePicker range={range} presentation={presentation} onChange={setRange} />}
             {showChartOptions && !narrow && (
               <KebabMenu label="Chart options">
                 <div className="kebab-row">
@@ -580,6 +633,7 @@ function TabStrip({
           </div>
         )}
       </div>
+      {rangePending && <div className="range-progress" role="progressbar" aria-label="Updating time range"><span /></div>}
     </nav>
   );
 }

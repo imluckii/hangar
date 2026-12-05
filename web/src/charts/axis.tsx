@@ -1,34 +1,24 @@
 import { axisTicks, tickEvery } from "./scale";
 import { AXIS_FONT, AXIS_FONT_SIZE, AXIS_CHAR_W, GRID_LINES, GRID_STROKE, GRID_DASH, BASELINE_STROKE, TICK_STROKE, axisLabel } from "./theme";
-import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { DATA_MORPH_MS, EASE_OUT, reducedMotion } from "../lib/motion";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { DATA_MORPH_MS, reducedMotion } from "../lib/motion";
 
-/** Immutable copies of the old labels, so new text never fades in the same
- * element that held the previous words. */
-function AxisLabels({ signature, layout, roll = 0, children }: { signature: string; layout: string; roll?: number; children: ReactNode }) {
-  const ref = useRef<SVGGElement>(null);
-  const old = useRef<SVGGElement>(null);
-  const previous = useRef<{ signature: string; snapshot: SVGGElement } | null>(null);
+/** Retain one set of readable ticks through the geometry transition. Once
+ * the paths land, replace it in one commit; neither set is composited. */
+function AxisLabels({ signature, children }: { signature: string; children: ReactNode }) {
+  const [shown, setShown] = useState(signature);
+  const settled = useRef(children);
+  const reduce = reducedMotion();
   useLayoutEffect(() => {
-    const node = ref.current;
-    const track = old.current;
-    if (!node || !track) return;
-    const before = previous.current;
-    previous.current = { signature, snapshot: node.cloneNode(true) as SVGGElement };
-    if (!before || before.signature === signature || reducedMotion()) return;
-    const ghost = before.snapshot;
-    track.replaceChildren(ghost);
-    const duration = Math.round(DATA_MORPH_MS * .52);
-    const exit = ghost.animate([{ opacity: 1 }, { opacity: 0, transform: `translateY(${-roll}px)` }], {
-      duration, easing: EASE_OUT, fill: "forwards",
-    });
-    exit.onfinish = () => ghost.remove();
-    node.getAnimations().forEach((a) => a.cancel());
-    node.animate([{ opacity: 0, transform: `translateY(${roll}px)` }, { opacity: 1, transform: "none" }], {
-      duration, easing: EASE_OUT,
-    });
-  }, [signature, layout, roll]);
-  return <><g ref={old} /><g key={signature} ref={ref}>{children}</g></>;
+    if (shown === signature || reduce) settled.current = children;
+  }, [children, signature, shown, reduce]);
+  useEffect(() => {
+    if (shown === signature || reduce) return;
+    const timer = window.setTimeout(() => setShown(signature), DATA_MORPH_MS);
+    return () => window.clearTimeout(timer);
+  }, [signature, shown, reduce]);
+  const changing = shown !== signature;
+  return <g className="plot-ticks">{changing && !reduce ? settled.current : children}</g>;
 }
 
 interface YGridProps {
@@ -45,7 +35,7 @@ interface YGridProps {
 /** The grid: three dashed hairlines in the card's own line color, no
  *  verticals; the baseline is the one solid, brighter line. Each label is
  *  right-aligned against a small tick dash, in the interface face, muted and
- *  always compact. The lines stay in place while the scale labels roll. */
+ *  always compact. The lines stay in place through a scale change. */
 export function YGrid({ width, left, right, yMax, y, fmt = axisLabel, draw }: YGridProps) {
   const x2 = Math.max(left, width - right);
   const ticks = axisTicks(yMax, GRID_LINES);
@@ -70,7 +60,7 @@ export function YGrid({ width, left, right, yMax, y, fmt = axisLabel, draw }: YG
           );
         })}
       </g>
-      <AxisLabels signature={labels.join("|")} layout={`${left}|${y(0)}`} roll={8}>
+      <AxisLabels signature={labels.join("|")}>
         <g style={{ fontVariantNumeric: "tabular-nums" }}>
           {ticks.map((v, i) => (
             <g key={i}>
@@ -133,7 +123,7 @@ export function XLabels({ groups, band, left, y, width, draw }: XLabelsProps) {
   );
   return (
     <g className={draw ? "plot-labels--draw" : undefined}>
-      <AxisLabels signature={`${groups[0].key}|${groups[last].key}|${n}`} layout={`${band}|${left}|${y}|${width}`}>{out}</AxisLabels>
+      <AxisLabels signature={`${groups[0].key}|${groups[last].key}|${n}`}>{out}</AxisLabels>
     </g>
   );
 }

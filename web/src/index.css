@@ -790,9 +790,7 @@
     position: relative;
     white-space: nowrap;
   }
-  .motion-number-size {
-    visibility: hidden;
-  }
+  .motion-number::before { content: attr(data-final); visibility: hidden; }
   .motion-number-value {
     position: absolute;
     top: 0;
@@ -822,18 +820,26 @@
     font-variant-numeric: tabular-nums;
     min-width: 0;
   }
+  .kpi-cap > [data-caption-hidden] {
+    position: absolute;
+    visibility: hidden;
+  }
   .kpi-cap > span {
     min-width: 0;
     overflow-wrap: anywhere;
   }
   /* the sparkline runs along the card's whole bottom edge, corner to corner */
   .kpi-spark {
+    position: relative;
     display: block;
     flex: none;
     height: 36px;
+    min-width: 0;
     margin: auto calc(-1 * var(--kpi-x)) 0;
   }
   .kpi-spark svg {
+    position: absolute;
+    inset: 0;
     display: block;
   }
   /* a KPI card with no sparkline keeps the padding all round */
@@ -932,6 +938,7 @@
     margin-top: 0;
   }
   /* the range as a caption, where the strip's button is only a glyph */
+  .range-cap--desktop { margin-inline-start: 10px; }
   .range-cap {
     font-size: 12px;
     line-height: 16px;
@@ -1489,10 +1496,7 @@
     animation: range-pane var(--motion-base) var(--ease-out) both;
   }
   @keyframes range-pane {
-    from {
-      opacity: 0;
-      transform: translateY(3px);
-    }
+    from { transform: translateY(3px); }
   }
   .range-head--pick {
     align-items: center;
@@ -3516,7 +3520,7 @@
   from { translate: 0 6px; }
 }
 @keyframes kpi-cascade {
-  from { opacity: 0; transform: translateY(12px) scale(.98); }
+  from { transform: translateY(12px) scale(.98); }
 }
 @keyframes spark-draw {
   from { clip-path: inset(0 100% 0 0); }
@@ -4093,4 +4097,36 @@
   color: var(--color-ink);
   overflow-wrap: anywhere;
   user-select: all;
+}
+
+/* The selected range can move immediately while its result is in flight. */
+.range-progress {
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--color-line);
+}
+.range-progress > span {
+  display: block;
+  width: 30%;
+  height: 100%;
+  background: var(--color-accent);
+  animation: range-progress 850ms ease-in-out infinite;
+}
+@keyframes range-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(335%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .range-progress > span { animation: none; }
+}
+@media (min-width: 640px) {
+  .boot-range { display: none; }
+  .boot-usage .chart-head-row:first-child { min-height: 28px; }
+}
+@media (max-width: 639px) {
+  .boot-usage .chart-head-row { min-height: 44px; }
+  .boot-usage .chart-head-row--sub { min-height: 40px; }
 }

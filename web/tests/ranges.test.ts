@@ -5,6 +5,8 @@ import {
   isAll,
   periodName,
   presetRange,
+  previousWindow,
+  windowDays,
   rangeKey,
   rangeLabel,
   resolveWindow,
@@ -13,25 +15,31 @@ import {
 
 /* ---------- presets ---------- */
 
-test("the four presets keep the bucket and title they always had", () => {
-  // a fixed local noon, so a timezone cannot move the day boundaries
-  const now = new Date(2026, 11, 2, 12, 34, 0);
-  const h = resolveWindow(presetRange("24h"), now);
-  assert.equal(h.bucket, "hour");
-  assert.equal(h.title, "Last 24 hours");
-  assert.equal(h.to.getTime(), new Date(Math.floor(now.getTime() / 3600_000) * 3600_000).getTime());
+test("calendar presets resolve in local time and All time is the default", () => {
+  const now = new Date(2026, 11, 5, 12, 34, 0);
+  const cases = [
+    ["today", new Date(2026, 11, 5), "hour", "Today", "Dec 5"],
+    ["week", new Date(2026, 10, 30), "day", "This week", "Nov 30 – Dec 5"],
+    ["month", new Date(2026, 11, 1), "day", "This month", "Dec 1 – Dec 5"],
+  ] as const;
+  for (const [id, from, bucket, title, caption] of cases) {
+    const window = resolveWindow(presetRange(id), now);
+    assert.deepEqual(window, { from, to: now, bucket, title });
+    assert.equal(windowDays(window), caption);
+    const before = previousWindow(window);
+    assert.equal(before.to.getTime(), from.getTime());
+    assert.equal(before.to.getTime() - before.from.getTime(), now.getTime() - from.getTime());
+  }
+  assert.equal(isAll(DEFAULT_RANGE), true);
+  assert.equal(resolveWindow(DEFAULT_RANGE, now).title, "All time");
+  assert.equal(periodName(DEFAULT_RANGE, now), "");
+});
 
-  const w = resolveWindow(presetRange("7d"), now);
-  assert.equal(w.bucket, "day");
-  assert.equal(w.from.getTime(), new Date(2026, 10, 26, 0, 0, 0).getTime());
-
-  const m = resolveWindow(presetRange("30d"), now);
-  assert.equal(m.from.getTime(), new Date(2026, 10, 3, 0, 0, 0).getTime());
-
-  const all = resolveWindow(presetRange("all"), now);
-  assert.equal(all.title, "All data");
-  assert.equal(isAll(presetRange("all")), true);
-  assert.equal(isAll(DEFAULT_RANGE), false);
+test("week and month switch from hourly to daily at 48 elapsed hours", () => {
+  assert.equal(resolveWindow(presetRange("week"), new Date(2026, 11, 1, 23)).bucket, "hour");
+  assert.equal(resolveWindow(presetRange("week"), new Date(2026, 11, 2)).bucket, "day");
+  assert.equal(resolveWindow(presetRange("month"), new Date(2026, 11, 2, 23)).bucket, "hour");
+  assert.equal(resolveWindow(presetRange("month"), new Date(2026, 11, 3)).bucket, "day");
 });
 
 /* ---------- custom ---------- */
@@ -80,7 +88,7 @@ test("the delta period for a custom span names the span it compares against", ()
 /* ---------- identity ---------- */
 
 test("a range key is stable for the same span and distinct across spans", () => {
-  assert.equal(rangeKey(presetRange("30d")), "p:30d");
-  assert.notEqual(rangeKey(presetRange("7d")), rangeKey(presetRange("30d")));
+  assert.equal(rangeKey(presetRange("month")), "p:month");
+  assert.notEqual(rangeKey(presetRange("week")), rangeKey(presetRange("month")));
   assert.equal(rangeKey({ kind: "custom", from: "2026-11-01", to: "2026-11-09" }), "c:2026-11-01:2026-11-09");
 });

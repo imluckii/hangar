@@ -99,7 +99,44 @@ async function errorMessage(res: Response): Promise<string> {
   return text.trim().slice(0, 300) || fallback;
 }
 
-async function req<T>(path: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+// Analytics replies can be several megabytes. Transfer the encoded bytes
+// and parse them on a worker; smaller replies avoid the worker round trip.
+let parseWorker: Worker | undefined;
+let parseId = 0;
+const pendingParses = new Map<number, (reply: { data?: unknown; error?: boolean }) => void>();
+
+function parseAnalytics(bytes: ArrayBuffer, localDays: boolean): Promise<unknown> {
+  if ((!localDays && bytes.byteLength < 96 * 1024) || typeof Worker === "undefined") {
+    const text = new TextDecoder().decode(bytes);
+    return Promise.resolve(text.trim() ? JSON.parse(text) : undefined);
+  }
+  if (!parseWorker) {
+    parseWorker = new Worker(new URL("../lib/analytics.worker.ts", import.meta.url), { type: "module" });
+    parseWorker.onmessage = ({ data }) => pendingParses.get(data.id)?.(data);
+    parseWorker.onerror = () => {
+      parseWorker?.terminate();
+      parseWorker = undefined;
+      for (const complete of pendingParses.values()) complete({ error: true });
+    };
+  }
+  const worker = parseWorker;
+  const id = ++parseId;
+  return new Promise((resolve, reject) => {
+    pendingParses.set(id, (reply) => {
+      pendingParses.delete(id);
+      if (reply.error) reject(new SyntaxError("Invalid analytics reply"));
+      else resolve(reply.data);
+    });
+    try {
+      worker.postMessage({ id, bytes, localDays }, [bytes]);
+    } catch (error) {
+      pendingParses.delete(id);
+      reject(error);
+    }
+  });
+}
+
+async function req<T>(path: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS, localDays = false): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -114,6 +151,15 @@ async function req<T>(path: string, init?: RequestInit, timeoutMs = DEFAULT_TIME
       throw new ApiError(res.status, message);
     }
     if (res.status === 204) return undefined as T;
+    const analytics = path.startsWith("/api/admin/usage?") || path.startsWith("/api/admin/insights?");
+    if (analytics) {
+      const bytes = await res.arrayBuffer();
+      try {
+        return await parseAnalytics(bytes, localDays) as T;
+      } catch {
+        throw new ApiError(res.status, "the engine's reply was not JSON");
+      }
+    }
     const text = await res.text();
     if (text.trim() === "") return undefined as T;
     try {
@@ -145,6 +191,8 @@ export interface UsageQuery {
   group_by?: "none" | "provider" | "model" | "key" | "account";
   /** Shorthand range: "24h" | "30d" | "8w". Wins over from/to. */
   window?: string;
+  /** Combine UTC-hour rows by browser-local date before returning them. */
+  localDays?: boolean;
 }
 
 /** Auth changes broadcast to sibling tabs; a logout must not linger on
@@ -306,7 +354,7 @@ export const api = {
     }
     if (q.bucket) p.set("bucket", q.bucket);
     if (q.group_by) p.set("group_by", q.group_by);
-    return req<UsageReply>(`/api/admin/usage?${p.toString()}`, undefined, USAGE_TIMEOUT_MS);
+    return req<UsageReply>(`/api/admin/usage?${p.toString()}`, undefined, USAGE_TIMEOUT_MS, q.localDays);
   },
 
   summary: () => get<Summary>("/api/admin/summary"),
@@ -393,14 +441,12 @@ export const api = {
    *  limits always cover the retention horizon). One store scan — the
    *  usage budget, not the default. The same admin guard as every other
    *  /api/admin route protects it. */
-  insights: (range: Range) => {
+  insights: (range: Range, now = new Date()) => {
     const p = new URLSearchParams();
-    if (range.kind === "preset") {
-      p.set("window", range.id);
+    if (range.kind === "preset" && range.id === "all") {
+      p.set("window", "all");
     } else {
-      // custom days resolve against the clock at request time, so a window
-      // ending today keeps gathering traffic while the panel is open
-      const win = resolveWindow(range, new Date());
+      const win = resolveWindow(range, now);
       p.set("from", String(Math.floor(win.from.getTime() / 1000)));
       p.set("to", String(Math.floor(win.to.getTime() / 1000)));
     }

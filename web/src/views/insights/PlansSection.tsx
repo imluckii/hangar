@@ -346,7 +346,7 @@ function PlanWindow({
           {label}
         </span>
         <span className="plan-window-pct" style={{ color: lampInk[meterLamp] }}>
-          <MotionNumber value={fill} format={percent} countIn />
+          <MotionNumber value={fill} format={percent} />
         </span>
       </div>
       <span className="pctbar" title={`${Math.round(fill)}% of the ${label} used`}>

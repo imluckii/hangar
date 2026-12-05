@@ -5,7 +5,7 @@ import { areaPath, runPath, type Point } from "./smooth";
 import { axisLabel, CHART_MARGIN, durationTicks, seriesColor, tipPlacement, SCRUB_COLOR, DOT_RING, axisLeft, MORPH_MS, gidSlug } from "./theme";
 import { GRID_LINES } from "./theme";
 import { useMeasure } from "./useMeasure";
-import { useOwnedTouch, useScrubDismiss } from "./scrub";
+import { useOwnedTouch, useScrubDismiss, useScrubPointer } from "./scrub";
 import { Dot } from "../components/ui";
 
 export interface Line {
@@ -124,13 +124,7 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
 
   const tip = tipPlacement(active != null ? xAt(active) : null, width);
 
-  const pick = (e: React.PointerEvent<SVGRectElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (!rect.width || !band) return;
-    // clamp to the NEAREST bucket — no dead zone at the plot edges
-    const idx = Math.round((e.clientX - rect.left) / band - 0.5);
-    setHover(clampHover(idx, groups.length));
-  };
+  const { pick, cancel } = useScrubPointer(band, groups.length, groupSig, setHover);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const n = groups.length;
@@ -172,6 +166,33 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
       if (hasValue(v)) scrubbed.push({ line, value: v });
     }
   }
+
+  const accessibleData = useMemo(() => (
+      <table className="sr-only">
+        <caption>{ariaLabel ?? "Chart data"}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Bucket</th>
+            {lines.map((l) => (
+              <th key={l.key} scope="col">
+                {l.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {groups.map((g, gi) => (
+            <tr key={g.key}>
+              <th scope="row">{g.label}</th>
+              {lines.map((l) => {
+                const v = l.values[gi];
+                return <td key={l.key}>{hasValue(v) ? valueFmt(v) : "no data"}</td>;
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+  ), [ariaLabel, groups, lines, valueFmt]);
 
   return (
     <div
@@ -264,15 +285,15 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
               } catch {
                 /* pointer already gone — scrubbing still works */
               }
-              pick(e);
+              pick(e, true);
             }}
-            onPointerMove={pick}
+            onPointerMove={(e) => pick(e)}
             onPointerUp={(e) => {
-              if (e.pointerType !== "touch") setHover(null);
+              if (e.pointerType !== "touch") cancel();
             }}
-            onPointerCancel={() => setHover(null)}
+            onPointerCancel={cancel}
             onPointerLeave={(e) => {
-              if (e.pointerType !== "touch") setHover(null);
+              if (e.pointerType !== "touch") cancel();
             }}
           />
         </svg>
@@ -306,30 +327,7 @@ export function LineChart({ groups, lines, height = 200, valueFmt, ariaLabel, pa
       <span id={hintId} className="sr-only">
         Use the left and right arrow keys to inspect each bucket.
       </span>
-      <table className="sr-only">
-        <caption>{ariaLabel ?? "Chart data"}</caption>
-        <thead>
-          <tr>
-            <th scope="col">Bucket</th>
-            {lines.map((l) => (
-              <th key={l.key} scope="col">
-                {l.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {groups.map((g, gi) => (
-            <tr key={g.key}>
-              <th scope="row">{g.label}</th>
-              {lines.map((l) => {
-                const v = l.values[gi];
-                return <td key={l.key}>{hasValue(v) ? valueFmt(v) : "no data"}</td>;
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {accessibleData}
     </div>
   );
 }

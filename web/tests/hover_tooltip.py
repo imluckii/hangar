@@ -25,7 +25,7 @@ TRAFFIC = [
     (2, "gpt-6.1-beta", "codex", 2.0 * M, 400_000, 9, 90_000, 270, 9),
     (0, "gpt-6.1-alpha", "codex", 4.0 * M, 1_000_000, 30, 240_000, 600, 30),
 ]
-DAYS = 7  # the 7d range: bucket i is DAYS - 1 - i days ago
+DAYS = 7  # the fixed custom span: bucket i is DAYS - 1 - i days ago
 
 
 def bucket(days_ago):
@@ -109,12 +109,20 @@ async def main():
         await page.evaluate("window.scrollTo(0, 0)")
         await page.wait_for_timeout(500)
         range_button = page.locator(".range-btn:visible").first
-        seven_days = page.locator(".range-option", has_text="Last 7 days").first
+        custom = page.get_by_role("button", name="Custom range", exact=False)
         for _ in range(3):
             if await range_button.get_attribute("aria-expanded") != "true":
                 await range_button.click()
             try:
-                await seven_days.click(timeout=3000)
+                if await custom.is_visible():
+                    await custom.click(timeout=3000)
+                first = (datetime.now() - timedelta(days=DAYS - 1)).strftime("%Y-%m-%d")
+                last = datetime.now().strftime("%Y-%m-%d")
+                calendar = page.locator(".rcal")
+                await calendar.locator(f'[data-key="{first}"]').click(timeout=3000)
+                if not await calendar.locator(f'[data-key="{last}"]').count():
+                    await calendar.get_by_role("button", name="Next month").click()
+                await calendar.locator(f'[data-key="{last}"]').click()
                 break
             except Exception:
                 await page.wait_for_timeout(300)

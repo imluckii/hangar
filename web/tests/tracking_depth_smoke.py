@@ -18,6 +18,7 @@ import pathlib
 import re
 import sys
 from datetime import datetime, timezone
+from urllib.parse import parse_qs
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -130,12 +131,13 @@ async def goto_view(page, url, path, title):
 
 
 async def pick_range(page, label):
-    trigger = page.get_by_role("button", name="Range", exact=True).locator("visible=true")
+    trigger = page.get_by_role("button", name="Time range", exact=True).locator("visible=true")
     await tap(page, trigger)
     # the menu card animates in; an item pressed mid-animation is the same
     # trap, and the scroll it would cause is what dismisses the menu
     await settle(page)
-    await tap(page, page.get_by_role("menuitemradio", name=label, exact=True))
+    await tap(page, page.get_by_role("button", name=re.compile(r"^" + re.escape(label) + r"\b")).locator("visible=true").last)
+    await expect(page.get_by_role("progressbar", name="Updating time range")).to_have_count(0)
 
 
 def insights_reply(streams=None, tools=None, plan_limits=None):
@@ -193,7 +195,7 @@ async def main():
             # ---------- Insights: first viewport, sections, range ----------
             async def first_showing():
                 await open_view(page, "Insights")
-                check(await eventually(lambda: panel.hit_count("GET", "/api/admin/insights", "window=30d") >= 1), "the first showing did not read the window")
+                check(await eventually(lambda: panel.hit_count("GET", "/api/admin/insights", "window=all") >= 1), "the first showing did not read the window")
                 for title in ("Streaming quality", "Tool usage", "Plan limits"):
                     await expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
             await step("Insights opens on the dock and reads the shared range on its first showing", first_showing)
@@ -299,13 +301,13 @@ async def main():
                 capped = [{"provider": "codex", "model": "gpt-6.2-sol", "requests": 300, "calls": 900,
                            "tools": [{"name": f"tool{i:02d}", "calls": 900 - i, "requests": 100} for i in range(20)]}]
                 panel.override("GET", "/api/admin/insights", insights_reply(tools=capped))
-                await pick_range(page, "24h")
+                await pick_range(page, "Today")
                 await expect(page.get_by_text("20 most-used tools", exact=False)).to_be_visible()
                 main_text = await page.locator("main").inner_text()
                 check("No tool calls" not in main_text, "a capped model lost its tools")
                 check("900" in main_text, "the capped model's call total is missing")
                 panel.remove("GET", "/api/admin/insights")
-                await pick_range(page, "30d")
+                await pick_range(page, "All time")
                 await expect(page.get_by_text("Gap between tokens", exact=True)).to_be_visible()
             await step("a model at the 20-name cap says so, and its totals still show", tool_cap)
 
@@ -395,25 +397,25 @@ async def main():
                 events.append({**base, "ts": "2026-11-25T09:00:00Z", "kind": "window_split", "old_value": "x", "new_value": "y"})
                 panel.override("GET", "/api/admin/insights",
                                insights_reply(plan_limits={"windows": [], "cycles": [], "events": events}))
-                await pick_range(page, "7d")
+                await pick_range(page, "This week")
                 card = section(page, "Plan limits").locator(".card").last
                 text = await card.inner_text()
                 for _, _, _, title in kinds:
                     check(title in text, f"bare kind did not read as {title!r}: {text!r}")
                 check("window_split (x → y)" in text, "an unknown change kind was dropped instead of shown raw")
                 panel.remove("GET", "/api/admin/insights")
-                await pick_range(page, "30d")
+                await pick_range(page, "All time")
                 await expect(page.get_by_text("Gap between tokens", exact=True)).to_be_visible()
             await step("change kinds read the same in the engine's spelling and the bare one, and an unknown kind is shown, not dropped", bare_kinds)
 
             async def shared_range():
-                reads = panel.hit_count("GET", "/api/admin/insights", "window=24h")
-                await pick_range(page, "24h")
-                check(await eventually(lambda: panel.hit_count("GET", "/api/admin/insights", "window=24h") > reads),
+                reads = panel.hit_count("GET", "/api/admin/insights")
+                await pick_range(page, "Today")
+                check(await eventually(lambda: panel.hit_count("GET", "/api/admin/insights") > reads),
                       "the range change did not re-read the new window")
                 await open_view(page, "Usage")
-                await expect(page.get_by_role("button", name="Range", exact=True).locator("visible=true")).to_have_text(re.compile(r"\s*24h"))
-                await pick_range(page, "30d")
+                await expect(page.get_by_role("button", name="Time range", exact=True).locator("visible=true")).to_have_text(re.compile(r"\s*Today"))
+                await pick_range(page, "All time")
             await step("the range is one control for both views: a change on Insights is the range Usage shows", shared_range)
 
             # ---------- layout: overflow, targets, position ----------
@@ -465,7 +467,7 @@ async def main():
 
                 before = await anchors()
                 # the range menu opens over the page and closes without moving it
-                trigger = page.get_by_role("button", name="Range", exact=True).locator("visible=true")
+                trigger = page.get_by_role("button", name="Time range", exact=True).locator("visible=true")
                 await tap(page, trigger)
                 await expect(page.get_by_role("menu")).to_be_visible()
                 await page.keyboard.press("Escape")
@@ -540,15 +542,15 @@ async def main():
 
             async def range_read_fails():
                 panel.override("GET", "/api/admin/insights",
-                               lambda q: (503, {"error": {"message": "insights query timed out; use a narrower window"}}) if q == "window=24h" else None)
-                await pick_range(page, "24h")
+                               lambda q: (503, {"error": {"message": "insights query timed out; use a narrower window"}}) if "from" in parse_qs(q) else None)
+                await pick_range(page, "Today")
                 await expect(page.get_by_text("insights query timed out", exact=False)).to_be_visible()
                 check(await page.get_by_text("Gap between tokens", exact=True).count() == 0, "another range's numbers sit under the new range's title")
                 check(await stuck_skeletons(page) == 0, "a failed range change left a skeleton on screen")
                 panel.remove("GET", "/api/admin/insights")
                 await tap(page, page.get_by_role("button", name="Retry", exact=True))
                 await expect(page.get_by_text("Gap between tokens", exact=True)).to_be_visible()
-                await pick_range(page, "30d")
+                await pick_range(page, "All time")
             await step("a range that fails to load shows the error, not the previous range's numbers under the new title", range_read_fails)
 
             async def forecast_fails():
@@ -572,7 +574,7 @@ async def main():
                 panel.override("GET", "/api/admin/insights", insights_reply())
                 panel.override("GET", "/api/admin/forecast", {"from": "", "to": "", "forecast": []})
                 await open_view(page, "Insights")
-                await pick_range(page, "7d")
+                await pick_range(page, "This week")
                 await expect(page.get_by_text("No tool calls in this range", exact=True)).to_be_visible()
                 text = await page.locator("main").inner_text()
                 for piece in ("No streamed replies with a gap to measure", "No tool calls in this range",
@@ -598,7 +600,7 @@ async def main():
             async def reduced_motion():
                 await page.emulate_media(reduced_motion="reduce")
                 await open_view(page, "Insights")
-                await pick_range(page, "30d")
+                await pick_range(page, "All time")
                 await expect(page.get_by_text("Gap between tokens", exact=True)).to_be_visible()
                 for selector in (".card-in:visible", ".rank-row:visible"):
                     name = await page.locator(selector).first.evaluate("e => getComputedStyle(e).animationName")

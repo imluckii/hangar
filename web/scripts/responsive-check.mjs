@@ -58,8 +58,8 @@
  * its own trigger and never wider than the viewport less 16px, proves that
  * a real touch outside closes it (`page.touchscreen.tap`), and proves the
  * slow-window fallback: with the first insights read answering 504 and the
- * second 200, Insights shows the notice and the 7-day data, never a
- * whole-page Retry; and the same for Usage when its 30-day series time out.
+ * second 200, Insights shows the notice and the week’s data, never a
+ * whole-page Retry; and the same for Usage when its month series time out.
  */
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
@@ -723,6 +723,7 @@ for (const [w, h] of sizes) {
 /* ---------- interactive states at 412 and 1440 ---------- */
 
 const stateShots = [];
+let stateFailures = 0;
 const snapState = async (page, name, w) => {
   const file = `${SHOT_DIR}/state-${name}-${w}.png`;
   await page.screenshot({ path: file, fullPage: false, animations: "disabled" });
@@ -743,6 +744,7 @@ if (doStates) {
         await fn();
         log(`  state ${name}-${w}: ok`);
       } catch (e) {
+        stateFailures++;
         log(`  state ${name}-${w}: FAILED ${String(e).split("\n")[0].slice(0, 200)}`);
       }
     };
@@ -859,36 +861,54 @@ const resilience = [];
 if (doResilience) {
   for (const w of [412, 1440]) {
     const h = w === 412 ? 915 : 900;
-    const DAY = 86_400_000;
     const TIMED_OUT = JSON.stringify({ error: { message: "query timed out; use a narrower window" } });
+    const windowStarts = (page) => page.evaluate(() => {
+      const now = new Date();
+      return {
+        month: new Date(now.getFullYear(), now.getMonth(), 1).getTime() / 1000,
+        week: new Date(now.getFullYear(), now.getMonth(), now.getDate() - (now.getDay() + 6) % 7).getTime() / 1000,
+      };
+    });
+    const chooseMonth = async (page) => {
+      const trigger = page.getByRole("button", { name: "Time range" });
+      const preset = page.getByRole("button", { name: /^This month/ });
+      if (w < 640) {
+        await trigger.tap();
+        await preset.tap();
+      } else {
+        await trigger.click();
+        await preset.click();
+      }
+    };
 
-    /* Insights: the page opens on 30 days. The first insights read answers
-       504, the second (7 days) the engine's own reply. */
+    /* Start at All time, then time out the explicitly selected month. */
     {
       const ctx = await contextFor(w, h);
       const page = await ctx.newPage();
       const bag = { errors: [], net: 0 };
       watch(page, bag);
-      let calls = 0;
-      let real = null;
-      await page.route("**/api/admin/insights*", async (route) => {
-        calls += 1;
-        if (calls === 1) {
-          // the first read (30 days) overruns the engine's budget
-          await route.fulfill({ status: 504, contentType: "application/json", body: TIMED_OUT });
-          return;
-        }
-        if (!real) {
-          const res = await route.fetch();
-          real = await res.json();
-        }
-        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(real) });
-      });
       const result = { view: "insights", w, calls: [], notice: null, sections: 0, loading: false, ok: false };
-      page.on("request", (r) => {
-        if (r.url().includes("/api/admin/insights")) result.calls.push(new URL(r.url()).search);
+      const starts = await windowStarts(page);
+      await page.route("**/api/admin/insights?*", async (route) => {
+        const query = new URL(route.request().url()).searchParams;
+        const from = Number(query.get("from"));
+        if (query.get("window") === "all") {
+          result.calls.push("all");
+          await route.continue();
+        } else if (from === starts.month && !result.calls.includes("month")) {
+          result.calls.push("month");
+          await route.fulfill({ status: 504, contentType: "application/json", body: TIMED_OUT });
+        } else {
+          result.calls.push(from === starts.week ? "week" : "unexpected");
+          await route.continue();
+        }
       });
-      await page.goto(`${BASE}/#/insights`, { waitUntil: "domcontentloaded" });
+      await Promise.all([
+        page.waitForRequest("**/api/admin/insights?window=all"),
+        page.goto(`${BASE}/#/insights`, { waitUntil: "domcontentloaded" }),
+      ]);
+      await chooseMonth(page);
+      await page.locator("[data-fallback]").waitFor({ timeout: 75000 }).catch(() => {});
       const until = Date.now() + 75_000;
       while (Date.now() < until) {
         const s = await page.evaluate(probe).catch(() => null);
@@ -904,9 +924,7 @@ if (doResilience) {
       result.failedSections = await page.locator(".view-host:not(.hidden) [data-failed]").count();
       result.ok =
         !result.loading &&
-        result.calls.length === 2 &&
-        result.calls[0].includes("30d") &&
-        result.calls[1].includes("7d") &&
+        result.calls.join(",") === "all,month,week" &&
         Boolean(result.notice) &&
         result.sections > 0 &&
         result.failedSections === 0 &&
@@ -917,27 +935,32 @@ if (doResilience) {
       await ctx.close();
     }
 
-    /* Usage: the same rule for its series. Every 30-day read of the two
-       series sub-queries (provider, model) answers 504; the other sub-queries
-       and every 7-day read reach the engine. */
+    /* The two series reads time out for This month and succeed for This week. */
     {
       const ctx = await contextFor(w, h);
       const page = await ctx.newPage();
       const bag = { errors: [], net: 0 };
       watch(page, bag);
       const result = { view: "usage", w, calls: [], notice: null, figures: 0, loading: false, ok: false };
+      const starts = await windowStarts(page);
+      const timedOut = new Set();
       await page.route("**/api/admin/usage?*", async (route) => {
-        const url = new URL(route.request().url());
-        const group = url.searchParams.get("group_by");
-        const days = (Date.now() - Number(url.searchParams.get("from") ?? 0) * 1000) / DAY;
-        result.calls.push(`${group}:${days > 20 ? "30d" : days > 3 ? "7d" : `${Math.round(days)}d`}`);
-        if ((group === "provider" || group === "model") && days > 20) {
+        const query = new URL(route.request().url()).searchParams;
+        const group = query.get("group_by");
+        const from = Number(query.get("from"));
+        if ((group === "provider" || group === "model") && from === starts.month && !timedOut.has(group)) {
+          timedOut.add(group);
+          result.calls.push(`${group}:month`);
           await route.fulfill({ status: 504, contentType: "application/json", body: TIMED_OUT });
           return;
         }
+        if (from === starts.week) result.calls.push(`${group}:week`);
         await route.continue();
       });
       await page.goto(`${BASE}/#/`, { waitUntil: "domcontentloaded" });
+      await page.locator(".view-host:not(.hidden) .kpi-figure").first().waitFor({ timeout: 60000 });
+      await chooseMonth(page);
+      await page.locator("[data-fallback]").waitFor({ timeout: 75000 }).catch(() => {});
       const until = Date.now() + 60_000;
       while (Date.now() < until) {
         const s = await page.evaluate(probe).catch(() => null);
@@ -955,10 +978,10 @@ if (doResilience) {
       // both series were asked for a month, both then for a week, exactly once each
       result.ok =
         !result.loading &&
-        series.filter((c) => c.endsWith(":30d")).length === 2 &&
-        series.filter((c) => c.endsWith(":7d")).length === 2 &&
+        series.filter((c) => c.endsWith(":month")).length === 2 &&
+        series.filter((c) => c.endsWith(":week")).length === 2 &&
         Boolean(result.notice) &&
-        result.notice.includes("Try 30 days again") &&
+        result.notice.includes("Try this month again") &&
         result.figures >= 4 &&
         result.failedSections === 0 &&
         result.wholePageRetry === 0;
@@ -975,12 +998,14 @@ await browser.close();
 /* ---------- the summary ---------- */
 
 const pass = (ok) => (ok ? "ok" : "FAIL");
+let failed = stateFailures > 0 || resilience.some((result) => !result.ok);
 log("");
 log("size       view      load   overflow console header strip  plot   ctl  edge  cut  contrast tgt");
 for (const r of rows) {
   const m = r.m;
   if (!m) {
-    log(`${r.size.padEnd(11)}${r.view.padEnd(10)}${r.load.ok ? "" : "NOT JUDGED"}`);
+    failed = true;
+    log(`${r.size.padEnd(11)}${r.view.padEnd(10)}NOT JUDGED`);
     continue;
   }
   const phone = m.phone;
@@ -993,6 +1018,9 @@ for (const r of rows) {
   const cutOk = m.truncatedCount === 0;
   const contrastOk = m.contrast.text.length === 0 && m.contrast.graphics.length === 0;
   const failedTargets = m.targets.filter((t) => t.ok === false);
+  if ([r.load.ok, overflowOk, consoleOk, headerOk, kpiOk, plotOk, ctlOk, cutOk, contrastOk].includes(false) || failedTargets.length) {
+    failed = true;
+  }
   const load = r.load.ok ? (r.load.reloads ? `r${r.load.reloads}` : "ok") : "504";
   log(
     [
@@ -1025,11 +1053,13 @@ for (const r of rows) if (r.m?.edge) bySize.set(r.size, [...(bySize.get(r.size) 
 for (const [size, names] of bySize) {
   const lefts = new Set(names.map((v) => rows.find((r) => r.size === size && r.view === v).m.edge.left));
   const rights = new Set(names.map((v) => rows.find((r) => r.size === size && r.view === v).m.edge.right));
-  log(`edges ${size}: ${lefts.size === 1 && rights.size === 1 ? "ok" : "FAIL"} left {${[...lefts].join(",")}} right {${[...rights].join(",")}}`);
+  const aligned = lefts.size === 1 && rights.size === 1;
+  if (!aligned) failed = true;
+  log(`edges ${size}: ${pass(aligned)} left {${[...lefts].join(",")}} right {${[...rights].join(",")}}`);
 }
 for (const s of resilience)
   log(
     `resilience ${s.view} ${s.w}x${s.w === 412 ? 915 : 900}: ${s.ok ? "ok" : "FAIL"} calls ${JSON.stringify(s.calls)} notice ${JSON.stringify(s.notice)} ${s.view === "usage" ? `figures ${s.figures}` : `sections ${s.sections}`} failed ${s.failedSections}${s.loading ? " still loading" : ""}${s.console ? ` console ${s.console}` : ""}`,
   );
 log(`shots: ${SHOT_DIR} (${stateShots.length} interactive states)`);
-process.exitCode = rows.some((r) => !r.load.ok) ? 2 : 0;
+process.exitCode = failed ? 2 : 0;

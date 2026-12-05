@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 import { Sparkline } from "../charts/Sparkline";
 import { useNarrow } from "../useNarrow";
-import { EASE_IN, EASE_OUT, SNAPPY, canAnimate, cancelScripts, currentPose, currentTranslateY, openPopover, reducedMotion, staggerItems, useFlipPosition, useSelectionThumb } from "../lib/motion";
+import { EASE_IN, EASE_OUT, SNAPPY, batchLayout, canAnimate, cancelScripts, currentPose, currentTranslateY, openPopover, reducedMotion, staggerItems, useFlipPosition, useSelectionThumb } from "../lib/motion";
 
 /*
    One glyph vocabulary on a 24 grid, rounded caps, inherited color. Every
@@ -634,42 +634,39 @@ function KpiReady({
 function KpiCaption({ children, lines, label }: { children: ReactNode; lines: number; label: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const narrow = useNarrow();
-  useLayoutEffect(() => {
+  const fit = useCallback(() => batchLayout(() => {
     const el = ref.current;
     const own = el?.closest<HTMLElement>(".kpi");
     if (!el || !own) return;
     const items = [...el.children] as HTMLElement[];
-    // the tooltip: the label and every line, the dropped ones included
-    const text = items.map((c) => (c.textContent ?? "").trim()).filter(Boolean).join(" · ") || (el.textContent ?? "").trim();
-    own.title = text ? `${label} · ${text}` : label;
-    const secondary = items.filter((c) => c.hasAttribute("data-secondary"));
-    if (!secondary.length) return;
-    secondary.forEach((c) => {
-      c.hidden = false;
-    });
-    const used = new Set(items.map((c) => c.offsetTop)).size;
-    if (narrow && used > lines) secondary.forEach((c) => (c.hidden = true));
-  });
-  // a phone turned sideways, a window dragged: the card's width is not a
-  // render, so the caption is read again when the box changes
+    const text = items.map((item) => item.textContent?.trim()).filter(Boolean).join(" · ");
+    const secondary = items.filter((item) => item.hasAttribute("data-secondary"));
+    const gap = Number.parseFloat(getComputedStyle(el).columnGap) || 0;
+    const width = el.clientWidth;
+    let used = 1;
+    let line = 0;
+    for (const item of items) {
+      const w = item.offsetWidth;
+      if (line && line + gap + w > width) {
+        used++;
+        line = 0;
+      }
+      line += (line ? gap : 0) + w;
+    }
+    const hide = narrow && width > 0 && used > lines;
+    return () => {
+      own.title = text ? `${label} · ${text}` : label;
+      for (const item of secondary) item.toggleAttribute("data-caption-hidden", hide);
+    };
+  }), [label, lines, narrow]);
+  useLayoutEffect(fit);
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const fit = () => {
-      const items = [...el.children] as HTMLElement[];
-      const secondary = items.filter((c) => c.hasAttribute("data-secondary"));
-      if (!secondary.length) return;
-      secondary.forEach((c) => {
-        c.hidden = false;
-      });
-      if (window.matchMedia("(max-width: 639px)").matches && new Set(items.map((c) => c.offsetTop)).size > lines) {
-        secondary.forEach((c) => (c.hidden = true));
-      }
-    };
     const ro = new ResizeObserver(fit);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [lines]);
+  }, [fit]);
   return (
     <div ref={ref} className={label === "Response time" ? "kpi-cap kpi-cap--response" : "kpi-cap"}>
       {children}
@@ -834,9 +831,9 @@ export function MenuButton({
     card.inert = true;
     card.setAttribute("aria-hidden", "true");
     // from wherever the card is now (it may still be arriving)
-    const from = currentPose(card);
+    const { transform: pose } = currentPose(card);
     cancelScripts(card);
-    const anim = card.animate([from, { opacity: 0, transform: "scale(0.94)" }], {
+    const anim = card.animate([{ transform: pose }, { transform: "translateY(5px) scale(.96)" }], {
       duration: 140,
       easing: EASE_IN,
       fill: "forwards",
@@ -865,12 +862,12 @@ export function MenuButton({
     // the pose is read BEFORE the exit is cancelled: cancelling first drops
     // the card to its base styles, and the turn-around then snapped from
     // half-faded to full instead of continuing from where it was
-    const from = currentPose(card);
+    const { transform: pose } = currentPose(card);
     cancelScripts(card);
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([from, { opacity: 1, transform: "none" }], { duration: 260, easing: SNAPPY });
+      card.animate([{ transform: pose }, { transform: "none" }], { duration: 260, easing: SNAPPY });
     }
   };
 
@@ -1063,9 +1060,9 @@ export function KebabMenu({ label, children }: { label: string; children: ReactN
     // a ghost takes no focus and no taps from the first frame of its exit
     card.inert = true;
     card.setAttribute("aria-hidden", "true");
-    const from = currentPose(card);
+    const { transform: pose } = currentPose(card);
     cancelScripts(card);
-    const anim = card.animate([from, { opacity: 0, transform: "scale(0.94)" }], {
+    const anim = card.animate([{ transform: pose }, { transform: "translateY(5px) scale(.96)" }], {
       duration: 140,
       easing: EASE_IN,
       fill: "forwards",
@@ -1089,12 +1086,12 @@ export function KebabMenu({ label, children }: { label: string; children: ReactN
     window.clearTimeout(exitTimer.current);
     const card = cardRef.current;
     if (!card) return;
-    const from = currentPose(card);
+    const { transform: pose } = currentPose(card);
     cancelScripts(card);
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([from, { opacity: 1, transform: "none" }], { duration: 260, easing: SNAPPY });
+      card.animate([{ transform: pose }, { transform: "none" }], { duration: 260, easing: SNAPPY });
     }
   };
 
@@ -1451,8 +1448,8 @@ export function Sheet({
     cancelScripts(panel);
     if (backdrop) cancelScripts(backdrop);
     const out = desktop
-      ? [from, { opacity: 0, transform: "scale(0.97) translateY(8px)" }]
-      : [from, { opacity: 1, transform: "translateY(100%)" }];
+      ? [{ transform: from.transform }, { transform: "scale(0.97) translateY(8px)" }]
+      : [{ transform: from.transform }, { transform: "translateY(100%)" }];
     const anim = panel.animate(out, { duration: dur, easing: EASE_IN, fill: "forwards" });
     backdrop?.animate([{ opacity: backdropFrom }, { opacity: 0 }], { duration: dur, easing: "linear" });
     let done = false;
@@ -1586,18 +1583,11 @@ export function Sheet({
     const desktop = window.matchMedia("(min-width: 768px)").matches;
     const anim = desktop
       ? panel.animate(
-          [{ opacity: 0, transform: "translateY(8px) scale(.96)" }, { opacity: 1, transform: "none" }],
+          [{ transform: "translateY(8px) scale(.96)" }, { transform: "none" }],
           { duration: 260, easing: SNAPPY },
         )
-      : // the first frames of a new composited layer can paint before the
-        // panel's surface is rasterised (text floating over the page on the
-        // owner's Android), so the slide starts clear and fades in quickly
-        panel.animate(
-          [
-            { opacity: 0, transform: "translateY(60%)" },
-            { opacity: 1, transform: "translateY(38%)", offset: 0.3 },
-            { opacity: 1, transform: "translateY(0)" },
-          ],
+      : panel.animate(
+          [{ transform: "translateY(100%)" }, { transform: "none" }],
           { duration: 300, easing: SNAPPY },
         );
     staggerItems(panel, ".range-option, .row-btn, .sheet-body > .field");

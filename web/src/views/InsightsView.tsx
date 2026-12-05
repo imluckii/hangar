@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { Account, ForecastWindow, InsightsReply } from "../api/types";
-import { rangeKey, type Range } from "../lib/ranges";
+import { rangeKey, resolveWindow, type Range, type RangePresentation } from "../lib/ranges";
 import { normalizeInsights, type TrackingDepth } from "../lib/insights";
 import { Failed, Notice, Skeleton } from "../components/ui";
 import { overlayOpen, useOverlayInterval } from "../charts/overlay";
-import { FALLBACK_RANGE, failureNote, isThirtyDays, isTimeout } from "../resilience";
+import { FALLBACK_RANGE, failureNote, isMonth, isTimeout } from "../resilience";
 import { StreamSection } from "./insights/StreamSection";
 import { ToolsSection } from "./insights/ToolsSection";
 import { PlansSection } from "./insights/PlansSection";
@@ -36,6 +36,7 @@ interface Loaded {
   data: TrackingDepth;
   /** True while the view shows the fallback window for a month that timed out. */
   fallback: boolean;
+  presentation: RangePresentation;
 }
 
 type State = "ready" | "failed" | "loading";
@@ -43,11 +44,13 @@ type State = "ready" | "failed" | "loading";
 export default function InsightsView({
   active,
   range,
+  onRangeApplied,
 }: {
   /** Whether this view is the one on screen. */
   active: boolean;
   /** The shell's range: the same window Usage reads, its control in the tab strip. */
   range: Range;
+  onRangeApplied: (presentation: RangePresentation) => void;
 }) {
   // the clock ticks: reset countdowns and reading ages must not go stale.
   // It stops while a menu or a sheet covers the page (useOverlayInterval).
@@ -56,11 +59,17 @@ export default function InsightsView({
 
   const key = rangeKey(range);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
-  // Only the reply for the range on screen may render: a range change shows
-  // the skeletons until that range's reply lands, so one range's numbers
-  // never sit under another range's title. A same-range refresh keeps the
-  // data on screen, and a failed one keeps the last good reply and says so.
-  const current = loaded && loaded.range === key ? loaded : null;
+  const current = loaded;
+  const [failedWindow, setFailedWindow] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (failedWindow === key) {
+      // A settled failure still shows the last good window when there is one.
+      onRangeApplied({ requested: key, applied: current?.presentation.applied ?? range, window: current?.presentation.window });
+    } else if (current) {
+      onRangeApplied(current.presentation);
+    }
+  }, [current, failedWindow, key, onRangeApplied, range]);
+
   /** The range's first read failed outright: every section says so. */
   const [error, setError] = useState<string | null>(null);
   /** A refresh failed while the last good reply stayed on screen. */
@@ -71,7 +80,7 @@ export default function InsightsView({
   const [accounts, setAccounts] = useState<{ done: boolean; list: Account[] | null }>({ done: false, list: null });
   const [forecast, setForecast] = useState<ForecastWindow[] | null>(null);
   const [nonce, setNonce] = useState(0);
-  /** "Try 30 days again": that one read gets no fallback. */
+  /** "Try this month again": that one read gets no fallback. */
   const insist = useRef(false);
   /** The reply on screen, for a read that lands between renders. */
   const shown = useRef<Loaded | null>(null);
@@ -83,15 +92,19 @@ export default function InsightsView({
     if (!active) return;
     let dead = false;
     let retry = 0;
+    setFailedWindow(null);
+    setError(null);
+    const requestTime = new Date();
     const read = (r: Range) =>
-      api.insights(r).then(
+      api.insights(r, requestTime).then(
         (reply) => ({ ok: true as const, reply, r }),
         (err: unknown) => ({ ok: false as const, err, r }),
       );
     const show = (reply: InsightsReply, r: Range) => {
       if (dead) return;
       insist.current = false;
-      setLoaded({ range: key, data: normalizeInsights(reply), fallback: r !== range });
+      setLoaded({ range: key, data: normalizeInsights(reply), fallback: r !== range, presentation: { requested: key, applied: r, window: resolveWindow(r, requestTime) } });
+      setFailedWindow(null);
       setError(null);
       setRefreshError(null);
     };
@@ -99,6 +112,7 @@ export default function InsightsView({
       if (dead) return;
       insist.current = false;
       const note = failureNote(err, OFFLINE);
+      setFailedWindow(key);
       if (shown.current) setRefreshError(note);
       else setError(note);
     };
@@ -119,7 +133,7 @@ export default function InsightsView({
         }
         // a month overran the engine's budget: read the last 7 days instead,
         // once; never a loop, and never against an explicit "again"
-        if (isTimeout(first.err) && isThirtyDays(range) && !insist.current) {
+        if (isTimeout(first.err) && isMonth(range) && !insist.current) {
           read(FALLBACK_RANGE).then((second) => {
             if (second.ok) show(second.reply, FALLBACK_RANGE);
             else fail(second.err);
@@ -169,8 +183,8 @@ export default function InsightsView({
     <div className="view">
       <h1 className="sr-only">Insights</h1>
       {current?.fallback && (
-        <Notice fallback action={{ label: "Try 30 days again", onClick: tryAgain }}>
-          30 days took too long, showing the last 7 days
+        <Notice fallback action={{ label: "Try this month again", onClick: tryAgain }}>
+          This month took too long, showing this week
         </Notice>
       )}
       {refreshError && current && (

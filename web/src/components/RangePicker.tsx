@@ -9,11 +9,13 @@ import {
   presetRange,
   rangeLabel,
   resolveWindow,
+  windowDays,
+  type RangePresentation,
   type CustomRange,
   type Range,
   type RangeId,
 } from "../lib/ranges";
-import { fmtDay, localDayKey } from "../lib/format";
+import { localDayKey } from "../lib/format";
 import { RangeCalendar } from "./RangeCalendar";
 import { Glyph, Sheet } from "./ui";
 
@@ -34,7 +36,11 @@ const SHEET_BELOW = "(max-width: 639px)";
  * Sheet gives it the slide, the backdrop, the drag to dismiss and the
  * history entry every phone sheet has.
  */
-export function RangePicker({ range, onChange }: { range: Range; onChange: (r: Range) => void }) {
+export function RangePicker({ range, presentation, onChange }: {
+  range: Range;
+  presentation?: RangePresentation;
+  onChange: (r: Range) => void;
+}) {
   const [open, setOpen] = useState(false);
   /** The phone sheet is up. */
   const [sheet, setSheet] = useState(false);
@@ -57,9 +63,11 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
   // the calendar offers exactly what the engine keeps: 30 whole days
   const earliest = daysAgo(RETAINED_DAYS - 1, now);
 
-  // the exact days the card is reading, so "Last 30 days" is never a guess
+  // The summary names the window already on the chart.
   const win = resolveWindow(range, now);
-  const summary = isAll(range) ? "everything kept" : `${fmtDay(win.from)} → ${fmtDay(win.to)}`;
+  const applied = presentation?.applied ?? range;
+  const days = windowDays(presentation?.window ?? resolveWindow(applied, now), " → ");
+  const summary = isAll(applied) ? `${days} · kept 30 days` : days;
   // the calendar opens on the live window, whatever kind of range that is
   const seed =
     range.kind === "custom"
@@ -90,9 +98,9 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
     closing.current = true;
     card.inert = true;
     card.setAttribute("aria-hidden", "true");
-    const fromPose = currentPose(card);
+    const { transform: pose } = currentPose(card);
     cancelScripts(card);
-    const anim = card.animate([fromPose, { opacity: 0, transform: "scale(0.96)" }], {
+    const anim = card.animate([{ transform: pose }, { transform: "translateY(5px) scale(.96)" }], {
       duration: 140,
       easing: EASE_IN,
       fill: "forwards",
@@ -116,12 +124,12 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
     window.clearTimeout(exitTimer.current);
     const card = cardRef.current;
     if (!card) return;
-    const fromPose = currentPose(card);
+    const { transform: pose } = currentPose(card);
     cancelScripts(card);
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([fromPose, { opacity: 1, transform: "none" }], { duration: 260, easing: SNAPPY });
+      card.animate([{ transform: pose }, { transform: "none" }], { duration: 260, easing: SNAPPY });
     }
   };
 
@@ -281,7 +289,7 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
           aria-expanded={open || sheet}
           aria-label="Time range"
           // the exact days the card is reading, for whoever hovers the label
-          title={isAll(range) ? "everything kept" : `${fmtDay(win.from)} → ${fmtDay(win.to)}`}
+          title={summary}
           onClick={() => (open && !closing.current ? close() : openPanel())}
         >
           <span className="range-glyph" aria-hidden>
@@ -358,7 +366,7 @@ export function RangePicker({ range, onChange }: { range: Range; onChange: (r: R
               <div className="range-pane" key="presets">
                 <div className="range-head">
                   <span className="range-title">Time range</span>
-                  {range.kind === "preset" && <span className="range-note tnum">{summary}</span>}
+                  <span className="range-note tnum">{summary}</span>
                 </div>
                 <div
                   ref={listRef}
