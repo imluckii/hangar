@@ -22,7 +22,8 @@ import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOK
 
 const loadStackChart = () => import("../charts/StackChart");
 const StackChart = lazy(() => loadStackChart().then(({ StackChart }) => ({ default: StackChart })));
-const LineChart = lazy(() => import("../charts/LineChart").then(({ LineChart }) => ({ default: LineChart })));
+const loadLineChart = () => import("../charts/LineChart");
+const LineChart = lazy(() => loadLineChart().then(({ LineChart }) => ({ default: LineChart })));
 
 const CHART_COLORS = Object.values(SERIES);
 
@@ -263,7 +264,10 @@ const UsageView = memo(function UsageView({
 
   useEffect(() => {
     accountsAlive.current = true;
+    // both chart chunks are asked for at mount: fetched on first use, the
+    // Response time chart arrived a third of a second into the wake-up
     void loadStackChart();
+    void loadLineChart();
     void loadAccounts();
     // null keeps the "revoked" tag honest: an unreadable key list is unknown
     api.keys().then(setKeys).catch(() => setKeys(null));
@@ -522,11 +526,10 @@ const Body = memo(function Body({
   const resolved = parts.provider.kind !== 'loading';
   useEffect(() => {
     if (!resolved || stage >= 3) return;
-    if (stage === 2) {
-      // the boards follow the KPI and chart tweens (300ms), not a pause of their own
-      const timer = window.setTimeout(() => startTransition(() => setStage(3)), 240);
-      return () => window.clearTimeout(timer);
-    }
+    // The first data lands as KPI, chart, detail, then boards: each in its own
+    // task, as soon as the one before it has painted. No stage waits on a
+    // timer: the boards mounted 240ms late and their last row flip then ran
+    // past the end of the 800ms wake-up.
     return afterPaint(() => startTransition(() => setStage(stage + 1)));
   }, [resolved, stage]);
 

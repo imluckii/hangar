@@ -3471,15 +3471,15 @@
   .view-host[data-entrance="fast"] { --entrance-speed: .6; --spark-stagger: 72ms; }
   .view-host[data-entrance] .kpi-grid > .kpi:not(.sk) {
     animation: kpi-cascade calc(320ms * var(--entrance-speed)) var(--spring-snappy, var(--ease-out))
-      calc(var(--order, 0) * 45ms * var(--entrance-speed)) backwards;
+      calc(var(--order, 0) * 25ms * var(--entrance-speed)) backwards;
   }
   .kpi-grid > :nth-child(2) { --order: 1; }
   .kpi-grid > :nth-child(3) { --order: 2; }
   .kpi-grid > :nth-child(4) { --order: 3; }
   .kpi-grid > :nth-child(5) { --order: 4; }
   .view-host[data-entrance] .kpi-spark > svg {
-    animation: spark-draw calc(700ms * var(--entrance-speed)) var(--ease-out)
-      calc(var(--order, 0) * var(--spark-stagger, 80ms) * var(--entrance-speed)) backwards;
+    animation: spark-draw calc(450ms * var(--entrance-speed)) var(--ease-out)
+      calc(var(--order, 0) * var(--spark-stagger, 30ms) * var(--entrance-speed)) backwards;
   }
   .view-host[data-entrance] [data-main-chart] {
     animation: chart-rise calc(320ms * var(--entrance-speed)) var(--ease-out) backwards;
@@ -3489,21 +3489,22 @@
 /* Normalized stroke length lets the same clock draw every series. */
 .chart-draw {
   stroke-dasharray: 1 3;
-  animation: chart-draw calc(900ms * var(--entrance-speed, .6)) var(--ease-out) both;
+  animation: chart-draw calc(500ms * var(--entrance-speed, .6)) var(--ease-out) both;
 }
 .chart-draw-fill {
-  animation: chart-draw-fill 160ms var(--ease-out) calc(900ms * var(--entrance-speed, .6)) backwards;
+  animation: chart-draw-fill 120ms var(--ease-out) calc(500ms * var(--entrance-speed, .6)) backwards;
 }
 .view-host[data-entrance="fast"] .chart-draw-fill {
   animation-duration: 120ms;
-  animation-delay: 480ms;
+  animation-delay: 300ms;
 }
 .plot-grid--draw {
   transform-origin: left;
   animation: chrome-line calc(300ms * var(--entrance-speed, .6)) var(--ease-out) backwards;
 }
 .plot-labels--draw {
-  animation: chart-draw-fill 160ms var(--ease-out) calc(640ms * var(--entrance-speed, .6)) backwards;
+  /* in place while the stroke is still finishing its last tenth */
+  animation: chart-draw-fill 160ms var(--ease-out) calc(340ms * var(--entrance-speed, .6)) backwards;
 }
 
 /* One chart layer (a stacked area, a bar group, a line) arriving into a

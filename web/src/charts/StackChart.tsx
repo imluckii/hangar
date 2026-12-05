@@ -43,13 +43,9 @@ const pos = (v: number | null | undefined): number =>
 
 /** The stroke draw-in is the page's one reveal: only the first chart mounted
  *  in a page session draws itself in. A chart that mounts later (a range
- *  change re-mounts it behind its skeleton) starts settled and morphs. */
-let drawsLeft = 1;
-function takeDraw(requested: boolean): boolean {
-  if (!requested || drawsLeft <= 0) return false;
-  drawsLeft -= 1;
-  return true;
-}
+ *  change re-mounts it behind its skeleton) starts settled and morphs. The
+ *  chart that owns it is remembered once it has committed. */
+let drawOwner: string | null = null;
 
 /** A bar with a softly rounded top. */
 function barPath(x: number, y: number, w: number, h: number, r: number): string {
@@ -182,13 +178,21 @@ export function StackChart({
   partial = 0,
   draw: initialDraw = false,
 }: Props) {
-  const [draw, setDraw] = useState(() => takeDraw(initialDraw));
+  const uid = useId();
+  const [draw, setDraw] = useState(initialDraw && drawOwner === null);
+  // The draw is claimed when this chart commits, never while it renders: a
+  // reply that lands mid-render makes React render the mount again, and a
+  // claim made while rendering spent the draw on a chart that never mounted.
+  useLayoutEffect(() => {
+    if (!draw) return;
+    if (drawOwner !== null && drawOwner !== uid) setDraw(false);
+    else drawOwner = uid;
+  }, [draw, uid]);
   const [wrapRef, observedWidth] = useMeasure<HTMLDivElement>(measuredWidth === undefined);
   const width = measuredWidth ?? observedWidth;
   const exiting = useRef<SVGGElement>(null);
   const hitRef = useRef<SVGRectElement>(null);
   const hintId = useId();
-  const uid = useId();
   useOwnedTouch(hitRef, width > 0);
 
   // a single bucket, or bar modes, always draw bars — a lone area has no width
