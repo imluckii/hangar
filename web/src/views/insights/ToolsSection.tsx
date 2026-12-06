@@ -1,186 +1,121 @@
-import { useState } from "react";
-import type { ToolCount, ToolInsight } from "../../api/types";
-import { toCount, toolLeaderboard, toolsCapped, type ToolLead } from "../../lib/insights";
-import { fmtCompact, fmtInt } from "../../lib/format";
-import { showMore } from "../../lib/fold";
-import { Empty, Fold, Glyph, RankRow, StatStrip } from "../../components/ui";
-import { ModelTitle } from "./ModelTitle";
-
-/** Tools on the first view of the leaderboard, models of the breakdown, and
- *  tools of one model; the rest folds. */
-const LEAD_SHOWN = 8;
-const MODEL_SHOWN = 4;
-const TOOL_SHOWN = 5;
+import { useId, useState } from "react";
+import { TOOLS_SHOWN, toolShare, type ToolBoard, type ToolLead, type ToolModelView } from "../../lib/insights";
+import { fmtInt } from "../../lib/format";
+import { Empty, Glyph } from "../../components/ui";
+import { ModelTitle, ProviderName } from "./ModelTitle";
 
 /**
- * Tool usage: the totals, the leaderboard (every tool summed across models,
- * ranked by calls), then the same calls grouped per model. Calls and the
- * requests that used a tool are different numbers on purpose — a model
- * that calls `read` nine times in one request is nine calls, one request.
+ * Tool usage: what the models called most often. One exact leaderboard,
+ * the engine's own ranked names, every bar on the single scale of the
+ * leader's calls; then the same calls by model behind one closed
+ * disclosure, as plain counts (a bar per model once made 31 calls look
+ * longer than 5,221).
+ *
+ * The two headline figures are the two totals the engine vouches for.
+ * Nothing else is summed here: a count of names or of models would be a
+ * guess at lists the engine may have cut, so coverage is said in the
+ * engine's own words, and only when its flags say so.
  */
-export function ToolsSection({ tools }: { tools: ToolInsight[] }) {
-  const [leadOpen, setLeadOpen] = useState(false);
+export function ToolsSection({ board }: { board: ToolBoard }) {
+  const [shown, setShown] = useState(TOOLS_SHOWN);
   const [modelsOpen, setModelsOpen] = useState(false);
-  /** Model groups opened from their header, and each model's tool fold,
-   *  both keyed by provider/model. */
-  const [openTools, setOpenTools] = useState<Record<string, boolean>>({});
-  const [openFolds, setOpenFolds] = useState<Record<string, boolean>>({});
-  const lead = toolLeaderboard(tools);
-  const models = [...tools].sort(
-    (a, b) =>
-      toCount(b.calls) - toCount(a.calls) ||
-      (a.model ?? "").localeCompare(b.model ?? "") ||
-      (a.provider ?? "").localeCompare(b.provider ?? ""),
-  );
-  const calls = models.reduce((s, m) => s + toCount(m.calls), 0);
-  const requests = models.reduce((s, m) => s + toCount(m.requests), 0);
-  const capped = toolsCapped(tools);
+  const id = useId();
 
-  if (tools.length === 0) {
+  if (board.calls === 0 && board.top.length === 0) {
     return (
       <div className="card">
-        <Empty note="No tool calls in this range" />
+        <Empty note="No tool calls in this range." />
       </div>
     );
   }
 
-  const leadRow = (t: ToolLead) => (
-    <RankRow
-      key={t.name}
-      title={
-        <span title={t.name}>
-          <span className="mono text-body">{t.name}</span>
-        </span>
-      }
-      value={fmtInt(toCount(t.calls))}
-      meta={`${fmtInt(toCount(t.requests))} req${t.models > 1 ? ` · ${fmtInt(toCount(t.models))} models` : ""}`}
-      share={calls > 0 ? t.calls / calls : 0}
-      bar
-    />
+  const leadRow = (t: ToolLead, index: number) => (
+    <li key={t.name} className="ins-tl">
+      <span className="ins-tl-rank" aria-hidden="true">{index + 1}</span>
+      <span className="ins-tl-name">{t.name}</span>
+      <span className="rk-track ins-tl-track" aria-hidden="true">
+        <i style={{ transform: `scaleX(${toolShare(t.calls, board.top)})` }} />
+      </span>
+      <span className="ins-tl-calls">{fmtInt(t.calls)} calls</span>
+      <span className="ins-tl-requests">{fmtInt(t.requests)} requests</span>
+    </li>
   );
 
-  const modelGroup = (m: ToolInsight, i: number) => {
-    const key = `${m.provider}/${m.model}`;
-    // the leading model opens on its tools; every group after it folds
-    // behind its own header, so the breakdown never dwarfs the leaderboard
-    const open = i === 0 || Boolean(openTools[key]);
-    const toolRow = (t: ToolCount) => (
-      <RankRow
-        key={t.name}
-        className="pl-8"
-        title={
-          <span title={t.name}>
-            <span className="mono text-footnote">{t.name}</span>
-          </span>
-        }
-        value={fmtInt(toCount(t.calls))}
-        meta={`${fmtInt(toCount(t.requests))} req`}
-        share={toCount(m.calls) > 0 ? toCount(t.calls) / toCount(m.calls) : 0}
-        bar
-      />
-    );
-    const figures = (
-      <>
-        <span className="text-caption text-ink-3 tnum shrink-0">{fmtInt(toCount(m.requests))} req</span>
-        <span className="text-footnote text-ink font-medium tnum shrink-0">{fmtInt(toCount(m.calls))} calls</span>
-      </>
-    );
-    return (
-      <div key={key}>
-        {i === 0 ? (
-          <div className="row">
-            <ModelTitle model={m.model} provider={m.provider} />
-            {figures}
-          </div>
-        ) : (
-          <button
-            type="button"
-            className="row row-btn"
-            aria-expanded={open}
-            aria-label={`${m.model}: ${fmtInt(toCount(m.tools.length))} tools`}
-            onClick={() => setOpenTools((o) => ({ ...o, [key]: !open }))}
-          >
-            <ModelTitle model={m.model} provider={m.provider} />
-            {figures}
-            <span className={`chev flex flex-none ${open ? "rotate-180" : ""}`} aria-hidden>
-              <Glyph name="chevron" />
-            </span>
-          </button>
-        )}
-        {open && (
-          <>
-            {m.tools.length === 0 && <p className="row text-caption text-ink-3 pl-8">No tool names recorded</p>}
-            {m.tools.slice(0, TOOL_SHOWN).map(toolRow)}
-            {m.tools.length > TOOL_SHOWN && (
-              <Fold
-                open={Boolean(openFolds[key])}
-                peekRows={1}
-                moreLabel={showMore(m.tools.length - TOOL_SHOWN, "tool")}
-                lessLabel="Show fewer"
-                onToggle={() => setOpenFolds((o) => ({ ...o, [key]: !o[key] }))}
-              >
-                {m.tools.slice(TOOL_SHOWN).map(toolRow)}
-              </Fold>
-            )}
-          </>
-        )}
+  const model = (m: ToolModelView) => (
+    <li key={m.key} className="ins-tm">
+      <div className="ins-tm-head">
+        <ModelTitle model={m.model} provider={m.provider} />
+        <ProviderName id={m.provider} />
+        <span className="ins-tm-total">{fmtInt(m.calls)} calls · {fmtInt(m.requests)} requests</span>
       </div>
-    );
-  };
+      {m.tools.length === 0 ? (
+        <p className="ins-tm-empty">No tool names recorded</p>
+      ) : (
+        <ul className="ins-tm-tools">
+          {m.tools.map((t) => (
+            <li key={t.name}>
+              <span className="ins-tl-name">{t.name}</span>
+              <span className="ins-tm-count">{fmtInt(t.calls)} calls · {fmtInt(t.requests)} requests</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+
+  const hidden = board.top.length - Math.min(shown, board.top.length);
 
   return (
-    <div className="stack">
-      <StatStrip
-        label="Tool calls"
-        cells={[
-          { label: "Calls", value: fmtCompact(calls) },
-          { label: "Requests", value: fmtCompact(requests) },
-          { label: "Tools", value: fmtInt(lead.length) },
-          { label: "Models", value: fmtInt(models.length) },
-        ]}
-      />
-
-      {/* the leaderboard beside the breakdown: the same calls, ranked two ways */}
-      <div className="duo duo--flush">
-        <div className="card barlist list-cq span-5">
-          <div className="list-head">
-            <span>Top tools</span>
-            <span className="list-head-meta">Calls · requests using each</span>
-          </div>
-          {lead.slice(0, LEAD_SHOWN).map(leadRow)}
-          {lead.length > LEAD_SHOWN && (
-            <Fold
-              open={leadOpen}
-              peekRows={1}
-              moreLabel={showMore(lead.length - LEAD_SHOWN, "tool")}
-              lessLabel="Show fewer"
-              onToggle={() => setLeadOpen((v) => !v)}
-            >
-              {lead.slice(LEAD_SHOWN).map(leadRow)}
-            </Fold>
-          )}
-        </div>
-
-        <div className="card list-cq span-7">
-          <div className="list-head">
-            <span>By model</span>
-            <span className="list-head-meta">Calls · requests using each</span>
-          </div>
-          {models.slice(0, MODEL_SHOWN).map(modelGroup)}
-          {models.length > MODEL_SHOWN && (
-            <Fold
-              open={modelsOpen}
-              peekRows={1}
-              moreLabel={showMore(models.length - MODEL_SHOWN, "model")}
-              lessLabel="Show fewer"
-              onToggle={() => setModelsOpen((v) => !v)}
-            >
-              {models.slice(MODEL_SHOWN).map(modelGroup)}
-            </Fold>
-          )}
-          {capped && <p className="list-foot list-foot--line">A model lists its 20 most-used tools; its totals still cover every call</p>}
-        </div>
+    <div className="card ins-list">
+      <div className="ins-totals">
+        <span className="ins-total">
+          <span className="ins-label">Tool calls</span>
+          <span className="ins-num">{fmtInt(board.calls)} calls</span>
+        </span>
+        <span className="ins-total">
+          <span className="ins-label">Requests that used tools</span>
+          <span className="ins-num">{fmtInt(board.requests)} requests</span>
+        </span>
       </div>
+
+      {board.top.length > 0 ? (
+        <>
+          <div className="ins-subhead">{board.namesTruncated ? "Reported tool names" : "Top tools"}</div>
+          <div className="ins-cols ins-tl-cols" aria-hidden="true">
+            <span>Rank</span>
+            <span>Tool</span>
+            <span />
+            <span>Calls</span>
+            <span>Requests</span>
+          </div>
+          <ol className="ins-rows">{board.top.slice(0, shown).map(leadRow)}</ol>
+          {hidden > 0 && (
+            <button type="button" className="ins-toggle ins-toggle--foot" onClick={() => setShown(board.top.length)}>
+              Show {hidden} more
+            </button>
+          )}
+        </>
+      ) : (
+        <p className="ins-pad ins-note">Tools were called, but no tool names were recorded in this range.</p>
+      )}
+
+      {board.namesTruncated && <p className="ins-foot">Only the most-called tool names are listed.</p>}
+      {board.someListsShortened && <p className="ins-foot">Some model tool lists are shortened.</p>}
+      {board.modelsTruncated && <p className="ins-foot">Some models are not listed in the breakdown.</p>}
+
+      <button
+        type="button"
+        className="ins-toggle ins-toggle--foot"
+        aria-expanded={modelsOpen}
+        aria-controls={modelsOpen ? id : undefined}
+        onClick={() => setModelsOpen((v) => !v)}
+      >
+        <span className="ins-chev" aria-hidden="true">
+          <Glyph name="chevron" />
+        </span>
+        By model ({board.models.length})
+      </button>
+      {modelsOpen && <ul id={id} className="ins-rows ins-rows--models">{board.models.map(model)}</ul>}
     </div>
   );
 }
