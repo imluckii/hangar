@@ -1,13 +1,17 @@
-// Context windows for catalog rows whose native /models publishes none
-// (tinygrad today: id, object, created, owned_by and nothing else).
+// Context windows for catalog rows whose native /models publishes none (a
+// gateway that serves id, object, created, owned_by and nothing else).
 //
-// Three sources, most trusted first: the operator's models.context_windows
-// pin, a window learned from the provider's own "prompt too long" reply,
-// then the native entry's own figure. A learned window outranks the
-// catalog claim because a deployment can serve a smaller window than the
-// model family advertises. The merged /v1/models listing adds
-// context_length and context_window to such an entry; an entry that
-// names its own window is passed through untouched.
+// One precedence serves the merged listing, the admin projection and the
+// T3/OpenCode mirrors: the operator's global qualified pin, the global bare
+// pin, the custom provider's own per-model pin, a window learned from the
+// provider's "prompt too long" reply, then the native entry's own figure.
+// A learned window outranks the catalog claim because a deployment can serve
+// a smaller window than the model family advertises.
+//
+// The merged /v1/models listing adds context_length and context_window to an
+// entry that publishes none. A Hangar pin overrides a custom provider's own
+// native figure too (the operator configured that upstream and knows its
+// real limit); a built-in provider's native bytes stay untouched.
 package server
 
 import (
@@ -16,6 +20,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/imluckii/hangar/internal/config"
 )
 
 // Vendor phrasings of "your prompt exceeded the window". Each names the
@@ -105,19 +111,127 @@ func withContextWindow(raw json.RawMessage, window int64) json.RawMessage {
 	return append(out, '}')
 }
 
-// pinnedContextWindow is the operator's models.context_windows value for
-// one row: the qualified "provider/model" entry, else the bare model id.
-func (s *Server) pinnedContextWindow(providerName, id string) int64 {
-	pins := s.cfg.Current().ModelContextWindows()
-	if n := pins[providerName+"/"+id]; n > 0 {
-		return n
+// withPinnedContextWindow writes an operator's pin into an entry that may
+// already publish its own window: context_length and context_window both
+// carry the pin, and every other native byte and key keeps its place. A
+// custom provider's definition is operator-owned, so its own claim does not
+// outrank the pin.
+func withPinnedContextWindow(raw json.RawMessage, window int64) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' || window <= 0 {
+		return raw
 	}
-	return pins[id]
+	doc, err := parseJSONC(trimmed)
+	if err != nil || doc.kind != '{' {
+		return raw
+	}
+	value := []byte(fmt.Sprintf("%d", window))
+	missing := make(map[string]any, 2)
+	var edits []jsoncEdit
+	for _, key := range []string{"context_length", "context_window"} {
+		field := doc.field(key)
+		if field == nil {
+			missing[key] = window
+			continue
+		}
+		if string(trimmed[field.start:field.end]) != string(value) {
+			edits = append(edits, jsoncEdit{start: field.start, end: field.end, text: value})
+		}
+	}
+	if len(edits) > 0 {
+		out := applyJSONCEdits(trimmed, edits)
+		// Parse the result so the insert below lands on current offsets.
+		if doc, err = parseJSONC(out); err != nil || doc.kind != '{' {
+			return raw
+		}
+		trimmed = out
+	}
+	if len(missing) == 0 {
+		return trimmed
+	}
+	insert, err := doc.insert(trimmed, missing)
+	if err != nil {
+		return raw
+	}
+	return applyJSONCEdits(trimmed, insert)
 }
 
-// effectiveContextWindow is the window to publish for one catalog row.
-func (s *Server) effectiveContextWindow(providerName, id string, native int64) int64 {
-	if pin := s.pinnedContextWindow(providerName, id); pin > 0 {
+// pinnedContextWindow is the operator's models.context_windows value for one
+// row, read with the shared selector grammar: a qualified pin names one
+// provider's row, "*/model" and any bare id name the model globally. The
+// qualified pin wins over the global one.
+func pinnedContextWindow(cfg *config.Config, providerName, id string) int64 {
+	pins := cfg.ModelContextWindows()
+	if len(pins) == 0 {
+		return 0
+	}
+	var bare, explicit int64
+	for raw, window := range pins {
+		if window <= 0 {
+			continue
+		}
+		selector, err := cfg.ParseModelSelector(raw)
+		if err != nil {
+			continue // unreachable for a validated config
+		}
+		if selector.Qualified() {
+			if selector.Provider == providerName && selector.Model == id {
+				return window
+			}
+			continue
+		}
+		if selector.Model != id {
+			continue
+		}
+		if selector.Global {
+			explicit = window
+		} else {
+			bare = window
+		}
+	}
+	if explicit > 0 {
+		return explicit
+	}
+	return bare
+}
+
+// customContextWindow is the custom provider's own per-model pin, written
+// under custom_providers.<id>.context_windows.
+func customContextWindow(cfg *config.Config, providerName, id string) int64 {
+	if cfg == nil {
+		return 0
+	}
+	definition, ok := cfg.EffectiveCustomProviders()[providerName]
+	if !ok {
+		return 0
+	}
+	return definition.ContextWindows[id]
+}
+
+// isCustomProviderID reports whether the id resolves to a custom provider
+// (including the legacy tinygrad compatibility identity).
+func isCustomProviderID(cfg *config.Config, id string) bool {
+	if cfg == nil {
+		return false
+	}
+	_, ok := cfg.EffectiveCustomProviders()[id]
+	return ok
+}
+
+// hasContextOverride reports whether an operator pinned this row, ignoring a
+// learned or native value.
+func hasContextOverride(cfg *config.Config, providerName, id string) bool {
+	return pinnedContextWindow(cfg, providerName, id) > 0 || customContextWindow(cfg, providerName, id) > 0
+}
+
+// contextWindowFor applies the full precedence for one row. native is the
+// figure the row's own catalog entry publishes, or 0 for a caller that only
+// has the operator pins (the T3/OpenCode mirrors).
+func (s *Server) contextWindowFor(cfg *config.Config, providerName, id string, native int64) int64 {
+	if pin := pinnedContextWindow(cfg, providerName, id); pin > 0 {
+		return pin
+	}
+	if pin := customContextWindow(cfg, providerName, id); pin > 0 {
 		return pin
 	}
 	if learned, ok := s.learnedContext.Load(providerName + "/" + id); ok {
@@ -128,10 +242,30 @@ func (s *Server) effectiveContextWindow(providerName, id string, native int64) i
 	return native
 }
 
+// effectiveContextWindow is the window to publish for one catalog row.
+func (s *Server) effectiveContextWindow(providerName, id string, native int64) int64 {
+	if s.cfg == nil {
+		return native
+	}
+	return s.contextWindowFor(s.cfg.Current(), providerName, id, native)
+}
+
 // catalogEntry is a merged-listing row with its context window added when
-// the vendor's catalog publishes none.
+// the vendor's catalog publishes none, or replaced when an operator pin owns
+// a custom provider's row.
 func (s *Server) catalogEntry(m mergedModel) json.RawMessage {
-	return withContextWindow(m.Raw, s.effectiveContextWindow(m.Provider, m.ID, nativeContextWindow(m.Raw)))
+	if s.cfg == nil {
+		return withContextWindow(m.Raw, nativeContextWindow(m.Raw))
+	}
+	cfg := s.cfg.Current()
+	window := s.contextWindowFor(cfg, m.Provider, m.ID, nativeContextWindow(m.Raw))
+	if window <= 0 {
+		return m.Raw
+	}
+	if isCustomProviderID(cfg, m.Provider) && hasContextOverride(cfg, m.Provider, m.ID) {
+		return withPinnedContextWindow(m.Raw, window)
+	}
+	return withContextWindow(m.Raw, window)
 }
 
 // learnContextWindow records the window a provider named when refusing a
