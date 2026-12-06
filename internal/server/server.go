@@ -1404,7 +1404,7 @@ func (s *Server) preferredChatProvider(ctx context.Context, model string) string
 		}
 	}
 
-	if providerRoutable(cfg, "opencode-go") && s.goServes != nil {
+	if providerRoutable(cfg, "opencode-go") && s.goServes != nil && s.providerHasAccounts("opencode-go") {
 		if owned, err := s.goServes(ctx, model); err == nil && owned {
 			return "opencode-go"
 		}
