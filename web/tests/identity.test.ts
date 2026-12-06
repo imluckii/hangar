@@ -87,3 +87,11 @@ test("email-like API key and environment names are replaced in display", () => {
   assert.equal(isEmailLike("person@example.test"), true);
   assert.equal(isEmailLike("Codex"), false);
 });
+
+test("a provider the directory has not named takes the name its account row carries", () => {
+  clear();
+  rememberAccounts([{ id: "acme", provider: "acme", label: "", state: "active", provider_label: "Acme Lab" }]);
+  assert.equal(displayAccountName(undefined, "acme"), "Acme Lab");
+  assert.equal(providerLabel("acme"), "Acme Lab"); // the palette, the legends and the row agree
+  assert.equal(displayAccountScope("acme"), "Acme Lab");
+});

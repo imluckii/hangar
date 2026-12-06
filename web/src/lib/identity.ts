@@ -7,7 +7,7 @@
  * and never rewritten into a provider's name.
  */
 import type { Account } from "../api/types.ts";
-import { BUILTIN_PROVIDERS, knownProviderLabel, providerLabel } from "./palette.ts";
+import { BUILTIN_PROVIDERS, knownProviderLabel, noteProviderLabel, providerLabel } from "./palette.ts";
 
 /** Values that look like login identities are not display names. */
 export function isEmailLike(value: string | undefined): boolean {
@@ -26,6 +26,8 @@ export function rememberAccounts(accounts: Account[] | null | undefined): void {
   for (const a of accounts) {
     if (a && typeof a.id === "string") {
       accountsById.set(a.id, { label: typeof a.label === "string" ? a.label : "", provider: typeof a.provider === "string" ? a.provider : "" });
+      // the engine's own name for the provider, when the row carries one
+      noteProviderLabel(a.provider, a.provider_label);
     }
   }
 }

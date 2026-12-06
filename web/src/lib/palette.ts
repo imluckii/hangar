@@ -147,6 +147,20 @@ export function subscribeProviders(listener: () => void): () => void {
   };
 }
 
+/**
+ * Labels the engine put on account rows (provider_label) for providers the
+ * directory has not named: its read failed, or an older engine carries none.
+ * The directory wins over these at every lookup; they win over the panel's
+ * own fallback names, which are guesses beside a name the engine sent.
+ */
+const notedLabels = new Map<string, string>();
+
+export function noteProviderLabel(id: string | undefined, label: string | undefined): void {
+  if (!id || !label || !label.trim()) return;
+  if (directoryById.has(id)) return;
+  notedLabels.set(id, label.trim());
+}
+
 /* ---------- lookups ---------- */
 
 /**
@@ -164,10 +178,11 @@ export function providerColor(id: string | undefined): string {
   return KNOWN_BY_ID.get(id)?.color ?? SERIES.slate;
 }
 
-/** The name the tables hold for this exact provider id (the directory's, or
- *  the panel's own for an id it knows), or null when nobody names it. */
+/** The name the tables hold for this exact provider id (the directory's, a
+ *  name the engine put on an account row, or the panel's own for an id it
+ *  knows), or null when nobody names it. */
 export function knownProviderLabel(id: string): string | null {
-  return directoryById.get(id)?.label ?? KNOWN_BY_ID.get(id)?.label ?? null;
+  return directoryById.get(id)?.label ?? notedLabels.get(id) ?? KNOWN_BY_ID.get(id)?.label ?? null;
 }
 
 /** A provider's display name. A custom provider keeps its configured label

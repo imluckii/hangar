@@ -7,6 +7,7 @@ import {
   providerDirectory,
   providerLabel,
   providerLoginKind,
+  noteProviderLabel,
   providerMeta,
   providerOrder,
   setProviderDirectory,
@@ -133,4 +134,21 @@ test("provider order is the table's, and anything else sorts last", () => {
   assert.ok(providerOrder("claude") < providerOrder("grok"));
   assert.equal(providerOrder("acme"), providerOrder("other"));
   assert.equal(PROVIDERS.map((p) => p.id).includes("tinygrad"), true, "Tinygrad keeps its series hue");
+});
+
+test("a name the engine put on an account row stands in until the directory names the provider", () => {
+  clear();
+  noteProviderLabel("acme", " Acme Lab ");
+  noteProviderLabel("", "no id");
+  noteProviderLabel("blank", "   ");
+  assert.equal(providerLabel("acme"), "Acme Lab");
+  assert.equal(providerLabel("blank"), "blank"); // an empty label is no label
+  // a name the engine sent beats the panel's own fallback for a built-in
+  noteProviderLabel("zai", "Z.AI");
+  assert.equal(providerLabel("zai"), "Z.AI");
+  // and the directory beats both
+  setProviderDirectory([
+    { id: "zai", label: "Z.ai", kind: "builtin", login: "disabled", faces: [], activation: "unavailable" },
+  ]);
+  assert.equal(providerLabel("zai"), "Z.ai");
 });
