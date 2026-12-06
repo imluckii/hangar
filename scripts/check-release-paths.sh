@@ -167,7 +167,7 @@ function scanupper(line, prefix, minlen,   s, i, rest, k) {
 /^[0-9a-f][0-9a-f]* blob [0-9]+$/ { id = $1; next }
 {
 	rule = ""
-	if (index($0, "-----BEGIN ") && index($0, "PRIVATE KEY-----")) rule = "private-key"
+	if ($0 ~ /^[ \t]*-----BEGIN / && index($0, "PRIVATE KEY-----")) rule = "private-key"
 	else if (scanfor($0, "sk-ant-", 20)) rule = "anthropic-key"
 	else if (scanfor($0, "sk-", 32)) rule = "openai-key"
 	else if (scanfor($0, "xai-", 20)) rule = "xai-key"
