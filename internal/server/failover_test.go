@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -175,6 +176,33 @@ func TestAllAccountsFailOverExhausted(t *testing.T) {
 	}
 	if !strings.Contains(body, "upstream exploded") {
 		t.Errorf("body = %s", body)
+	}
+}
+
+// TestCoolingRefusalEndToEnd: once every account is quota-cooling, the next
+// request is refused locally with 429 and a positive Retry-After, without
+// touching an account again.
+func TestCoolingRefusalEndToEnd(t *testing.T) {
+	h := twoAccounts(t, nil)
+	h.fake.setBehavior("tok-a", behave429)
+	h.fake.setBehavior("tok-b", behave429)
+	if code, _ := h.postChat(t, "", "", chatBody); code != 429 {
+		t.Fatalf("first code = %d, want the upstream 429", code)
+	}
+	beforeA, beforeB := h.fake.attemptsFor("tok-a"), h.fake.attemptsFor("tok-b")
+	resp, err := http.Post(h.srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(chatBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("cooling code = %d, want 429", resp.StatusCode)
+	}
+	if retry := resp.Header.Get("Retry-After"); retry == "" || retry == "0" {
+		t.Fatalf("Retry-After = %q, want a positive delay", retry)
+	}
+	if h.fake.attemptsFor("tok-a") != beforeA || h.fake.attemptsFor("tok-b") != beforeB {
+		t.Fatal("a cooling refusal reached an account")
 	}
 }
 

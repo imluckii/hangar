@@ -205,6 +205,17 @@ func TestParityNativeReplay(t *testing.T) {
 				if key == "Content-Length" || key == "Connection" || key == "Transfer-Encoding" {
 					continue
 				}
+				if http.CanonicalHeaderKey(key) == "X-Request-Id" {
+					// The proxy owns the reply's request id; the vendor's
+					// recorded value rides X-Upstream-Request-Id.
+					if got := w.Header().Values("X-Upstream-Request-Id"); !reflect.DeepEqual(got, want) {
+						t.Errorf("upstream request id changed: %v / %v", got, want)
+					}
+					if got := w.Header().Get("X-Request-Id"); !strings.HasPrefix(got, "req_") {
+						t.Errorf("client request id = %q, want a server-minted req_ id", got)
+					}
+					continue
+				}
 				if got := w.Header().Values(key); !reflect.DeepEqual(got, want) {
 					t.Errorf("header %s changed: %v / %v", key, got, want)
 				}
