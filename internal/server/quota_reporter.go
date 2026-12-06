@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,12 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/pool"
 	"github.com/imluckii/hangar/internal/provider"
 )
@@ -24,17 +21,21 @@ import (
 // snapshots in quota_history.go (which require served traffic), these
 // checks run on a timer and only ever place GET/POST telemetry calls — never
 // inference requests. Results live in memory; a failed check keeps the last
-// good windows and marks them stale.
+// good windows and marks them stale, and the transition is logged
+// (quota_poll_failed / quota_poll_recovered).
 //
 // Endpoints (verified live):
 //   OpenCode Go  GET  {base}/usage                    Bearer API key
-//   Z.AI         GET  https://api.z.ai/api/monitor/usage/quota/limit
-//                                                     raw Authorization API key
 //   Grok         GET  {base}/billing?format=credits   Bearer + x-grok-client-version
-//   Cursor       POST {base}/aiserver.v1.DashboardService/GetCurrentPeriodUsage
-//                                                     Bearer session JWT + Connect-Protocol-Version
 //   Codex        GET  https://chatgpt.com/backend-api/wham/usage
 //                                                     Bearer + Chatgpt-Account-Id
+//
+// A provider is polled only while it is eligible in the live snapshot: an
+// unavailable provider (release defaults leave the built-ins off) makes no
+// outbound call. The Z.AI coding-plan monitor is retired with the plan
+// surface in this release. Cursor is retired as a reporter too: its config
+// block is parse-only and this file never reads a Cursor auth file or calls
+// the dashboard RPC. Historical Cursor rows stay readable in the store.
 //
 // Codex windows come from two places: every response head refreshes the
 // 5-hour + Weekly pair, but only for the account that served the request.
@@ -42,11 +43,8 @@ import (
 // account has real windows before its first request.
 
 const (
-	// quotaPollEvery is the cache interval for OpenCode Go, Z.AI and Grok.
+	// quotaPollEvery is the cache interval for OpenCode Go, Grok and Codex.
 	quotaPollEvery = 5 * time.Minute
-	// cursorPollEvery is the cache interval for Cursor (hourly, per its
-	// conservative use).
-	cursorPollEvery = time.Hour
 	// quotaCheckTimeout bounds one upstream usage call.
 	quotaCheckTimeout = 10 * time.Second
 )
@@ -65,6 +63,12 @@ type quotaReport struct {
 	Stale      bool
 	Err        string
 	Connected  bool
+
+	// Poll transition state, kept with the report so the log contract's
+	// per-account state and the visible report cannot disagree. pollClass
+	// is empty after a successful check.
+	pollClass        string
+	pollFailureSince time.Time
 }
 
 // quotaReportDTO is the wire shape under account.quota and the
@@ -103,41 +107,38 @@ func (r *quotaReport) dto() quotaReportDTO {
 // ---- lifecycle ----
 
 // StartQuotaPollers runs the usage reporters until ctx is done: one pass
-// shortly after boot, then every quotaPollEvery for Go/ZAI/Grok and every
-// cursorPollEvery for Cursor. Per-account checks are interval-cached and
-// sequential, so a slow upstream never stacks calls.
+// shortly after boot, then every quotaPollEvery. Per-account checks are
+// interval-cached and sequential, so a slow upstream never stacks calls.
 func (s *Server) StartQuotaPollers(ctx context.Context) {
 	boot := time.NewTimer(5 * time.Second)
 	defer boot.Stop()
-	fast := time.NewTicker(quotaPollEvery)
-	defer fast.Stop()
-	slow := time.NewTicker(cursorPollEvery)
-	defer slow.Stop()
+	ticker := time.NewTicker(quotaPollEvery)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-boot.C:
 			s.PollQuotaReports(ctx, time.Now())
-			s.PollCursorQuota(ctx, time.Now())
-		case <-fast.C:
+		case <-ticker.C:
 			s.PollQuotaReports(ctx, time.Now())
-		case <-slow.C:
-			s.PollCursorQuota(ctx, time.Now())
 		}
 	}
 }
 
 // PollQuotaReports places one bounded check for every pool account whose
-// provider has a reporter, skipping accounts checked inside the cache
-// interval. Exposed for tests; production calls it from StartQuotaPollers.
+// provider has a reporter and is eligible in the live snapshot, skipping
+// accounts checked inside the cache interval. An unavailable provider makes
+// no outbound call at all. Exposed for tests; production calls it from
+// StartQuotaPollers.
 func (s *Server) PollQuotaReports(ctx context.Context, now time.Time) {
+	cfg := s.cfg.Current()
 	for _, st := range s.pool.Statuses() {
-		if st.State == pool.StatePaused {
+		if st.State == pool.StatePaused || !cfg.ProviderEnabled(st.Provider) {
 			continue
 		}
 		switch st.Provider {
-		case "opencode-go", "zai", "grok", "codex":
+		case "opencode-go", "grok", "codex":
 		default:
 			continue
 		}
@@ -146,27 +147,6 @@ func (s *Server) PollQuotaReports(ctx context.Context, now time.Time) {
 		}
 		s.pollQuotaAccount(ctx, st, now)
 	}
-}
-
-// PollCursorQuota checks the optional Cursor reporter (never more than
-// hourly). Cursor is not a pool account; it only runs when an explicit auth
-// file is configured.
-func (s *Server) PollCursorQuota(ctx context.Context, now time.Time) {
-	cfg := s.cfg.Current()
-	if strings.TrimSpace(cfg.Providers.Cursor.AuthFile) == "" {
-		s.recordCursorReport(&quotaReport{
-			AccountID: "cursor",
-			Provider:  "cursor",
-			Label:     "Cursor",
-			Err:       "no Cursor auth file configured",
-			Connected: false,
-		})
-		return
-	}
-	if s.quotaCheckedRecently("cursor", now, cursorPollEvery) {
-		return
-	}
-	s.pollCursor(ctx, cfg, now)
 }
 
 // ---- one account ----
@@ -188,8 +168,6 @@ func (s *Server) pollQuotaAccount(ctx context.Context, st pool.AccountStatus, no
 	switch st.Provider {
 	case "opencode-go":
 		windows, err = s.fetchOpencodeGoQuota(cctx, st, now)
-	case "zai":
-		windows, err = s.fetchZaiQuota(cctx, st, now)
 	case "grok":
 		windows, err = s.fetchGrokQuota(cctx, st, now)
 	case "codex":
@@ -197,14 +175,28 @@ func (s *Server) pollQuotaAccount(ctx context.Context, st pool.AccountStatus, no
 	default:
 		return
 	}
+	// A shutdown cancels in-flight checks: that is not a poll failure and
+	// must not leave a bogus transition behind.
+	if err != nil && errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		return
+	}
 	s.finishQuotaReport(report, windows, err, now)
 }
 
 func (s *Server) finishQuotaReport(report *quotaReport, windows []provider.UsageWindow, err error, now time.Time) {
+	prev := s.quotaReportFor(report.AccountID)
 	if err != nil {
 		report.Stale = true
 		report.Err = quotaErrorText(err)
-		if prev := s.quotaReportFor(report.AccountID); prev != nil && len(prev.Windows) > 0 {
+		// Keep the first failure instant across consecutive same-class
+		// failures so the log reports how long the account has been stale.
+		report.pollClass = quotaPollClass(err)
+		if prev != nil && prev.pollClass == report.pollClass && !prev.pollFailureSince.IsZero() {
+			report.pollFailureSince = prev.pollFailureSince
+		} else {
+			report.pollFailureSince = now
+		}
+		if prev != nil && len(prev.Windows) > 0 {
 			report.Windows = prev.Windows
 			report.CapturedAt = prev.CapturedAt
 			report.Connected = prev.Connected
@@ -214,6 +206,7 @@ func (s *Server) finishQuotaReport(report *quotaReport, windows []provider.Usage
 		report.CapturedAt = now
 		report.Connected = true
 	}
+	s.logQuotaPollTransition(report, err, prev, now)
 	s.quotaMu.Lock()
 	if s.quotaReports == nil {
 		s.quotaReports = make(map[string]*quotaReport)
@@ -261,35 +254,80 @@ func (s *Server) quotaReportFor(id string) *quotaReport {
 	return &out
 }
 
-func (s *Server) recordCursorReport(r *quotaReport) {
-	s.quotaMu.Lock()
-	s.cursorReport = r
-	s.quotaMu.Unlock()
-}
-
-func (s *Server) cursorReportCopy() *quotaReport {
-	s.quotaMu.Lock()
-	defer s.quotaMu.Unlock()
-	if s.cursorReport == nil {
-		return nil
+// quotaPollClass maps one failed usage check to the logging contract's
+// class. Only the status or the transport kind is used, never a body.
+func quotaPollClass(err error) string {
+	var se *provider.StatusError
+	if errors.As(err, &se) {
+		switch {
+		case se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden:
+			return "auth"
+		case se.Code == http.StatusTooManyRequests:
+			return "quota"
+		case se.Code >= 500 || se.Code == http.StatusRequestTimeout:
+			return "transient"
+		default:
+			return "unknown"
+		}
 	}
-	out := *s.cursorReport
-	out.Windows = append([]provider.UsageWindow(nil), s.cursorReport.Windows...)
-	return &out
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var timeout interface{ Timeout() bool }
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return "timeout"
+	}
+	var transient *provider.TransientError
+	if errors.As(err, &transient) {
+		return "transient"
+	}
+	return "unknown"
 }
 
-// quotaReportersDTO lists the polled reporters (pool accounts plus the
-// optional Cursor entry). The UI uses it to surface Cursor honestly as not
-// connected instead of inventing a window.
+// logQuotaPollTransition emits the contract's quota_poll_failed /
+// quota_poll_recovered pair: WARN on the first failure or a class change,
+// DEBUG for consecutive same-class failures, INFO on recovery. Fields are
+// literal and there is no raw error or upstream body.
+func (s *Server) logQuotaPollTransition(report *quotaReport, err error, prev *quotaReport, now time.Time) {
+	if err == nil {
+		if prev == nil || prev.pollClass == "" || prev.pollFailureSince.IsZero() {
+			return
+		}
+		s.logger.Info("quota_poll_recovered",
+			"account_id", report.AccountID,
+			"provider", report.Provider,
+			"class", prev.pollClass,
+			"since", prev.pollFailureSince.UTC().Format(time.RFC3339),
+			"stale_ms", now.Sub(prev.pollFailureSince).Milliseconds())
+		return
+	}
+	classChanged := prev == nil || prev.pollClass != report.pollClass || prev.pollFailureSince.IsZero()
+	attrs := []any{
+		"account_id", report.AccountID,
+		"provider", report.Provider,
+		"class", report.pollClass,
+		"since", report.pollFailureSince.UTC().Format(time.RFC3339),
+		"stale_ms", now.Sub(report.pollFailureSince).Milliseconds(),
+	}
+	if status := provider.StatusCode(err); status != 0 {
+		attrs = append(attrs, "upstream_status", status)
+	}
+	if classChanged {
+		s.logger.Warn("quota_poll_failed", attrs...)
+	} else {
+		s.logger.Debug("quota_poll_failed", attrs...)
+	}
+}
+
+// quotaReportersDTO lists the polled reporters: every pool account that has
+// a report. Cursor is retired and never appears; historical rows stay in the
+// store.
 func (s *Server) quotaReportersDTO() []quotaReportDTO {
-	out := make([]quotaReportDTO, 0, len(s.pool.Statuses())+1)
+	out := make([]quotaReportDTO, 0, len(s.pool.Statuses()))
 	for _, st := range s.pool.Statuses() {
 		if r := s.quotaReportFor(st.ID); r != nil {
 			out = append(out, r.dto())
 		}
-	}
-	if r := s.cursorReportCopy(); r != nil {
-		out = append(out, r.dto())
 	}
 	return out
 }
@@ -346,31 +384,6 @@ func (s *Server) fetchOpencodeGoQuota(ctx context.Context, st pool.AccountStatus
 	return parseOpencodeGoUsage(raw, now)
 }
 
-func (s *Server) fetchZaiQuota(ctx context.Context, st pool.AccountStatus, now time.Time) ([]provider.UsageWindow, error) {
-	token, err := s.quotaToken(ctx, st)
-	if err != nil {
-		return nil, err
-	}
-	base := strings.TrimSuffix(strings.TrimSpace(s.cfg.Current().Providers.Zai.BaseURL), "/")
-	if base == "" {
-		base = "https://api.z.ai/api/coding/paas/v4"
-	}
-	u, err := url.Parse(base)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return nil, errors.New("zai base_url is invalid")
-	}
-	// The monitor lives on the API origin, not under the coding path.
-	monitor := u.Scheme + "://" + u.Host + "/api/monitor/usage/quota/limit"
-	raw, err := quotaGet(ctx, monitor, map[string]string{
-		// Z.AI wants the raw API key here, not a Bearer token.
-		"Authorization": token,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return parseZaiQuota(raw, now)
-}
-
 func (s *Server) fetchGrokQuota(ctx context.Context, st pool.AccountStatus, now time.Time) ([]provider.UsageWindow, error) {
 	token, err := s.quotaToken(ctx, st)
 	if err != nil {
@@ -393,37 +406,6 @@ func (s *Server) fetchGrokQuota(ctx context.Context, st pool.AccountStatus, now 
 		return nil, err
 	}
 	return parseGrokBilling(raw, now)
-}
-
-func (s *Server) pollCursor(ctx context.Context, cfg *config.Config, now time.Time) {
-	cctx, cancel := context.WithTimeout(ctx, quotaCheckTimeout)
-	defer cancel()
-	windows, err := fetchCursorQuota(cctx, cfg, now)
-	report := &quotaReport{
-		AccountID:  "cursor",
-		Provider:   "cursor",
-		Label:      "Cursor",
-		Windows:    windows,
-		CapturedAt: now,
-		Connected:  err == nil,
-	}
-	if err != nil {
-		report.Stale = true
-		report.Err = quotaErrorText(err)
-		if prev := s.cursorReportCopy(); prev != nil {
-			report.Windows = prev.Windows
-			report.CapturedAt = prev.CapturedAt
-			report.Connected = prev.Connected
-		}
-	}
-	s.recordCursorReport(report)
-	s.quotaMu.Lock()
-	if s.quotaAttempts == nil {
-		s.quotaAttempts = make(map[string]time.Time)
-	}
-	s.quotaAttempts["cursor"] = now
-	s.quotaMu.Unlock()
-	s.recordPolledQuotaWindows(now)
 }
 
 // quotaGet performs one bounded GET with the given headers. Responses are
@@ -508,55 +490,6 @@ func parseOpencodeGoUsage(raw []byte, now time.Time) ([]provider.UsageWindow, er
 		return nil, errors.New("opencode-go usage: no percentages")
 	}
 	return windows, nil
-}
-
-// parseZaiQuota reads data.limits. Only TOKENS_LIMIT describes the coding
-// plan's token window: unit=3 number=5 is the 5-hour window, unit=6 number=1
-// is a weekly window when the plan reports one. TIME_LIMIT is the monthly
-// MCP/tool quota and deliberately excluded.
-func parseZaiQuota(raw []byte, now time.Time) ([]provider.UsageWindow, error) {
-	var payload struct {
-		Data struct {
-			Limits []struct {
-				Type          string   `json:"type"`
-				Unit          int      `json:"unit"`
-				Number        int      `json:"number"`
-				Percentage    *float64 `json:"percentage"`
-				NextResetTime int64    `json:"nextResetTime"`
-			} `json:"limits"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("zai quota: %w", err)
-	}
-	windows := make([]provider.UsageWindow, 0, 2)
-	seen := make(map[string]bool)
-	for _, l := range payload.Data.Limits {
-		if l.Type != "TOKENS_LIMIT" || l.Percentage == nil {
-			continue
-		}
-		key, label, seconds, ok := zaiTokenWindow(l.Unit, l.Number)
-		if !ok || seen[key] {
-			continue
-		}
-		seen[key] = true
-		windows = append(windows, makeUsageWindow(key, label, *l.Percentage, seconds, epochMillisTime(l.NextResetTime), now))
-	}
-	if len(windows) == 0 {
-		return nil, errors.New("zai quota: no coding-plan token window")
-	}
-	return windows, nil
-}
-
-func zaiTokenWindow(unit, number int) (key, label string, seconds int, ok bool) {
-	switch {
-	case unit == 3 && number == 5:
-		return "5-hour", "5-hour window", 5 * 3600, true
-	case unit == 6 && number == 1:
-		return "weekly", "Weekly", 7 * 24 * 3600, true
-	default:
-		return "", "", 0, false
-	}
 }
 
 // codexUsageURL is the backend the CLI itself reads its plan windows from
@@ -694,99 +627,6 @@ func grokPeriod(periodType string) (key, label string, seconds int) {
 	}
 }
 
-// fetchCursorQuota is deliberately optional: it reads exactly the configured
-// auth file and nothing else. With no file (or an unreadable one) the
-// reporter reports not-connected rather than fabricating windows.
-func fetchCursorQuota(ctx context.Context, cfg *config.Config, now time.Time) ([]provider.UsageWindow, error) {
-	path := strings.TrimSpace(cfg.Providers.Cursor.AuthFile)
-	if path == "" {
-		return nil, errors.New("no Cursor auth file configured")
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, errors.New("Cursor auth file is not readable")
-	}
-	var auth struct {
-		AccessToken      string `json:"access_token"`
-		AccessTokenCamel string `json:"accessToken"`
-	}
-	if err := json.Unmarshal(raw, &auth); err != nil {
-		return nil, errors.New("Cursor auth file is not valid JSON")
-	}
-	token := strings.TrimSpace(auth.AccessToken)
-	if token == "" {
-		token = strings.TrimSpace(auth.AccessTokenCamel)
-	}
-	if token == "" {
-		return nil, errors.New("Cursor auth file carries no access token")
-	}
-	base := strings.TrimSuffix(strings.TrimSpace(cfg.Providers.Cursor.BaseURL), "/")
-	if base == "" {
-		base = "https://api2.cursor.sh"
-	}
-	body := bytes.NewReader([]byte("{}"))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		base+"/aiserver.v1.DashboardService/GetCurrentPeriodUsage", body)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Connect-Protocol-Version", "1")
-	req.Header.Set("Accept", "application/json")
-	raw, err = quotaDo(req)
-	if err != nil {
-		return nil, err
-	}
-	return parseCursorPeriodUsage(raw, now)
-}
-
-// epochString accepts an epoch value sent as either a JSON string or a bare
-// number; Cursor's Connect reply sends billingCycleEnd as epoch-ms text.
-type epochString string
-
-func (e *epochString) UnmarshalJSON(b []byte) error {
-	s := strings.TrimSpace(string(b))
-	if s == "" || s == "null" {
-		*e = ""
-		return nil
-	}
-	*e = epochString(strings.Trim(s, `"`))
-	return nil
-}
-
-// parseCursorPeriodUsage reads the Connect JSON reply:
-//
-//	{"planUsage":{"autoPercentUsed":..,"apiPercentUsed":..},
-//	 "billingCycleEnd":"<epoch-ms>"}
-//
-// autoPercentUsed is Cursor Models, apiPercentUsed is Other Models. The
-// percentages are already 0-100 and are preserved verbatim.
-func parseCursorPeriodUsage(raw []byte, now time.Time) ([]provider.UsageWindow, error) {
-	var payload struct {
-		PlanUsage struct {
-			AutoPercentUsed *float64 `json:"autoPercentUsed"`
-			APIPercentUsed  *float64 `json:"apiPercentUsed"`
-		} `json:"planUsage"`
-		BillingCycleEnd epochString `json:"billingCycleEnd"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("cursor usage: %w", err)
-	}
-	reset := epochNumericTime(json.Number(string(payload.BillingCycleEnd)))
-	windows := make([]provider.UsageWindow, 0, 2)
-	if payload.PlanUsage.AutoPercentUsed != nil {
-		windows = append(windows, makeUsageWindow("cursor_models", "Cursor Models", *payload.PlanUsage.AutoPercentUsed, 0, reset, now))
-	}
-	if payload.PlanUsage.APIPercentUsed != nil {
-		windows = append(windows, makeUsageWindow("other_models", "Other Models", *payload.PlanUsage.APIPercentUsed, 0, reset, now))
-	}
-	if len(windows) == 0 {
-		return nil, errors.New("cursor usage: no usage meters")
-	}
-	return windows, nil
-}
-
 // ---- small helpers ----
 
 // windowsFromSnapshot normalizes a header-captured primary/secondary pair
@@ -858,15 +698,6 @@ func parseResetTime(v string) *time.Time {
 		return epochNumericTime(json.Number(v))
 	}
 	return nil
-}
-
-// epochMillisTime converts epoch milliseconds (the Z.AI reset shape).
-func epochMillisTime(ms int64) *time.Time {
-	if ms <= 0 {
-		return nil
-	}
-	t := time.UnixMilli(ms).UTC()
-	return &t
 }
 
 // epochNumericTime accepts epoch seconds or milliseconds in either order of
