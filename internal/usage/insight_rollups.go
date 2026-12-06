@@ -512,7 +512,7 @@ func accumulateInsightEvent(models map[insightRollupKey]*insightRollup, tools ma
 			toolCalls += n
 		}
 	}
-	if toolCalls > 0 && facts.outcome != string(OutcomeRejected) &&
+	if toolCalls > 0 && tools != nil && facts.outcome != string(OutcomeRejected) &&
 		(e.Provider != "" || e.Model != "") {
 		r.ToolRequests++
 		r.ToolCalls += int64(toolCalls)

@@ -771,7 +771,7 @@ func (r *insightRollup) speed() Speed {
 
 // InsightOverview answers the Overview section.
 func (s *Store) InsightOverview(ctx context.Context, q InsightsQuery) (InsightOverview, error) {
-	models, _, err := s.gatherInsight(ctx, q)
+	models, _, err := s.gatherInsight(ctx, q, false)
 	if err != nil {
 		return InsightOverview{}, err
 	}
@@ -809,7 +809,7 @@ func (s *Store) InsightOverview(ctx context.Context, q InsightsQuery) (InsightOv
 
 // InsightStreams answers the Streams section.
 func (s *Store) InsightStreams(ctx context.Context, q InsightsQuery) (InsightStreams, error) {
-	models, _, err := s.gatherInsight(ctx, q)
+	models, _, err := s.gatherInsight(ctx, q, false)
 	if err != nil {
 		return InsightStreams{}, err
 	}
@@ -856,7 +856,7 @@ func (s *Store) InsightStreams(ctx context.Context, q InsightsQuery) (InsightStr
 
 // InsightTools answers the Tools section.
 func (s *Store) InsightTools(ctx context.Context, q InsightsQuery) (InsightTools, error) {
-	models, tools, err := s.gatherInsight(ctx, q)
+	models, tools, err := s.gatherInsight(ctx, q, true)
 	if err != nil {
 		return InsightTools{}, err
 	}
@@ -1008,7 +1008,10 @@ func nullablePlanValue(v string) *string {
 // gatherInsight merges the whole-day rollups and at most two raw partial-day
 // edges into one set of buckets. Rollup days are [wholeStart, wholeEnd); the
 // raw edges are the time before wholeStart and after wholeEnd.
-func (s *Store) gatherInsight(ctx context.Context, q InsightsQuery) (map[insightRollupKey]*insightRollup, map[insightToolKey]*insightToolValue, error) {
+// withTools is false for the Overview and Streams sections: they never read
+// per-name tool data, and skipping it avoids decoding every tool bucket in the
+// window.
+func (s *Store) gatherInsight(ctx context.Context, q InsightsQuery, withTools bool) (map[insightRollupKey]*insightRollup, map[insightToolKey]*insightToolValue, error) {
 	to := q.Until
 	if to.IsZero() {
 		to = s.now().UTC()
@@ -1018,7 +1021,10 @@ func (s *Store) gatherInsight(ctx context.Context, q InsightsQuery) (map[insight
 		from = to.Add(-insightRollupHorizon)
 	}
 	models := make(map[insightRollupKey]*insightRollup)
-	tools := make(map[insightToolKey]*insightToolValue)
+	var tools map[insightToolKey]*insightToolValue
+	if withTools {
+		tools = make(map[insightToolKey]*insightToolValue)
+	}
 	if !from.Before(to) {
 		return models, tools, nil
 	}
@@ -1026,7 +1032,7 @@ func (s *Store) gatherInsight(ctx context.Context, q InsightsQuery) (map[insight
 	wholeStart := ceilUTCDay(from)
 	wholeEnd := utcDayStart(to)
 	if wholeStart.Before(wholeEnd) {
-		if err := s.readInsightRollups(ctx, wholeStart, wholeEnd, models, tools); err != nil {
+		if err := s.readInsightRollups(ctx, wholeStart, wholeEnd, models, tools, withTools); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1088,7 +1094,7 @@ func foldInsightToolDays(tools map[insightToolKey]*insightToolValue) map[insight
 	return folded
 }
 
-func (s *Store) readInsightRollups(ctx context.Context, from, to time.Time, models map[insightRollupKey]*insightRollup, tools map[insightToolKey]*insightToolValue) error {
+func (s *Store) readInsightRollups(ctx context.Context, from, to time.Time, models map[insightRollupKey]*insightRollup, tools map[insightToolKey]*insightToolValue, withTools bool) error {
 	rows, err := s.reader().QueryContext(ctx, `
 		SELECT day_ms, provider, model, rollup_json
 		FROM insight_model_daily WHERE day_ms >= ? AND day_ms < ?`,
@@ -1119,6 +1125,9 @@ func (s *Store) readInsightRollups(ctx context.Context, from, to time.Time, mode
 	}
 	rows.Close()
 
+	if !withTools {
+		return nil
+	}
 	toolRows, err := s.reader().QueryContext(ctx, `
 		SELECT day_ms, provider, model, name, calls, requests
 		FROM insight_tool_daily WHERE day_ms >= ? AND day_ms < ?`,
