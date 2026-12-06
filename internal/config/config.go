@@ -18,14 +18,6 @@ const (
 	StrategyRoundRobin = "round-robin" // spread load across accounts
 )
 
-// providerNames is the closed set of providers a config value may name
-// (account providers, routing.model_providers pins, models.hidden
-// qualifiers). A new provider lands here and in the pool registry together.
-var providerNames = map[string]bool{"codex": true, "claude": true, "grok": true, "opencode-go": true, "zai": true, "tinygrad": true}
-
-// IsKnownProvider reports whether name is a provider hangar can route to.
-func IsKnownProvider(name string) bool { return providerNames[name] }
-
 // Admin auth modes. "password" is today's behavior (sessions minted by
 // POST /api/admin/login); "gateway" disables that login and trusts the
 // fleet's auth-gateway instead, via the X-Hangar-Trust header.
@@ -52,7 +44,13 @@ type Config struct {
 	Usage    Usage     `yaml:"usage"`
 
 	Providers Providers `yaml:"providers"`
-	Models    *Models   `yaml:"models,omitempty"`
+	// CustomProviders holds operator-defined OpenAI-compatible gateways,
+	// keyed by their stable provider id. Accounts, model selectors and
+	// usage history all join on that id. The legacy providers.tinygrad
+	// block is still accepted and resolved as an implicit entry; see
+	// EffectiveCustomProviders.
+	CustomProviders map[string]CustomProvider `yaml:"custom_providers,omitempty"`
+	Models          *Models                   `yaml:"models,omitempty"`
 
 	T3 T3 `yaml:"t3"`
 }
@@ -113,8 +111,11 @@ type Admin struct {
 // Account references one logged-in provider account. Credentials live in
 // AuthFile (inside DataDir), never in config.yaml.
 type Account struct {
-	ID       string `yaml:"id"`
-	Provider string `yaml:"provider"` // "codex" | "claude" | "grok" | "opencode-go"
+	ID string `yaml:"id"`
+	// Provider names a built-in id, a configured custom_providers id or
+	// the legacy tinygrad identity. A typo stays boot-readable; startup
+	// warns and only that account is unavailable.
+	Provider string `yaml:"provider"`
 	Label    string `yaml:"label"`
 	AuthFile string `yaml:"auth_file"`
 	Enabled  *bool  `yaml:"enabled"` // defaults to true when nil
@@ -174,7 +175,8 @@ type APIKey struct {
 // Usage configures the usage event store.
 type Usage struct {
 	// Retention drops usage rows older than this on boot and daily after.
-	// Unset defaults to 30d; set a very large value to keep everything.
+	// Zero and omitted both mean the 720h (30d) default; a positive value
+	// overrides it; negative is invalid.
 	Retention Duration `yaml:"retention"`
 }
 
@@ -185,13 +187,50 @@ type Providers struct {
 	Grok       GrokSettings       `yaml:"grok"`
 	OpencodeGo OpencodeGoSettings `yaml:"opencode-go"`
 	Zai        ZaiSettings        `yaml:"zai"`
-	Tinygrad   TinygradSettings   `yaml:"tinygrad"`
+	// Tinygrad is the deprecated pre-custom-provider block. It stays
+	// parseable for one release so an old YAML keeps booting; the runtime
+	// resolves it through EffectiveCustomProviders. Saves omit it when
+	// empty so a migrated config does not resurrect the legacy block.
+	Tinygrad TinygradSettings `yaml:"tinygrad"`
+	Cursor   CursorSettings   `yaml:"cursor"`
+}
+
+// providersYAML is the on-disk shape of Providers. Tinygrad is a pointer so
+// an empty legacy block disappears from saves without changing the Go field
+// callers already use.
+type providersYAML struct {
+	Codex      CodexSettings      `yaml:"codex"`
+	Claude     ClaudeSettings     `yaml:"claude"`
+	Grok       GrokSettings       `yaml:"grok"`
+	OpencodeGo OpencodeGoSettings `yaml:"opencode-go"`
+	Zai        ZaiSettings        `yaml:"zai"`
+	Tinygrad   *TinygradSettings  `yaml:"tinygrad,omitempty"`
 	Cursor     CursorSettings     `yaml:"cursor"`
 }
 
-// CursorSettings enables the optional Cursor usage reporter. Cursor is not a
-// pool account: it only exists here when the operator explicitly points at a
-// readable Cursor session file. No other credential discovery is performed.
+// MarshalYAML implements yaml.Marshaler.
+func (p Providers) MarshalYAML() (any, error) {
+	out := providersYAML{
+		Codex:      p.Codex,
+		Claude:     p.Claude,
+		Grok:       p.Grok,
+		OpencodeGo: p.OpencodeGo,
+		Zai:        p.Zai,
+		Cursor:     p.Cursor,
+	}
+	if p.Tinygrad != (TinygradSettings{}) {
+		tiny := p.Tinygrad
+		out.Tinygrad = &tiny
+	}
+	return out, nil
+}
+
+// CursorSettings is the deprecated, parse-only Cursor usage reporter setting.
+// The reporter no longer polls Cursor (see the release's E6 retirement), but
+// an existing file keeps parsing so an upgrade does not fail boot.
+//
+// Deprecated: parse-only for this release; the field is removed once old
+// configs have been migrated.
 type CursorSettings struct {
 	// AuthFile is the explicit Cursor session JSON path. Empty disables the
 	// reporter; the panel then shows Cursor as not connected.
@@ -207,15 +246,46 @@ type ZaiSettings struct {
 	// BaseURL overrides the plan API base
 	// (default https://api.z.ai/api/coding/paas/v4).
 	BaseURL string `yaml:"base_url"`
+	// Enabled opts this provider into the release's eligibility matrix.
+	// Missing or false leaves it unavailable; true is an operator
+	// approval. Boot-time registry setting (restart required).
+	Enabled *bool `yaml:"enabled,omitempty"`
 }
 
-// TinygradSettings tunes the tiny corp LLM gateway integration
-// (llm.tinygrad.win, an OpenAI-compatible chat API with a static
-// account token).
+// TinygradSettings is the legacy tiny corp LLM gateway block. New configs
+// describe it as a custom provider instead; this stays parseable for one
+// release and is resolved through EffectiveCustomProviders.
+//
+// Deprecated: migrate to custom_providers.tinygrad.
 type TinygradSettings struct {
-	// BaseURL overrides the gateway API base
-	// (default https://llm.tinygrad.win/v1).
+	// BaseURL overrides the gateway API base. Empty resolves to
+	// https://llm.tinygrad.win/v1 when the legacy identity is in use.
 	BaseURL string `yaml:"base_url"`
+
+	// present records that the legacy block appeared in YAML, so a save
+	// can preserve it even with an omitted base. An absent block stays
+	// absent.
+	present bool
+}
+
+// UnmarshalYAML keeps the deprecated block strict: only base_url is
+// accepted, and the block's mere presence is remembered for
+// EffectiveCustomProviders and round trips.
+func (t *TinygradSettings) UnmarshalYAML(value *yamlNode) error {
+	var raw struct {
+		BaseURL string `yaml:"base_url"`
+	}
+	if err := value.Decode(&raw); err != nil {
+		return err
+	}
+	for i := 0; i < len(value.Content); i += 2 {
+		if key := value.Content[i].Value; key != "base_url" {
+			return fmt.Errorf("field %s not found in type config.TinygradSettings", key)
+		}
+	}
+	t.BaseURL = raw.BaseURL
+	t.present = true
+	return nil
 }
 
 // CodexSettings tunes the ChatGPT-plan codex backend integration.
@@ -229,6 +299,10 @@ type CodexSettings struct {
 	ClientID string `yaml:"client_id"`
 	// ClientVersion is sent as ?client_version= when listing models.
 	ClientVersion string `yaml:"client_version"`
+	// Enabled opts this provider into the release's eligibility matrix.
+	// Missing or false leaves it unavailable; true is an operator
+	// approval. Boot-time registry setting (restart required).
+	Enabled *bool `yaml:"enabled,omitempty"`
 }
 
 // ClaudeSettings tunes the Claude Pro/Max (claude.ai OAuth) integration.
@@ -246,6 +320,10 @@ type ClaudeSettings struct {
 	// RedirectURI is the OAuth redirect target; the login flow serves the
 	// callback locally on its port (default http://localhost:54545/callback).
 	RedirectURI string `yaml:"redirect_uri"`
+	// Enabled opts this provider into the release's eligibility matrix.
+	// Missing or false leaves it unavailable; true is an operator
+	// approval. Boot-time registry setting (restart required).
+	Enabled *bool `yaml:"enabled,omitempty"`
 }
 
 // GrokSettings tunes the Grok CLI subscription integration.
@@ -266,6 +344,10 @@ type GrokSettings struct {
 	// ~/.grok/auth.json so Hangar reuses the CLI login and refreshes the
 	// same tokens in place.
 	AuthFile string `yaml:"auth_file,omitempty"`
+	// Enabled opts this provider into the release's eligibility matrix.
+	// Missing or false leaves it unavailable; true is an operator
+	// approval. Boot-time registry setting (restart required).
+	Enabled *bool `yaml:"enabled,omitempty"`
 }
 
 // OpencodeGoSettings tunes the opencode-go gateway integration.
@@ -274,33 +356,41 @@ type OpencodeGoSettings struct {
 	// (default https://opencode.ai/zen/v1).
 	BaseURL string `yaml:"base_url"`
 	// ZenBaseURL is the pay-per-token gateway base used for the
-	// ZenModels list (default https://opencode.ai/inference/openai/v1).
-	// Empty means pay-per-token models are never served.
+	// ZenModels list. Omitted (and zero) selects the documented default
+	// https://opencode.ai/inference/openai/v1 whenever ZenModels is
+	// nonempty; an empty ZenModels list serves no pay-per-token models.
 	ZenBaseURL string `yaml:"zen_base_url,omitempty"`
 	// ZenModels lists model ids the Go plan does not carry but the same
 	// oc_sk key can reach on the pay-per-token gateway (e.g.
 	// muse-ember-1.0). They join /v1/models and route to ZenBaseURL;
 	// every other id keeps riding BaseURL.
 	ZenModels []string `yaml:"zen_models,omitempty"`
+	// Enabled opts this provider into the release's eligibility matrix.
+	// Missing or false leaves it unavailable; true is an operator
+	// approval. Boot-time registry setting (restart required).
+	Enabled *bool `yaml:"enabled,omitempty"`
 }
 
 // Models controls which models hangar lists and serves. Nil (no block in
 // config.yaml) means every catalog model is visible.
 type Models struct {
 	// Hidden lists models excluded from /v1/models and rejected on
-	// request. Canonical entries are qualified "provider/model" (one
-	// owner's row); a bare model id hides that id on every provider
-	// serving it. Load normalizes the list (trim, dedupe, sort) and the
-	// panel reads and writes qualified ids only.
+	// request. Entries use ParseModelSelector: a known first segment
+	// (built-in, custom or legacy tinygrad) qualifies "provider/model"
+	// as one owner's row; any other first segment is part of a bare
+	// model id that hides that id on every provider serving it;
+	// "*/model" explicitly names a global id. Load normalizes the list
+	// (trim, dedupe, sort) and the panel reads and writes qualified ids
+	// only.
 	Hidden []string `yaml:"hidden,omitempty"`
 
 	// ContextWindows names a model's context window in tokens for
-	// catalogs whose native /models publishes none (tinygrad today).
-	// Keys follow the hidden-list grammar: qualified "provider/model"
-	// pins one owner's row, a bare model id pins every provider serving
-	// it. The listing adds context_length and context_window to such an
-	// entry; an entry that names its own window is left untouched. Load
-	// trims the keys and drops empty keys and non-positive values.
+	// catalogs whose native /models publishes none. Keys follow the
+	// hidden-list selector grammar, including "*/model" for an explicit
+	// global pin. The listing adds context_length and context_window to
+	// such an entry; an entry that names its own window is left
+	// untouched. Load trims the keys and drops empty keys and
+	// non-positive values.
 	ContextWindows map[string]int64 `yaml:"context_windows,omitempty"`
 }
 
@@ -459,27 +549,30 @@ func (c *Config) Validate() error {
 		}
 	}
 	for i, entry := range c.HiddenModels() {
-		if entry == "" {
-			return fmt.Errorf("models.hidden[%d]: must not be empty", i)
-		}
-		if prov, id, ok := strings.Cut(entry, "/"); ok {
-			if id == "" {
-				return fmt.Errorf("models.hidden[%d]: missing model id after %q", i, prov)
-			}
-			if !IsKnownProvider(prov) {
-				return fmt.Errorf("models.hidden[%d]: unknown provider %q (want codex, claude, grok or opencode-go)", i, prov)
-			}
+		if _, err := c.ParseModelSelector(entry); err != nil {
+			return fmt.Errorf("models.hidden[%d]: %w", i, err)
 		}
 	}
 	for key, window := range c.ModelContextWindows() {
-		if strings.TrimSpace(key) == "" {
-			return fmt.Errorf("models.context_windows: key must not be empty")
+		if _, err := c.ParseModelSelector(key); err != nil {
+			return fmt.Errorf("models.context_windows[%s]: %w", key, err)
 		}
 		if window <= 0 {
 			return fmt.Errorf("models.context_windows[%s]: must be a positive number of tokens", key)
 		}
-		if prov, id, ok := strings.Cut(key, "/"); ok && id != "" && !IsKnownProvider(prov) {
-			return fmt.Errorf("models.context_windows[%s]: unknown provider %q", key, prov)
+	}
+
+	customIDs := make([]string, 0, len(c.CustomProviders))
+	for id := range c.CustomProviders {
+		customIDs = append(customIDs, id)
+	}
+	sort.Strings(customIDs)
+	for _, id := range customIDs {
+		if err := ValidateCustomProviderID(id); err != nil {
+			return fmt.Errorf("custom_providers[%s]: %w", id, err)
+		}
+		if err := c.CustomProviders[id].Validate(id); err != nil {
+			return fmt.Errorf("custom_providers[%s]: %w", id, err)
 		}
 	}
 
@@ -542,7 +635,7 @@ func (c *Config) Validate() error {
 	}
 
 	if c.Usage.Retention.D() < 0 {
-		return fmt.Errorf("usage.retention: must not be negative (0 keeps rows forever)")
+		return fmt.Errorf("usage.retention: must not be negative (0 or omitted uses the 720h default)")
 	}
 
 	if c.DataDir == "" {
@@ -699,6 +792,7 @@ func (c *Config) ApplyDefaults() *Config {
 		c.Models.Hidden = normalizeHiddenModels(c.Models.Hidden)
 		c.Models.ContextWindows = normalizeContextWindows(c.Models.ContextWindows)
 	}
+	c.CustomProviders = normalizeCustomProviders(c.CustomProviders)
 	return c
 }
 

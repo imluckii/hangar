@@ -48,18 +48,37 @@ models:
 
 func TestModelsHiddenValidation(t *testing.T) {
 	for name, yaml := range map[string]string{
-		"unknown provider": `
-models:
-  hidden: ["anthropic/claude-4"]
-`,
 		"missing model id": `
 models:
   hidden: ["codex/"]
+`,
+		"empty segment after known provider": `
+models:
+  hidden: ["codex//gpt-5.5"]
+`,
+		"empty global model": `
+models:
+  hidden: ["*/"]
 `,
 	} {
 		if _, err := Parse([]byte(strings.TrimSpace(yaml))); err == nil || !strings.Contains(err.Error(), "models.hidden") {
 			t.Errorf("%s: want models.hidden validation error, got %v", name, err)
 		}
+	}
+}
+
+func TestModelsHiddenSlashGrammar(t *testing.T) {
+	// An unknown first segment is part of a bare model id, not a provider.
+	cfg := mustParse(t, `
+models:
+  hidden:
+    - "qwen/Qwen3.8-Flash-Next"
+    - "*/codex/gpt-5.5"
+    - "anthropic/claude-4"
+`)
+	want := []string{"*/codex/gpt-5.5", "anthropic/claude-4", "qwen/Qwen3.8-Flash-Next"}
+	if got := cfg.HiddenModels(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("hidden = %v, want %v", got, want)
 	}
 }
 
@@ -75,7 +94,7 @@ models:
 }
 
 func TestIsKnownProvider(t *testing.T) {
-	for _, name := range []string{"codex", "claude", "opencode-go"} {
+	for _, name := range []string{"codex", "claude", "opencode-go", "tinygrad"} {
 		if !IsKnownProvider(name) {
 			t.Errorf("%q should be a known provider", name)
 		}
@@ -84,5 +103,17 @@ func TestIsKnownProvider(t *testing.T) {
 		if IsKnownProvider(name) {
 			t.Errorf("%q should not be a known provider", name)
 		}
+	}
+}
+
+func TestBuiltinProviderIDsSorted(t *testing.T) {
+	got := BuiltinProviderIDs()
+	want := []string{"claude", "codex", "grok", "opencode-go", "zai"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("built-ins = %v, want %v", got, want)
+	}
+	got[0] = "mutated"
+	if BuiltinProviderIDs()[0] != "claude" {
+		t.Errorf("BuiltinProviderIDs exposed its backing slice")
 	}
 }

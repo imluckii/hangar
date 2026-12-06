@@ -46,9 +46,19 @@ models:
 }
 
 func TestModelsContextWindowsValidation(t *testing.T) {
-	raw := "models:\n  context_windows:\n    \"anthropic/claude-4\": 200000\n"
-	if _, err := Parse([]byte(raw)); err == nil || !strings.Contains(err.Error(), "models.context_windows") {
-		t.Errorf("want models.context_windows validation error for an unknown provider, got %v", err)
+	// An unknown first segment is a bare global id under the shared grammar.
+	cfg := mustParse(t, "models:\n  context_windows:\n    \"anthropic/claude-4\": 200000\n")
+	if got := cfg.ModelContextWindows()["anthropic/claude-4"]; got != 200000 {
+		t.Errorf("bare slashed pin = %d, want 200000", got)
+	}
+
+	for _, raw := range []string{
+		"models:\n  context_windows:\n    \"codex/\": 200000\n",
+		"models:\n  context_windows:\n    \"codex//gpt\": 200000\n",
+	} {
+		if _, err := Parse([]byte(raw)); err == nil || !strings.Contains(err.Error(), "models.context_windows") {
+			t.Errorf("want models.context_windows validation error, got %v", err)
+		}
 	}
 }
 

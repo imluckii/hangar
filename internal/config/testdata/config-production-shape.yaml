@@ -1,0 +1,78 @@
+# Synthetic production-shaped config for the Tinygrad -> custom-provider
+# migration. Every credential is a fake hash; auth_file paths point at data
+# files that do not exist here because config parsing never opens them.
+server:
+  bind: "127.0.0.1:8080"
+  base_url: "https://hangar.example.com"
+admin:
+  auth_mode: password
+  password_hash: "$2a$10$productionShapePlaceholderHash000000000000000000000000"
+data_dir: "/var/lib/hangar"
+log_level: "info"
+accounts:
+  - id: codex-main
+    provider: codex
+    label: "Codex main"
+    auth_file: "data/codex-main.json"
+  - id: claude-main
+    provider: claude
+    label: "Claude main"
+    auth_file: "data/claude-main.json"
+  - id: grok-main
+    provider: grok
+    label: "Grok main"
+    auth_file: "data/grok-main.json"
+  - id: opencode-go-main
+    provider: opencode-go
+    label: "OpenCode Go main"
+    auth_file: "data/opencode-go-main.json"
+  - id: zai-main
+    provider: zai
+    label: "Z.AI main"
+    auth_file: "data/zai-main.json"
+  - id: tinygrad
+    provider: tinygrad
+    label: "Legacy tinygrad"
+    auth_file: "data/tinygrad.json"
+routing:
+  strategy: fill-first
+  session_affinity: true
+  affinity_ttl: 24h
+  failover:
+    max_attempts: 2
+    cooldown: 5m
+    transient_statuses: [408, 500, 502, 503, 504]
+api_keys:
+  - name: hermes-tinygrad
+    key_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    accounts: [tinygrad]
+  - name: hermes-tinygrad-2
+    key_hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    accounts: [tinygrad]
+  - name: env-nas
+    key_hash: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    accounts: []
+usage:
+  retention: 720h
+providers:
+  codex:
+    enabled: true
+  claude:
+    enabled: true
+  grok:
+    enabled: true
+  opencode-go:
+    enabled: true
+  zai:
+    enabled: true
+  tinygrad:
+    base_url: "https://llm.tinygrad.win/v1"
+models:
+  hidden:
+    - "tinygrad/qwen/Qwen3.8-Flash-Next"
+    - "tinygrad/zai-org/GLM-5.3-Flash"
+    - "gpt-6.1-sol"
+  context_windows:
+    "tinygrad/qwen/Qwen3.8-Flash-Next": 262144
+    "tinygrad/zai-org/GLM-5.3-Flash": 524288
+    "gpt-5.5": 272000
