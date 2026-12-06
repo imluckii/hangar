@@ -594,6 +594,17 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
+  /* the provider a model's series belongs to, after its name: the dot
+     carries the hue, the word says whose it is (ink-3, so the name leads) */
+  .legend-prov {
+    flex: none;
+    color: var(--color-ink-3);
+  }
+  /* a legend entry and its value: the value's unit is printed in the
+     second ink, the figure in the first */
+  .legend-unit {
+    color: var(--color-ink-3);
+  }
   .legend-value {
     flex: none;
   }
@@ -857,6 +868,25 @@
   .kpi--bare {
     padding-bottom: var(--pad);
   }
+  /* a KPI whose read failed: its label over a dash (and "Unavailable" for
+     a screen reader), the height of the card it was going to be, so the
+     strip does not jump between its loading and its failed state. The
+     retry is not here: a failed read has one Retry, where its failure is
+     worded (see .notice-line--strip). */
+  .kpi.kpi--failed {
+    padding-bottom: var(--pad);
+    min-height: 128px;
+  }
+  .kpi--failed .kpi-figure {
+    color: var(--color-ink-3);
+  }
+  .kpi-retry {
+    align-self: flex-start;
+    margin: 0 0 var(--pad);
+  }
+  @media (min-width: 1024px) {
+    .kpi.kpi--failed[data-kpi] { min-height: 162px; }
+  }
   /* the hero row: the words on the left, the sparkline filling the right
      half from top to bottom */
   .kpi--lead {
@@ -991,13 +1021,25 @@
   .btn:active:not(:disabled) {
     transform: scale(0.98);
   }
+  /* a control that cannot run yet keeps a label that can be read: at 0.4
+     its words fell under 3:1, and the only action on the sign-in screen
+     was nearly invisible until something was typed (BOTH-17) */
   .btn:disabled {
-    opacity: 0.4;
+    opacity: 0.6;
   }
   /* the one primary action on a surface: the accent, near-black text on it */
   .btn-primary {
     background: var(--color-accent);
     color: var(--color-on-accent);
+  }
+  /* the primary action while it cannot run (a sign-in with nothing typed,
+     a save in flight): the accent as a quiet tint and the label in the
+     second ink at full strength, 6.7:1 on the card. Still disabled, and
+     still the one filled thing on the surface. */
+  .btn-primary:disabled {
+    opacity: 1;
+    background: rgb(77 141 245 / 0.2);
+    color: var(--color-ink-2);
   }
   /* every other button is bordered: the card's surface behind a hairline,
      with a 1px light along its top edge */
@@ -1111,6 +1153,27 @@
     pointer-events: none;
     visibility: hidden;
     transform-origin: top left;
+  }
+  /* a control whose options are whole names ("Response time", "Time to
+     first token", "Output speed (tok/s)"): one line wherever the row has
+     the room for them, and where it has not (a phone's card) the words wrap
+     inside their option, the three sharing the width, instead of the
+     control running past the card. The thumb follows whatever height the
+     pressed option has (Segmented places it by measurement). */
+  .seg--wrap {
+    height: auto;
+    min-height: 28px;
+    max-width: 100%;
+    align-items: stretch;
+  }
+  .seg--wrap > button {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: normal;
+    text-align: center;
+    line-height: 16px;
+    padding-block: 4px;
+    overflow-wrap: balance;
   }
 
   /* ------------------------------------------------------------------ */
@@ -1363,6 +1426,9 @@
   }
   .menu-item:focus-visible {
     background: var(--color-raised);
+    /* its own ring: the keyboard's place inside a menu is a line, not a
+       tint (the raised surface alone is 1.07:1 against the card) */
+    box-shadow: inset 0 0 0 1px var(--color-ink-3);
     outline: none;
   }
   .menu-item[aria-disabled="true"] {
@@ -2717,15 +2783,20 @@
   .feed-grid {
     display: none;
   }
-  /* the two-line request: its lines stacked and centred in the row */
+  /* the compact request: its lines stacked and centred in the row (the
+     time, the model and the status; the environment, the account and the
+     tokens; the two timings under their names; its details button when it
+     has one) */
   .feed-compact {
     display: flex;
     flex-direction: column;
     justify-content: center;
     min-width: 0;
-    min-height: 42px;
   }
-  @container (width >= 760px) {
+  /* the ledger line has nine columns (time, model, environment, account,
+     tokens, two timings, status, details): it needs this much card. Below
+     it the card shows the compact request, which carries the same facts. */
+  @container (width >= 960px) {
     .feed-grid {
       display: grid;
     }
@@ -2733,11 +2804,13 @@
       display: none;
     }
   }
-  /* time, the model (its provider dot and tail code), the key it came in
-     on, tokens, TTFT, latency, the status */
+  /* time, the model (its provider dot, tail code and id), the key it came
+     in on, the account that served it, tokens, time to first token,
+     response time, the status, and the button that opens a failure's
+     details */
   .feed-cols {
-    grid-template-columns: 56px minmax(0, 2fr) minmax(0, 1.2fr) 64px 64px 72px 88px;
-    gap: 16px;
+    grid-template-columns: 56px minmax(0, 2fr) minmax(0, 1.1fr) minmax(0, 1.1fr) 76px 120px 88px minmax(120px, auto) 44px;
+    gap: 12px;
     align-items: center;
   }
   /* the column header stays under the pinned chrome while the list scrolls */
@@ -2801,6 +2874,14 @@
   .ledger-status {
     color: var(--color-ink-2);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  /* how many upstream executions the request took, after its status ("×2"):
+     shown only for a verified count above one */
+  .ledger-retries {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
     white-space: nowrap;
   }
   /* a row that scrolls sideways: its right edge fades while more of it is
@@ -2897,10 +2978,11 @@
     }
   }
 
-  /* a request on a narrow card is two lines: line 1 the time, the
-     provider's dot, the model's name and the status; line 2 the tail
-     code, the environment, the tokens, the TTFT and the latency (the
-     block itself is styled with the ledger, above) */
+  /* a request on a narrow card is three lines: line 1 the time, the
+     provider's dot, the model's name once (its id carries its family) and
+     the status; line 2 the environment, the account that served it and the
+     tokens; line 3 the two timings under their own names (the block itself
+     is styled with the ledger, above) */
   .feed-line {
     display: flex;
     align-items: center;
@@ -2927,6 +3009,10 @@
   .feed-status {
     flex: none;
     margin-left: auto;
+    /* the status, then how many attempts it took */
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
   .feed-meta {
     display: flex;
@@ -2944,26 +3030,19 @@
     flex: none;
     min-width: 0;
   }
-  .feed-meta > .tail {
-    font-size: 12px;
-    line-height: 20px;
-  }
+  /* a row is three lines (the model, its environment, account and tokens,
+     the two timings), so it keeps a little air top and bottom: a 68px row */
   .row.ledger-row .feed-compact {
-    padding: 2px 0;
+    padding: 4px 0;
   }
-  /* under 400 the two lines get their air (a 64px row), and the second
-     line's five items sit close enough to hold it: a tail code, an
-     environment, tokens, TTFT and latency come to about 280px, so the items
-     sit 5px apart and the row keeps 12px of padding (302px for the line) */
+  /* under 400 the row's edge comes in, and the second line's items sit a
+     little closer so the two timings hold one line (they wrap under 360) */
   @media (max-width: 399px) {
     .row.ledger-row {
       padding-inline: 12px;
     }
-    .row.ledger-row .feed-compact {
-      padding: 10px 0;
-    }
     .feed-meta {
-      gap: 0 5px;
+      gap: 0 8px;
     }
   }
   /* the wide ledger's figures sit over their headers, on the right */
@@ -2974,9 +3053,174 @@
   .feed-cols > .feed-status {
     justify-self: end;
   }
+  .feed-cols > .feed-more,
+  .ledger-head > .feed-more-head {
+    justify-self: end;
+    text-align: right;
+  }
   .feed-cols > .feed-env,
-  .feed-cols > .feed-model {
+  .feed-cols > .feed-model,
+  .feed-cols > .feed-account {
     overflow-wrap: anywhere;
+  }
+
+  /* A request that did not answer cleanly has its details behind a real
+     button: the fixed reason, what the request was, and its request ID to
+     copy into a journal search (BOTH-01, LOG-08). On a wide card the button
+     is the chevron in the last column; on the compact request it is a text
+     button under the lines. The row grows to hold whichever is on screen:
+     a 44px target at a coarse pointer never overlaps its neighbour's. */
+  .ledger-more {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 6px;
+    min-height: 32px;
+    margin: 2px 0 0 -8px;
+    padding: 0 8px 0 6px;
+    border-radius: var(--radius-ctrl);
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink-2);
+    white-space: nowrap;
+    transition: color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .ledger-more:hover {
+      color: var(--color-ink);
+      background: var(--color-fill);
+    }
+  }
+  .ledger-more > svg {
+    color: var(--color-ink-3);
+    transition: transform var(--motion-fast) var(--ease-out);
+  }
+  .ledger-more[aria-expanded="true"] > svg {
+    transform: rotate(180deg);
+  }
+  /* the wide card's chevron: one 32px control in the details column */
+  .ledger-more--icon {
+    display: none;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    margin: 0;
+    padding: 0;
+  }
+  .ledger-more--icon > svg {
+    color: var(--color-ink-2);
+  }
+  @container (width >= 960px) {
+    .ledger-more--text {
+      display: none;
+    }
+    .ledger-more--icon {
+      display: inline-flex;
+    }
+  }
+  /* the details, under either idiom: a quiet filled block inside the row */
+  .ledger-detail {
+    width: 100%;
+    min-width: 0;
+    margin: 2px 0 6px;
+    padding: 10px 12px 12px;
+    border-radius: var(--radius-ctrl);
+    background: var(--color-fill);
+  }
+  .ledger-facts {
+    min-width: 0;
+  }
+  /* the reason, in the engine's fixed words, with its tone on the glyph
+     only (the words stay in the bright ink) */
+  .ledger-reason {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 0 0 6px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink);
+    overflow-wrap: anywhere;
+  }
+  .ledger-reason > svg {
+    flex: none;
+    margin-top: 2px;
+  }
+  .ledger-facts--warn .ledger-reason > svg {
+    color: var(--color-warn);
+  }
+  .ledger-facts--bad .ledger-reason > svg {
+    color: var(--color-bad-ink);
+  }
+  /* a cancel is not a fault: its reason steps back to the second ink */
+  .ledger-facts--mute .ledger-reason {
+    color: var(--color-ink-2);
+  }
+  /* what the request was: a label column and its facts, one line each */
+  .ledger-facts-list {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 14px;
+    row-gap: 2px;
+    margin: 0;
+    font-size: 12px;
+    line-height: 18px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ledger-facts-list > dt {
+    color: var(--color-ink-3);
+  }
+  .ledger-facts-list > dd {
+    margin: 0;
+    min-width: 0;
+    color: var(--color-ink-2);
+    overflow-wrap: anywhere;
+  }
+  /* a wide card sets two label-and-fact pairs on a line */
+  @container (width >= 960px) {
+    .ledger-facts-list {
+      grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+      column-gap: 14px;
+    }
+  }
+  /* the request ID: a literal identifier, in the mono face, with the one
+     action it is for beside it */
+  .ledger-id {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+  }
+  .ledger-id-text {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--color-ink);
+    overflow-wrap: anywhere;
+    /* the whole ID in one long-press or double-click */
+    user-select: all;
+  }
+  .ledger-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-ctrl);
+    background: var(--color-card);
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    color: var(--color-ink);
+    white-space: nowrap;
+    transition: background-color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .ledger-copy:hover {
+      background: var(--color-raised);
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -3436,6 +3680,23 @@
       background: var(--color-fill);
     }
   }
+  /* a read the Usage page draws from did not load: the notice sits between
+     the Overview title and its figures, one per failed read, each with that
+     read's one Retry. The figures under it keep their labels over a dash. */
+  .notice-line--strip {
+    margin-bottom: 8px;
+  }
+  /* what the store holds against the range on screen, when the two differ
+     (a range that reaches back before the first row kept, an "All time"
+     that reads a shorter span than the store keeps): one quiet line under
+     the section's title, built from the reply's own timestamps. */
+  .coverage {
+    margin: -4px 0 10px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    overflow-wrap: anywhere;
+  }
 
   /* ------------------------------------------------------------------ */
   /* motion                                                              */
@@ -3734,6 +3995,14 @@
   .kpi-grid > .sk.kpi--lead {
     min-height: 96px;
   }
+  /* a KPI whose read failed keeps the same heights (label over a dash) */
+  .kpi.kpi--failed {
+    min-height: 88px;
+    padding-bottom: 8px;
+  }
+  .kpi.kpi--failed.kpi--lead {
+    min-height: 96px;
+  }
   /* the narrowest phones (under 380): the hero is 88px, the grid gaps 10px
      and the caption's items 6px apart, so a 2x2 card whose caption needs
      two lines (a line that qualifies the figure never drops) still keeps
@@ -3751,6 +4020,9 @@
     .kpi-grid > .sk.kpi--lead {
       min-height: 88px;
     }
+    .kpi.kpi--failed.kpi--lead {
+      min-height: 88px;
+    }
     .kpi-cap {
       gap: 0 6px;
     }
@@ -3765,21 +4037,24 @@
 }
 
 /*
-   Touch: under a coarse pointer every control is at least a 40px target
-   (44 where the rows are lists), on a phone and on any screen without a
-   fine pointer (a tablet in landscape keeps the desk layout but not the
-   desk's 32px controls). Under a fine pointer nothing here applies.
+   Touch: under a coarse pointer every control is a real 44x44 target, on
+   a phone and on any screen without a fine pointer (a tablet in landscape
+   keeps the desk layout but not the desk's 32px controls). The strip stays
+   one 44px row and the card controls keep their drawn size: where a 44px
+   box would have changed the look, the box grew and the visible surface
+   stayed inside it (a transparent border on the tab and the segment, see
+   below). Under a fine pointer nothing here applies.
 */
 @media (pointer: coarse) {
   .row {
     min-height: 44px;
   }
-  /* a time separator is a label, not a control — it stays tight */
+  /* a time separator is a label, not a control, so it stays tight */
   .row.ledger-sep {
     min-height: 28px;
   }
   .link-btn {
-    min-height: 40px;
+    min-height: 44px;
   }
   .btn,
   .btn-sm,
@@ -3794,12 +4069,27 @@
     width: 44px;
     height: 44px;
   }
+  /* the segmented control: each option's own box is the full 44px (a 40px
+     box inside a 2px track was under the floor). The 2px that used to be
+     the track's is a transparent border on the option and on the thumb, so
+     the raised surface is drawn where it always was. */
   .seg {
     height: 44px;
+    padding-block: 0;
+  }
+  .seg--wrap {
+    height: auto;
+    min-height: 44px;
   }
   .seg > button {
-    min-height: 40px;
-    min-width: 40px;
+    min-height: 44px;
+    min-width: 44px;
+    border-block: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  .seg-thumb {
+    border-block: 2px solid transparent;
+    background-clip: padding-box;
   }
   .menu-btn,
   .strip-btn,
@@ -3811,29 +4101,38 @@
   .strip-btn--icon {
     width: 44px;
   }
-  /* a filter chip is 40px under a coarse pointer (the floor), so three
-     of them hold one row at 360 */
   .live-filters .menu-btn {
-    height: 40px;
-    min-height: 40px;
+    height: 44px;
+    min-height: 44px;
   }
-  /* the tab strip stays one 44px row: a 40px tab inside its group's 2px
-     padding (40 clears the floor), the group's hairline a shadow so it
-     takes no height, like the range button beside it */
+  /* the tab strip stays one 44px row: each tab's own box is the full 44px.
+     The group's 2px is a transparent border on the tab and on the thumb
+     and the group itself has no padding, so the hairline, the raised tab
+     and the words stand exactly where they did; only the hit area grew. */
   .tabstrip .tab {
-    height: 40px;
+    height: 44px;
+    border-block: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  .tabstrip .tab:focus-visible {
+    /* the ring sits inside the tab's drawn surface, 2px in from it */
+    outline-offset: -4px;
   }
   .tab-group {
     margin: 0;
-    padding: 2px;
+    padding: 0;
     border: 0;
     box-shadow: inset 0 0 0 1px var(--color-line-2);
+  }
+  .tab-thumb {
+    border: 2px solid transparent;
+    background-clip: padding-box;
   }
   .menu-item {
     min-height: 44px;
   }
   .chip {
-    height: 40px;
+    height: 44px;
     padding: 0 14px;
   }
   .field {
@@ -3869,7 +4168,13 @@
   .range-back,
   .rcal-nav,
   .toast-dismiss {
-    min-height: 40px;
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .toast-dismiss {
+    width: 44px;
+    height: 44px;
+    margin: -8px -8px -8px 0;
   }
   .rcal-nav {
     justify-content: center;
@@ -3886,6 +4191,19 @@
   .sec-head > .btn.btn-icon,
   .sec-head > .btn.btn-icon.btn-sm {
     width: 44px;
+  }
+  /* a failure's details button and the request ID's Copy: the row grows to
+     hold them, so two of them in neighbouring rows never overlap */
+  .ledger-more {
+    min-height: 44px;
+    margin-top: 0;
+  }
+  .ledger-more--icon {
+    width: 44px;
+    height: 44px;
+  }
+  .ledger-copy {
+    min-height: 44px;
   }
 }
 /* A ledger row is not a control (nothing to tap): under a coarse pointer

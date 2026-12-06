@@ -439,15 +439,17 @@ export function Notice({
   action,
   warn = false,
   fallback = false,
+  className = "",
 }: {
   children: ReactNode;
   action?: { label: string; onClick: () => void };
   warn?: boolean;
   /** Marks the notice that says a narrower window is on screen. */
   fallback?: boolean;
+  className?: string;
 }) {
   return (
-    <div className={`notice-line${warn ? " notice-line--warn" : ""}`} role="status" data-fallback={fallback || undefined}>
+    <div className={`notice-line${warn ? " notice-line--warn" : ""}${className ? ` ${className}` : ""}`} role="status" data-fallback={fallback || undefined}>
       <Glyph name={warn ? "alert" : "clock"} />
       <span className="min-w-0">{children}</span>
       {action && (
@@ -514,8 +516,10 @@ export function StatStrip({
  * sparkline along the card's bottom edge.
  *
  * The card is a small state machine: while its own data is still loading it
- * is a skeleton in the same place; when the read failed it says so and
- * offers its retry; the view around it is never blanked.
+ * is a skeleton in the same place; when the read failed it keeps its label
+ * over a dash and says "Unavailable" to a screen reader (the card never
+ * says why or offers a retry itself: a failed read has one Retry, where the
+ * read's own failure is worded); the view around it is never blanked.
  */
 export function KpiCard({
   label,
@@ -528,6 +532,7 @@ export function KpiCard({
   lead = false,
   state = "ready",
   onRetry,
+  about,
 }: {
   label: string;
   figure: ReactNode;
@@ -546,9 +551,12 @@ export function KpiCard({
   /** The lead card spans the full row of a phone's two-column grid. */
   lead?: boolean;
   /** Where the card's own data is: still loading, not arrived (the card
-   *  says so and offers its retry), or on screen. */
+   *  keeps its label over a dash), or on screen. */
   state?: "ready" | "loading" | "failed";
   onRetry?: () => void;
+  /** How the figure is measured, in a sentence: the card's tooltip opens
+   *  with it, before its caption lines. */
+  about?: string;
 }) {
   const place = lead ? " kpi--lead" : "";
   if (state === "loading") {
@@ -561,11 +569,16 @@ export function KpiCard({
   }
   if (state === "failed") {
     return (
-      <div className={`card kpi fail${place}`} data-failed role="status">
-        <Glyph name="alert" />
-        <span>Didn’t load</span>
+      <div className={`card kpi kpi--failed${place}`} data-kpi={label} data-failed>
+        <div className="kpi-body">
+          <div className="kpi-label">{label}</div>
+          <div className="kpi-line">
+            <div className="kpi-figure" aria-hidden="true">—</div>
+          </div>
+        </div>
+        <span className="sr-only">Unavailable</span>
         {onRetry && (
-          <button type="button" className="fail-retry" onClick={onRetry}>
+          <button type="button" className="fail-retry kpi-retry" onClick={onRetry}>
             <Glyph name="retry" />
             Retry
           </button>
@@ -574,7 +587,7 @@ export function KpiCard({
     );
   }
   return (
-    <KpiReady label={label} figure={figure} delta={delta} caption={caption} series={series} partial={partial} tone={tone} place={place} />
+    <KpiReady label={label} figure={figure} delta={delta} caption={caption} series={series} partial={partial} tone={tone} place={place} about={about} />
   );
 }
 
@@ -587,6 +600,7 @@ function KpiReady({
   partial,
   tone,
   place,
+  about,
 }: {
   label: string;
   figure: ReactNode;
@@ -596,6 +610,7 @@ function KpiReady({
   partial: number;
   tone?: string;
   place: string;
+  about?: string;
 }) {
   return (
     <div className={`card kpi${place}${series ? "" : " kpi--bare"}`} data-kpi={label}>
@@ -616,7 +631,7 @@ function KpiReady({
             </span>
           )}
         </div>
-        {caption && <KpiCaption label={label} lines={place ? 2 : 1}>{caption}</KpiCaption>}
+        {caption && <KpiCaption label={label} lines={place ? 2 : 1} about={about}>{caption}</KpiCaption>}
       </div>
       {series && <Sparkline values={series} partial={partial} />}
     </div>
@@ -634,7 +649,7 @@ function KpiReady({
  * the figure never drops: it stays, and the card grows a line if it must.
  * Anywhere else a caption wraps as it pleases and nothing drops.
  */
-function KpiCaption({ children, lines, label }: { children: ReactNode; lines: number; label: string }) {
+function KpiCaption({ children, lines, label, about }: { children: ReactNode; lines: number; label: string; about?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const narrow = useNarrow();
   const fit = useCallback(() => batchLayout(() => {
@@ -658,11 +673,13 @@ function KpiCaption({ children, lines, label }: { children: ReactNode; lines: nu
     }
     const hide = narrow && width > 0 && used > lines;
     return () => {
-      own.title = text ? `${label} · ${text}` : label;
+      own.title = about
+        ? `${label}: ${about}${text ? ` · ${text}` : ""}`
+        : text ? `${label} · ${text}` : label;
       el.setAttribute("data-caption-fit", "");
       for (const item of secondary) item.toggleAttribute("data-caption-hidden", hide);
     };
-  }), [label, lines, narrow]);
+  }), [label, lines, narrow, about]);
   useLayoutEffect(fit);
   useEffect(() => {
     const el = ref.current;
@@ -680,6 +697,24 @@ function KpiCaption({ children, lines, label }: { children: ReactNode; lines: nu
 
 /* ---------- controls ---------- */
 
+/**
+ * Focus the element a Tab (or Shift+Tab) away from `from` would reach: the
+ * next (or previous) focusable thing in the document, skipping what is
+ * disabled, hidden or inert. A portalled card sits at the end of `<body>`,
+ * so a Tab inside it would wrap to the top of the page; closing the card
+ * and stepping on from its trigger keeps the order the reader expects.
+ */
+function focusSibling(from: HTMLElement | null, dir: 1 | -1): void {
+  if (!from) return;
+  const els = [...document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(
+    (el) => !el.hasAttribute("disabled") && el.tabIndex >= 0 && !el.closest("[inert]") && el.getClientRects().length > 0,
+  );
+  const i = els.indexOf(from);
+  if (i < 0) return;
+  const next = dir > 0 ? els[i + 1] ?? els[0] : els[i - 1] ?? els[els.length - 1];
+  next?.focus();
+}
+
 /** Segmented control: arrow keys rove inside the group, Tab stays free. */
 export function segArrowNav(e: React.KeyboardEvent<HTMLElement>) {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -696,15 +731,20 @@ export function Segmented<T extends string>({
   value,
   onChange,
   ariaLabel,
+  wrap = false,
 }: {
   options: { value: T; label: string }[];
   value: T;
   onChange: (v: T) => void;
   ariaLabel: string;
+  /** The options are whole names ("Time to first token"): where the row has
+   *  no room for them on one line, the words wrap inside their option
+   *  instead of the control running past the card. */
+  wrap?: boolean;
 }) {
   const { groupRef, thumb } = useSelectionThumb(value);
   return (
-    <nav ref={groupRef} className="seg" aria-label={ariaLabel} onKeyDown={segArrowNav}>
+    <nav ref={groupRef} className={`seg${wrap ? " seg--wrap" : ""}`} aria-label={ariaLabel} onKeyDown={segArrowNav}>
       <span ref={thumb} className="seg-thumb" aria-hidden />
       {options.map((o) => (
         <button
@@ -807,6 +847,13 @@ export function MenuButton({
   const closing = useRef(false);
   const entered = useRef(false);
   const exitTimer = useRef(0);
+  /** Opened from the keyboard (Enter, Space, an arrow): its selected item,
+   *  or the first one, takes the focus. A pointer leaves it on the trigger. */
+  const keyboard = useRef(false);
+  /** The focus has landed inside the card for this opening. */
+  const landed = useRef(false);
+  /** A Tab is closing the menu and moving the focus on: its direction. */
+  const tabbed = useRef<0 | 1 | -1>(0);
 
   const place = () => {
     const btn = btnRef.current;
@@ -875,11 +922,33 @@ export function MenuButton({
     }
   };
 
+  /** The card's items that can take the focus. */
+  const itemsOf = () => [...(cardRef.current?.querySelectorAll<HTMLButtonElement>(".menu-item:not([aria-disabled='true'])") ?? [])];
+
+  /** Where the focus goes when the card opens from the keyboard, or when an
+   *  arrow enters it from the trigger: the selected item, else the first
+   *  (the last, for an arrow up). */
+  const land = (last = false) => {
+    const els = itemsOf();
+    if (els.length === 0) return;
+    const selected = els.find((el) => el.getAttribute("aria-checked") === "true");
+    (selected ?? (last ? els[els.length - 1] : els[0])).focus({ preventScroll: true });
+  };
+
+  /** Arrows walk the items, wrapping at either end. */
+  const rove = (dir: 1 | -1) => {
+    const els = itemsOf();
+    if (els.length === 0) return;
+    const i = els.indexOf(document.activeElement as HTMLButtonElement);
+    els[i < 0 ? (dir > 0 ? 0 : els.length - 1) : (i + dir + els.length) % els.length].focus({ preventScroll: true });
+  };
+
   // the next mount is a fresh entrance
   useEffect(() => {
     if (!open) {
       entered.current = false;
       closing.current = false;
+      landed.current = false;
     }
   }, [open]);
 
@@ -923,6 +992,12 @@ export function MenuButton({
     // the card unfolds from the corner of its trigger: a top corner when it
     // opens below the trigger, a bottom corner when it had to open above
     card.style.transformOrigin = `${align === "right" ? "right" : "left"} ${below >= h + gap ? "top" : "bottom"}`;
+    // opened from the keyboard: the focus goes in with the card, once it is
+    // placed, so Enter finds an item under it and the arrows work at once
+    if (keyboard.current && !landed.current) {
+      landed.current = true;
+      land();
+    }
     if (entered.current || reducedMotion() || !canAnimate(card)) return;
     entered.current = true;
     cancelScripts(card);
@@ -950,18 +1025,37 @@ export function MenuButton({
     };
   }, [open, close]);
 
-  const rove = (dir: 1 | -1) => {
-    const els = [...(cardRef.current?.querySelectorAll<HTMLButtonElement>(".menu-item") ?? [])];
-    if (els.length === 0) return;
-    const i = els.indexOf(document.activeElement as HTMLButtonElement);
-    els[Math.min(els.length - 1, Math.max(0, i < 0 ? 0 : i + dir))].focus();
+  /** A Tab out of the menu: the card goes at once (no card left pending
+   *  behind the reader) and the focus steps on from the trigger, in the
+   *  document's own order, once the card is gone. */
+  const tabOut = (backward: boolean) => {
+    tabbed.current = backward ? -1 : 1;
+    closing.current = false;
+    window.clearTimeout(exitTimer.current);
+    setOpen(false);
+  };
+  useLayoutEffect(() => {
+    if (open || !tabbed.current) return;
+    const dir = tabbed.current;
+    tabbed.current = 0;
+    focusSibling(btnRef.current, dir);
+  }, [open]);
+
+  /** The focus left the menu for somewhere that is neither the card nor
+   *  its trigger: the menu has lost its reader and closes the way an
+   *  outside press closes it. */
+  const onBlur = (e: React.FocusEvent<HTMLElement>) => {
+    if (!open || closing.current || tabbed.current) return;
+    const to = e.relatedTarget as Node | null;
+    if (to && (cardRef.current?.contains(to) || rootRef.current?.contains(to))) return;
+    close();
   };
 
   const current = items.find((i) => i.value === value);
 
   return (
     <>
-      <div ref={rootRef} className={className}>
+      <div ref={rootRef} className={className} onBlur={onBlur}>
         <button
           ref={btnRef}
           type="button"
@@ -971,10 +1065,23 @@ export function MenuButton({
           aria-label={ariaLabel}
           disabled={disabled}
           onClick={() => (open && !closing.current ? close() : openMenu())}
+          onPointerDown={() => {
+            keyboard.current = false;
+          }}
           onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown" || e.key === "ArrowUp") keyboard.current = true;
             if (e.key === "ArrowDown" && open) {
               e.preventDefault();
-              rove(1);
+              land();
+            } else if (e.key === "ArrowUp" && open) {
+              e.preventDefault();
+              land(true);
+            } else if (e.key === "Tab" && open) {
+              // the browser's own Tab moves the focus on from here
+              tabbed.current = 0;
+              closing.current = false;
+              window.clearTimeout(exitTimer.current);
+              setOpen(false);
             }
           }}
         >
@@ -992,6 +1099,7 @@ export function MenuButton({
           role="menu"
           aria-label={ariaLabel}
           style={{ left: pos.left, top: pos.top }}
+          onBlur={onBlur}
           onKeyDown={(e) => {
             if (e.key === "ArrowDown") {
               e.preventDefault();
@@ -999,6 +1107,9 @@ export function MenuButton({
             } else if (e.key === "ArrowUp") {
               e.preventDefault();
               rove(-1);
+            } else if (e.key === "Tab") {
+              e.preventDefault();
+              tabOut(e.shiftKey);
             }
           }}
         >
@@ -1235,6 +1346,47 @@ function lockPageScroll() {
   };
 }
 
+/**
+ * What a modal sheet takes from the page while it is on screen: everything
+ * outside the sheet layer is inert and hidden from assistive technology, so
+ * a reader cannot browse or a pointer cannot reach the view behind it (the
+ * focus trap already kept the keyboard inside; this closes the rest).
+ *
+ * Menus stay live: a menu card is portalled beside the sheets and opens
+ * from inside one (the add-account flow). Another sheet in the stack is
+ * left to the stack itself, which makes the lower ones inert. The first
+ * sheet to mount takes the page; the last one to leave gives it back, with
+ * whatever `inert` and `aria-hidden` each element had before.
+ */
+let sheetLocks = 0;
+let pageBefore: [HTMLElement, string | null, string | null][] = [];
+
+function lockPage(host: Element | null): () => void {
+  if (sheetLocks === 0) {
+    pageBefore = [];
+    for (const node of document.body.children) {
+      if (!(node instanceof HTMLElement) || node === host) continue;
+      if (node.matches("script, style, link, noscript, template, meta, .menu-card, .exit-ghost") || node.querySelector(".sheet-panel")) continue;
+      pageBefore.push([node, node.getAttribute("inert"), node.getAttribute("aria-hidden")]);
+      node.setAttribute("inert", "");
+      node.setAttribute("aria-hidden", "true");
+    }
+  }
+  sheetLocks += 1;
+
+  return () => {
+    sheetLocks = Math.max(0, sheetLocks - 1);
+    if (sheetLocks !== 0) return;
+    for (const [node, inert, hidden] of pageBefore) {
+      if (inert === null) node.removeAttribute("inert");
+      else node.setAttribute("inert", inert);
+      if (hidden === null) node.removeAttribute("aria-hidden");
+      else node.setAttribute("aria-hidden", hidden);
+    }
+    pageBefore = [];
+  };
+}
+
 /** The one curve, for the Web Animations the sheet runs. */
 const EASE = EASE_OUT;
 
@@ -1347,6 +1499,12 @@ export function Sheet({
   // The page behind a sheet must not scroll (iOS locks it), and the sheet's
   // own scroll area never chains to the page.
   useEffect(() => lockPageScroll(), []);
+
+  // The page behind a modal sheet is inert, and hidden from assistive
+  // technology, for as long as any sheet is on screen (see lockPage). Its
+  // cleanup is a layout effect's, so it runs before the focus trap's own
+  // cleanup puts the focus back on the page.
+  useLayoutEffect(() => lockPage(panelRef.current?.parentElement ?? null), []);
 
   // Where this sheet stands in the stack: under whatever came after it. The
   // cleanup runs in both phases: a raw close (a finished action) must let
