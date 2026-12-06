@@ -1,0 +1,53 @@
+# Shared checks for Hangar.
+#
+# Every pull request and every branch push runs this, and the release
+# workflow calls it as a required job, so a tag can never publish a commit
+# whose checks did not pass for that same SHA.
+#
+# Read-only on purpose: validation never needs write access.
+
+name: checks
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Go and panel checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@v4
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node (panel build and tests need >= 22.12)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Go tests and vet
+        run: make test vet
+
+      - name: Panel dependencies
+        run: npm --prefix web ci
+
+      - name: Panel tests
+        run: npm --prefix web test
+
+      - name: Panel embed build
+        run: make build-web

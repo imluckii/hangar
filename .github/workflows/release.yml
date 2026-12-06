@@ -1,10 +1,16 @@
-# Release builder: on a pushed v* tag, build both Linux architectures with
-# the panel embedded and attach them to the GitHub release.
+# Release: pushing a stable tag (vX.Y.Z) is the only publish path.
 #
-# NOTE: this workflow is committed but deliberately unexercised — the
-# repo is private and Actions is not enabled. Enabling Actions (or making
-# the repo public) is a publish-time step; until then this file is
-# validated for syntax only. No tag pushes until then.
+# Three jobs, with permissions split so only the last one can write:
+#   checks  - the shared .github/workflows/checks.yml for this exact SHA
+#   assets  - build both Linux architectures from the tag, prove the ELF
+#             architecture and the baked-in tag/commit, then hash and upload
+#   publish - attach exactly the expected files to the GitHub release
+#
+# LICENSE and THIRD-PARTY.md are mandatory assets: until they land in the
+# tree, the assets job fails and nothing is published (fail closed), instead
+# of shipping binaries with no license or notices.
+#
+# There is no manual upload path: tag the approved commit and push the tag.
 
 name: release
 
@@ -13,44 +19,164 @@ on:
     tags:
       - "v*"
 
+# Read-only by default; the publish job raises itself to contents: write.
 permissions:
-  contents: write # required to create the release and upload assets
+  contents: read
 
 jobs:
-  binaries:
-    name: build and attach release binaries
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out the tag
-        uses: actions/checkout@v4
+  checks:
+    name: Checks
+    uses: ./.github/workflows/checks.yml
+    permissions:
+      contents: read
 
-      - name: Set up Go
+  assets:
+    name: Build and verify assets
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Assert a stable tag on this exact commit
+        env:
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          printf '%s\n' "$TAG" | grep -Eqx '^v[0-9]+\.[0-9]+\.[0-9]+$' || {
+            echo "::error::tag '$TAG' is not a stable vX.Y.Z release tag"; exit 1;
+          }
+          test "$(git describe --tags --exact-match HEAD)" = "$TAG" || {
+            echo "::error::HEAD is not exactly tag $TAG"; exit 1;
+          }
+          test "$(git rev-parse HEAD)" = "$SHA" || {
+            echo "::error::checked-out HEAD does not match the tagged SHA"; exit 1;
+          }
+
+      - name: Require every release asset in the tree
+        run: |
+          set -eu
+          for f in install.sh LICENSE THIRD-PARTY.md; do
+            if [ ! -s "$f" ]; then
+              echo "::error file=$f::release asset $f is missing or empty; publication fails closed"
+              exit 1
+            fi
+          done
+
+      - name: Set up Go from go.mod
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: true
 
-      - name: Set up Node (panel build for the embed)
+      - name: Set up Node (panel build needs >= 22.12)
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Build release binaries (panel embedded, version from the tag)
+      - name: Build the release (refuses untagged or dirty trees)
         run: make release
 
-      - name: Sanity-check the built binaries
+      - name: Verify ELF architecture, version and checksums
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           set -eu
-          for f in dist/release/hangar_*_linux_amd64 dist/release/hangar_*_linux_arm64; do
-            test -s "$f"
-            file "$f" | grep -q ELF
-          done
-          ./dist/release/hangar_"${GITHUB_REF_NAME}"_linux_amd64 version
+          commit=$(git rev-parse --short=7 HEAD)
+          amd="dist/release/hangar_${TAG}_linux_amd64"
+          arm="dist/release/hangar_${TAG}_linux_arm64"
+          want="hangar ${TAG} (commit ${commit}"
 
-      - name: Attach binaries to the GitHub release
-        uses: softprops/action-gh-release@v2
+          test -s "$amd" && test -s "$arm"
+          file "$amd" | grep -q 'ELF 64-bit LSB executable, x86-64' || {
+            echo "::error::$amd is not an amd64 ELF"; file "$amd"; exit 1;
+          }
+          file "$arm" | grep -q 'ELF 64-bit LSB executable, ARM aarch64' || {
+            echo "::error::$arm is not an arm64 ELF"; file "$arm"; exit 1;
+          }
+
+          got=$("$amd" version)
+          case "$got" in
+            "$want"*) ;;
+            *) echo "::error::amd64 version '$got' does not start '$want'"; exit 1 ;;
+          esac
+
+          # arm64 runs under QEMU: the binaries are fully static (CGO off).
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user-static
+          got=$(qemu-aarch64-static "$arm" version)
+          case "$got" in
+            "$want"*) ;;
+            *) echo "::error::arm64 version '$got' does not start '$want'"; exit 1 ;;
+          esac
+
+          # Bundle the five shipped files and hash exactly those.
+          cd dist/release
+          cp ../../install.sh ../../LICENSE ../../THIRD-PARTY.md .
+          sha256sum "hangar_${TAG}_linux_amd64" "hangar_${TAG}_linux_arm64" \
+            install.sh LICENSE THIRD-PARTY.md > sha256sums
+          sha256sum -c sha256sums
+
+      - name: Upload the release bundle
+        uses: actions/upload-artifact@v4
         with:
-          files: dist/release/*
-          fail_on_unmatched_files: true
-          generate_release_notes: true
+          name: release-assets
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish the release
+    needs: assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the verified bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: Attach exactly the expected files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          cd release-assets
+          for f in "hangar_${TAG}_linux_amd64" "hangar_${TAG}_linux_arm64" \
+                   install.sh LICENSE THIRD-PARTY.md sha256sums; do
+            if [ ! -s "$f" ]; then
+              echo "::error::release asset $f is missing; refusing to publish"
+              exit 1
+            fi
+          done
+          set -- *
+          if [ "$#" -ne 6 ]; then
+            echo "::error::unexpected files in the release bundle"; printf '%s\n' "$@"; exit 1
+          fi
+          sha256sum -c sha256sums
+
+          # --verify-tag fails if the tag vanished; an existing release makes
+          # gh exit non-zero instead of silently replacing assets.
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "$TAG" \
+            --generate-notes \
+            "hangar_${TAG}_linux_amd64" \
+            "hangar_${TAG}_linux_arm64" \
+            install.sh \
+            LICENSE \
+            THIRD-PARTY.md \
+            sha256sums
