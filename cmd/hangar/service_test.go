@@ -126,8 +126,12 @@ func TestValidateServicePathsRejectsHomeAndOpenDirs(t *testing.T) {
 	if err := validateServicePaths("/home/lucky/hangar/config.yaml"); err == nil {
 		t.Error("a config under /home must be rejected")
 	}
-	dir := t.TempDir()
-	open := filepath.Join(dir, "open")
+	base, err := os.MkdirTemp("/var/tmp", "hangar-service-test-")
+	if err != nil {
+		t.Skipf("no /var/tmp for a path outside home directories: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	open := filepath.Join(base, "open")
 	if err := os.Mkdir(open, 0o777); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +141,9 @@ func TestValidateServicePathsRejectsHomeAndOpenDirs(t *testing.T) {
 	if err := validateServicePaths(filepath.Join(open, "config.yaml")); err == nil {
 		t.Error("a group/world-writable state dir must be rejected")
 	}
-	private := filepath.Join(dir, "private")
+	// t.TempDir() follows TMPDIR, which can sit under /root on a build box;
+	// the accepted path has to live outside home roots to prove the rule.
+	private := filepath.Join(base, "private")
 	if err := os.Mkdir(private, 0o700); err != nil {
 		t.Fatal(err)
 	}
