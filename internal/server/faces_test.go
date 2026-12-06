@@ -1,8 +1,10 @@
 package server_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"github.com/imluckii/hangar/internal/provider"
 	"github.com/imluckii/hangar/internal/provider/claude"
 	"github.com/imluckii/hangar/internal/provider/codex"
+	"github.com/imluckii/hangar/internal/provider/opencodego"
 	"github.com/imluckii/hangar/internal/server"
 	"github.com/imluckii/hangar/internal/usage"
 )
@@ -140,9 +143,16 @@ func newFacesHarness(t *testing.T, mutate func(*config.Config)) *facesHarness {
 	if providerPresent(cfg.Accounts, "codex") {
 		providers["codex"] = codex.New(cfg.Providers.Codex, dataDir)
 	}
+	if providerPresent(cfg.Accounts, "opencode-go") || cfg.ProviderEnabled("opencode-go") {
+		providers["opencode-go"] = opencodego.New(cfg.Providers.OpencodeGo, dataDir)
+	}
 	p := pool.New(mgr, providers, nil)
 	sink := usage.NewMemorySink(100)
-	s := server.New(server.Options{Config: mgr, Pool: p, Version: "t", Usage: sink})
+	var goServes func(context.Context, string) (bool, error)
+	if client, ok := providers["opencode-go"].(*opencodego.Client); ok {
+		goServes = client.ServesModel
+	}
+	s := server.New(server.Options{Config: mgr, Pool: p, Version: "t", Usage: sink, OpencodeGoServesModel: goServes})
 	hs := httptest.NewServer(s)
 	t.Cleanup(hs.Close)
 	return &facesHarness{srv: hs, api: api, sink: sink}
@@ -452,5 +462,40 @@ func TestMessagesFaceBadBody(t *testing.T) {
 	// assert the server does not 5xx.
 	if resp.StatusCode >= 500 {
 		t.Fatalf("status = %d", resp.StatusCode)
+	}
+}
+
+// TestChatClaudeOnlyCollisionDoesNotProbeOpencodeGo: on a Claude-only install
+// the eligible-but-empty opencode-go gateway must not claim an id it also
+// lists. No Go catalog call and no Go completion may happen; the built-in
+// account serves the request.
+func TestChatClaudeOnlyCollisionDoesNotProbeOpencodeGo(t *testing.T) {
+	goAPI := newFakeGoGateway(t)
+	enabled := true
+	h := newFacesHarness(t, func(c *config.Config) {
+		c.Providers.OpencodeGo.Enabled = &enabled
+		c.Providers.OpencodeGo.BaseURL = goAPI.srv.URL
+	})
+
+	req, err := http.NewRequest("POST", h.srv.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"claude-opus-5-5","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Salut.") {
+		t.Fatalf("chat = %d %s, want the claude upstream", resp.StatusCode, body)
+	}
+	goAPI.mu.Lock()
+	catalogs, attempts := goAPI.catalogs, goAPI.attempts
+	goAPI.mu.Unlock()
+	if catalogs != 0 || attempts != 0 {
+		t.Fatalf("claude-only install probed opencode-go: catalogs=%d attempts=%d", catalogs, attempts)
 	}
 }

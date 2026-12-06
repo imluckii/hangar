@@ -43,6 +43,7 @@ type fakeGoGateway struct {
 	srv      *httptest.Server
 	mu       sync.Mutex
 	attempts int
+	catalogs int
 	auth     string
 	session  string
 	seenBody string
@@ -53,6 +54,9 @@ func newFakeGoGateway(t *testing.T) *fakeGoGateway {
 	f := &fakeGoGateway{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /models", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.catalogs++
+		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(goCatalog))
 	})
