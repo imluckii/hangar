@@ -451,7 +451,7 @@ else
   say "   config   $CONFIG — created with bind 127.0.0.1:$PORT"
 fi
 if [ "${FORCE:-0}" = "1" ]; then
-  say "   unit     $UNIT_PATH — replaced (previous backed up beside it)"
+  say "   unit     $UNIT_PATH — written (an existing unit was backed up beside it)"
 else
   say "   unit     $UNIT_PATH — preserved unless FORCE=1"
 fi
