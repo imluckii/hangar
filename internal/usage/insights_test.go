@@ -167,25 +167,11 @@ func TestInsightsAggregation(t *testing.T) {
 		t.Errorf("grok single-sample percentiles = %+v", grok)
 	}
 
-	// Sessions: s-even spans 0..90s with 5 requests; sessionless requests
-	// are not invented as a session.
-	if got.SessionCount != 3 {
-		t.Errorf("session count = %d, want 3", got.SessionCount)
-	}
-	sessions := make(map[string]SessionInsight, len(got.Sessions))
-	for _, sess := range got.Sessions {
-		sessions[sess.Session] = sess
-	}
-	evenSession := sessions["s-even"]
-	if evenSession.Requests != 5 || evenSession.SpanSeconds != 90 ||
-		evenSession.Environment != "box" || evenSession.KeyName != "fleet" {
-		t.Errorf("s-even = %+v, want 5 requests, 90s, box/fleet", evenSession)
-	}
-	if !evenSession.FirstTS.Equal(base) || !evenSession.LastTS.Equal(base.Add(90*time.Second)) {
-		t.Errorf("s-even span = %v..%v", evenSession.FirstTS, evenSession.LastTS)
-	}
-	if _, ok := sessions[""]; ok {
-		t.Error("empty session leaked into the session rows")
+	// Sessions and user agents are scrubbed on the v7 wire: the legacy shape
+	// stays, but it can only report empty safe details, never the old raw
+	// conversation or client strings.
+	if got.SessionCount != 0 || len(got.Sessions) != 0 {
+		t.Errorf("sessions = %d/%+v, want none after scrub", got.SessionCount, got.Sessions)
 	}
 
 	// Environment rollup counts every request, sessionless ones included.
@@ -193,37 +179,18 @@ func TestInsightsAggregation(t *testing.T) {
 		t.Fatalf("environments = %+v, want 1", got.Environments)
 	}
 	env := got.Environments[0]
-	if env.Environment != "box" || env.KeyName != "fleet" || env.Sessions != 3 || env.Requests != 14 {
-		t.Errorf("environment = %+v, want box/fleet 3 sessions 14 requests", env)
+	if env.Environment != "box" || env.KeyName != "fleet" || env.Sessions != 0 || env.Requests != 14 {
+		t.Errorf("environment = %+v, want box/fleet 0 sessions 14 requests", env)
 	}
 
-	// Client matrix: every shape folds into its family; empty and unparseable
-	// requests are explicit buckets, never silently dropped.
+	// With the raw user agent gone, every row folds into the explicit
+	// unknown bucket; no client version is invented.
 	clients := make(map[string]ClientInsight, len(got.Clients))
 	for _, c := range got.Clients {
 		clients[c.Client] = c
 	}
-	versionOf := func(client string) string {
-		c, ok := clients[client]
-		if !ok || len(c.Versions) == 0 {
-			return "<missing>"
-		}
-		return c.Versions[0].Version
-	}
-	for client, wantVersion := range map[string]string{
-		"opencode":    "2.4.0",
-		"T3 Code":     "0.1.12-nightly.20261121.5051",
-		"grok-shell":  "1.0.92",
-		"AsyncOpenAI": "2.54.0",
-		"unknown":     "",
-		"other":       "",
-	} {
-		if v := versionOf(client); v != wantVersion {
-			t.Errorf("client %q version = %q, want %q", client, v, wantVersion)
-		}
-	}
-	if clients["opencode"].Requests != 5 {
-		t.Errorf("opencode requests = %d, want 5", clients["opencode"].Requests)
+	if len(got.Clients) != 1 || clients["unknown"].Requests != 14 {
+		t.Errorf("clients = %+v, want one unknown bucket with 14 requests", got.Clients)
 	}
 }
 
