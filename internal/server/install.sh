@@ -1,35 +1,50 @@
 #!/bin/sh
 # hangar installer — one command, safe to re-run.
 #
-#   curl -fsSL https://<any-hangar-host>/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/imluckii/hangar/main/install.sh | sh
+#   sh install.sh --version v1.1.0          # a named, checksum-verified release
+#   sh install.sh                           # the latest release
+#   sh install.sh --version v1.1.0 --dry-run
+#   sh install.sh --from-source --version v1.1.0
 #
-# What it does (each step printed as it happens):
-#   1. detects the CPU architecture (x86_64 -> amd64, aarch64 -> arm64)
-#      and whether systemd is running
-#   2. fetches the newest release binary from GitHub releases
-#   3. no release there yet? says so plainly and builds from source
-#      instead — provided go (>= 1.22), git and npm are installed;
-#      otherwise prints exactly what is missing and stops
-#   4. installs the binary to /usr/local/bin/hangar
-#   5. seeds /var/lib/hangar/config.yaml (port HANGAR_PORT, default 8080),
-#      writes a minimal systemd unit, enables + starts it
-#   6. prints what to do next, in plain words
+# Release installs require: Linux with systemd, POSIX sh, curl, jq,
+# sha256sum, and root (or sudo). Source installs additionally require git,
+# make, npm, Node ^20.19 || >=22.12 and Go 1.27+ (resolved through the
+# module's own toolchain, honoring GOTOOLCHAIN).
 #
-# Re-run safe: an existing config.yaml or unit is never touched unless
-# FORCE=1 is set.
+# The installer never falls back to a source build on its own: --from-source
+# is the only way to build. With --version it builds that clean tag; without
+# it, the repository's default branch.
+# Source installs with a custom HANGAR_DIR must use a system path (not /root
+# or /home) that the hardened unit can serve; service install rejects home
+# paths and group/world-writable state directories with a specific error.
+#
+# What it does:
+#   1. resolves the release through the GitHub API (GITHUB_TOKEN for a
+#      private repo, anonymous for a public one) and downloads the binary
+#      and sha256sums by their API asset URLs over HTTPS/TLS 1.2+
+#   2. requires the release's SHA-256 to match before touching the machine
+#   3. installs the binary to /usr/local/bin/hangar (the previous one is
+#      kept beside it)
+#   4. provisions the dedicated hangar user, a 0700 state dir, a 0600 config
+#      bound to 127.0.0.1 and the hardened systemd unit, through
+#      `hangar service install` (the single unit renderer)
+#   5. starts or restarts the unit and waits for /health
+#   6. prints the SSH tunnel and the next steps in plain words
+#
+# Existing config.yaml is never rewritten or truncated. An existing unit is
+# preserved unless FORCE=1, which backs it up and says so first.
 #
 # Environment overrides:
 #   HANGAR_REPO       GitHub repo slug         (default imluckii/hangar)
 #   HANGAR_API        GitHub API base URL      (default https://api.github.com)
-#   HANGAR_DL         download base URL        (default https://github.com)
 #   HANGAR_BIN_DIR    binary install dir       (default /usr/local/bin)
 #   HANGAR_DIR        config + data directory  (default /var/lib/hangar)
 #   HANGAR_PORT       listen port              (default 8080)
 #   HANGAR_UNIT_PATH  unit file to write       (default /etc/systemd/system/hangar.service)
-#   GITHUB_TOKEN      token with repo read     (while the repo is private)
-#   FORCE=1           replace an existing unit or config
-#   --dry-run         print the plan, touch nothing
+#   HANGAR_CACERT     extra CA bundle for curl (tests, private mirrors)
+#   HANGAR_HEALTH_URL health URL override     (status/update; also honored here)
+#   GITHUB_TOKEN      token with Contents read (while the repo is private)
+#   FORCE=1           replace an existing unit (backed up first); never YAML
 
 set -eu
 # pipefail is not in every POSIX sh (older dash); enable it when supported.
@@ -37,262 +52,468 @@ set -eu
 
 REPO="${HANGAR_REPO:-imluckii/hangar}"
 API="${HANGAR_API:-https://api.github.com}"
-DL="${HANGAR_DL:-https://github.com}"
+API="${API%/}"
 BIN_DIR="${HANGAR_BIN_DIR:-/usr/local/bin}"
 HANGAR_DIR="${HANGAR_DIR:-/var/lib/hangar}"
 PORT="${HANGAR_PORT:-8080}"
 UNIT_PATH="${HANGAR_UNIT_PATH:-/etc/systemd/system/hangar.service}"
+CACERT="${HANGAR_CACERT:-}"
 DRY_RUN=0
+FROM_SOURCE=0
+WANT_TAG=""
+TAG=""
+LAST_CODE=""
+LAST_ERR=""
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'hangar install: error: %s\n' "$*" >&2; exit 1; }
 
-usage() { sed -n '2,40p' "$0" 2>/dev/null || say "see the script header for usage"; }
+usage() {
+  cat <<'EOF'
+hangar installer
+
+usage:
+  sh install.sh [--version vX.Y.Z] [--dry-run] [--from-source]
+  sh -s -- [--version vX.Y.Z] [--dry-run] [--from-source]
+
+flags:
+  --version TAG   install that exact release (recommended, reproducible)
+  --dry-run       resolve and verify the release, print the plan, change nothing
+  --from-source   build from source instead of downloading (explicit opt-in)
+  -h, --help      this text (works when piped: sh -s -- --help)
+
+release installs need Linux with systemd, sh, curl, jq, sha256sum and
+root/sudo. source builds also need git, make, npm, Node ^20.19 || >=22.12
+and Go 1.27+.
+
+environment:
+  HANGAR_REPO, HANGAR_API, HANGAR_BIN_DIR, HANGAR_DIR, HANGAR_PORT,
+  HANGAR_UNIT_PATH, HANGAR_CACERT, HANGAR_HEALTH_URL, GITHUB_TOKEN,
+  FORCE=1 (unit only)
+EOF
+}
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --version)
+      shift
+      [ "$#" -gt 0 ] || die "--version needs a tag (e.g. --version v1.1.0)"
+      WANT_TAG="$1"
+      ;;
+    --version=*)
+      WANT_TAG="${1#*=}"
+      ;;
     --dry-run) DRY_RUN=1 ;;
+    --from-source) FROM_SOURCE=1 ;;
     -h|--help) usage; exit 0 ;;
-    *) die "unknown flag: $1 (supported: --dry-run)" ;;
+    *) die "unknown flag: $1 (see --help)" ;;
   esac
   shift
 done
 
-# --- 1. architecture + systemd + curl --------------------------------------
+# A tag is either missing (latest) or a stable vX.Y.Z. Anything else is an
+# untagged or overridden build with an undiscoverable release name (REL-06).
+case "$WANT_TAG" in
+  "") ;;
+  v*.*.*)
+    printf '%s' "$WANT_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+      || die "--version $WANT_TAG is not a stable vX.Y.Z tag"
+    ;;
+  *) die "--version $WANT_TAG is not a stable vX.Y.Z tag" ;;
+esac
+
+# --- platform + prerequisites, stated before any download -------------------
+[ "$(uname -s)" = "Linux" ] || die "hangar installs a Linux systemd service; this host is $(uname -s). Release binaries are linux/amd64 and linux/arm64; use --from-source on a Linux systemd box."
 case "$(uname -m)" in
-  x86_64|amd64)   ARCH=amd64 ;;
-  aarch64|arm64)  ARCH=arm64 ;;
+  x86_64|amd64)  ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
   *) die "unsupported architecture: $(uname -m) (release builds exist for x86_64 and aarch64)" ;;
 esac
-HAVE_SYSTEMD=0
-if [ -d /run/systemd/system ]; then HAVE_SYSTEMD=1; fi
-command -v curl >/dev/null 2>&1 || die "curl is required (apt install curl)"
-say ">> detected: linux/$ARCH, systemd: $([ "$HAVE_SYSTEMD" -eq 1 ] && echo yes || echo no)"
 
-# --- privilege helper (binary + unit need root) -----------------------------
+case "$PORT" in
+  ''|*[!0-9]*) die "HANGAR_PORT must be numeric (got $PORT)" ;;
+esac
+[ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "HANGAR_PORT must be 1-65535 (got $PORT)"
+
+if [ "$FROM_SOURCE" -eq 0 ]; then
+  MISSING=""
+  for tool in curl jq sha256sum; do
+    command -v "$tool" >/dev/null 2>&1 || MISSING="$MISSING $tool"
+  done
+  if [ -n "$MISSING" ]; then
+    say "hangar install needs these tools before it can start:"
+    for m in $MISSING; do say "  - $m"; done
+    say "install them (on Debian/Ubuntu: apt install curl jq coreutils) and re-run"
+    die "missing required tools:$MISSING"
+  fi
+fi
+
+HAVE_SYSTEMD=0
+[ -d /run/systemd/system ] && HAVE_SYSTEMD=1
+IS_ROOT=0
+[ "$(id -u)" -eq 0 ] && IS_ROOT=1
+HAVE_SUDO=0
+command -v sudo >/dev/null 2>&1 && HAVE_SUDO=1
+if [ "$DRY_RUN" -eq 0 ]; then
+  [ "$HAVE_SYSTEMD" -eq 1 ] || die "systemd is required (no /run/systemd/system); hangar's service unit cannot be managed here"
+  if [ "$IS_ROOT" -eq 0 ] && [ "$HAVE_SUDO" -eq 0 ]; then
+    die "root or sudo is required to install the binary and the systemd unit"
+  fi
+fi
+say ">> detected: linux/$ARCH, systemd: $([ "$HAVE_SYSTEMD" -eq 1 ] && echo yes || echo no), root: $([ "$IS_ROOT" -eq 1 ] && echo yes || echo no)"
+
 run_as_root() {
-  if [ "$(id -u)" -eq 0 ]; then
+  if [ "$IS_ROOT" -eq 1 ]; then
     "$@"
-  elif command -v sudo >/dev/null 2>&1; then
+  elif [ "$HAVE_SUDO" -eq 1 ]; then
     sudo "$@"
   else
     die "need root for this step — re-run as root or install sudo"
   fi
 }
 
-# --- 2. newest release from the GitHub API ----------------------------------
 AUTH_HEADER=""
 if [ -n "${GITHUB_TOKEN:-}" ]; then
   AUTH_HEADER="Authorization: Bearer $GITHUB_TOKEN"
 fi
-fetch() {
-  if [ -n "$AUTH_HEADER" ]; then
-    curl -fsSL -H "$AUTH_HEADER" "$@"
-  else
-    curl -fsSL "$@"
-  fi
-}
-
-TAG=""
-resolve_tag() {
-  TAG="$(fetch "$API/repos/$REPO/releases/latest" 2>/dev/null \
-    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1 || true)"
-}
-resolve_tag
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/hangar-install.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
+HDR="$TMP/headers"
+BODY_ERR="$TMP/curl.err"
 
-# --- 3. get the binary: release asset first, source build as fallback -------
-# fetch_release_binary prints the path of the downloaded asset, or nothing
-# when the release has no matching asset.
-fetch_release_binary() {
-  [ -n "$TAG" ] || return 1
-  ASSET_URL="$DL/$REPO/releases/download/$TAG/hangar_${TAG}_linux_${ARCH}"
-  if fetch "$ASSET_URL" -o "$TMP/binary" 2>/dev/null; then
-    SIZE="$(wc -c < "$TMP/binary" | tr -d ' ')"
-    [ "$SIZE" -gt 1000000 ] || return 1   # not a plausible binary
-    # verify when the release carries a sha256sums asset
-    if fetch "$DL/$REPO/releases/download/$TAG/sha256sums" -o "$TMP/sha256sums" 2>/dev/null; then
-      WANT_HEX="$(sha256sum "$TMP/binary" | cut -d' ' -f1)"
-      if ! grep -q "^$WANT_HEX[[:space:]].*hangar_${TAG}_linux_${ARCH}\$" "$TMP/sha256sums" 2>/dev/null; then
-        die "checksum mismatch for hangar_${TAG}_linux_${ARCH} — keeping this machine clean"
-      fi
-      say ">> checksum ok (sha256sums from the release)"
-    else
-      say ">> note: release has no sha256sums asset — skipping checksum verification"
-    fi
+# http_get URL ACCEPT OUTFILE — HTTPS only, TLS 1.2+, auth only to the API
+# origin, redirects followed with curl's own cross-host credential stripping.
+# Sets LAST_CODE; returns curl's exit status on transport failure.
+http_get() {
+  url="$1"; accept="$2"; out="$3"
+  : > "$HDR"; : > "$BODY_ERR"
+  set -- --proto '=https' --tlsv1.2 -sS -L --max-time 90 -D "$HDR" -o "$out" -w '%{http_code}' -H "Accept: $accept"
+  [ -n "$AUTH_HEADER" ] && set -- "$@" -H "$AUTH_HEADER"
+  [ -n "$CACERT" ] && set -- "$@" --cacert "$CACERT"
+  if code=$(curl "$@" "$url" 2>"$BODY_ERR"); then
+    LAST_CODE="$code"
     return 0
+  else
+    rc=$?
+    LAST_CODE="000"
+    LAST_ERR="$(cat "$BODY_ERR" 2>/dev/null || true)"
+    return "$rc"
   fi
+}
+
+rate_limited() {
+  grep -qi '^x-ratelimit-remaining: *0' "$HDR" 2>/dev/null && return 0
+  grep -qi '^retry-after:' "$HDR" 2>/dev/null && return 0
   return 1
 }
 
-# build_from_source clones and builds when the toolchain is present; when
-# it is not, it lists exactly what is missing and exits.
-build_from_source() {
-  say ">> no release binary is available (repo private with no token, or no"
-  say "   release published yet) — trying to build from source instead."
+explain_http() {
+  code="$1"; what="$2"
+  case "$code" in
+    401)
+      die "$what: 401 — a credential is required; export GITHUB_TOKEN with Contents read for $REPO" ;;
+    403)
+      if rate_limited; then
+        die "$what: 403 — GitHub rate limit reached; wait for the limit to reset and retry"
+      fi
+      die "$what: 403 — permission denied; GITHUB_TOKEN needs Contents read for $REPO" ;;
+    404)
+      die "$what: 404 — repository $REPO or the release is missing, private, or misnamed; for a private repo export GITHUB_TOKEN with Contents read" ;;
+    429)
+      die "$what: 429 — GitHub rate limit reached; wait for the limit to reset and retry" ;;
+    *)
+      die "$what: answered HTTP $code" ;;
+  esac
+}
+
+transport_error() {
+  rc="$1"; what="$2"
+  case "$rc" in
+    6|7) die "$what: cannot reach $API ($LAST_ERR) — check the URL, DNS and network" ;;
+    28) die "$what: timed out talking to $API" ;;
+    60|77) die "$what: TLS verification failed ($LAST_ERR) — install ca-certificates or set HANGAR_CACERT" ;;
+    *) die "$what: curl failed (exit $rc: $LAST_ERR)" ;;
+  esac
+}
+
+fetch_ok() {
+  url="$1"; accept="$2"; out="$3"; what="$4"
+  if http_get "$url" "$accept" "$out"; then
+    :
+  else
+    transport_error "$?" "$what"
+  fi
+  [ "$LAST_CODE" = "200" ] || explain_http "$LAST_CODE" "$what"
+}
+
+asset_url() {
+  jq -r --arg n "$1" '[.assets[] | select(.name == $n) | .url] | .[0] // empty' "$TMP/release.json"
+}
+
+# --- 1. release metadata -----------------------------------------------------
+resolve_release() {
+  if [ -n "$WANT_TAG" ]; then
+    url="$API/repos/$REPO/releases/tags/$WANT_TAG"
+    what="release $WANT_TAG"
+  else
+    url="$API/repos/$REPO/releases/latest"
+    what="latest release"
+  fi
+  say ">> checking $REPO for the $what"
+  fetch_ok "$url" "application/vnd.github+json" "$TMP/release.json" "$what metadata"
+  TAG="$(jq -r '.tag_name // empty' "$TMP/release.json")"
+  [ -n "$TAG" ] || die "$what metadata has no tag_name"
+  case "$TAG" in
+    v*.*.*) ;;
+    *) die "release tag $TAG is not a stable vX.Y.Z tag — refusing to install an untagged build" ;;
+  esac
+  printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+    || die "release tag $TAG is not a stable vX.Y.Z tag — refusing to install an untagged build"
+  if [ -n "$WANT_TAG" ] && [ "$TAG" != "$WANT_TAG" ]; then
+    die "the API returned release $TAG for requested $WANT_TAG"
+  fi
+  say "   release: $TAG"
+}
+
+# --- 2. download + verify ----------------------------------------------------
+download_release_assets() {
+  ASSET="hangar_${TAG}_linux_${ARCH}"
+  SUMS_URL="$(asset_url sha256sums)"
+  [ -n "$SUMS_URL" ] || die "release $TAG has no sha256sums asset — refusing to install an unverified binary"
+  BIN_URL="$(asset_url "$ASSET")"
+  [ -n "$BIN_URL" ] || die "release $TAG has no asset named $ASSET — publish it with \`make release\`"
+
+  case "$SUMS_URL" in
+    "$API"/repos/"$REPO"/releases/assets/*) ;;
+    *) die "sha256sums URL $SUMS_URL is not on the configured API origin $API — refusing it" ;;
+  esac
+  case "$BIN_URL" in
+    "$API"/repos/"$REPO"/releases/assets/*) ;;
+    *) die "binary URL $BIN_URL is not on the configured API origin $API — refusing it" ;;
+  esac
+
+  say ">> fetching sha256sums"
+  fetch_ok "$SUMS_URL" "application/octet-stream" "$TMP/sha256sums" "sha256sums asset"
+  count="$(awk -v n="$ASSET" '$2 == n {c++} END {print c+0}' "$TMP/sha256sums")"
+  [ "$count" = "1" ] || die "sha256sums has $count entries for $ASSET (want exactly 1)"
+  WANT_SUM="$(awk -v n="$ASSET" '$2 == n {print $1}' "$TMP/sha256sums")"
+  printf '%s' "$WANT_SUM" | grep -Eq '^[0-9a-fA-F]{64}$' \
+    || die "sha256sums has an invalid digest for $ASSET"
+
+  say ">> downloading $ASSET"
+  fetch_ok "$BIN_URL" "application/octet-stream" "$TMP/binary" "$ASSET"
+  SIZE="$(wc -c < "$TMP/binary" | tr -d ' ')"
+  [ "$SIZE" -gt 1000000 ] || die "$ASSET is only $SIZE bytes — not a plausible binary"
+
+  WANT_SUM="$(printf '%s' "$WANT_SUM" | tr 'A-F' 'a-f')"
+  GOT_SUM="$(sha256sum "$TMP/binary" | cut -d' ' -f1)"
+  [ "$GOT_SUM" = "$WANT_SUM" ] || die "checksum mismatch for $ASSET — keeping this machine clean"
+  say ">> checksum ok ($SIZE bytes)"
+  BINARY_SRC="$TMP/binary"
+}
+
+# --- source build (explicit opt-in only) ------------------------------------
+node_ok() {
+  v="$(node -v 2>/dev/null | sed 's/^v//')"
+  [ -n "$v" ] || return 1
+  major="$(printf '%s' "$v" | cut -d. -f1)"
+  minor="$(printf '%s' "$v" | cut -d. -f2)"
+  case "$major" in ''|*[!0-9]*) return 1 ;; esac
+  case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
+  [ "$major" -eq 20 ] && [ "$minor" -ge 19 ] && return 0
+  [ "$major" -gt 22 ] && return 0
+  [ "$major" -eq 22 ] && [ "$minor" -ge 12 ] && return 0
+  return 1
+}
+
+check_source_tools() {
   MISSING=""
-  command -v git  >/dev/null 2>&1 || MISSING="$MISSING git"
-  command -v make >/dev/null 2>&1 || MISSING="$MISSING make"
-  command -v npm  >/dev/null 2>&1 || MISSING="$MISSING npm (builds the web panel)"
-  GO_OK=0
-  if command -v go >/dev/null 2>&1; then
-    GO_VER="$(go version | awk '{print $3}' | sed 's/^go//')"   # e.g. 1.27.3
-    GO_MAJ="${GO_VER%%.*}"
-    GO_MIN="$(printf '%s' "$GO_VER" | cut -d. -f2)"
-    GO_MIN="${GO_MIN%%[!0-9]*}"
-    [ -n "$GO_MAJ" ] && [ -n "$GO_MIN" ] || GO_MIN=""
-    if [ -n "$GO_MIN" ] && { [ "$GO_MAJ" -gt 1 ] || { [ "$GO_MAJ" -eq 1 ] && [ "$GO_MIN" -ge 22 ]; }; }; then
-      GO_OK=1
-    fi
-    [ "$GO_OK" -eq 1 ] || MISSING="$MISSING 'go >= 1.22 (found $GO_VER)'"
-  else
-    MISSING="$MISSING 'go >= 1.22'"
-  fi
+  for tool in git make npm node; do
+    command -v "$tool" >/dev/null 2>&1 || MISSING="$MISSING $tool"
+  done
   if [ -n "$MISSING" ]; then
-    say ""
-    say "!! cannot build from source — this machine is missing:"
-    for m in $MISSING; do say "     - $m"; done
-    say ""
-    say "   Fix any of these to get further:"
-    say "     a) publish a GitHub release (make release) so install.sh can"
-    say "        just download a binary"
-    say "     b) export GITHUB_TOKEN if the repo is private"
-    say "     c) install the tools listed above and re-run"
-    die "no way to obtain the hangar binary on this machine"
+    say "!! cannot build from source — missing:$MISSING"
+    die "install the tools above or download a release instead"
   fi
-  say ">> cloning https://github.com/$REPO (shallow) and building"
-  if [ -n "${GITHUB_TOKEN:-}" ]; then
-    git clone -q --depth 1 "https://x-access-token:${GITHUB_TOKEN}@github.com/$REPO.git" "$TMP/src" \
-      || die "clone failed — is GITHUB_TOKEN valid for $REPO?"
+  node_ok || die "Node ^20.19 || >=22.12 is required (found $(node -v 2>/dev/null || echo none)) — Vite builds the panel"
+  command -v go >/dev/null 2>&1 || die "Go 1.27+ is required to build from source (install go and re-run)"
+}
+
+check_go_version() {
+  GOVERSION="$(cd "$TMP/src" && go env GOVERSION 2>/dev/null || true)"
+  [ -n "$GOVERSION" ] || die "could not resolve the Go toolchain inside the checkout (set GOTOOLCHAIN=auto and retry)"
+  gv="${GOVERSION#go}"
+  major="${gv%%.*}"
+  minor="${gv#*.}"; minor="${minor%%.*}"
+  case "$major" in ''|*[!0-9]*) die "unexpected Go version $GOVERSION (need 1.27+)" ;; esac
+  case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
+  if [ "$major" -gt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -ge 27 ]; }; then
+    say "   go toolchain: $GOVERSION"
   else
-    git clone -q --depth 1 "https://github.com/$REPO.git" "$TMP/src" \
-      || die "clone failed — is $REPO public?"
+    die "Go 1.27+ is required (go env GOVERSION reported $GOVERSION)"
+  fi
+}
+
+build_from_source() {
+  check_source_tools
+  say ">> cloning $REPO (clean ref) and building from source"
+  if [ -n "$WANT_TAG" ]; then
+    CLONE_REF="$WANT_TAG"
+  else
+    CLONE_REF=""
+  fi
+  CLONE_URL="https://github.com/$REPO.git"
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    CLONE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/$REPO.git"
+  fi
+  if [ -n "$CLONE_REF" ]; then
+    git clone -q --depth 1 --branch "$CLONE_REF" "$CLONE_URL" "$TMP/src" \
+      || die "clone of $CLONE_REF failed — is $REPO accessible with the supplied credential?"
+  else
+    git clone -q --depth 1 "$CLONE_URL" "$TMP/src" \
+      || die "clone failed — is $REPO public or GITHUB_TOKEN valid?"
+  fi
+  check_go_version
+  if [ "$DRY_RUN" -eq 1 ]; then
+    BINARY_SRC=""
+    return 0
   fi
   ( cd "$TMP/src" && make build ) || die "build failed — report it at https://github.com/$REPO/issues"
   cp "$TMP/src/hangar" "$TMP/binary"
-  say ">> built from source: $(cd "$TMP/src" && git describe --tags --always 2>/dev/null || echo unknown)"
+  BINARY_SRC="$TMP/binary"
+  say ">> built from source: $(cd "$TMP/src" && git describe --tags --always 2>/dev/null || echo "$TAG")"
 }
 
-BINARY_SRC=""
-if [ -n "$TAG" ] && fetch_release_binary; then
-  BINARY_SRC="$TMP/binary"
-  say ">> downloaded release $TAG ($(wc -c < "$TMP/binary" | tr -d ' ') bytes)"
+# --- 3. obtain the binary (metadata/asset failures exit before writes) ------
+if [ "$FROM_SOURCE" -eq 1 ]; then
+  build_from_source
 else
-  if [ "$DRY_RUN" -eq 1 ]; then
-    say ">> note: no release binary is visible right now — a real run would"
-    say "   build from source (git, make, npm, go >= 1.22) or list what is missing."
-  else
-    build_from_source
-    BINARY_SRC="$TMP/binary"
-  fi
+  resolve_release
+  download_release_assets
 fi
 
 DEST="$BIN_DIR/hangar"
+CONFIG="$HANGAR_DIR/config.yaml"
+UNIT_NAME="$(basename "$UNIT_PATH")"
 
+# --- 4. dry run --------------------------------------------------------------
 if [ "$DRY_RUN" -eq 1 ]; then
   say ""
   say "dry run — this is what a real install would do:"
   say "  architecture : linux/$ARCH"
   say "  release tag  : ${TAG:-<built from source>}"
-  say "  binary       : $DEST"
-  say "  config + data: $HANGAR_DIR (port $PORT)"
-  say "  systemd unit : $UNIT_PATH (enable + start)"
-  say "  then print   : next steps (panel, password, first account)"
+  say "  binary       : $DEST (previous kept beside it)"
+  say "  config + data: $HANGAR_DIR (bind 127.0.0.1:$PORT)"
+  say "  service user : hangar:hangar (unprivileged)"
+  say "  systemd unit : $UNIT_PATH (rendered by hangar service install)"
+  say "  then         : enable + start, wait for /health, print the ssh tunnel"
   exit 0
 fi
 
-# --- 4. install the binary ---------------------------------------------------
+# --- 5. binary ---------------------------------------------------------------
 say ">> installing the binary to $DEST"
+SAY_OLD="$DEST.hangar-prev"
 run_as_root mkdir -p "$BIN_DIR"
-run_as_root cp "$BINARY_SRC" "$DEST.new"
-run_as_root chmod 0755 "$DEST.new"
+run_as_root install -m 0755 "$BINARY_SRC" "$DEST.new"
+if [ -f "$DEST" ]; then
+  run_as_root cp -p "$DEST" "$SAY_OLD"
+fi
 run_as_root mv -f "$DEST.new" "$DEST"
 "$DEST" version || true
-
-# --- 5. config, unit, start (systemd boxes) ---------------------------------
-if [ "$HAVE_SYSTEMD" -eq 0 ]; then
-  say ""
-  say ">> no systemd on this machine — the binary is installed, start it by hand:"
-  say "     hangar serve          # http://localhost:8080, first run asks for the password"
-  say "   (add HANGAR_DIR=$HANGAR_DIR/config.yaml to --config if you move it)"
-  exit 0
+if [ -f "$SAY_OLD" ]; then
+  say "   previous binary kept at $SAY_OLD"
 fi
 
-say ">> config: $HANGAR_DIR/config.yaml"
-if [ -f "$HANGAR_DIR/config.yaml" ] && [ "${FORCE:-0}" != "1" ]; then
-  say "   exists — leaving it alone (FORCE=1 to replace)"
+# --- 6. unprivileged service (the one unit renderer) ------------------------
+CONFIG_EXISTED=0
+if run_as_root test -f "$CONFIG"; then
+  CONFIG_EXISTED=1
+fi
+
+say ">> provisioning the unprivileged service (user hangar:hangar)"
+set -- service install --config "$CONFIG" --exec "$DEST" --unit-path "$UNIT_PATH"
+if [ "${FORCE:-0}" = "1" ]; then
+  set -- "$@" --force
+fi
+run_as_root env HANGAR_PORT="$PORT" "$DEST" "$@"
+
+say ""
+say ">> what changed on this machine:"
+if [ -f "$SAY_OLD" ]; then
+  say "   binary   $DEST (previous kept at $SAY_OLD)"
 else
-  run_as_root mkdir -p "$HANGAR_DIR"
-  run_as_root sh -c "printf 'server:\n  bind: \":%s\"\n' '$PORT' > '$HANGAR_DIR/config.yaml'"
-  run_as_root chmod 0600 "$HANGAR_DIR/config.yaml"
-  say "   written (bind :$PORT — the panel listens on every interface once"
-  say "   an admin password is set; until then it stays loopback-only)"
+  say "   binary   $DEST"
 fi
-
-UNIT_NAME="$(basename "$UNIT_PATH")"
-if [ -f "$UNIT_PATH" ] && [ "${FORCE:-0}" != "1" ]; then
-  say ">> unit: $UNIT_PATH exists — leaving it alone (FORCE=1 to replace)"
+if [ "$CONFIG_EXISTED" -eq 1 ]; then
+  say "   config   $CONFIG — preserved untouched"
 else
-  say ">> writing $UNIT_PATH"
-  run_as_root sh -c "cat > '$UNIT_PATH' <<UNIT
-# written by hangar install.sh — manage with: hangar status | logs | update | uninstall
-[Unit]
-Description=Hangar - one endpoint for every AI subscription account
-Documentation=https://github.com/imluckii/hangar
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-DynamicUser=no
-ExecStart=$DEST serve --config $HANGAR_DIR/config.yaml
-WorkingDirectory=$HANGAR_DIR
-Environment=HOME=$HANGAR_DIR
-Restart=on-failure
-RestartSec=5s
-# config.yaml (0600) and account credentials live under the working dir
-UMask=0077
-
-[Install]
-WantedBy=multi-user.target
-UNIT"
+  say "   config   $CONFIG — created with bind 127.0.0.1:$PORT"
 fi
-
-say ">> enabling + starting $UNIT_NAME"
-run_as_root systemctl daemon-reload
-if run_as_root systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then
-  run_as_root systemctl restart "$UNIT_NAME" || die "could not restart $UNIT_NAME (see: journalctl -u $UNIT_NAME -n 20)"
-  say "   restarted (it was already running — now on the fresh binary)"
+if [ "${FORCE:-0}" = "1" ]; then
+  say "   unit     $UNIT_PATH — replaced (previous backed up beside it)"
 else
-  run_as_root systemctl enable --now "$UNIT_NAME" || die "could not enable + start $UNIT_NAME (see: journalctl -u $UNIT_NAME -n 20)"
+  say "   unit     $UNIT_PATH — preserved unless FORCE=1"
 fi
+say "   service  $UNIT_NAME — started/restarted"
 
-# --- 6. health + next steps in plain words ----------------------------------
-say ">> waiting for the service to answer on port $PORT"
+# --- 7. health + next steps in plain words ----------------------------------
+HEALTH_URL=""
+if [ -n "${HANGAR_HEALTH_URL:-}" ]; then
+  if ! HEALTH_URL="$(run_as_root env HANGAR_HEALTH_URL="$HANGAR_HEALTH_URL" "$DEST" status --health-url-only --config "$CONFIG" 2>"$TMP/status.err")"; then
+    die "cannot derive the health URL from $CONFIG: $(head -n 1 "$TMP/status.err" 2>/dev/null || true)"
+  fi
+elif ! HEALTH_URL="$(run_as_root "$DEST" status --health-url-only --config "$CONFIG" 2>"$TMP/status.err")"; then
+  die "cannot derive the health URL from $CONFIG: $(head -n 1 "$TMP/status.err" 2>/dev/null || true)"
+fi
+[ -n "$HEALTH_URL" ] || die "cannot derive the health URL from $CONFIG (empty answer)"
+say ">> waiting for $HEALTH_URL"
 i=0
+healthy=0
 while [ "$i" -lt 15 ]; do
-  if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null; then
-    say "   healthy"
+  if curl -fsS -o /dev/null "$HEALTH_URL" 2>/dev/null; then
+    healthy=1
     break
   fi
   i=$((i + 1))
   sleep 1
 done
-[ "$i" -lt 15 ] || say "   (no /health answer within 15s — check: journalctl -u $UNIT_NAME -n 20)"
+if [ "$healthy" -ne 1 ]; then
+  die "$HEALTH_URL did not answer within 15s — unit $UNIT_NAME; check: journalctl -u $UNIT_NAME -n 50"
+fi
+say "   healthy"
 
-HOSTNAME_NOW="$(hostname 2>/dev/null || echo localhost)"
+BASE="${HEALTH_URL#http://}"; BASE="${BASE#https://}"; BASE="${BASE%/health}"
+HOSTPART="${BASE%:*}"
+PORTPART="${BASE##*:}"
+TUNNEL="127.0.0.1:$PORTPART"
+SSH_USER="${SUDO_USER:-}"
+if [ -z "$SSH_USER" ]; then
+  SSH_USER="$(id -un 2>/dev/null || echo user)"
+fi
+SERVER_HOST="$(hostname 2>/dev/null || echo localhost)"
+
 say ""
 say "hangar is installed and running.  Next:"
 say ""
-say "  1. open the panel            http://$HOSTNAME_NOW:$PORT"
-say "     first visit asks you to set the admin password — do that now."
-say "  2. add an AI account         panel: Accounts -> Add account"
-say "                               (or: hangar login codex)"
-say "  3. connect a machine         panel: Environments -> Add environment,"
-say "                               then run the one-liner it prints there."
-say "  4. keep it fresh             sudo hangar update"
-say "     remove it                 sudo hangar uninstall"
+case "$HOSTPART" in
+  127.0.0.1|localhost|"[::1]"|"::1")
+    say "  from your laptop, open a tunnel:"
+    say "    ssh -N -L 8080:$TUNNEL $SSH_USER@$SERVER_HOST"
+    say "  then open:  http://127.0.0.1:8080"
+    say "  (on this machine: http://127.0.0.1:$PORTPART)"
+    ;;
+  *)
+    say "  panel:  http://$BASE"
+    ;;
+esac
 say ""
-say "  status: hangar status        logs: hangar logs 50   (or: hangar logs -f)"
+say "  1. set the admin password on the first screen."
+say "  2. add a provider account:"
+say "       sudo -u hangar -H $DEST login --config $CONFIG <provider>"
+say "     or panel -> Accounts -> Add account."
+say "  3. create a consumer key, then run the first client call."
+say "  4. for remote access beyond the tunnel, put an authenticated TLS"
+say "     reverse proxy in front of 127.0.0.1:$PORTPART."
+say ""
+say "  status: hangar status    logs: hangar logs 50    update: hangar update"
