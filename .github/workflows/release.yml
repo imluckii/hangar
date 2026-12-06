@@ -161,8 +161,9 @@ jobs:
               exit 1
             fi
           done
-          if [ "$(ls -1 | wc -l | tr -d ' ')" -ne 6 ]; then
-            echo "::error::unexpected files in the release bundle"; ls -la; exit 1
+          set -- *
+          if [ "$#" -ne 6 ]; then
+            echo "::error::unexpected files in the release bundle"; printf '%s\n' "$@"; exit 1
           fi
           sha256sum -c sha256sums
 
