@@ -33,7 +33,7 @@ func userVersionOf(t *testing.T, s *Store) int {
 }
 
 // A half-applied v2 migration (one ADD COLUMN landed before the crash,
-// user_version still 0) must boot, finish the remaining steps and end at v6.
+// user_version still 0) must boot, finish the remaining steps and end at v7.
 func TestMigrationHalfAppliedRecovers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.db")
 	raw, err := sql.Open("sqlite", path)
@@ -57,8 +57,8 @@ func TestMigrationHalfAppliedRecovers(t *testing.T) {
 	_ = raw.Close()
 
 	s := openAt(t, path, Options{})
-	if v := userVersionOf(t, s); v != 6 {
-		t.Fatalf("user_version after recovery = %d, want 6", v)
+	if v := userVersionOf(t, s); v != 7 {
+		t.Fatalf("user_version after recovery = %d, want 7", v)
 	}
 	// The recovered schema is complete: a write touching every v2/v3/v4
 	// column round-trips.
@@ -79,7 +79,7 @@ func TestMigrationHalfAppliedRecovers(t *testing.T) {
 }
 
 // Replaying every step over an already-complete schema (user_version forced
-// back to 0) must not fail on "duplicate column name" and must land at v6.
+// back to 0) must not fail on "duplicate column name" and must land at v7.
 func TestMigrationReplayIsIdempotent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.db")
 	s := openAt(t, path, Options{})
@@ -91,8 +91,8 @@ func TestMigrationReplayIsIdempotent(t *testing.T) {
 	}
 
 	s = openAt(t, path, Options{})
-	if v := userVersionOf(t, s); v != 6 {
-		t.Fatalf("user_version after replay = %d, want 6", v)
+	if v := userVersionOf(t, s); v != 7 {
+		t.Fatalf("user_version after replay = %d, want 7", v)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -258,7 +258,7 @@ func TestAggregateTtftCount(t *testing.T) {
 	for _, e := range []Event{
 		{Time: base, Status: 200, TTFTMS: 0, LatencyMS: 10}, // non-stream: no TTFT
 		{Time: base.Add(time.Second), Status: 200, TTFTMS: 0, LatencyMS: 20},
-		{Time: base.Add(2 * time.Second), Status: 200, TTFTMS: 60, LatencyMS: 30, Stream: true},
+		{Time: base.Add(2 * time.Second), Status: 200, TTFTMS: 60, LatencyMS: 70, Stream: true},
 		{Time: base.Add(3 * time.Second), Status: 200, TTFTMS: 40, LatencyMS: 40, Stream: true},
 		// non-streamed rows can carry junk 1-9ms ttft values; excluded.
 		{Time: base.Add(4 * time.Second), Status: 200, TTFTMS: 5, LatencyMS: 50},
@@ -280,8 +280,8 @@ func TestAggregateTtftCount(t *testing.T) {
 	if r.TtftCount != 2 || r.TtftMsSum != 100 {
 		t.Errorf("ttft count/sum = %d/%d, want 2/100", r.TtftCount, r.TtftMsSum)
 	}
-	if r.LatencyMsSum != 150 {
-		t.Errorf("latency sum = %d, want 150 (all rows, unchanged)", r.LatencyMsSum)
+	if r.LatencyMsSum != 190 {
+		t.Errorf("latency sum = %d, want 190 (all rows, unchanged)", r.LatencyMsSum)
 	}
 	if r.Requests != 5 {
 		t.Errorf("requests = %d, want 5", r.Requests)

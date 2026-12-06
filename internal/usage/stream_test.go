@@ -204,3 +204,121 @@ func TestApproximateOutputTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestDialectForFace(t *testing.T) {
+	for face, want := range map[string]Dialect{
+		"chat/completions": DialectChat,
+		"chat":             DialectChat,
+		"responses":        DialectResponses,
+		"messages":         DialectAnthropic,
+		"anthropic":        DialectAnthropic,
+		"responses-ws":     DialectUnknown,
+		"":                 DialectUnknown,
+	} {
+		if got := DialectForFace(face); got != want {
+			t.Errorf("DialectForFace(%q) = %q, want %q", face, got, want)
+		}
+	}
+}
+
+// A split SSE line is timed at the write that completes it, and only after
+// the bytes reached the client. Terminal evidence and generation duration come
+// from the same stream.
+func TestStreamMonitorFirstTokenAndTerminal(t *testing.T) {
+	start := time.Unix(1000, 0)
+	m := NewStreamMonitor(start, DialectChat)
+	// A role-only frame does not qualify as generated content.
+	m.ObserveWrite([]byte("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"), start.Add(50*time.Millisecond))
+	// Payload split over two writes: the line completes on the second.
+	m.ObserveWrite([]byte("data: {\"choices\":[{\"delta\":{\"cont"), start.Add(80*time.Millisecond))
+	m.ObserveWrite([]byte("ent\":\"Hi\"}}]}\n\n"), start.Add(120*time.Millisecond))
+	m.ObserveWrite([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":null}]}\n\n"), start.Add(420*time.Millisecond))
+	m.ObserveWrite([]byte("data: [DONE]\n\n"), start.Add(430*time.Millisecond))
+
+	if !m.Observed() || !m.Terminal() {
+		t.Fatalf("observed/terminal = %v/%v", m.Observed(), m.Terminal())
+	}
+	first := m.FirstTokenMS()
+	if first == nil || *first != 120 {
+		t.Errorf("first token = %v, want 120 (the write completing the split line)", first)
+	}
+	gen := m.GenerationMS()
+	if gen == nil || *gen != 300 {
+		t.Errorf("generation = %v, want 300", gen)
+	}
+	if m.UsageReported() {
+		t.Errorf("usage reported without a usage object")
+	}
+}
+
+// Pings, metadata and usage frames carry no content and never set a timing;
+// a usage object with an explicit zero still counts as evidence.
+func TestStreamMonitorNonContentFrames(t *testing.T) {
+	start := time.Unix(1000, 0)
+	m := NewStreamMonitor(start, DialectResponses)
+	m.ObserveWrite([]byte("event: ping\ndata: {}\n\n"), start.Add(10*time.Millisecond))
+	m.ObserveWrite([]byte("data: {\"type\":\"response.created\",\"response\":{}}\n\n"), start.Add(20*time.Millisecond))
+	m.ObserveWrite([]byte("data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n"), start.Add(30*time.Millisecond))
+	if m.FirstTokenMS() != nil || m.GenerationMS() != nil {
+		t.Errorf("non-content frames produced timings: %v/%v", m.FirstTokenMS(), m.GenerationMS())
+	}
+	if !m.Terminal() || !m.Observed() || !m.UsageReported() {
+		t.Errorf("terminal/observed/usage = %v/%v/%v", m.Terminal(), m.Observed(), m.UsageReported())
+	}
+}
+
+// An unrecognized dialect gets null timings even when the payload looks like a
+// known grammar, and reports no terminal evidence.
+func TestStreamMonitorUnknownDialect(t *testing.T) {
+	start := time.Unix(1000, 0)
+	m := NewStreamMonitor(start, DialectForFace("native-opaque"))
+	m.ObserveWrite([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"), start.Add(time.Second))
+	if m.FirstTokenMS() != nil || m.GenerationMS() != nil || m.Terminal() || m.Observed() {
+		t.Errorf("unknown dialect = first %v gen %v terminal %v observed %v",
+			m.FirstTokenMS(), m.GenerationMS(), m.Terminal(), m.Observed())
+	}
+}
+
+// Partial usage on an abort still counts as reported evidence; malformed and
+// non-numeric usage does not.
+func TestUsageEvidencePresence(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{`{"usage":{"input_tokens":0}}`, true},
+		{`{"usage":{"prompt_tokens":3,"completion_tokens":0}}`, true},
+		{`{"response":{"usage":{"output_tokens":1}}}`, true},
+		{`{"usage":{"input_tokens":null}}`, false},
+		{`{"usage":"n/a"}`, false},
+		{`{"choices":[]}`, false},
+	} {
+		if got := UsageEvidence([]byte(tc.raw)); got != tc.want {
+			t.Errorf("UsageEvidence(%s) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestParseTerminalDialects(t *testing.T) {
+	cases := []struct {
+		dialect Dialect
+		raw     string
+		done    bool
+		kind    TerminalKind
+	}{
+		{DialectChat, `{"choices":[{"finish_reason":"stop"}]}`, false, TerminalComplete},
+		{DialectChat, ``, true, TerminalComplete},
+		{DialectResponses, `{"type":"response.completed"}`, false, TerminalComplete},
+		{DialectResponses, `{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}`, false, TerminalComplete},
+		{DialectResponses, `{"type":"response.failed"}`, false, TerminalFailure},
+		{DialectAnthropic, `{"type":"message_stop"}`, false, TerminalComplete},
+		{DialectAnthropic, `{"type":"error","error":{"type":"overloaded_error"}}`, false, TerminalFailure},
+		{DialectUnknown, `{"type":"response.completed"}`, false, TerminalNone},
+		{DialectChat, `{"choices":[]}`, false, TerminalNone},
+	}
+	for _, tc := range cases {
+		if got := ParseTerminal(tc.dialect, []byte(tc.raw), tc.done).Kind; got != tc.kind {
+			t.Errorf("ParseTerminal(%s, %s) = %v, want %v", tc.dialect, tc.raw, got, tc.kind)
+		}
+	}
+}

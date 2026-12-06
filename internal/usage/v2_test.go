@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestMigrateV2AndDeepCapture(t *testing.T) {
+func TestDeepCaptureV7Columns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.db")
 	s, err := Open(path, Options{Now: func() time.Time { return time.Unix(1795039714, 0) }})
 	if err != nil {
@@ -30,10 +30,21 @@ func TestMigrateV2AndDeepCapture(t *testing.T) {
 		t.Fatalf("recent: %v %+v", err, e)
 	}
 	got := e[0]
+	// v7 keeps reasoning, cache-write, finish and effort, and aliases the
+	// deprecated ttft/attempts values onto the nullable new measurements.
 	if got.ReasoningTok != 320 || got.CacheWriteTok != 40 || got.Finish != "stop" ||
-		got.BytesIn != 12345 || got.BytesOut != 6789 || got.Attempts != 2 ||
-		got.Session != "sess-1" || got.UserAgent != "codex-cli/1.0" || got.Effort != "max" {
-		t.Errorf("deep capture roundtrip = %+v", got)
+		got.Effort != "max" {
+		t.Errorf("retained capture roundtrip = %+v", got)
+	}
+	if got.FirstTokenMS == nil || *got.FirstTokenMS != 300 || got.TTFTMS != 300 {
+		t.Errorf("first token alias = %+v", got)
+	}
+	if got.AttemptCount == nil || *got.AttemptCount != 2 || got.Attempts != 2 {
+		t.Errorf("attempt alias = %+v", got)
+	}
+	// Retired raw fields are never written again.
+	if got.BytesIn != 0 || got.BytesOut != 0 || got.Session != "" || got.UserAgent != "" {
+		t.Errorf("retired raw fields persisted = %+v", got)
 	}
 }
 
@@ -53,13 +64,22 @@ func TestSyncModels(t *testing.T) {
 	s.SyncModels(facts, now)
 	s.SyncModels(facts, now.Add(time.Minute)) // hash hit: still fine to re-run
 
-	var name, display string
+	var name string
 	var ctx int64
-	var visible int
-	err = s.db.QueryRow(`SELECT name, display_name, context_window, visible FROM models WHERE provider='codex' AND name='gpt-6.1-sol'`).
-		Scan(&name, &display, &ctx, &visible)
-	if err != nil || name != "gpt-6.1-sol" || display != "GPT-6.1 Sol" || ctx != 272000 || visible != 1 {
-		t.Errorf("models row = %q %q %d %d err=%v", name, display, ctx, visible, err)
+	err = s.db.QueryRow(`SELECT name, context_window FROM models WHERE provider='codex' AND name='gpt-6.1-sol'`).
+		Scan(&name, &ctx)
+	if err != nil || name != "gpt-6.1-sol" || ctx != 272000 {
+		t.Errorf("models row = %q %d err=%v", name, ctx, err)
+	}
+	// v7 retired the five unread catalog columns.
+	for _, col := range []string{"display_name", "reasoning_levels", "visible", "first_seen_ts", "last_seen_ts"} {
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('models') WHERE name = ?`, col).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("models.%s still exists", col)
+		}
 	}
 
 	// Rotation: one row leaves the catalog, one joins. The departed row's

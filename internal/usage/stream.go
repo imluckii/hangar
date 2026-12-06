@@ -13,6 +13,214 @@ import (
 // data lines the relay already sniffs for usage; nothing here keeps prompt or
 // tool argument content, only sizes and tool names.
 
+// Dialect identifies the client-face SSE protocol shape of a streamed reply.
+// First-token, generation and terminal evidence are only recognized inside a
+// known dialect: an opaque native protocol cannot be judged by another
+// dialect's grammar.
+type Dialect string
+
+const (
+	DialectUnknown   Dialect = ""
+	DialectChat      Dialect = "chat"
+	DialectResponses Dialect = "responses"
+	DialectAnthropic Dialect = "anthropic"
+)
+
+// Known reports whether the dialect has a tracked SSE grammar.
+func (d Dialect) Known() bool {
+	switch d {
+	case DialectChat, DialectResponses, DialectAnthropic:
+		return true
+	}
+	return false
+}
+
+// DialectForFace maps a client face name to its SSE dialect. Unrecognized
+// faces stay DialectUnknown and get null timings and no terminal inference.
+func DialectForFace(face string) Dialect {
+	switch face {
+	case "chat/completions", "chat":
+		return DialectChat
+	case "responses":
+		return DialectResponses
+	case "messages", "anthropic":
+		return DialectAnthropic
+	}
+	return DialectUnknown
+}
+
+// streamMonitorPendingCap bounds the partial SSE line a monitor carries
+// between writes. A line longer than this is not a practical delta and is
+// dropped rather than retained.
+const streamMonitorPendingCap = 1 << 20
+
+// StreamMonitor observes the bytes of one inference reply as the relay writes
+// them to the client. It is the only place first-token timing, generation
+// duration and terminal evidence are derived, so the proxy worker never
+// parses SSE twice.
+//
+// ObserveWrite must be called after the bytes were written successfully: a
+// measurement is committed only once its bytes reached the client, and a
+// payload split across two writes is timed at the write that completes its
+// line. Non-streamed bodies and unknown dialects simply never produce a
+// measurement.
+type StreamMonitor struct {
+	start   time.Time
+	dialect Dialect
+	pending []byte
+
+	firstMS   int64
+	lastMS    int64
+	emissions int
+
+	observed       bool
+	terminal       TerminalKind
+	terminalReason string
+	pendingReason  string
+	usageReported  bool
+}
+
+// NewStreamMonitor starts observing one reply. start is the middleware entry
+// instant (monotonic), the origin every elapsed measurement uses.
+func NewStreamMonitor(start time.Time, dialect Dialect) *StreamMonitor {
+	return &StreamMonitor{start: start, dialect: dialect}
+}
+
+// ObserveWrite folds the bytes of one successful client write into the
+// monitor. at is the write completion instant; it must come from the same
+// monotonic clock as start.
+func (m *StreamMonitor) ObserveWrite(p []byte, at time.Time) {
+	if len(p) == 0 {
+		return
+	}
+	m.pending = append(m.pending, p...)
+	if len(m.pending) > streamMonitorPendingCap {
+		m.pending = nil
+		return
+	}
+	for {
+		i := bytes.IndexByte(m.pending, '\n')
+		if i < 0 {
+			return
+		}
+		line := m.pending[:i]
+		m.pending = m.pending[i+1:]
+		m.observeLine(line, at)
+	}
+}
+
+// observeLine handles one complete SSE line.
+func (m *StreamMonitor) observeLine(line []byte, at time.Time) {
+	line = bytes.TrimSuffix(line, []byte("\r"))
+	if !bytes.HasPrefix(line, []byte("data:")) {
+		return
+	}
+	payload := bytes.TrimSpace(line[len("data:"):])
+	if len(payload) == 0 {
+		return
+	}
+	done := bytes.Equal(payload, []byte("[DONE]"))
+	known := m.dialect.Known()
+	if known && !done && payload[0] == '{' {
+		if recognizedDataEvent(m.dialect, payload) {
+			m.observed = true
+		}
+		if reason := ParseFinish(payload); reason != "" {
+			m.pendingReason = NormalizeFinishReason(reason)
+		}
+		if ev := ParseTerminal(m.dialect, payload, false); ev.Kind != TerminalNone {
+			m.terminal = ev.Kind
+			if ev.Reason != "" {
+				m.terminalReason = ev.Reason
+			} else {
+				m.terminalReason = m.pendingReason
+			}
+		}
+		if !m.usageReported && UsageEvidence(payload) {
+			m.usageReported = true
+		}
+	} else if known && done {
+		ev := ParseTerminal(m.dialect, nil, true)
+		if ev.Kind != TerminalNone {
+			m.terminal = ev.Kind
+			m.terminalReason = m.pendingReason
+		}
+		m.observed = true
+	}
+	if delta := ParseStreamDelta(payload); known && delta.Chars > 0 {
+		ms := at.Sub(m.start).Milliseconds()
+		if ms < 0 {
+			ms = 0
+		}
+		if m.emissions == 0 {
+			m.firstMS = ms
+		}
+		m.lastMS = ms
+		m.emissions++
+	}
+}
+
+// recognizedDataEvent reports whether an SSE data payload looks like a frame
+// of its dialect rather than a keep-alive or foreign object.
+func recognizedDataEvent(d Dialect, payload []byte) bool {
+	switch d {
+	case DialectChat:
+		return bytes.Contains(payload, []byte(`"choices"`)) ||
+			bytes.Contains(payload, []byte(`"object"`)) ||
+			bytes.Contains(payload, []byte(`"usage"`)) ||
+			bytes.Contains(payload, []byte(`"error"`))
+	case DialectResponses:
+		return bytes.Contains(payload, []byte(`"type"`)) ||
+			bytes.Contains(payload, []byte(`"response"`))
+	case DialectAnthropic:
+		return bytes.Contains(payload, []byte(`"type"`))
+	}
+	return false
+}
+
+// Dialect returns the grammar the monitor was created for.
+func (m *StreamMonitor) Dialect() Dialect { return m.dialect }
+
+// Observed reports at least one recognized dialect data event.
+func (m *StreamMonitor) Observed() bool { return m.observed }
+
+// Terminal reports protocol completion evidence.
+func (m *StreamMonitor) Terminal() bool { return m.terminal == TerminalComplete }
+
+// TerminalFailed reports an explicit provider failure frame.
+func (m *StreamMonitor) TerminalFailed() bool { return m.terminal == TerminalFailure }
+
+// TerminalReason returns the bounded terminal reason, empty when none.
+func (m *StreamMonitor) TerminalReason() string { return m.terminalReason }
+
+// UsageReported reports a recognized usage object with numeric token
+// evidence, an explicit zero included.
+func (m *StreamMonitor) UsageReported() bool { return m.usageReported }
+
+// FirstTokenMS returns the verified first-token elapsed time, nil when no
+// qualifying generated-content emission was observed. A measured zero is a
+// real observation.
+func (m *StreamMonitor) FirstTokenMS() *int64 {
+	if m.emissions == 0 {
+		return nil
+	}
+	ms := m.firstMS
+	return &ms
+}
+
+// GenerationMS returns the elapsed time between the first and last qualifying
+// emissions. It requires at least two emissions and may be zero.
+func (m *StreamMonitor) GenerationMS() *int64 {
+	if m.emissions < 2 {
+		return nil
+	}
+	ms := m.lastMS - m.firstMS
+	if ms < 0 {
+		ms = 0
+	}
+	return &ms
+}
+
 const (
 	// StreamSampleInterval is the raw ring cadence: at most one persisted
 	// (t_ms, out_tokens) point per this interval, so a long stream is a
@@ -291,7 +499,7 @@ func ParseStreamDelta(raw []byte) StreamDelta {
 		} `json:"item"`
 		OutputIndex *int `json:"output_index"`
 		Index       *int `json:"index"`
-		Choices []struct {
+		Choices     []struct {
 			Delta struct {
 				Content          string `json:"content"`
 				ReasoningContent string `json:"reasoning_content"`

@@ -101,3 +101,83 @@ func ParseUsage(raw []byte) (Tokens, bool) {
 	}
 	return Tokens{}, false
 }
+
+// usageEvidence mirrors rawUsage with presence, so an explicit zero can be
+// told apart from an omitted field: v7 usage_state is "reported" only when at
+// least one numeric count actually arrived.
+type usageEvidence struct {
+	PromptTokens        *float64 `json:"prompt_tokens"`
+	CompletionTokens    *float64 `json:"completion_tokens"`
+	InputTokens         *float64 `json:"input_tokens"`
+	OutputTokens        *float64 `json:"output_tokens"`
+	CacheReadTokens     *float64 `json:"cache_read_input_tokens"`
+	CacheCreationTokens *float64 `json:"cache_creation_input_tokens"`
+	PromptDetails       *struct {
+		CachedTokens *float64 `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+	InputDetails *struct {
+		CachedTokens *float64 `json:"cached_tokens"`
+	} `json:"input_tokens_details"`
+	CompletionDetails *struct {
+		ReasoningTokens *float64 `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
+	OutputDetails *struct {
+		ReasoningTokens *float64 `json:"reasoning_tokens"`
+	} `json:"output_tokens_details"`
+}
+
+// present reports at least one numeric token field.
+func (u *usageEvidence) present() bool {
+	if u == nil {
+		return false
+	}
+	if u.PromptTokens != nil || u.CompletionTokens != nil ||
+		u.InputTokens != nil || u.OutputTokens != nil ||
+		u.CacheReadTokens != nil || u.CacheCreationTokens != nil {
+		return true
+	}
+	if u.PromptDetails != nil && u.PromptDetails.CachedTokens != nil {
+		return true
+	}
+	if u.InputDetails != nil && u.InputDetails.CachedTokens != nil {
+		return true
+	}
+	if u.CompletionDetails != nil && u.CompletionDetails.ReasoningTokens != nil {
+		return true
+	}
+	if u.OutputDetails != nil && u.OutputDetails.ReasoningTokens != nil {
+		return true
+	}
+	return false
+}
+
+// UsageEvidence reports whether raw carries a recognized usage object with at
+// least one numeric token count. An explicit 0 counts: the provider said
+// "zero", which is an observation, not missing data.
+func UsageEvidence(raw []byte) bool {
+	if !bytes.Contains(raw, []byte("usage")) {
+		return false
+	}
+	var shapes struct {
+		Usage    *usageEvidence `json:"usage"`
+		Response *struct {
+			Usage *usageEvidence `json:"usage"`
+		} `json:"response"`
+		Message *struct {
+			Usage *usageEvidence `json:"usage"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &shapes); err != nil {
+		return false
+	}
+	if shapes.Usage.present() {
+		return true
+	}
+	if shapes.Response != nil && shapes.Response.Usage.present() {
+		return true
+	}
+	if shapes.Message != nil && shapes.Message.Usage.present() {
+		return true
+	}
+	return false
+}

@@ -9,6 +9,14 @@ import (
 )
 
 // Event is one served request.
+//
+// v7 adds stable identity and outcome evidence. RequestID is the
+// server-minted correlation id; EventID is the identity the live feed, the
+// SSE cursor and the database agree on (the same request id for v7 rows,
+// "db_<rowid>" for legacy rows). FirstTokenMS/GenerationMS are verified relay
+// measurements and nil when the reply was not a supported SSE dialect.
+// AttemptCount is the number of real pool executions and nil for rows that
+// never reached the pool (and for WebSocket connections).
 type Event struct {
 	Time      time.Time `json:"time"`
 	AccountID string    `json:"account_id"`
@@ -19,23 +27,45 @@ type Event struct {
 	Stream    bool      `json:"stream"`
 	Status    int       `json:"status"`
 	LatencyMS int64     `json:"latency_ms"`
-	TTFTMS    int64     `json:"ttft_ms"` // time to first byte streamed to the client
-	InputTok  int64     `json:"input_tokens"`
-	OutputTok int64     `json:"output_tokens"`
-	TotalTok  int64     `json:"total_tokens"`
-	CachedTok int64     `json:"cached_tokens"`
+	// TTFTMS is the deprecated pre-v7 measurement. Nothing writes it any
+	// more; compatibility reads alias FirstTokenMS into it.
+	TTFTMS    int64 `json:"ttft_ms"`
+	InputTok  int64 `json:"input_tokens"`
+	OutputTok int64 `json:"output_tokens"`
+	TotalTok  int64 `json:"total_tokens"`
+	CachedTok int64 `json:"cached_tokens"`
 	// Deep capture (v2 schema): the rest of what the relay sees.
 	ReasoningTok  int64  `json:"reasoning_tokens,omitempty"`
 	CacheWriteTok int64  `json:"cache_write_tokens,omitempty"`
 	Finish        string `json:"finish,omitempty"` // stop|length|tool_calls|...
-	BytesIn       int64  `json:"bytes_in,omitempty"`
-	BytesOut      int64  `json:"bytes_out,omitempty"`
-	Attempts      int    `json:"attempts,omitempty"` // pool failover attempts (1 = clean)
-	Session       string `json:"session,omitempty"`  // affinity/session key
-	UserAgent     string `json:"user_agent,omitempty"`
-	Effort        string `json:"effort,omitempty"` // requested reasoning effort
-	ErrorKind     string `json:"error_kind,omitempty"` // transient|quota|auth|client|unknown
-	Error         string `json:"error,omitempty"`
+	// BytesIn/BytesOut are legacy read-only fields: v7 records no raw byte
+	// counts in usage rows (the relay logs them separately).
+	BytesIn  int64 `json:"bytes_in,omitempty"`
+	BytesOut int64 `json:"bytes_out,omitempty"`
+	// Attempts is the deprecated pre-v7 attempt count. v7 rows carry
+	// AttemptCount instead and compatibility reads alias it here.
+	Attempts int `json:"attempts,omitempty"`
+	// Session and UserAgent are legacy read-only fields. v7 scrubs them on
+	// migration and never records new values: neither is content-free.
+	Session   string `json:"session,omitempty"` // affinity/session key
+	UserAgent string `json:"user_agent,omitempty"`
+	Effort    string `json:"effort,omitempty"`     // requested reasoning effort
+	ErrorKind string `json:"error_kind,omitempty"` // transient|quota|auth|client|unknown
+	// Error is bounded fixed text (see ErrorMessage) or empty. Raw upstream
+	// error strings are never stored.
+	Error string `json:"error,omitempty"`
+
+	// v7 identity and outcome evidence.
+	RequestID string `json:"request_id,omitempty"`
+	EventID   string `json:"event_id,omitempty"`
+	// AttemptCount, FirstTokenMS and GenerationMS are explicitly nullable:
+	// null means "not measured", not zero.
+	AttemptCount *int   `json:"attempt_count"`
+	FirstTokenMS *int64 `json:"first_token_ms"`
+	GenerationMS *int64 `json:"generation_ms"`
+	UsageState   string `json:"usage_state,omitempty"` // reported|unknown|not_applicable
+	Outcome      string `json:"outcome,omitempty"`     // ok|error|cancelled|rejected|interrupted
+	ErrorCode    string `json:"error_code,omitempty"`
 
 	// Streaming quality (v6): gaps between token-bearing observations,
 	// stall count and median throughput. All zero for non-streamed replies.
@@ -45,8 +75,9 @@ type Event struct {
 	TPSP50   float64 `json:"tps_p50,omitempty"`
 
 	// Tool calls (v6): total calls and deduped names. Arguments and any
-	// other content are never captured. Samples holds the raw streaming
-	// curve for the stream_samples ring; it is not part of the event feed.
+	// other content are never captured. Samples is the legacy raw streaming
+	// curve: v7 no longer persists it, and the field stays only so old
+	// callers keep compiling.
 	ToolCalls int            `json:"tool_calls,omitempty"`
 	Tools     []ToolUse      `json:"tools,omitempty"`
 	Samples   []StreamSample `json:"-"`

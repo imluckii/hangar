@@ -2,6 +2,8 @@ package usage
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -233,5 +235,139 @@ func TestParseUsage(t *testing.T) {
 				t.Errorf("ParseUsage = %+v ok=%v, want %+v ok=%v", got, ok, tc.want, tc.ok)
 			}
 		})
+	}
+}
+
+// v7 normalizes impossible counts and timings exactly once, before the queue,
+// records the correction in StoreStats, and stores only fixed error text.
+func TestV7NormalizationOnce(t *testing.T) {
+	s := openStore(t, Options{})
+	base := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+	first := int64(500)
+	gen := int64(10)
+	s.Record(Event{
+		Time: base, AccountID: "a", Provider: "codex", Model: "m", Status: 401,
+		ErrorKind: "auth", Error: "bearer sk-secret leaked",
+		InputTok: -5, OutputTok: 10, CachedTok: 8, CacheWriteTok: 20,
+		ReasoningTok: 99, LatencyMS: -1, FirstTokenMS: &first, GenerationMS: &gen,
+	})
+	s.FlushNow()
+
+	got, err := s.Recent(context.Background(), 5)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("recent = %+v err=%v", got, err)
+	}
+	e := got[0]
+	if e.InputTok != 0 || e.CachedTok != 0 || e.CacheWriteTok != 0 ||
+		e.ReasoningTok != 10 || e.TotalTok != 10 {
+		t.Errorf("normalized counts = %+v", e)
+	}
+	if e.LatencyMS != 0 || e.FirstTokenMS != nil || e.GenerationMS != nil {
+		t.Errorf("normalized timing = latency %d first %v gen %v", e.LatencyMS, e.FirstTokenMS, e.GenerationMS)
+	}
+	if e.ErrorCode != CodeInvalidKey || e.Error != ErrorMessage(CodeInvalidKey) {
+		t.Errorf("error = %q/%q", e.ErrorCode, e.Error)
+	}
+	if stats := s.Stats(); stats.NormalizedEvents != 1 {
+		t.Errorf("normalized_events = %d, want 1", stats.NormalizedEvents)
+	}
+
+	// A second normalization pass is a no-op and does not count twice.
+	raw := Event{InputTok: -1, OutputTok: 2}
+	if !normalizeEvent(&raw) {
+		t.Fatal("first pass reported no correction")
+	}
+	if normalizeEvent(&raw) {
+		t.Error("second pass re-normalized an already corrected event")
+	}
+}
+
+// New rows use request_id as identity; legacy rows fall back to the row id so
+// same-millisecond events never collide.
+func TestV7EventIdentity(t *testing.T) {
+	s := openStore(t, Options{})
+	base := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+	s.Record(Event{Time: base, RequestID: "req_aaaa", Status: 200})
+	s.Record(Event{Time: base, RequestID: "req_bbbb", Status: 200})
+	if _, err := s.db.Exec(`INSERT INTO requests (ts, status) VALUES (?,?)`, base.UnixMilli(), 200); err != nil {
+		t.Fatal(err)
+	}
+	s.FlushNow()
+	got, err := s.Recent(context.Background(), 10)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("recent = %+v err=%v", got, err)
+	}
+	seen := map[string]bool{}
+	for _, e := range got {
+		if e.EventID == "" || seen[e.EventID] {
+			t.Errorf("identity = %q, seen %v", e.EventID, seen)
+		}
+		seen[e.EventID] = true
+	}
+	if !seen["req_aaaa"] || !seen["req_bbbb"] {
+		t.Errorf("request identities = %v", seen)
+	}
+	found := false
+	for id := range seen {
+		if len(id) > 3 && id[:3] == "db_" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no db_<rowid> legacy identity in %v", seen)
+	}
+}
+
+// The insight rollup hooks run inside the batch transaction: they see the
+// rows about to commit, and an error aborts the whole batch.
+func TestInsightRollupHookAtomicity(t *testing.T) {
+	t.Cleanup(func() { RegisterInsightRollups(InsightRollupHooks{}) })
+	var updates int
+	RegisterInsightRollups(InsightRollupHooks{
+		Update: func(ctx context.Context, tx *sql.Tx, events []Event, now time.Time, retention time.Duration) error {
+			updates++
+			var n int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM requests`).Scan(&n); err != nil {
+				return err
+			}
+			if n != len(events) {
+				t.Errorf("hook saw %d committed rows for %d events", n, len(events))
+			}
+			return nil
+		},
+	})
+	s := openStore(t, Options{})
+	base := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+	s.Record(Event{Time: base, AccountID: "a", Status: 200, InputTok: 1})
+	s.FlushNow()
+	if updates == 0 {
+		t.Fatal("update hook never ran")
+	}
+	var rows int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM requests WHERE account = 'a'`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Fatalf("rows = %d, want 1", rows)
+	}
+
+	RegisterInsightRollups(InsightRollupHooks{
+		Update: func(_ context.Context, _ *sql.Tx, events []Event, _ time.Time, _ time.Duration) error {
+			for _, e := range events {
+				if e.AccountID == "b" {
+					return errors.New("injected rollup failure")
+				}
+			}
+			return nil
+		},
+	})
+	if err := s.insertBatch([]Event{{Time: base.Add(time.Minute), AccountID: "b", Status: 200}}); err == nil {
+		t.Fatal("batch committed despite hook failure")
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM requests WHERE account = 'b'`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Errorf("rows = %d after hook failure, want 0 (transaction aborted)", rows)
 	}
 }
