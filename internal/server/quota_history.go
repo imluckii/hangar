@@ -99,6 +99,7 @@ func windowSnapsFromCapture(accountID, providerID string, snap *provider.RateLim
 	for _, w := range wins {
 		out = append(out, usage.QuotaWindowSnapshot{
 			TS:            ts,
+			CapturedAt:    ts,
 			AccountID:     accountID,
 			Provider:      providerID,
 			Key:           w.Key,
@@ -161,6 +162,10 @@ func quotaWindowSnapshots(report *quotaReport, observedAt time.Time) []usage.Quo
 	if observedAt.IsZero() {
 		observedAt = report.CapturedAt
 	}
+	capturedAt := report.CapturedAt
+	if capturedAt.IsZero() {
+		capturedAt = observedAt
+	}
 	out := make([]usage.QuotaWindowSnapshot, 0, len(report.Windows))
 	for _, w := range report.Windows {
 		if w.Key == "" {
@@ -172,6 +177,7 @@ func quotaWindowSnapshots(report *quotaReport, observedAt time.Time) []usage.Quo
 		}
 		out = append(out, usage.QuotaWindowSnapshot{
 			TS:            observedAt,
+			CapturedAt:    capturedAt,
 			AccountID:     report.AccountID,
 			Provider:      report.Provider,
 			Key:           w.Key,

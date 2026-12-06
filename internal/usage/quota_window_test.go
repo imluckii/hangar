@@ -130,7 +130,8 @@ func TestQuotaWindowDedupAndHeartbeat(t *testing.T) {
 }
 
 // A v4 database (before polled window history) upgrades in place: the table
-// appears, the version lands at 5, and no existing quota snapshot is touched.
+// appears, the store reaches the current schema version, and no existing
+// quota snapshot is touched.
 func TestQuotaWindowsMigrationFromV4(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.db")
 	s := openAt(t, path, Options{})
@@ -147,8 +148,8 @@ func TestQuotaWindowsMigrationFromV4(t *testing.T) {
 
 	s = openAt(t, path, Options{})
 	defer s.Close()
-	if v := userVersionOf(t, s); v != 5 {
-		t.Fatalf("user_version = %d, want 6", v)
+	if v := userVersionOf(t, s); v != schemaVersionV7 {
+		t.Fatalf("user_version = %d, want %d", v, schemaVersionV7)
 	}
 	// The migrated table accepts a window row.
 	s.RecordQuotaWindows([]QuotaWindowSnapshot{{TS: time.Now(), AccountID: "gd",
