@@ -380,8 +380,10 @@ export default function InsightsView({
   const failedCard = (what: string, s: ReadState<unknown>, onRetry: () => void, shorten = false) => (
     <div className="card fail ins-fail" data-failed role="status">
       <Glyph name="alert" />
+      {/* the engine's message is quoted as it came, lower case and all: a
+          colon, not a full stop, is what reads before it */}
       <span className="min-w-0">
-        Couldn’t load {what}. {s.error ?? OFFLINE}
+        Couldn’t load {what}: {s.error ?? OFFLINE}
       </span>
       {shorten && (
         <button type="button" className="ins-action" onClick={readDay}>
@@ -438,7 +440,7 @@ export default function InsightsView({
       {outage ? (
         <div className="card fail ins-fail ins-outage" data-failed role="status">
           <Glyph name="alert" />
-          <span className="min-w-0">Couldn’t load Insights. {sS.error ?? pS.error ?? OFFLINE}</span>
+          <span className="min-w-0">Couldn’t load Insights: {sS.error ?? pS.error ?? OFFLINE}</span>
           {longer && (
             <button type="button" className="ins-action" onClick={readDay}>
               Read last 24 hours
