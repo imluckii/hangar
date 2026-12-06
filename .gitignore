@@ -1,9 +1,16 @@
-# runtime state - config.yaml is the truth but holds secrets, never commit it
-config.yaml
+# runtime state - config.yaml is the truth but holds secrets, never commit it.
+# internal/config writes a backup plus dot-prefixed temp files beside it; ignore
+# every shape so a checkpoint or scratch commit can never capture credentials.
+/config.yaml
+/config.yaml.bak
+/config.yaml.tmp-*
+/.config.yaml.tmp-*
+/.config.yaml.bak.tmp-*
+/data/
+/.work/
 .admin-secret
 .fleet-key
 .usage-source-key
-data/
 *.local.yaml
 
 # build output (anchored to repo root so cmd/hangar/ stays tracked)
