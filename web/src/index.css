@@ -2809,7 +2809,7 @@
      response time, the status, and the button that opens a failure's
      details */
   .feed-cols {
-    grid-template-columns: 56px minmax(0, 2fr) minmax(0, 1.1fr) minmax(0, 1.1fr) 76px 120px 88px minmax(120px, auto) 44px;
+    grid-template-columns: 64px minmax(0, 2fr) minmax(0, 1.1fr) minmax(0, 1.1fr) 92px 120px 88px minmax(120px, auto) 44px;
     gap: 12px;
     align-items: center;
   }
@@ -2830,7 +2830,11 @@
   .ledger-head > span:not(:first-child) {
     text-align: right;
   }
+  /* the row is one line, and under it, while it is open, the failure's
+     details: one per line, so neither squeezes the other */
   .row.ledger-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
     min-height: 40px;
     padding-top: 2px;
     padding-bottom: 2px;
@@ -3049,6 +3053,7 @@
   .feed-cols > .feed-num,
   .ledger-head > .feed-num {
     text-align: right;
+    white-space: nowrap;
   }
   .feed-cols > .feed-status {
     justify-self: end;
@@ -3121,6 +3126,7 @@
   }
   /* the details, under either idiom: a quiet filled block inside the row */
   .ledger-detail {
+    flex: 0 0 100%;
     width: 100%;
     min-width: 0;
     margin: 2px 0 6px;

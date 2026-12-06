@@ -171,6 +171,9 @@ test("a row with no class and no code is worded from its status, then gives up",
   assert.equal(failureReason(row({ status: 200, outcome: "error" })), "The request failed (200)");
   // no category applies: the caller words this as details unavailable
   assert.equal(failureReason(row({ status: 200 })), null);
+  // the engine's "unknown" class is no class: a passing status then has no category either
+  assert.equal(failureReason(row({ status: 200, error_kind: "unknown" })), null);
+  assert.equal(failureReason(row({ status: 502, error_kind: "unknown" })), "The upstream failed (502)");
   // a code outside the fixed list is no code: the class words it instead
   assert.equal(failureReason(row({ status: 418, error_kind: "auth", error_code: "some_new_code" })), "The account was refused (418)");
 });

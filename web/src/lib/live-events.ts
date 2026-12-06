@@ -270,7 +270,8 @@ export function failureReason(e: LiveEvent): string | null {
   if (e.status === 429) return `Rate limited (${e.status})`;
   if (e.status >= 500) return `The upstream failed (${e.status})`;
   if (e.status >= 400) return `Rejected (${e.status})`;
-  if (kind || e.outcome === "error") return `The request failed (${e.status})`;
+  // "unknown" is the engine's word for no class at all: no category applies
+  if ((kind && kind !== "unknown") || e.outcome === "error") return `The request failed (${e.status})`;
   return null;
 }
 

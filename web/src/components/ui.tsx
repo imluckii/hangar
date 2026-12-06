@@ -920,6 +920,9 @@ export function MenuButton({
     if (canAnimate(card)) {
       card.animate([{ transform: pose }, { transform: "none" }], { duration: 260, easing: SNAPPY });
     }
+    // turned around from the keyboard (Escape, then Enter at once): the
+    // focus goes back in with the card, where a fresh opening puts it
+    if (keyboard.current) land();
   };
 
   /** The card's items that can take the focus. */
