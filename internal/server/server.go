@@ -17,8 +17,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -149,6 +152,22 @@ type Server struct {
 	t3Synced string
 	// The OpenCode worker serializes writes and coalesces catalog/reload events.
 	opencodeWake chan string
+
+	// Rejection log throttle: the first invalid-key/key-throttle refusal in
+	// each one-second interval is a WARN, repeats are DEBUG with a
+	// suppression count on the next WARN (logging contract).
+	rejectMu         sync.Mutex
+	rejections       map[string]time.Time
+	rejectSuppressed map[string]int
+
+	// rootCtx is the parent of every request context. Cancelling it with
+	// errServerShutdown is how a forced drain interrupts streaming replies
+	// and websocket relays without guessing at connections.
+	rootCtx    context.Context
+	cancelRoot context.CancelCauseFunc
+
+	// wsWG joins websocket handlers before the usage store closes.
+	wsWG sync.WaitGroup
 }
 
 // New builds the server (an http.Handler).
@@ -169,9 +188,8 @@ func New(opts Options) *Server {
 		opts.AdminSessions = auth.NewSessionStore(24 * time.Hour)
 	}
 	s := &Server{
-		cfg:            opts.Config,
-		pool:           opts.Pool,
-		providers:      opts.Providers,
+		cfg:  opts.Config,
+		pool: opts.Pool, providers: opts.Providers,
 		codexServes:    opts.CodexServesModel,
 		grokServes:     opts.GrokServesModel,
 		goServes:       opts.OpencodeGoServesModel,
@@ -195,6 +213,7 @@ func New(opts Options) *Server {
 		sseDone:        make(chan struct{}),
 		opencodeWake:   make(chan string, 1),
 	}
+	s.rootCtx, s.cancelRoot = context.WithCancelCause(context.Background())
 	// One store subscription feeds every feed connection (sequence ids +
 	// Last-Event-ID replay live in the hub).
 	if opts.UsageQuery != nil {
@@ -206,7 +225,9 @@ func New(opts Options) *Server {
 	mux.HandleFunc("GET /health", s.handleHealth)
 
 	// Proxy faces (consumer API key auth when keys are configured).
-	proxy := auth.ConsumerKeyAuth(s.keys)(http.HandlerFunc(s.handleProxy))
+	proxy := auth.ConsumerKeyAuthObserved(s.keys, func(r *http.Request, code string) {
+		s.rejectRequest(r, code)
+	})(http.HandlerFunc(s.handleProxy))
 	mux.Handle("GET /v1/models", xAPIKeyAuth(proxy))
 	mux.Handle("GET /models", xAPIKeyAuth(proxy))                  // codex CLI hits {base}/models directly
 	mux.Handle("GET /v1/t3-model-preferences", xAPIKeyAuth(proxy)) // the t3 picker payload, see t3_sync.go
@@ -255,17 +276,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
 }
 
-// Run serves on bind until ctx is done, then gracefully drains in-flight
-// requests (streams included). The caller decides the address (see
-// EffectiveBind for the first-run loopback rules).
+// shutdownDrainBudget is the graceful window for HTTP responses, upgraded
+// connections and the SSE feed to finish after the request root is
+// cancelled. E4 sets 5s; the data contract's 10s + 2s split is noted in the
+// build report as a conflict resolved in favour of this package's spec.
+const shutdownDrainBudget = 5 * time.Second
+
+// Run serves on bind until ctx is done, then drains active requests within
+// shutdownDrainBudget and closes whatever remains. The caller decides the
+// address (see EffectiveBind for the first-run loopback rules).
 func (s *Server) Run(ctx context.Context, bind string) error {
 	httpServer := &http.Server{
 		Addr:              bind,
 		Handler:           s.handler,
 		ReadHeaderTimeout: 30 * time.Second,
+		ReadTimeout:       60 * time.Second, // headers plus body
+		IdleTimeout:       90 * time.Second,
+		// WriteTimeout stays zero: a streaming reply lives until the client
+		// or the drain ends it, not on a fixed server deadline.
+		BaseContext: func(net.Listener) context.Context { return s.rootCtx },
 	}
 	// Shutdown does not cancel request contexts; SSE loops would otherwise
-	// hold the drain open for its full timeout.
+	// hold the drain open. The root cancel below covers streams and WS.
 	httpServer.RegisterOnShutdown(s.closeSSESubscribers)
 
 	if s.modelSync != nil {
@@ -309,13 +341,47 @@ func (s *Server) Run(ctx context.Context, bind string) error {
 		return err
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	stopStart := time.Now()
+	// Cancel every request context with a distinct cause: handlers and the
+	// usage event record "interrupted" instead of a client cancel.
+	s.cancelRoot(errServerShutdown)
+	s.closeSSESubscribers()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownDrainBudget)
 	defer cancel()
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		s.logger.Error("graceful shutdown failed", "error", err)
-		return err
+	shutdownErr := httpServer.Shutdown(shutdownCtx)
+	if shutdownErr != nil {
+		// Stragglers get force-closed; the close is what actually frees the
+		// listener and hijacked peers when the graceful window is gone.
+		if cerr := httpServer.Close(); cerr != nil {
+			s.logger.Error("server_stop_failed",
+				"outcome", "failed",
+				"duration_ms", time.Since(stopStart).Milliseconds())
+			return fmt.Errorf("server: shutdown: %w (force close: %v)", shutdownErr, cerr)
+		}
 	}
-	s.logger.Info("server stopped")
+
+	// Join websocket handlers before the caller closes the usage store. The
+	// remaining drain budget is the ceiling; an unbounded wait would hang a
+	// stop on a peer that never reads.
+	joined := make(chan struct{})
+	go func() {
+		s.wsWG.Wait()
+		close(joined)
+	}()
+	var joinTimedOut bool
+	select {
+	case <-joined:
+	case <-shutdownCtx.Done():
+		joinTimedOut = true
+	}
+
+	duration := time.Since(stopStart).Milliseconds()
+	if shutdownErr != nil || joinTimedOut {
+		s.logger.Warn("server_stopped", "outcome", "forced", "duration_ms", duration)
+	} else {
+		s.logger.Info("server_stopped", "outcome", "drained", "duration_ms", duration)
+	}
 	return nil
 }
 
@@ -502,14 +568,34 @@ type mergedModel struct {
 
 // modelsMergeRank is the collision precedence for the merged listing:
 // codex wins over claude, claude over grok, grok over opencode-go, then
-// zai, anything else last.
-var modelsMergeRank = map[string]int{"codex": 0, "claude": 1, "grok": 2, "opencode-go": 3, "zai": 4, "tinygrad": 5}
+// zai. Configured custom providers follow in sorted id order, so the order is
+// stable without compiling one provider identity into the ranking.
+var modelsMergeRank = map[string]int{"codex": 0, "claude": 1, "grok": 2, "opencode-go": 3, "zai": 4}
 
-func modelsRank(provider string) int {
+// modelsRank returns the merge precedence for provider under the current
+// config. Native providers keep their fixed order; custom providers sort
+// after them by id.
+func (s *Server) modelsRank(provider string) int {
 	if r, ok := modelsMergeRank[provider]; ok {
 		return r
 	}
-	return len(modelsMergeRank)
+	base := len(modelsMergeRank)
+	if cfg := s.cfg.Current(); cfg != nil {
+		custom := cfg.EffectiveCustomProviders()
+		if _, ok := custom[provider]; ok {
+			ids := make([]string, 0, len(custom))
+			for id := range custom {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			for i, id := range ids {
+				if id == provider {
+					return base + i
+				}
+			}
+		}
+	}
+	return base + 64 // unknown / unregistered: after every configured provider
 }
 
 // mergedModels lists models across every provider that has an account in
@@ -543,7 +629,7 @@ func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedM
 			continue
 		}
 		succeeded = true
-		rank := modelsRank(l.provider)
+		rank := s.modelsRank(l.provider)
 		for _, m := range l.models {
 			if m.ID == "" || vis.rowHidden(l.provider, m.ID) {
 				continue
@@ -622,7 +708,7 @@ func (s *Server) providerCatalog(ctx context.Context) ([]mergedModel, error) {
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Provider != out[j].Provider {
-			return modelsRank(out[i].Provider) < modelsRank(out[j].Provider)
+			return s.modelsRank(out[i].Provider) < s.modelsRank(out[j].Provider)
 		}
 		return out[i].ID < out[j].ID
 	})
@@ -651,6 +737,9 @@ func (s *Server) fetchModelCatalogs(ctx context.Context, cfg *config.Config, key
 	byProvider := map[string][]string{}
 	order := []string{}
 	for _, a := range cfg.EnabledAccounts() {
+		if !providerRoutable(cfg, a.Provider) {
+			continue // live eligibility flip is enforced before routing
+		}
 		if _, registered := s.providers[a.Provider]; !registered {
 			continue
 		}
@@ -665,7 +754,13 @@ func (s *Server) fetchModelCatalogs(ctx context.Context, cfg *config.Config, key
 		}
 		byProvider[a.Provider] = append(byProvider[a.Provider], a.ID)
 	}
-	sort.SliceStable(order, func(i, j int) bool { return modelsRank(order[i]) < modelsRank(order[j]) })
+	sort.SliceStable(order, func(i, j int) bool {
+		ri, rj := s.modelsRank(order[i]), s.modelsRank(order[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return order[i] < order[j]
+	})
 
 	listings := make([]providerListing, len(order))
 	var wg sync.WaitGroup
@@ -738,14 +833,38 @@ type modelVisibility struct {
 	qualified map[string]bool // "provider/id"
 }
 
-// newModelVisibility indexes one hidden-entries list.
-func newModelVisibility(entries []string) modelVisibility {
+// newModelVisibility indexes one hidden-entries list. The optional config
+// selects the shared selector grammar (recognized provider qualifiers and the
+// explicit */model global form); without one the legacy prefix split is kept
+// for callers that only hold raw entries.
+func newModelVisibility(entries []string, cfgs ...*config.Config) modelVisibility {
 	v := modelVisibility{
 		bare:      make(map[string]bool, len(entries)),
 		qualified: make(map[string]bool, len(entries)),
 	}
+	var cfg *config.Config
+	if len(cfgs) > 0 {
+		cfg = cfgs[0]
+	}
 	for _, entry := range entries {
-		if prov, id, ok := strings.Cut(entry, "/"); ok && prov != "" && id != "" {
+		if cfg != nil {
+			sel, err := cfg.ParseModelSelector(entry)
+			if err == nil {
+				if sel.Qualified() {
+					v.qualified[sel.Provider+"/"+sel.Model] = true
+				} else {
+					v.bare[sel.Model] = true
+				}
+				continue
+			}
+			// A malformed selector hides nothing it cannot name; keep the
+			// literal text as a bare id so a typo cannot silently redirect.
+			v.bare[strings.TrimSpace(entry)] = true
+			continue
+		}
+		if strings.HasPrefix(entry, "*/") {
+			v.bare[strings.TrimPrefix(entry, "*/")] = true
+		} else if prov, id, ok := strings.Cut(entry, "/"); ok && prov != "" && id != "" {
 			v.qualified[prov+"/"+id] = true
 		} else {
 			v.bare[entry] = true
@@ -758,11 +877,12 @@ func newModelVisibility(entries []string) modelVisibility {
 // The zero value hides nothing, so the common no-block config costs no
 // allocations.
 func (s *Server) modelVisibility() modelVisibility {
-	entries := s.cfg.Current().HiddenModels()
+	cfg := s.cfg.Current()
+	entries := cfg.HiddenModels()
 	if len(entries) == 0 {
 		return modelVisibility{}
 	}
-	return newModelVisibility(entries)
+	return newModelVisibility(entries, cfg)
 }
 
 // rowHidden reports whether one catalog row (provider, id) is hidden.
@@ -803,19 +923,33 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxProxyBody+1))
 	if err != nil {
+		s.rejectRequest(r, usage.CodeInvalidRequest)
 		writeError(w, http.StatusBadRequest, "failed to read request body", "invalid_request_error")
 		return
 	}
 	if len(body) > maxProxyBody {
+		s.rejectRequest(r, usage.CodeInvalidRequest)
 		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds %d MB limit", maxProxyBody>>20), "invalid_request_error")
 		return
 	}
 	if len(body) == 0 {
+		s.rejectRequest(r, usage.CodeInvalidRequest)
 		writeError(w, http.StatusBadRequest, "empty request body", "invalid_request_error")
 		return
 	}
 	probe := probeBody(body)
 	model, stream := probe.Model, probe.Stream
+	if t := telemetryFrom(r.Context()); t != nil {
+		t.prepare(model, stream, auth.KeyName(r))
+	}
+	if !stream {
+		// Upstream execution plus reading the body share one 120s deadline;
+		// streaming bodies stay governed by client and serve cancellation
+		// after the head is committed.
+		ctx, cancel := context.WithTimeout(r.Context(), nonStreamDeadline)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 
 	req := &provider.Request{
 		Face:   face,
@@ -830,17 +964,21 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	if scopeErr != "" {
 		if len(auth.KeyScope(r)) > 0 {
 			if s.writeModelScopeError(w, r, model) {
+				s.rejectRequest(r, usage.CodeModelOutOfScope)
 				return
 			}
+			s.rejectRequest(r, usage.CodeModelOutOfScope)
 			writeError(w, http.StatusNotFound, scopeErr, "invalid_request_error")
 			return
 		}
+		s.rejectRequest(r, usage.CodeNoAccounts)
 		writeError(w, http.StatusServiceUnavailable, scopeErr, "server_error")
 		return
 	}
 	var hidden bool
 	scope, hidden = s.visibleScope(model, scope)
 	if hidden {
+		s.rejectRequest(r, usage.CodeModelHidden)
 		writeError(w, http.StatusNotFound, fmt.Sprintf("model '%s' is hidden", model), "invalid_request_error")
 		return
 	}
@@ -865,11 +1003,11 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		BytesIn:   int64(len(body)),
 		Session:   sessionKey,
 		UserAgent: r.UserAgent(),
-		Attempts:  len(res.Attempts),
+		Attempts:  res.AttemptCount,
 		Effort:    probe.requestEffort(),
 	}
-	if ev.Attempts < 1 {
-		ev.Attempts = 1
+	if t := telemetryFrom(r.Context()); t != nil {
+		t.setAttempts(res.AttemptCount)
 	}
 	if err != nil {
 		// A caller who walked away is not an upstream error: the pool's
@@ -879,14 +1017,14 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 			ev.ErrorKind = "cancel"
 			ev.Error = "client canceled"
 			ev.LatencyMS = time.Since(started).Milliseconds()
-			s.usage.Record(ev)
+			s.recordEvent(r, ev, false)
 			return
 		}
 		ev.Status = errorStatus(err)
 		ev.ErrorKind = provider.Classify(err).String()
 		ev.Error = err.Error()
 		ev.LatencyMS = time.Since(started).Milliseconds()
-		s.usage.Record(ev)
+		s.recordEvent(r, ev, false)
 		// A 4xx the provider answered itself can name the model's context
 		// window ("prompt has N tokens, but the model context is M"); the
 		// next catalog read publishes it. See context_window.go.
@@ -924,17 +1062,24 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	switch {
 	case stats.cancelled:
 		ev.Status, ev.Error, ev.ErrorKind = statusClientClosed, "client canceled", "cancel"
+		if t := telemetryFrom(r.Context()); t != nil {
+			if cause := shutdownCause(r.Context()); cause != nil && errors.Is(cause, errServerShutdown) {
+				t.markShutdown()
+			} else {
+				t.markCancelled()
+			}
+		}
 	case stats.err != nil:
 		ev.Error, ev.ErrorKind = stats.err.Error(), "stream"
 		s.pool.Report(res.Account.ID, stats.err)
 	}
-	s.usage.Record(ev)
+	s.recordEvent(r, ev, stats.usageSeen)
 }
 
 // completionScope resolves which account ids may serve one proxy request
 // (the pool itself is model-blind). Scoped keys admit only their catalog
 // models. Unrestricted keys retain existing chat ownership rules, while
-// /v1/responses uses codex unless the native Grok catalog owns the model.
+// /v1/responses uses codex unless a capable native catalog owns the model.
 func (s *Server) completionScope(r *http.Request, face provider.Face, model string) ([]string, string) {
 	keyScope := auth.KeyScope(r)
 	if model == "" {
@@ -945,50 +1090,188 @@ func (s *Server) completionScope(r *http.Request, face provider.Face, model stri
 	}
 	switch face {
 	case provider.FaceResponses:
-		if pref := s.preferredChatProvider(r.Context(), model); pref == "grok" || pref == "opencode-go" || pref == "zai" || pref == "tinygrad" {
-			return s.providerScope(pref, keyScope, "no account available")
+		if pref := s.preferredChatProvider(r.Context(), model); pref != "" && s.faceCapable(pref, face) {
+			return s.scopeForProvider(r.Context(), pref, face, model, keyScope)
 		}
 		return s.providerScope("codex", keyScope,
 			"no codex account is available for the /v1/responses face; run `hangar login codex` to add one")
 	case provider.FaceChatCompletions:
 		if pref := s.preferredChatProvider(r.Context(), model); pref != "" {
-			return s.providerScope(pref, keyScope, fmt.Sprintf(
-				"no %s account is available for model %q; add one (`hangar login %s`)",
-				pref, model, pref))
+			return s.scopeForProvider(r.Context(), pref, face, model, keyScope)
+		}
+		// Nothing proved ownership. Custom accounts are never a model-blind
+		// fallback: a stale or failed catalog must not execute unclaimed
+		// traffic. Built-ins keep their historical unscoped behavior.
+		if ids, err := s.builtinOnlyScope(keyScope); len(ids) > 0 || err != "" {
+			return ids, err
 		}
 	}
 	return keyScope, ""
+}
+
+// builtinOnlyScope is the model-blind fallback scope for a chat request no
+// catalog claimed: every enabled built-in account, never a custom one. It
+// returns an empty result plus no error when no custom providers exist, so
+// the historical unscoped behavior is unchanged.
+func (s *Server) builtinOnlyScope(keyScope []string) ([]string, string) {
+	cfg := s.cfg.Current()
+	hasCustom := false
+	for _, a := range cfg.EnabledAccounts() {
+		if !isBuiltinProvider(a.Provider) {
+			hasCustom = true
+			break
+		}
+	}
+	if !hasCustom {
+		return nil, ""
+	}
+	var ids []string
+	for _, a := range cfg.EnabledAccounts() {
+		if len(keyScope) > 0 && !slices.Contains(keyScope, a.ID) {
+			continue
+		}
+		if !isBuiltinProvider(a.Provider) || !providerRoutable(cfg, a.Provider) {
+			continue
+		}
+		ids = append(ids, a.ID)
+	}
+	if len(ids) == 0 {
+		return nil, "the requested model is not served by an active provider; add or resume an account in the panel (hangar login --help)"
+	}
+	return ids, ""
+}
+
+// scopeForProvider narrows routing to one owning provider for face. Custom
+// providers are proven per account: a catalog cache entry belonging to one
+// key scope must never authorize another account.
+func (s *Server) scopeForProvider(ctx context.Context, name string, face provider.Face, model string, keyScope []string) ([]string, string) {
+	if !s.faceCapable(name, face) {
+		return nil, fmt.Sprintf("provider %q cannot serve this API face", name)
+	}
+	if isBuiltinProvider(name) {
+		return s.providerScope(name, keyScope, fmt.Sprintf(
+			"no %s account is available for model %q; add one (`hangar login %s`)", name, model, name))
+	}
+	ids := s.customScopeAccounts(ctx, name, face, model, keyScope)
+	if len(ids) == 0 {
+		return nil, fmt.Sprintf("no %s account whose own catalog serves model %q", name, model)
+	}
+	return ids, ""
 }
 
 // scopedCompletionScope only admits models listed by an account the key
 // can use. Unknown or inaccessible models never reach an executor, even
 // when an ownership lookup fails or another provider could accept them.
 func (s *Server) scopedCompletionScope(r *http.Request, face provider.Face, model string, keyScope []string) ([]string, string) {
-	var owners []string
 	vis := s.modelVisibility()
+	owners := map[string]bool{}
 	for _, listing := range s.fetchProviderModels(r.Context(), keyScope) {
-		if listing.err != nil || vis.rowHidden(listing.provider, model) || (face == provider.FaceResponses && listing.provider != "codex" && listing.provider != "grok" && listing.provider != "opencode-go" && listing.provider != "zai" && listing.provider != "tinygrad") {
+		if listing.err != nil || vis.rowHidden(listing.provider, model) ||
+			!s.faceCapable(listing.provider, face) || !isBuiltinProvider(listing.provider) {
+			// Custom ownership is never taken from a shared listing (one
+			// account's catalog cannot prove another account's membership).
 			continue
 		}
 		for _, m := range listing.models {
 			if m.ID == model {
-				owners = append(owners, listing.provider)
+				owners[listing.provider] = true
 				break
 			}
 		}
 	}
-	if len(owners) == 0 {
-		return nil, fmt.Sprintf("model %q is not available within this API key's account scope", model)
-	}
-	// Keep chat ownership precedence among allowed, visible providers.
-	pref := owners[0]
-	for _, name := range []string{"codex", "claude", "grok", "opencode-go", "zai", "tinygrad"} {
-		if slices.Contains(owners, name) {
-			pref = name
-			break
+	for _, name := range completionPreference(face) {
+		if owners[name] {
+			return s.providerScope(name, keyScope, "no account available within this API key's account scope")
 		}
 	}
-	return s.providerScope(pref, keyScope, "no account available within this API key's account scope")
+	var ids []string
+	for _, name := range s.customProviderOrder() {
+		ids = append(ids, s.customScopeAccounts(r.Context(), name, face, model, keyScope)...)
+	}
+	if len(ids) > 0 {
+		return ids, ""
+	}
+	return nil, fmt.Sprintf("model %q is not available within this API key's account scope", model)
+}
+
+// completionPreference is the ownership precedence among built-ins for one
+// face. Messages prefers an anthropic-native owner; the OpenAI faces keep
+// codex first.
+func completionPreference(face provider.Face) []string {
+	if face == provider.FaceMessages {
+		return []string{"claude", "grok", "opencode-go", "codex", "zai"}
+	}
+	return []string{"codex", "claude", "grok", "opencode-go", "zai"}
+}
+
+// faceCapable reports whether a provider client can serve one client face.
+// Built-in OpenAI faces translate across dialects; custom clients pass chat
+// through and serve Responses only in the tinygrad chat-passthrough mode.
+// Custom Messages is refused locally instead of reaching an executor that
+// would reject it.
+func (s *Server) faceCapable(id string, face provider.Face) bool {
+	if isBuiltinProvider(id) {
+		if face == provider.FaceResponses {
+			return id != "claude"
+		}
+		return true
+	}
+	switch face {
+	case provider.FaceMessages:
+		return false
+	case provider.FaceResponses:
+		settings, ok := s.customSettings(id)
+		return ok && settings.ResponsesCompat == config.ResponsesCompatChatPassthru
+	}
+	return true
+}
+
+// customSettings returns the configured definition for a custom provider.
+func (s *Server) customSettings(id string) (config.CustomProvider, bool) {
+	if prov, ok := s.providers[id]; ok {
+		if withSettings, ok := prov.(interface {
+			Settings() config.CustomProvider
+		}); ok {
+			return withSettings.Settings(), true
+		}
+	}
+	settings, ok := s.cfg.Current().EffectiveCustomProviders()[id]
+	return settings, ok
+}
+
+// customProviderOrder lists configured custom providers in stable id order.
+func (s *Server) customProviderOrder() []string {
+	custom := s.cfg.Current().EffectiveCustomProviders()
+	ids := make([]string, 0, len(custom))
+	for id := range custom {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// customScopeAccounts returns the exact accounts of one custom provider that
+// may serve face+model: enabled, inside the key scope, registered, and with
+// their own fresh catalog proving the model. Two credentials of one provider
+// can hold disjoint catalogs, so this is always per account.
+func (s *Server) customScopeAccounts(ctx context.Context, name string, face provider.Face, model string, keyScope []string) []string {
+	cfg := s.cfg.Current()
+	if !providerRoutable(cfg, name) || !s.faceCapable(name, face) {
+		return nil
+	}
+	var ids []string
+	for _, a := range cfg.EnabledAccounts() {
+		if a.Provider != name {
+			continue
+		}
+		if len(keyScope) > 0 && !slices.Contains(keyScope, a.ID) {
+			continue
+		}
+		if s.customServes(ctx, a, model) {
+			ids = append(ids, a.ID)
+		}
+	}
+	return ids
 }
 
 // visibleScope excludes only accounts whose own provider row is hidden.
@@ -1001,8 +1284,13 @@ func (s *Server) visibleScope(model string, scope []string) ([]string, bool) {
 	}
 	var visible []string
 	filtered := false
-	for _, a := range s.cfg.Current().EnabledAccounts() {
+	cfg := s.cfg.Current()
+	for _, a := range cfg.EnabledAccounts() {
 		if len(scope) > 0 && !slices.Contains(scope, a.ID) {
+			continue
+		}
+		if !providerRoutable(cfg, a.Provider) {
+			filtered = true
 			continue
 		}
 		if vis.rowHidden(a.Provider, model) {
@@ -1017,11 +1305,45 @@ func (s *Server) visibleScope(model string, scope []string) ([]string, bool) {
 	return scope, false
 }
 
+// providerRoutable reports whether provider id may serve traffic under cfg.
+//
+// Boot registration (serve.go) builds only providers that pass the opt-in
+// eligibility matrix, so a registered provider is the normal activation
+// decision. This runtime gate covers the one case boot cannot: an operator
+// flipping a live config to enabled: false. That explicit false blocks
+// immediately. A nil flag (an old config, or a test that registers clients
+// directly) leaves the registered runtime in charge, and a configured custom
+// provider is routable once registered.
+func providerRoutable(cfg *config.Config, id string) bool {
+	if cfg == nil {
+		return false
+	}
+	if cfg.ProviderEnabled(id) {
+		return true
+	}
+	switch id {
+	case "claude":
+		return cfg.Providers.Claude.Enabled == nil
+	case "codex":
+		return cfg.Providers.Codex.Enabled == nil
+	case "grok":
+		return cfg.Providers.Grok.Enabled == nil
+	case "opencode-go":
+		return cfg.Providers.OpencodeGo.Enabled == nil
+	case "zai":
+		return cfg.Providers.Zai.Enabled == nil
+	}
+	return false
+}
+
 // providerScope narrows routing to one provider's enabled accounts,
 // intersected with the consumer key's account scope. The returned error
 // string explains an empty result (same shape as messagesScope).
 func (s *Server) providerScope(name string, keyScope []string, noAccountMsg string) ([]string, string) {
 	cfg := s.cfg.Current()
+	if !providerRoutable(cfg, name) {
+		return nil, noAccountMsg
+	}
 	var ids []string
 	for _, a := range cfg.EnabledAccounts() {
 		if a.Provider == name {
@@ -1055,17 +1377,18 @@ func (s *Server) preferredChatProvider(ctx context.Context, model string) string
 		return ""
 	}
 
+	cfg := s.cfg.Current()
 	vis := s.modelVisibility()
 
 	// Codex always keeps its own models, even when another provider lists
 	// the same id.
-	if s.codexServes != nil && s.codexServes(model) && !vis.rowHidden("codex", model) {
+	if providerRoutable(cfg, "codex") && s.codexServes != nil && s.codexServes(model) && !vis.rowHidden("codex", model) {
 		return "codex"
 	}
 
 	// The native Grok subscription wins over the opencode-go gateway for
 	// the same id, but only while a Grok account actually exists.
-	if s.grokServes != nil && s.providerHasAccounts("grok") && !vis.rowHidden("grok", model) {
+	if providerRoutable(cfg, "grok") && s.grokServes != nil && s.providerHasAccounts("grok") && !vis.rowHidden("grok", model) {
 		if owned, err := s.grokServes(ctx, model); err == nil && owned {
 			return "grok"
 		}
@@ -1075,28 +1398,88 @@ func (s *Server) preferredChatProvider(ctx context.Context, model string) string
 	// (glm-family ids), so a newly released plan model routes to zai
 	// instead of falling through to the model-blind pool and landing on
 	// codex. Only while a zai account actually exists.
-	if s.zaiServes != nil && s.providerHasAccounts("zai") && !vis.rowHidden("zai", model) {
+	if providerRoutable(cfg, "zai") && s.zaiServes != nil && s.providerHasAccounts("zai") && !vis.rowHidden("zai", model) {
 		if owned, err := s.zaiServes(ctx, model); err == nil && owned {
 			return "zai"
 		}
 	}
 
-	// The tiny corp LLM gateway claims whatever its native catalog lists
-	// (its GLM/Qwen ids), so its models route to tinygrad instead of
-	// falling through to the model-blind pool. Only while a tinygrad
-	// account actually exists.
-	if s.tinygradServes != nil && s.providerHasAccounts("tinygrad") && !vis.rowHidden("tinygrad", model) {
-		if owned, err := s.tinygradServes(ctx, model); err == nil && owned {
-			return "tinygrad"
-		}
-	}
-
-	if s.goServes != nil {
+	if providerRoutable(cfg, "opencode-go") && s.goServes != nil {
 		if owned, err := s.goServes(ctx, model); err == nil && owned {
 			return "opencode-go"
 		}
 	}
+	// Configured custom providers own their fresh catalog rows. A stale
+	// catalog never claims traffic (ServesModel reports the error).
+	if name := s.customClaims(ctx, model); name != "" {
+		return name
+	}
 	return ""
+}
+
+// customClaims returns the first configured custom provider (stable id order)
+// whose live credential catalog proves ownership of model.
+func (s *Server) customClaims(ctx context.Context, model string) string {
+	for _, name := range s.customProviderOrder() {
+		if len(s.customScopeAccounts(ctx, name, provider.FaceChatCompletions, model, nil)) > 0 {
+			return name
+		}
+	}
+	return ""
+}
+
+// customServes asks one custom account's provider client whether that
+// account's fresh catalog lists model.
+func (s *Server) customServes(ctx context.Context, a config.Account, model string) bool {
+	prov, ok := s.providers[a.Provider]
+	if !ok {
+		return false
+	}
+	serves, ok := prov.(interface {
+		ServesModel(context.Context, provider.Account, string) (bool, error)
+	})
+	if !ok {
+		return false
+	}
+	owned, err := serves.ServesModel(ctx, provider.Account{
+		ID:       a.ID,
+		Provider: a.Provider,
+		Label:    a.Label,
+		AuthFile: s.accountAuthFile(a),
+	}, model)
+	return err == nil && owned
+}
+
+// accountAuthFile resolves a configured account's auth file against the data
+// dir the way the pool does (as written, then under dataDir, then by base
+// name). It is only used for ownership probes outside the pool.
+func (s *Server) accountAuthFile(a config.Account) string {
+	if filepath.IsAbs(a.AuthFile) {
+		return a.AuthFile
+	}
+	dataDir := s.cfg.Current().DataDir
+	if _, err := os.Stat(a.AuthFile); err == nil {
+		return a.AuthFile
+	}
+	for _, c := range []string{
+		filepath.Join(dataDir, a.AuthFile),
+		filepath.Join(dataDir, filepath.Base(a.AuthFile)),
+	} {
+		if _, err := os.Stat(c); err == nil {
+			return c
+		}
+	}
+	return a.AuthFile
+}
+
+// isBuiltinProvider reports whether id is one of the release's first-class
+// subscription providers (as opposed to a config-owned custom provider).
+func isBuiltinProvider(id string) bool {
+	switch id {
+	case "claude", "codex", "grok", "opencode-go", "zai":
+		return true
+	}
+	return false
 }
 
 // providerHasAccounts reports whether at least one enabled account for the
@@ -1150,6 +1533,7 @@ type copyStats struct {
 	status    int
 	ttftMS    int64
 	tokens    usage.Tokens
+	usageSeen bool // a usage object with numeric counts was observed
 	finish    string
 	bytesOut  int64
 	err       error
@@ -1183,7 +1567,7 @@ func isClientCancel(r *http.Request, err error) bool {
 func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *provider.Response) (stats copyStats) {
 	stats = copyStats{status: resp.StatusCode}
 	header := w.Header()
-	provider.CopyHeaders(header, resp.Header)
+	copyUpstreamHeaders(header, resp.Header, requestIDFromContext(r.Context()))
 	if resp.ContentType != "" {
 		header.Set("Content-Type", resp.ContentType)
 	} else {
@@ -1219,6 +1603,7 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 		if err == nil {
 			if tokens, ok := usage.ParseUsage(body); ok {
 				stats.tokens = tokens
+				stats.usageSeen = true
 			}
 			stats.finish = usage.ParseFinish(body)
 			stats.toolCalls, stats.tools = usage.ParseToolUses(body)
@@ -1258,6 +1643,7 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 				// The client is gone; usage so far still counts, as a cancel.
 				stats.status, stats.err, stats.cancelled = statusClientClosed, nil, true
 				stats.tokens = sniffer.tokens
+				stats.usageSeen = sniffer.usageSeen
 				stats.finish = sniffer.finish
 				return stats
 			}
@@ -1276,7 +1662,6 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 					break
 				}
 				stats.status, stats.err = errorStatus(err), err
-				s.logger.Warn("upstream stream interrupted", "path", r.URL.Path, "error", err)
 				if resp.Native {
 					break
 				} // no invented SSE events on an opaque native stream
@@ -1300,6 +1685,7 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 		}
 	}
 	stats.tokens = sniffer.tokens
+	stats.usageSeen = sniffer.usageSeen
 	stats.finish = sniffer.finish
 	return stats
 }
@@ -1309,14 +1695,15 @@ func (s *Server) copyResponse(w http.ResponseWriter, r *http.Request, resp *prov
 // also feeds the streaming-quality sampler and the tool-call counter; neither
 // retains prompt text or tool arguments.
 type sseSniffer struct {
-	inner   io.Reader
-	line    []byte
-	tokens  usage.Tokens
-	finish  string
-	start   time.Time
-	chars   int64
-	quality usage.StreamQuality
-	tools   usage.ToolCounter
+	inner     io.Reader
+	line      []byte
+	tokens    usage.Tokens
+	usageSeen bool
+	finish    string
+	start     time.Time
+	chars     int64
+	quality   usage.StreamQuality
+	tools     usage.ToolCounter
 }
 
 func (s *sseSniffer) Read(p []byte) (int, error) {
@@ -1357,6 +1744,7 @@ func (s *sseSniffer) process(line []byte) {
 	}
 	payload := bytes.TrimSpace(line[5:])
 	if tokens, ok := usage.ParseUsage(payload); ok {
+		s.usageSeen = true
 		// Native message streams split input and output totals across
 		// message_start/message_delta rather than repeating both fields.
 		s.tokens.Input = max(s.tokens.Input, tokens.Input)
@@ -1561,11 +1949,19 @@ func probeModelStream(body []byte) (model string, stream bool) {
 
 // errorStatus maps upstream failures to client statuses for events. A
 // client-canceled request is reported as the conventional 499 rather than a
-// 502: the upstream did not fail, the caller walked away.
+// 502: the upstream did not fail, the caller walked away. A pool cooling
+// refusal never reached an upstream: quota maps to 429, auth to 503.
 func errorStatus(err error) int {
 	var se *provider.StatusError
 	if errors.As(err, &se) {
 		return se.Code
+	}
+	var ce *pool.CoolingError
+	if errors.As(err, &ce) {
+		if ce.Quota {
+			return http.StatusTooManyRequests
+		}
+		return http.StatusServiceUnavailable
 	}
 	if errors.Is(err, context.Canceled) {
 		return statusClientClosed
@@ -1589,14 +1985,20 @@ func forwardRateLimitHeaders(dst, src http.Header) { provider.CopyHeaders(dst, s
 // driver parse the upstream body and headers for the usage-window reset time,
 // which powers their auto-resume-after-reset behaviour.
 func (s *Server) writeUpstreamError(w http.ResponseWriter, r *http.Request, err error) {
-	s.logger.Warn("upstream request failed", "path", r.URL.Path, "error", err)
 	if errors.Is(err, pool.ErrNoAccounts) {
-		writeError(w, http.StatusServiceUnavailable, "no accounts configured; run `hangar login codex` first", "server_error")
+		writeError(w, http.StatusServiceUnavailable, noAccountsMessage, "server_error")
+		return
+	}
+	if status, retry, ok := coolingResponse(err); ok {
+		if retry > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
+		}
+		writeError(w, status, coolingMessage(status, retry), "server_error")
 		return
 	}
 	var se *provider.StatusError
 	if errors.As(err, &se) {
-		provider.CopyHeaders(w.Header(), se.Headers)
+		copyUpstreamHeaders(w.Header(), se.Headers, requestIDFromContext(r.Context()))
 		if se.Headers.Get("Content-Type") == "" {
 			w.Header()["Content-Type"] = nil
 		}
@@ -1605,6 +2007,42 @@ func (s *Server) writeUpstreamError(w http.ResponseWriter, r *http.Request, err 
 		return
 	}
 	writeError(w, http.StatusBadGateway, err.Error(), "upstream_error")
+}
+
+// noAccountsMessage points a caller at the fix without naming internals.
+const noAccountsMessage = "no eligible accounts are available; add or resume an account in the panel, or run `hangar login --help`"
+
+// coolingResponse maps a typed pool cooling refusal to its HTTP status and
+// positive whole-second Retry-After. The pool refused before execution, so
+// this is not an upstream error: quota is 429, auth-only is 503.
+func coolingResponse(err error) (status int, retryAfter int, ok bool) {
+	var ce *pool.CoolingError
+	if !errors.As(err, &ce) {
+		return 0, 0, false
+	}
+	if ce.Quota {
+		status = http.StatusTooManyRequests
+	} else {
+		status = http.StatusServiceUnavailable
+	}
+	if wait := time.Until(ce.RetryAt); wait > 0 {
+		retryAfter = int((wait + time.Second - 1) / time.Second)
+		if retryAfter < 1 {
+			retryAfter = 1
+		}
+	}
+	return status, retryAfter, true
+}
+
+// coolingMessage is the bounded caller-facing text for a cooling refusal.
+func coolingMessage(status, retryAfter int) string {
+	if status == http.StatusTooManyRequests {
+		if retryAfter > 0 {
+			return fmt.Sprintf("all eligible accounts are rate limited; retry in %ds, or check Accounts in the panel (hangar login --help)", retryAfter)
+		}
+		return "all eligible accounts are rate limited; check Accounts in the panel (hangar login --help)"
+	}
+	return "all eligible accounts are cooling down; add or resume an account in the panel, or run `hangar login --help`"
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
