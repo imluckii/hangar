@@ -143,3 +143,55 @@ func headerDurationSeconds(v string) (int64, bool) {
 	}
 	return int64(total), true
 }
+
+// retryAfterHint reads a Retry-After head as either delta seconds or an
+// HTTP date. Unparseable, zero and past values return the zero time so the
+// caller keeps its own fallback.
+func retryAfterHint(h http.Header, now time.Time) time.Time {
+	v, ok := headerString(h, "Retry-After")
+	if !ok {
+		return time.Time{}
+	}
+	if secs, err := strconv.ParseFloat(v, 64); err == nil {
+		if secs <= 0 {
+			return time.Time{}
+		}
+		return now.Add(time.Duration(secs * float64(time.Second)))
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return at
+	}
+	return time.Time{}
+}
+
+// relativeResetAt returns the first parseable seconds-until-reset among the
+// named headers, resolved against now.
+func relativeResetAt(h http.Header, now time.Time, names ...string) time.Time {
+	for _, name := range names {
+		v, ok := headerString(h, name)
+		if !ok {
+			continue
+		}
+		if secs, ok := headerDurationSeconds(v); ok && secs > 0 {
+			return now.Add(time.Duration(secs) * time.Second)
+		}
+	}
+	return time.Time{}
+}
+
+// epochResetAt returns the first parseable absolute reset epoch among the
+// named headers.
+func epochResetAt(h http.Header, names ...string) time.Time {
+	for _, name := range names {
+		v, ok := headerString(h, name)
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseFloat(v, 64)
+		if err != nil || n <= 0 {
+			continue
+		}
+		return time.Unix(int64(n), 0).UTC()
+	}
+	return time.Time{}
+}
