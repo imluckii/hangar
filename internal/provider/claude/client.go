@@ -39,6 +39,9 @@ type Client struct {
 	dataDir       string
 	httpClient    *http.Client
 
+	// authLog throttles credential lifecycle WARN events per account.
+	authLog provider.AuthEventLog
+
 	mu       sync.Mutex
 	sessions map[string]*session // keyed by absolute auth file path
 }
@@ -72,7 +75,7 @@ func New(settings config.ClaudeSettings, dataDir string) *Client {
 		clientID:      settings.ClientID,
 		redirectURI:   settings.RedirectURI,
 		dataDir:       dataDir,
-		httpClient:    &http.Client{Timeout: 0}, // streaming: no overall timeout
+		httpClient:    provider.NewHTTPClient(), // streaming: no overall timeout
 		sessions:      make(map[string]*session),
 	}
 }
@@ -109,10 +112,13 @@ func (c *Client) accessToken(ctx context.Context, authFile string, leeway time.D
 		s.token = tok
 	}
 	if s.token.Expired(leeway) {
+		accountID := provider.AccountIDFromAuthFile(authFile)
 		tok, err := c.refreshTokens(ctx, s.token.RefreshToken)
 		if err != nil {
+			c.authLog.Failed(nil, "claude", accountID, provider.AuthRefreshFailed, provider.AuthRefreshErrCode)
 			return "", fmt.Errorf("claude: refresh: %w", err)
 		}
+		c.authLog.Cleared(accountID, provider.AuthRefreshFailed)
 		// Keep labels from the previous file when the endpoint omitted them.
 		if tok.Email == "" {
 			tok.Email = s.token.Email
@@ -131,8 +137,13 @@ func (c *Client) accessToken(ctx context.Context, authFile string, leeway time.D
 		}
 		s.token = tok
 		// Persist failure is non-fatal: the in-memory token is good; the
-		// next refresh retries the write.
-		_ = SaveToken(authFile, tok)
+		// next refresh retries the write. It is still logged (throttled) so
+		// a read-only data dir or a full disk cannot hide (LOG-19).
+		if err := SaveToken(authFile, tok); err != nil {
+			c.authLog.Failed(nil, "claude", accountID, provider.AuthPersistFailed, provider.AuthWriteErrorCode)
+		} else {
+			c.authLog.Cleared(accountID, provider.AuthPersistFailed)
+		}
 	}
 	return s.token.AccessToken, nil
 }

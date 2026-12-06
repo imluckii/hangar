@@ -45,6 +45,9 @@ type Client struct {
 	dataDir       string
 	httpClient    *http.Client
 
+	// authLog throttles credential lifecycle WARN events per account.
+	authLog provider.AuthEventLog
+
 	mu       sync.Mutex
 	sessions map[string]*session // keyed by absolute auth file path
 
@@ -132,7 +135,7 @@ func New(settings config.CodexSettings, dataDir string) *Client {
 		clientID:      settings.ClientID,
 		clientVersion: settings.ClientVersion,
 		dataDir:       dataDir,
-		httpClient:    &http.Client{Timeout: 0}, // streaming: no overall timeout
+		httpClient:    provider.NewHTTPClient(), // streaming: no overall timeout
 		sessions:      make(map[string]*session),
 	}
 }
@@ -175,10 +178,13 @@ func (c *Client) accessTokenMargin(ctx context.Context, authFile string, leeway 
 		s.token = tok
 	}
 	if s.token.Expired(leeway) {
+		accountID := provider.AccountIDFromAuthFile(authFile)
 		tok, err := c.refreshTokens(ctx, s.token.RefreshToken)
 		if err != nil {
+			c.authLog.Failed(nil, "codex", accountID, provider.AuthRefreshFailed, provider.AuthRefreshErrCode)
 			return "", "", fmt.Errorf("codex: refresh: %w", err)
 		}
+		c.authLog.Cleared(accountID, provider.AuthRefreshFailed)
 		if tok.AccountID == "" {
 			tok.AccountID = s.token.AccountID
 		}
@@ -187,8 +193,14 @@ func (c *Client) accessTokenMargin(ctx context.Context, authFile string, leeway 
 		}
 		s.token = tok
 		// Persist failure is non-fatal: the refresh already succeeded and the
-		// in-memory token is good; the next refresh retries the write.
-		_ = SaveToken(authFile, tok)
+		// in-memory token is good; the next refresh retries the write. The
+		// failure is still logged (throttled) so a read-only data dir or a
+		// full disk cannot hide (LOG-19).
+		if err := SaveToken(authFile, tok); err != nil {
+			c.authLog.Failed(nil, "codex", accountID, provider.AuthPersistFailed, provider.AuthWriteErrorCode)
+		} else {
+			c.authLog.Cleared(accountID, provider.AuthPersistFailed)
+		}
 	}
 	return s.token.AccessToken, s.token.AccountID, nil
 }

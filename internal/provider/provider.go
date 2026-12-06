@@ -10,9 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -178,34 +182,342 @@ type TokenSource interface {
 	AccessToken(ctx context.Context, acct Account) (token, accountID string, err error)
 }
 
-// StatusError is an upstream HTTP failure.
+// StatusError is an upstream HTTP failure. Body is the upstream's raw reply
+// and is relayed to the client unchanged; it is never used as telemetry.
 type StatusError struct {
 	Code    int
 	Body    string
 	Headers http.Header
 }
 
-// IsRequestThrottle reports whether an upstream error is a short-lived
-// per-minute request-cap rejection rather than a spent quota window: the
-// account simply sent too many requests in one minute and the cap clears
-// on its own. The known shape is z.ai's 429 code 1302 ("Rate limit
-// reached for requests"); a spent 5h/weekly quota window (codex reset
-// headers, z.ai 1308) never matches.
-func IsRequestThrottle(err error) bool {
-	var se *StatusError
-	if !errors.As(err, &se) || se.Code != http.StatusTooManyRequests {
-		return false
-	}
-	return strings.Contains(se.Body, `"1302"`) ||
-		strings.Contains(se.Body, "Rate limit reached for requests")
+// Error is a bounded summary safe for logs and stored error text: the
+// status and the fixed error code, never any part of the upstream body.
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("upstream status %d (%s)", e.Code, ErrorCode(e))
 }
 
-func (e *StatusError) Error() string {
-	summary := e.Body
-	if len(summary) > 300 {
-		summary = summary[:300] + "..."
+// StatusCode returns the upstream HTTP status carried by err, or 0 when
+// err is not an upstream status failure.
+func StatusCode(err error) int {
+	var se *StatusError
+	if errors.As(err, &se) {
+		return se.Code
 	}
-	return fmt.Sprintf("upstream status %d: %s", e.Code, summary)
+	return 0
+}
+
+// ---- error taxonomy ----
+
+// Fixed error codes, bounded and safe for telemetry. They are the only
+// strings Hangar records for a failure; upstream bodies, wrapped error text
+// and provider names never reach a log or a stored row.
+const (
+	ErrorCodeInvalidKey          = "invalid_key"
+	ErrorCodeKeyRateLimited      = "key_rate_limited"
+	ErrorCodeModelHidden         = "model_hidden"
+	ErrorCodeModelOutOfScope     = "model_out_of_scope"
+	ErrorCodeInvalidRequest      = "invalid_request"
+	ErrorCodeNoAccounts          = "no_accounts"
+	ErrorCodeUpstreamRejected    = "upstream_rejected"
+	ErrorCodeUpstreamUnavailable = "upstream_unavailable"
+	ErrorCodeUpstreamStream      = "upstream_stream_failed"
+	ErrorCodeMissingTerminal     = "missing_terminal"
+	ErrorCodeClientCancelled     = "client_cancelled"
+	ErrorCodeServerShutdown      = "server_shutdown"
+	ErrorCodeInternal            = "internal_error"
+)
+
+// ErrorCode maps an error to one of the fixed telemetry codes above. It is
+// total: unknown errors become ErrorCodeInternal.
+func ErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return ErrorCodeClientCancelled
+	}
+	if errors.Is(err, ErrEmptyStream) {
+		return ErrorCodeUpstreamStream
+	}
+	var te *TransientError
+	if errors.As(err, &te) {
+		return ErrorCodeUpstreamUnavailable
+	}
+	var se *StatusError
+	if errors.As(err, &se) {
+		if se.Code >= 500 {
+			return ErrorCodeUpstreamUnavailable
+		}
+		return ErrorCodeUpstreamRejected
+	}
+	var network net.Error
+	if errors.As(err, &network) {
+		return ErrorCodeUpstreamUnavailable
+	}
+	if AuthFailure(err) {
+		return ErrorCodeUpstreamRejected
+	}
+	return ErrorCodeInternal
+}
+
+// QuotaClass normalizes the meaning of an upstream 429.
+type QuotaClass int
+
+const (
+	// QuotaNone marks a failure that is not an upstream 429.
+	QuotaNone QuotaClass = iota
+	// QuotaWindow marks an explicitly spent usage window (codex
+	// usage_limit_reached, z.ai 1308, insufficient_quota).
+	QuotaWindow
+	// QuotaThrottle marks short request shaping (rate_limit_error, z.ai
+	// 1302, documented request-limit text, or a reset within 15 minutes).
+	QuotaThrottle
+	// QuotaGeneric marks a 429 with no usable meaning.
+	QuotaGeneric
+)
+
+// String renders the class for errors and logs.
+func (q QuotaClass) String() string {
+	switch q {
+	case QuotaWindow:
+		return "window"
+	case QuotaThrottle:
+		return "throttle"
+	case QuotaGeneric:
+		return "generic"
+	default:
+		return "none"
+	}
+}
+
+// Quota timing policy shared by the pool and the provider clients.
+const (
+	// ShortThrottleMax is the longest upstream-announced wait still read as
+	// request shaping rather than a spent window.
+	ShortThrottleMax = 15 * time.Minute
+	// MaxResetHorizon bounds an accepted absolute reset. Anything further
+	// out is treated as an unusable hint.
+	MaxResetHorizon = 31 * 24 * time.Hour
+	// DefaultThrottleWait is the throttle bench when the upstream names no
+	// reset of its own.
+	DefaultThrottleWait = 30 * time.Second
+)
+
+// QuotaHint is the normalized meaning of an upstream 429: whether a usage
+// window is exhausted or the account is merely being throttled, and when
+// the constraint clears.
+type QuotaHint struct {
+	Class   QuotaClass
+	RetryAt time.Time // zero = the upstream gave no usable reset
+}
+
+// IsRequestThrottle reports whether an upstream error is a short-lived
+// request-cap rejection rather than a spent quota window: the account sent
+// too many requests and the cap clears on its own. A spent window (codex
+// usage_limit_reached, z.ai 1308) never matches.
+func IsRequestThrottle(err error) bool {
+	return ParseQuotaHint(err, time.Now()).Class == QuotaThrottle
+}
+
+// ParseQuotaHint classifies an upstream 429 and extracts the reset it
+// advertises. A non-429 error returns QuotaNone. Past, malformed and
+// too-distant hints are rejected; the caller falls back to its configured
+// cooldown when RetryAt is zero.
+func ParseQuotaHint(err error, now time.Time) QuotaHint {
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusTooManyRequests {
+		return QuotaHint{}
+	}
+	body := strings.ToLower(se.Body)
+	window := containsAny(body, windowMarkers)
+	throttle := containsAny(body, throttleMarkers)
+
+	retryAfter := retryAfterHint(se.Headers, now)
+	absAt, relAt := scanResetHints(se.Body, now)
+	bodyAbs := usableReset(now, absAt)
+	bodyRel := usableReset(now, relAt)
+	headerWindow := usableReset(now, epochResetAt(se.Headers, codexResetAtNames...))
+	if headerWindow.IsZero() {
+		headerWindow = usableReset(now, relativeResetAt(se.Headers, now, codexResetSecondsNames...))
+	}
+	if headerWindow.IsZero() {
+		headerWindow = usableReset(now, relativeResetAt(se.Headers, now, tokenResetNames...))
+	}
+	requestReset := relativeResetAt(se.Headers, now, requestResetNames...)
+	tokenReset := usableReset(now, relativeResetAt(se.Headers, now, tokenResetNames...))
+
+	switch {
+	case window:
+		// Explicit window reset, then Retry-After, then any other known
+		// exhausted-window reset; the pool supplies the configured
+		// cooldown when all are absent.
+		return QuotaHint{Class: QuotaWindow, RetryAt: firstReset(now, bodyAbs, headerWindow, retryAfter, bodyRel)}
+	case throttle:
+		at := firstReset(now, retryAfter, requestReset, tokenReset, bodyRel)
+		if at.IsZero() {
+			at = now.Add(DefaultThrottleWait)
+		}
+		return QuotaHint{Class: QuotaThrottle, RetryAt: at}
+	default:
+		// Unmarked 429: only a short hint reclassifies it as shaping.
+		at := firstReset(now, retryAfter, requestReset, bodyRel)
+		if !at.IsZero() && at.Sub(now) <= ShortThrottleMax {
+			return QuotaHint{Class: QuotaThrottle, RetryAt: at}
+		}
+		return QuotaHint{Class: QuotaGeneric}
+	}
+}
+
+// Markers are matched against a lowercased body. They are deliberately
+// narrow: a 429 that matches neither stays generic.
+var (
+	windowMarkers = []string{
+		"usage_limit_reached",
+		"usage limit reached",
+		"insufficient_quota",
+		`"code":"1308"`,
+		`"code": "1308"`,
+	}
+	throttleMarkers = []string{
+		"rate_limit_error",
+		"rate limit reached for requests",
+		"rate limit exceeded",
+		"too many requests",
+		"requests per minute",
+		`"code":"1302"`,
+		`"code": "1302"`,
+	}
+)
+
+// Reset header dialects: codex absolute/relative window resets, the
+// OpenAI-compatible request/token reset durations.
+var (
+	codexResetAtNames = []string{
+		"X-Codex-Primary-Reset-At",
+		"X-Codex-Secondary-Reset-At",
+	}
+	codexResetSecondsNames = []string{
+		"X-Codex-Primary-Reset-After-Seconds",
+		"X-Codex-Primary-Window-Resets-In-Seconds",
+		"X-Codex-Secondary-Reset-After-Seconds",
+		"X-Codex-Secondary-Window-Resets-In-Seconds",
+	}
+	requestResetNames = []string{"X-Ratelimit-Reset-Requests"}
+	tokenResetNames   = []string{"X-Ratelimit-Reset-Tokens"}
+)
+
+func containsAny(body string, markers []string) bool {
+	for _, m := range markers {
+		if strings.Contains(body, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// usableReset rejects a hint that is unset, already past (allowing one
+// second of clock skew) or further out than MaxResetHorizon.
+func usableReset(now, at time.Time) time.Time {
+	if at.IsZero() || at.Before(now.Add(-time.Second)) || at.Sub(now) > MaxResetHorizon {
+		return time.Time{}
+	}
+	return at
+}
+
+// firstReset returns the first usable instant among the candidates.
+func firstReset(now time.Time, candidates ...time.Time) time.Time {
+	for _, at := range candidates {
+		if at = usableReset(now, at); !at.IsZero() {
+			return at
+		}
+	}
+	return time.Time{}
+}
+
+// scanResetHints walks a bounded JSON body for reset keys and returns the
+// first absolute instant and the first relative duration it finds.
+// Absolute values are epoch seconds (numbers or numeric strings) or
+// RFC3339; relative values are seconds.
+func scanResetHints(body string, now time.Time) (abs, rel time.Time) {
+	if body == "" || (body[0] != '{' && body[0] != '[') {
+		return time.Time{}, time.Time{}
+	}
+	var doc any
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		return time.Time{}, time.Time{}
+	}
+	nodes := 0
+	walkResetHints(doc, 0, &nodes, now, &abs, &rel)
+	return abs, rel
+}
+
+func walkResetHints(v any, depth int, nodes *int, now time.Time, abs, rel *time.Time) {
+	if depth > 5 || *nodes > 256 {
+		return
+	}
+	switch value := v.(type) {
+	case map[string]any:
+		for key, child := range value {
+			if *nodes++; *nodes > 256 {
+				return
+			}
+			switch strings.ToLower(key) {
+			case "resets_at", "reset_at":
+				if abs.IsZero() {
+					*abs = absoluteReset(child)
+				}
+			case "reset_after_seconds", "resets_in_seconds":
+				if rel.IsZero() {
+					*rel = relativeReset(child, now)
+				}
+			}
+			walkResetHints(child, depth+1, nodes, now, abs, rel)
+		}
+	case []any:
+		for _, child := range value {
+			if *nodes++; *nodes > 256 {
+				return
+			}
+			walkResetHints(child, depth+1, nodes, now, abs, rel)
+		}
+	}
+}
+
+func absoluteReset(v any) time.Time {
+	switch value := v.(type) {
+	case float64:
+		if value > 1e9 {
+			return time.Unix(int64(value), 0).UTC()
+		}
+	case string:
+		if n, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && n > 1e9 {
+			return time.Unix(int64(n), 0).UTC()
+		}
+		if at, err := time.Parse(time.RFC3339, strings.TrimSpace(value)); err == nil {
+			return at.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func relativeReset(v any, now time.Time) time.Time {
+	var secs float64
+	switch value := v.(type) {
+	case float64:
+		secs = value
+	case string:
+		n, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil {
+			return time.Time{}
+		}
+		secs = n
+	default:
+		return time.Time{}
+	}
+	if secs <= 0 {
+		return time.Time{}
+	}
+	return now.Add(time.Duration(secs * float64(time.Second)))
 }
 
 // ErrEmptyStream marks a 200 reply whose body carried zero bytes/events:
@@ -297,15 +609,85 @@ func (c ErrorClass) String() string {
 	}
 }
 
-// HasClass reports whether err (or its message) indicates a given class for
-// non-StatusError failures such as OAuth invalid_grant.
+// AuthFailure reports whether err indicates a credential failure rather
+// than a request or upstream problem. Status errors are classified from
+// their bounded fields and body; other errors (OAuth plain errors) are
+// matched on their message.
 func AuthFailure(err error) bool {
 	if err == nil {
 		return false
 	}
-	if se, ok := err.(*StatusError); ok {
+	var se *StatusError
+	if errors.As(err, &se) {
 		return Classify(se) == ClassAuth
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "invalid_grant") || strings.Contains(msg, "unauthorized")
+}
+
+// ---- credential lifecycle events ----
+
+// Auth event names and their fixed codes. Both are logged at WARN with
+// account_id, provider and error_code; nothing from the auth file or the
+// vendor reply is attached.
+const (
+	AuthPersistFailed  = "auth_persist_failed"
+	AuthRefreshFailed  = "auth_refresh_failed"
+	AuthWriteErrorCode = "credential_write_failed"
+	AuthRefreshErrCode = "credential_refresh_failed"
+
+	authEventInterval = 5 * time.Minute
+)
+
+// AuthEventLog throttles identical credential failures to one WARN per
+// account per event every five minutes; a later success re-arms it. It is
+// safe for concurrent use and is embedded by the provider clients that
+// refresh and persist OAuth tokens.
+type AuthEventLog struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+// Failed logs event (AuthPersistFailed or AuthRefreshFailed) unless the
+// same account failed with the same event within the last five minutes.
+// An empty account id still logs: the event itself is the signal.
+func (l *AuthEventLog) Failed(logger *slog.Logger, providerID, accountID, event, code string) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	key := event + "\x00" + accountID
+	now := time.Now()
+	l.mu.Lock()
+	if l.last == nil {
+		l.last = make(map[string]time.Time)
+	}
+	if last, ok := l.last[key]; ok && now.Sub(last) < authEventInterval {
+		l.mu.Unlock()
+		return
+	}
+	l.last[key] = now
+	l.mu.Unlock()
+
+	attrs := []any{"provider", providerID, "error_code", code}
+	if accountID != "" {
+		attrs = append([]any{"account_id", accountID}, attrs...)
+	}
+	logger.Warn(event, attrs...)
+}
+
+// Cleared re-arms the throttle after a successful persist or refresh.
+func (l *AuthEventLog) Cleared(accountID string, events ...string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, event := range events {
+		delete(l.last, event+"\x00"+accountID)
+	}
+}
+
+// AccountIDFromAuthFile derives the stable account id a provider client can
+// attach to an auth event without config access: the auth file's base name
+// without its extension. Hangar stores accounts as dataDir/<id>.json.
+func AccountIDFromAuthFile(path string) string {
+	base := filepath.Base(path)
+	return strings.TrimSuffix(base, filepath.Ext(base))
 }

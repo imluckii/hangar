@@ -28,6 +28,43 @@ import (
 // ErrNoAccounts means no enabled account can serve the request.
 var ErrNoAccounts = errors.New("pool: no enabled accounts available")
 
+// CoolingError reports that every eligible account is sitting out a
+// cooldown, so the request was refused before any execution. RetryAt is the
+// earliest reset across those accounts; Quota is true when at least one of
+// them is cooling on a rate-limit class rather than an auth failure (the
+// HTTP faces answer 429 for quota, 503 for auth-only).
+type CoolingError struct {
+	RetryAt time.Time
+	Quota   bool
+}
+
+// Error is a bounded, fixed message: no upstream body and no account text.
+func (e *CoolingError) Error() string {
+	if e.Quota {
+		return "pool: all eligible accounts are rate limited until " + e.RetryAt.UTC().Format(time.RFC3339)
+	}
+	return "pool: all eligible accounts are cooling until " + e.RetryAt.UTC().Format(time.RFC3339)
+}
+
+// requestIDKey carries the server-minted request id into pool-owned logs.
+type requestIDKey struct{}
+
+// WithRequestID returns a context carrying the request id the HTTP
+// middleware minted. Pool pick, attempt and cooldown events read it; the
+// id itself never comes from caller-supplied headers.
+func WithRequestID(ctx context.Context, id string) context.Context {
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, requestIDKey{}, id)
+}
+
+// RequestIDFromContext returns the id WithRequestID stored, or "".
+func RequestIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	return id
+}
+
 // Pick is the result of routing one request.
 type Pick struct {
 	Provider provider.Provider
@@ -47,6 +84,12 @@ type Pool struct {
 	rr       uint64
 	cooldown map[string]bench
 	affinity map[string]affinityBinding
+	seq      uint64    // bench generation, so a hold clears only its own bench
+	lastCool time.Time // last all_candidates_cooling warning (once per minute)
+
+	// clock and sleep are swapped by tests; production uses the real ones.
+	clock func() time.Time
+	sleep func(context.Context, time.Duration) bool
 }
 
 // bench is one account sitting out after a quota/auth error.
@@ -54,12 +97,25 @@ type bench struct {
 	until  time.Time
 	class  provider.ErrorClass
 	reason string
+	since  time.Time // when this bench was first entered
+	token  uint64    // 0 for real benches, hold token for coordination benches
 }
 
 type affinityBinding struct {
 	accountID string
 	expires   time.Time
 }
+
+// Documented routing defaults, read from config.Default so the pool and
+// the config validation cannot disagree. A zero in the yaml means "use the
+// default" (F-14); the pool mirrors that instead of inventing 1m/1 try.
+var (
+	defaultMaxAttempts = config.Default().Routing.Failover.MaxAttempts
+	defaultCooldown    = config.Default().Routing.Failover.Cooldown.D()
+	defaultHoldWait    = 30 * time.Second
+	maxHoldWait        = 10 * time.Minute
+	holdBackoff        = 500 * time.Millisecond
+)
 
 // New builds a pool over the config manager's current snapshot. The pool
 // follows config hot reloads on every pick.
@@ -195,6 +251,10 @@ func accountOrder(a provider.Account) string {
 // on) pins the session to it. sessionKey is the affinity key (explicit
 // session header, prompt_cache_key, derived identity) or "". allowedIDs
 // restricts routing to a consumer key's account scope (nil = all).
+//
+// A cooling account is never selected: when every eligible account is
+// cooling, Pick returns a *CoolingError instead of guessing the soonest
+// reset and burning the window again.
 func (p *Pool) Pick(model, sessionKey string, allowedIDs []string) (Pick, error) {
 	cfg := p.mgr.Current()
 	reg := p.registry(cfg)
@@ -208,9 +268,15 @@ func (p *Pool) Pick(model, sessionKey string, allowedIDs []string) (Pick, error)
 	return pick, nil
 }
 
-// pickFrom is the routing core: candidates in registry order, affinity
-// first, cooldown skipped (unless everyone cools), then strategy.
+// pickFrom routes without a request context (see pickFromContext).
 func (p *Pool) pickFrom(cfg *config.Config, reg *registry, sessionKey string, allowedIDs []string, exclude map[string]bool) (Pick, error) {
+	return p.pickFromContext(context.Background(), cfg, reg, sessionKey, allowedIDs, exclude)
+}
+
+// pickFromContext is the routing core: candidates in registry order,
+// affinity first, cooling skipped (both by affinity and by fill-first), then
+// strategy. With no healthy candidate it reports *CoolingError.
+func (p *Pool) pickFromContext(ctx context.Context, cfg *config.Config, reg *registry, sessionKey string, allowedIDs []string, exclude map[string]bool) (Pick, error) {
 	candidates := make([]provider.Account, 0, len(reg.entries))
 	for _, e := range reg.entries {
 		if !e.enabled {
@@ -232,51 +298,78 @@ func (p *Pool) pickFrom(cfg *config.Config, reg *registry, sessionKey string, al
 	}
 
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	now := p.now()
-	p.gcLocked(now)
+	warmed := p.gcLocked(now)
 
-	// Session affinity pins a conversation to one account so per-thread
-	// prompt caches survive — but never to an account in cooldown: a
-	// quota/auth failure must move the session (see Do).
+	chosen := ""
+	var (
+		cooling      *CoolingError
+		coolingFrom  provider.Account // earliest-to-recover cooling account
+		coolingUntil time.Time
+	)
 	if cfg.Routing.SessionAffinity && sessionKey != "" {
+		// Session affinity pins a conversation to one account so per-thread
+		// prompt caches survive, but never to an account in cooldown: a
+		// quota/auth failure must move the session (see Do).
 		if b, ok := p.affinity[sessionKey]; ok && now.Before(b.expires) &&
 			!exclude[b.accountID] && !p.coolingLocked(b.accountID, now) {
 			for _, acct := range candidates {
 				if acct.ID == b.accountID {
-					return p.result(reg, acct.ID)
+					chosen = acct.ID
+					break
 				}
 			}
 		}
 	}
 
-	healthy := make([]provider.Account, 0, len(candidates))
-	for _, a := range candidates {
-		if !p.coolingLocked(a.ID, now) {
-			healthy = append(healthy, a)
-		}
-	}
-	if len(healthy) == 0 {
-		// Everyone is cooling: take the one that cools first.
-		soonest := candidates[0]
-		soonestUntil := p.cooldown[soonest.ID].until
-		for _, a := range candidates[1:] {
-			if p.cooldown[a.ID].until.Before(soonestUntil) {
-				soonest, soonestUntil = a, p.cooldown[a.ID].until
+	if chosen == "" {
+		healthy := make([]provider.Account, 0, len(candidates))
+		for _, a := range candidates {
+			if !p.coolingLocked(a.ID, now) {
+				healthy = append(healthy, a)
 			}
 		}
-		healthy = []provider.Account{soonest}
+		switch {
+		case len(healthy) > 0:
+			switch cfg.Routing.Strategy {
+			case config.StrategyRoundRobin:
+				idx := atomic.AddUint64(&p.rr, 1) - 1
+				chosen = healthy[idx%uint64(len(healthy))].ID
+			default: // fill-first: primary until it degrades, then backups
+				chosen = healthy[0].ID
+			}
+		default:
+			// Everyone is cooling: refuse instead of executing on the
+			// soonest-to-expire account (another 429 would only extend it).
+			logAllCooling := p.lastCool.IsZero() || now.Sub(p.lastCool) >= time.Minute
+			if logAllCooling {
+				p.lastCool = now
+			}
+			for i, a := range candidates {
+				b := p.cooldown[a.ID]
+				if i == 0 || b.until.Before(coolingUntil) {
+					coolingFrom, coolingUntil = a, b.until
+				}
+			}
+			cooling = &CoolingError{RetryAt: coolingUntil, Quota: p.quotaCoolingLocked(candidates, now)}
+			if !logAllCooling {
+				coolingFrom = provider.Account{} // suppress only the duplicate log
+			}
+		}
 	}
+	p.mu.Unlock()
 
-	var chosen provider.Account
-	switch cfg.Routing.Strategy {
-	case config.StrategyRoundRobin:
-		idx := atomic.AddUint64(&p.rr, 1) - 1
-		chosen = healthy[idx%uint64(len(healthy))]
-	default: // fill-first: primary until it degrades, then backups
-		chosen = healthy[0]
+	p.logWarm(ctx, cfg, warmed)
+	if cooling != nil {
+		if coolingFrom.ID != "" {
+			p.logAllCooling(ctx, cfg, coolingFrom, coolingUntil, now, len(candidates))
+		}
+		return Pick{}, cooling
 	}
-	return p.result(reg, chosen.ID)
+	if chosen == "" {
+		return Pick{}, ErrNoAccounts
+	}
+	return p.result(reg, chosen)
 }
 
 func (p *Pool) result(reg *registry, accountID string) (Pick, error) {
@@ -297,16 +390,105 @@ func (p *Pool) coolingLocked(id string, now time.Time) bool {
 	return ok && now.Before(b.until)
 }
 
+// quotaCoolingLocked reports whether any candidate is benched on a
+// rate-limit class (a *CoolingError then answers 429 rather than 503).
+func (p *Pool) quotaCoolingLocked(candidates []provider.Account, now time.Time) bool {
+	for _, a := range candidates {
+		if b, ok := p.cooldown[a.ID]; ok && now.Before(b.until) && b.class == provider.ClassQuota {
+			return true
+		}
+	}
+	return false
+}
+
 // now is split out for tests that need clock control.
-func (p *Pool) now() time.Time { return time.Now() }
+func (p *Pool) now() time.Time {
+	if p.clock != nil {
+		return p.clock()
+	}
+	return time.Now()
+}
+
+// providerNameFor resolves the provider of one configured account; "" when
+// the account is not in the snapshot.
+func providerNameFor(cfg *config.Config, accountID string) string {
+	if cfg == nil {
+		return ""
+	}
+	for _, a := range cfg.Accounts {
+		if a.ID == accountID {
+			return a.Provider
+		}
+	}
+	return ""
+}
+
+// warmRecord is one cooldown that stopped applying, collected under the
+// pool lock and logged after it is released.
+type warmRecord struct {
+	accountID string
+	provider  string
+	class     provider.ErrorClass
+	cooledFor time.Duration
+	outcome   string // expired | cleared
+}
+
+// logWarm emits account_warm for every bench that stopped cooling. It is
+// called once per observation, so an expired bench produces exactly one
+// event and a later clear cannot repeat it.
+func (p *Pool) logWarm(ctx context.Context, cfg *config.Config, warmed []warmRecord) {
+	for _, w := range warmed {
+		attrs := []any{"account_id", w.accountID}
+		name := w.provider
+		if name == "" {
+			name = providerNameFor(cfg, w.accountID)
+		}
+		if name != "" {
+			attrs = append(attrs, "provider", name)
+		}
+		attrs = append(attrs, "class", w.class.String(), "cooled_for_ms", w.cooledFor.Milliseconds(), "outcome", w.outcome)
+		if id := RequestIDFromContext(ctx); id != "" {
+			attrs = append([]any{"request_id", id}, attrs...)
+		}
+		p.logger.Info(accountWarmEvent, attrs...)
+	}
+}
+
+// logAllCooling emits the once-a-minute all_candidates_cooling warning for
+// the account that would recover first.
+func (p *Pool) logAllCooling(ctx context.Context, cfg *config.Config, acct provider.Account, until, now time.Time, eligible int) {
+	retryIn := until.Sub(now)
+	if retryIn < 0 {
+		retryIn = 0
+	}
+	attrs := []any{"account_id", acct.ID}
+	if name := providerNameFor(cfg, acct.ID); name != "" {
+		attrs = append(attrs, "provider", name)
+	}
+	attrs = append(attrs, "retry_in_ms", retryIn.Milliseconds(), "eligible_accounts", eligible)
+	if id := RequestIDFromContext(ctx); id != "" {
+		attrs = append([]any{"request_id", id}, attrs...)
+	}
+	p.logger.Warn(allCoolingEvent, attrs...)
+}
+
+// Event names owned by the pool (see the logging contract).
+const (
+	upstreamAttemptEvent = "upstream_attempt"
+	routingFailoverEvent = "routing_failover"
+	accountCoolingEvent  = "account_cooling"
+	accountWarmEvent     = "account_warm"
+	allCoolingEvent      = "all_candidates_cooling"
+)
 
 // ---- failover execution ----
 
-// Attempt records one execution attempt inside a Do call.
+// Attempt records one failed execution inside a Do call. Error is a bounded
+// fixed code (see provider.ErrorCode), never an upstream body.
 type Attempt struct {
 	AccountID string `json:"account_id"`
 	Provider  string `json:"provider"`
-	Class     string `json:"class"` // ok|transient|quota|auth|client|unknown
+	Class     string `json:"class"` // ok|transient|quota|auth|client|unknown|cancel
 	Error     string `json:"error,omitempty"`
 }
 
@@ -315,7 +497,12 @@ type Result[T any] struct {
 	Value        T
 	Account      provider.Account // serving account (zero on total failure)
 	ProviderName string
-	Attempts     []Attempt
+	// Attempts holds the failed executions, in order. Its length is kept
+	// for callers that report failed attempts.
+	Attempts []Attempt
+	// AttemptCount is every execute invocation for the request, successful
+	// and held retries included.
+	AttemptCount int
 }
 
 // ExecFunc runs one request attempt on the chosen account. Callers wrap
@@ -328,12 +515,20 @@ type ExecFunc[T any] func(ctx context.Context, prov provider.Provider, acct prov
 // next account for this request only (the session binding survives);
 // quota/auth errors (429/401/invalid_grant) bench the account in cooldown
 // and rebind the session; client errors are the caller's fault and fail
-// fast. Attempts are bounded by routing.failover.max_attempts.
+// fast. Executions — hold retries included — are bounded by
+// routing.failover.max_attempts and counted in Result.AttemptCount.
+//
+// When every eligible account is cooling the request executes nothing and
+// returns *CoolingError; a native error from an earlier real attempt wins
+// over that local verdict.
 func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedIDs []string, exec ExecFunc[T]) (Result[T], error) {
 	cfg := p.mgr.Current()
 	reg := p.registry(cfg)
 
 	maxAttempts := cfg.Routing.Failover.MaxAttempts
+	if maxAttempts < 1 {
+		maxAttempts = defaultMaxAttempts
+	}
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
@@ -344,16 +539,46 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 	rebound := false
 
 	var (
-		tried    map[string]bool
-		attempts []Attempt
-		lastErr  error
-		lastAcct provider.Account
-		lastProv string
+		tried     map[string]bool
+		attempts  []Attempt
+		lastErr   error
+		lastAcct  provider.Account
+		lastProv  string
+		ran       int
+		prevID    string
+		failClass string
 	)
-	for range maxAttempts {
-		pick, err := p.pickFrom(cfg, reg, sessionKey, allowedIDs, tried)
+
+	// run performs one execution, logs upstream_attempt and records a
+	// failure. ran and attempts are captured, so hold retries and failover
+	// share one budget and one failure list.
+	run := func(prov provider.Provider, acct provider.Account) (T, error) {
+		started := p.now()
+		v, err := exec(ctx, prov, acct)
+		ran++
+		class := attemptClass(cfg, err)
+		p.logAttempt(ctx, ran, acct, prov.Name(), class, p.now().Sub(started), err)
 		if err != nil {
-			break // no more candidates
+			attempts = append(attempts, Attempt{
+				AccountID: acct.ID,
+				Provider:  prov.Name(),
+				Class:     class,
+				Error:     provider.ErrorCode(err),
+			})
+		}
+		return v, err
+	}
+	failure := func() Result[T] {
+		return Result[T]{Account: lastAcct, ProviderName: lastProv, Attempts: attempts, AttemptCount: ran}
+	}
+
+	for ran < maxAttempts {
+		pick, err := p.pickFromContext(ctx, cfg, reg, sessionKey, allowedIDs, tried)
+		if err != nil {
+			if lastErr == nil {
+				lastErr = err
+			}
+			break
 		}
 		if tried == nil {
 			tried = make(map[string]bool)
@@ -361,113 +586,248 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 		tried[pick.Account.ID] = true
 		lastAcct, lastProv = pick.Account, pick.Provider.Name()
 
+		// A different account starts executing after a failure: that is
+		// the failover event (same-account hold retries are attempts only).
+		if prevID != "" && prevID != pick.Account.ID {
+			p.logFailover(ctx, prevID, pick.Account.ID, ran+1, failClass)
+		}
+
 		// Respect client cancellation between attempts.
 		if err := ctx.Err(); err != nil {
-			return Result[T]{Account: lastAcct, ProviderName: lastProv, Attempts: attempts}, err
+			return failure(), err
 		}
 
-		v, err := exec(ctx, pick.Provider, pick.Account)
-		// A short-lived per-minute request cap clears on its own; clients
-		// that retry fast (opencode/t3) turn it into a failed turn. When
-		// enabled, hold the request here and re-run it until the cap
-		// clears, the hold budget ends, or the client walks away.
-		if hold := cfg.Routing.Failover.HoldThrottle; hold.Enabled && provider.IsRequestThrottle(err) {
-			v, err = holdThrottle(ctx, p, hold, pick.Provider, pick.Account, exec, err)
-		}
+		v, err := run(pick.Provider, pick.Account)
+		prevID = pick.Account.ID
 		if err == nil {
-			if cfg.Routing.SessionAffinity && sessionKey != "" {
-				if !hadBinding || rebound {
-					// New (or rebound) session: pin to the account that served.
-					p.setBinding(sessionKey, pick.Account.ID, cfg.Routing.AffinityTTL.D())
-				} else {
-					// Binding survived a transient failover; refresh its TTL.
-					p.touchBinding(sessionKey, cfg.Routing.AffinityTTL.D())
+			p.bindSuccess(cfg, sessionKey, pick.Account.ID, hadBinding, rebound)
+			res := failure()
+			res.Value, res.Account, res.ProviderName = v, pick.Account, lastProv
+			return res, nil
+		}
+		lastErr = err
+		failClass = classify(cfg, err).String()
+
+		// Opt-in hold: a short request cap can clear on the same account.
+		// Each re-run spends the attempt budget and is an execution.
+		if hold := cfg.Routing.Failover.HoldThrottle; hold.Enabled && ran < maxAttempts {
+			if hint := provider.ParseQuotaHint(err, p.now()); hint.Class == provider.QuotaThrottle {
+				v, err = p.holdThrottle(ctx, cfg, hold, pick.Provider, pick.Account, hint, maxAttempts-ran, run, err)
+				if err == nil {
+					p.bindSuccess(cfg, sessionKey, pick.Account.ID, hadBinding, rebound)
+					res := failure()
+					res.Value, res.Account, res.ProviderName = v, pick.Account, lastProv
+					return res, nil
 				}
+				lastErr = err
+				failClass = classify(cfg, err).String()
 			}
-			return Result[T]{
-				Value:        v,
-				Account:      pick.Account,
-				ProviderName: lastProv,
-				Attempts:     attempts,
-			}, nil
 		}
 
-		class := classify(cfg, err)
-		attempts = append(attempts, Attempt{
-			AccountID: pick.Account.ID,
-			Provider:  pick.Provider.Name(),
-			Class:     class.String(),
-			Error:     err.Error(),
-		})
-		lastErr = err
-
-		switch class {
+		switch class := classify(cfg, err); class {
 		case provider.ClassTransient:
 			// fail over for this request only; binding untouched
 		case provider.ClassQuota, provider.ClassAuth:
-			p.bench(cfg, pick.Account.ID, class, err)
+			p.benchAccount(ctx, cfg, pick.Account.ID, class, err)
 			p.clearBinding(sessionKey)
 			hadBinding, rebound = false, true
 		default:
 			// caller's fault (or opaque): no failover
-			return Result[T]{Account: lastAcct, ProviderName: lastProv, Attempts: attempts}, err
+			return failure(), err
 		}
 	}
 
 	if lastErr == nil {
 		lastErr = ErrNoAccounts
 	}
-	return Result[T]{Account: lastAcct, ProviderName: lastProv, Attempts: attempts}, lastErr
+	return failure(), lastErr
 }
 
-// holdThrottle waits out a short-lived per-minute request cap and re-runs
-// the same request on the same account. Backoff doubles from 500ms (capped
-// at 10s); the wait stops at hold.MaxWait or when the client walks away.
-// A different failure hands control straight back to the routing loop.
-func holdThrottle[T any](
+// bindSuccess applies the session-affinity rule for a served request.
+func (p *Pool) bindSuccess(cfg *config.Config, sessionKey, accountID string, hadBinding, rebound bool) {
+	if !cfg.Routing.SessionAffinity || sessionKey == "" {
+		return
+	}
+	if !hadBinding || rebound {
+		// New (or rebound) session: pin to the account that served.
+		p.setBinding(sessionKey, accountID, cfg.Routing.AffinityTTL.D())
+		return
+	}
+	// Binding survived a transient failover; refresh its TTL.
+	p.touchBinding(sessionKey, cfg.Routing.AffinityTTL.D())
+}
+
+// attemptClass names one execution for upstream_attempt: ok, or the
+// failover class, with client cancellation named separately.
+func attemptClass(cfg *config.Config, err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, context.Canceled):
+		return "cancel"
+	default:
+		return classify(cfg, err).String()
+	}
+}
+
+// logAttempt emits upstream_attempt for every execute invocation.
+func (p *Pool) logAttempt(ctx context.Context, attempt int, acct provider.Account, providerName, class string, d time.Duration, err error) {
+	attrs := []any{
+		"attempt", attempt,
+		"account_id", acct.ID,
+		"provider", providerName,
+		"class", class,
+		"duration_ms", d.Milliseconds(),
+	}
+	if status := provider.StatusCode(err); status != 0 {
+		attrs = append(attrs, "upstream_status", status)
+	}
+	if id := RequestIDFromContext(ctx); id != "" {
+		attrs = append([]any{"request_id", id}, attrs...)
+	}
+	p.logger.Debug(upstreamAttemptEvent, attrs...)
+}
+
+// logFailover emits routing_failover when a different account begins
+// execution after a failed one.
+func (p *Pool) logFailover(ctx context.Context, from, to string, attempt int, class string) {
+	attrs := []any{
+		"from_account_id", from,
+		"to_account_id", to,
+		"attempt", attempt,
+		"class", class,
+	}
+	if id := RequestIDFromContext(ctx); id != "" {
+		attrs = append([]any{"request_id", id}, attrs...)
+	}
+	p.logger.Info(routingFailoverEvent, attrs...)
+}
+
+// holdThrottle waits out a short request cap on the same account and
+// re-runs the request. It runs only when the advertised reset fits the
+// remaining hold budget; each re-run spends the request's attempt budget
+// (budget = attempts still allowed) and logs upstream_attempt.
+//
+// While holding, the account is benched until the advertised reset so
+// concurrent requests route elsewhere instead of piling onto the throttled
+// account. A concurrent longer bench is never shortened, and a successful
+// hold clears only the bench it installed itself.
+func (p *Pool) holdThrottle[T any](
 	ctx context.Context,
-	p *Pool,
+	cfg *config.Config,
 	hold config.HoldThrottle,
 	prov provider.Provider,
 	acct provider.Account,
-	exec ExecFunc[T],
+	hint provider.QuotaHint,
+	budget int,
+	run func(provider.Provider, provider.Account) (T, error),
 	err error,
 ) (T, error) {
 	var zero T
-	// An unset budget keeps the documented default; the yaml stays a fixed
-	// point because 0s round-trips instead of being filled with 30s.
 	maxWait := hold.MaxWait.D()
 	if maxWait <= 0 {
-		maxWait = 30 * time.Second
+		// An unset budget keeps the documented default; the yaml stays a
+		// fixed point because 0s round-trips instead of being filled.
+		maxWait = defaultHoldWait
 	}
+	maxWait = min(maxWait, maxHoldWait)
 	deadline := p.now().Add(maxWait)
-	delay := 500 * time.Millisecond
-	attempts, waited := 1, time.Duration(0)
-	for provider.IsRequestThrottle(err) {
-		remaining := deadline.Sub(p.now())
-		if remaining <= 0 {
+	token := p.startHoldBench(ctx, cfg, acct.ID, hint)
+
+	for extra := 0; extra < budget; extra++ {
+		now := p.now()
+		wait := hint.RetryAt.Sub(now)
+		if wait <= 0 {
+			// The advertised reset already passed: retry after a short
+			// backoff instead of spinning.
+			wait = min(holdBackoff, deadline.Sub(now))
+		}
+		if wait <= 0 || now.Add(wait).After(deadline) {
+			break // the reset does not fit the remaining budget
+		}
+		if !p.wait(ctx, wait) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return zero, ctxErr // client walked away
+			}
 			break
 		}
-		d := min(delay, remaining)
-		if !sleepCtx(ctx, d) {
-			return zero, err // client walked away; report the throttle
-		}
-		waited += d
-		attempts++
-		delay = min(delay*2, 10*time.Second)
-		v, execErr := exec(ctx, prov, acct)
+		v, execErr := run(prov, acct)
 		if execErr == nil {
-			p.logger.Info("held request until the throttle cleared",
-				"account", acct.ID,
-				"provider", prov.Name(),
-				"waited", waited.String(),
-				"attempts", attempts,
-			)
+			p.clearHoldBench(ctx, cfg, acct.ID, token)
 			return v, nil
 		}
 		err = execErr
+		next := provider.ParseQuotaHint(err, p.now())
+		if next.Class != provider.QuotaThrottle {
+			break // a different failure hands control back to routing
+		}
+		hint = next
 	}
 	return zero, err
+}
+
+// startHoldBench marks the account throttled until the advertised reset so
+// concurrent requests route elsewhere during a hold. It returns the bench
+// token, or 0 when a bench at least that long is already in force.
+func (p *Pool) startHoldBench(ctx context.Context, cfg *config.Config, accountID string, hint provider.QuotaHint) uint64 {
+	now := p.now()
+	until := hint.RetryAt
+	if until.IsZero() {
+		until = now.Add(provider.DefaultThrottleWait)
+	}
+	p.mu.Lock()
+	prior, exists := p.cooldown[accountID]
+	if exists && now.Before(prior.until) && !prior.until.Before(until) {
+		p.mu.Unlock()
+		return 0 // leave the longer bench (and its own token) alone
+	}
+	p.seq++
+	token := p.seq
+	since := now
+	if exists {
+		since = prior.since
+	}
+	p.cooldown[accountID] = bench{
+		until:  until,
+		class:  provider.ClassQuota,
+		reason: "request throttle (429)",
+		since:  since,
+		token:  token,
+	}
+	p.mu.Unlock()
+	p.logCooling(ctx, cfg, accountID, provider.ClassQuota, until.Sub(now), exists)
+	return token
+}
+
+// clearHoldBench removes the hold's own coordination bench, never one a
+// concurrent request installed, and logs the warm transition once.
+func (p *Pool) clearHoldBench(ctx context.Context, cfg *config.Config, accountID string, token uint64) {
+	if token == 0 {
+		return
+	}
+	now := p.now()
+	p.mu.Lock()
+	b, ok := p.cooldown[accountID]
+	if !ok || b.token != token {
+		p.mu.Unlock()
+		return
+	}
+	delete(p.cooldown, accountID)
+	p.mu.Unlock()
+	p.logWarm(ctx, cfg, []warmRecord{{
+		accountID: accountID,
+		class:     b.class,
+		cooledFor: now.Sub(b.since),
+		outcome:   "cleared",
+	}})
+}
+
+// wait sleeps for d, reporting false when the request was canceled first.
+func (p *Pool) wait(ctx context.Context, d time.Duration) bool {
+	if p.sleep != nil {
+		return p.sleep(ctx, d)
+	}
+	return sleepCtx(ctx, d)
 }
 
 // sleepCtx waits d, reporting false when the client canceled the request.
@@ -507,44 +867,117 @@ func (p *Pool) Report(accountID string, err error) {
 	}
 	switch class := provider.Classify(err); class {
 	case provider.ClassQuota, provider.ClassAuth:
-		p.bench(p.mgr.Current(), accountID, class, err)
+		p.benchAccount(context.Background(), p.mgr.Current(), accountID, class, err)
 	}
 }
 
-func (p *Pool) bench(cfg *config.Config, accountID string, class provider.ErrorClass, err error) {
-	d := cfg.Routing.Failover.Cooldown.D()
-	if d <= 0 {
-		d = time.Minute
-	}
+// benchAccount puts an account in cooldown after a quota or auth failure.
+// The bench length follows the failure's meaning: an explicit window reset
+// for a spent quota window, the advertised reset for a short throttle, and
+// the configured fallback cooldown otherwise. A zero configured cooldown
+// means the documented default, never one minute (F-14). An existing
+// longer bench is never shortened and keeps its class and reason.
+func (p *Pool) benchAccount(ctx context.Context, cfg *config.Config, accountID string, class provider.ErrorClass, err error) {
+	now := p.now()
+	until, reason := cooldownFor(cfg, class, err, now)
 	p.mu.Lock()
-	p.cooldown[accountID] = bench{until: time.Now().Add(d), class: class, reason: summarize(err)}
+	prior, exists := p.cooldown[accountID]
+	since := now
+	if exists {
+		since = prior.since
+		if now.Before(prior.until) && !until.After(prior.until) {
+			until, reason, class = prior.until, prior.reason, prior.class
+		}
+	}
+	p.cooldown[accountID] = bench{until: until, class: class, reason: reason, since: since}
 	p.mu.Unlock()
-	p.logger.Warn("account cooling down",
-		"account", accountID,
-		"class", class.String(),
-		"duration", d.String(),
-		"error", summarize(err),
-	)
+	p.logCooling(ctx, cfg, accountID, class, until.Sub(now), exists)
 }
 
-// ClearCooldown drops any cooldown bench on the account — the management
-// reset-quota path calls it after a rate-limit credit was redeemed
-// upstream. It reports whether a bench existed; clearing nothing is a
-// no-op, not an error.
-func (p *Pool) ClearCooldown(accountID string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	_, benched := p.cooldown[accountID]
-	delete(p.cooldown, accountID)
-	return benched
-}
-
-func summarize(err error) string {
-	msg := err.Error()
-	if len(msg) > 200 {
-		msg = msg[:200] + "..."
+// cooldownFor computes the bench instant and its bounded operator reason.
+// The reason is admin-facing state, never a log field: it carries the
+// status class and how long the wait is, never an upstream body.
+func cooldownFor(cfg *config.Config, class provider.ErrorClass, err error, now time.Time) (time.Time, string) {
+	configured := cfg.Routing.Failover.Cooldown.D()
+	if configured <= 0 {
+		configured = defaultCooldown
 	}
-	return msg
+	if configured <= 0 {
+		configured = 5 * time.Minute
+	}
+	if class == provider.ClassQuota {
+		hint := provider.ParseQuotaHint(err, now)
+		if hint.Class == provider.QuotaWindow || hint.Class == provider.QuotaThrottle {
+			if !hint.RetryAt.IsZero() {
+				return hint.RetryAt, "rate limited (429), clears in " + roundWait(hint.RetryAt.Sub(now))
+			}
+		}
+	}
+	if class == provider.ClassAuth {
+		if code := provider.StatusCode(err); code != 0 {
+			return now.Add(configured), fmt.Sprintf("authentication failed (%d), retry after %s", code, roundWait(configured))
+		}
+		return now.Add(configured), "authentication failed, retry after " + roundWait(configured)
+	}
+	label := "rate limited (429)"
+	if class != provider.ClassQuota {
+		label = class.String()
+	}
+	return now.Add(configured), label + ", retry after " + roundWait(configured)
+}
+
+// roundWait bounds a duration for readable operator text.
+func roundWait(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	return d.Round(time.Second).String()
+}
+
+// logCooling emits account_cooling: WARN on entry, DEBUG for a repeat or an
+// extension of a bench already in force.
+func (p *Pool) logCooling(ctx context.Context, cfg *config.Config, accountID string, class provider.ErrorClass, d time.Duration, repeat bool) {
+	if d < 0 {
+		d = 0
+	}
+	attrs := []any{"account_id", accountID}
+	if name := providerNameFor(cfg, accountID); name != "" {
+		attrs = append(attrs, "provider", name)
+	}
+	attrs = append(attrs, "class", class.String(), "cooldown_ms", d.Milliseconds())
+	if id := RequestIDFromContext(ctx); id != "" {
+		attrs = append([]any{"request_id", id}, attrs...)
+	}
+	if repeat {
+		p.logger.Debug(accountCoolingEvent, attrs...)
+		return
+	}
+	p.logger.Warn(accountCoolingEvent, attrs...)
+}
+
+// ClearCooldown drops any live cooldown bench on the account — the
+// management reset-quota path calls it after a rate-limit credit was
+// redeemed upstream. It reports whether a live bench existed; clearing
+// nothing, or only an already-expired bench, is a no-op. Expiry is logged
+// once as account_warm with outcome expired, a live clear with cleared.
+func (p *Pool) ClearCooldown(accountID string) bool {
+	cfg := p.mgr.Current()
+	now := p.now()
+	p.mu.Lock()
+	warmed := p.gcLocked(now)
+	b, live := p.cooldown[accountID]
+	if live {
+		delete(p.cooldown, accountID)
+		warmed = append(warmed, warmRecord{
+			accountID: accountID,
+			class:     b.class,
+			cooledFor: now.Sub(b.since),
+			outcome:   "cleared",
+		})
+	}
+	p.mu.Unlock()
+	p.logWarm(context.Background(), cfg, warmed)
+	return live
 }
 
 // ---- session bindings ----
@@ -578,18 +1011,28 @@ func (p *Pool) clearBinding(sessionKey string) {
 	p.mu.Unlock()
 }
 
-// gcLocked drops expired bindings/cooldowns; callers hold p.mu.
-func (p *Pool) gcLocked(now time.Time) {
+// gcLocked drops expired bindings and cooldowns; callers hold p.mu. Every
+// cooldown it expires is returned so the caller can log account_warm
+// exactly once; a second observation finds nothing to report.
+func (p *Pool) gcLocked(now time.Time) []warmRecord {
 	for key, b := range p.affinity {
 		if !now.Before(b.expires) {
 			delete(p.affinity, key)
 		}
 	}
+	var warmed []warmRecord
 	for id, b := range p.cooldown {
 		if !now.Before(b.until) {
+			warmed = append(warmed, warmRecord{
+				accountID: id,
+				class:     b.class,
+				cooledFor: now.Sub(b.since),
+				outcome:   "expired",
+			})
 			delete(p.cooldown, id)
 		}
 	}
+	return warmed
 }
 
 // ---- admin-facing state ----
@@ -620,12 +1063,13 @@ func (p *Pool) Statuses() []AccountStatus {
 
 	p.mu.Lock()
 	now := p.now()
-	p.gcLocked(now)
+	warmed := p.gcLocked(now)
 	cooldown := make(map[string]bench, len(p.cooldown))
 	for id, b := range p.cooldown {
 		cooldown[id] = b
 	}
 	p.mu.Unlock()
+	p.logWarm(context.Background(), cfg, warmed)
 
 	out := make([]AccountStatus, 0, len(reg.entries))
 	for _, e := range reg.entries {
@@ -684,7 +1128,7 @@ func (p *Pool) Health() Health {
 		}
 	}
 	p.mu.Lock()
-	p.gcLocked(p.now())
+	_ = p.gcLocked(p.now())
 	h.ActiveAffinities = len(p.affinity)
 	p.mu.Unlock()
 	return h

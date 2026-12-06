@@ -81,7 +81,7 @@ func New(settings config.GrokSettings, dataDir string) *Client {
 		clientID:      clientID,
 		clientVersion: clientVersion,
 		authFile:      authFile,
-		httpClient:    &http.Client{Timeout: 0}, // streaming: no overall timeout
+		httpClient:    provider.NewHTTPClient(), // streaming: no overall timeout
 		sessions:      make(map[string]*session),
 		catalogs:      make(map[string]catalogCache),
 	}
