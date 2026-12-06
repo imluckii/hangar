@@ -4,8 +4,15 @@ package main
 // operator actually has: is the service up, what version, for how long,
 // where is the panel, and is anything configured behind it.
 //
-// `hangar logs [n]` / `hangar logs -f` — journalctl wrapper with sane
-// defaults (last 50 lines, no pager), wired to the same unit detection.
+// `hangar status --health-url-only [--config PATH]` prints just the /health
+// URL derived from the unit's (or an explicit) config. install.sh and the
+// updater share this config parser so the port an install announces is the
+// port the service actually binds (REL-20).
+//
+// `hangar logs [n] [-f|--follow] [-p|--priority LEVEL] [--since TIME]` —
+// a journalctl wrapper with sane defaults (last 50 lines, no pager), wired
+// to the same unit detection. Flags are parsed here and handed to
+// journalctl as argv; no shell is ever invoked.
 
 import (
 	"errors"
@@ -25,11 +32,21 @@ import (
 
 func cmdStatus(args []string) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	healthOnly := fs.Bool("health-url-only", false, "print only the /health URL and exit")
+	configFlag := fs.String("config", "", "read this config.yaml instead of the unit's")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("usage: hangar status")
+		return errors.New("usage: hangar status [--health-url-only] [--config path]")
+	}
+	if *healthOnly {
+		url, err := statusHealthURL(*configFlag)
+		if err != nil {
+			return err
+		}
+		fmt.Println(url)
+		return nil
 	}
 
 	fmt.Printf("hangar %s\n\n", displayVersion())
@@ -56,9 +73,11 @@ func cmdStatus(args []string) error {
 		fmt.Println(")")
 	}
 
-	// Config: from the unit when present, else the default locations.
+	// Config: explicit flag, then the unit, then the default locations.
 	cfgPath := "/var/lib/hangar/config.yaml"
-	if content != "" {
+	if *configFlag != "" {
+		cfgPath = *configFlag
+	} else if content != "" {
 		cfgPath = configPathForUnit(content)
 	}
 	cfg, cfgErr := config.LoadOrDefault(cfgPath)
@@ -76,8 +95,10 @@ func cmdStatus(args []string) error {
 	}
 
 	// Health: 2-second probe against the same URL update uses.
-	url := healthURL(content)
-	if probeHealth(url) {
+	url, urlErr := statusHealthURL(*configFlag)
+	if urlErr != nil {
+		fmt.Printf("health    unknown (%v)\n", urlErr)
+	} else if probeHealth(url) {
 		fmt.Printf("health    ok (%s answered 200)\n", url)
 	} else {
 		fmt.Printf("health    not answering (%s) — check `hangar logs`\n", url)
@@ -85,22 +106,150 @@ func cmdStatus(args []string) error {
 	return nil
 }
 
-// cmdLogs tails or dumps the unit's journal. Without a unit there is
-// nothing to read — that is the honest error.
-func cmdLogs(args []string) error {
-	n := 50
-	follow := false
-	for _, a := range args {
-		switch a {
-		case "-f", "--follow":
-			follow = true
+// statusHealthURL resolves the URL install.sh and update poll. An explicit
+// --config wins (the installer passes the file it just wrote); else the
+// unit's config; else the standard install path. HANGAR_HEALTH_URL still
+// overrides everything for tests and reverse proxies.
+func statusHealthURL(explicitConfig string) (string, error) {
+	if env := os.Getenv("HANGAR_HEALTH_URL"); env != "" {
+		return env, nil
+	}
+	cfgPath := explicitConfig
+	explicit := cfgPath != ""
+	if cfgPath == "" {
+		_, content, err := detectUnit()
+		if err != nil {
+			return "", err
+		}
+		cfgPath = configPathForUnit(content)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		if !explicit && errors.Is(err, os.ErrNotExist) {
+			// A machine without an install yet still gets a sensible
+			// default; the status screen shows the health line as unknown
+			// only when a real config exists but cannot be read.
+			return healthURLFromBind("127.0.0.1:8080"), nil
+		}
+		return "", fmt.Errorf("read config %s: %w", cfgPath, err)
+	}
+	bind, _ := server.EffectiveBind(cfg, "")
+	if bind == "" {
+		bind = "127.0.0.1:8080"
+	}
+	return healthURLFromBind(bind), nil
+}
+
+// logsOptions is the parsed command line for `hangar logs`.
+type logsOptions struct {
+	lines    int
+	follow   bool
+	priority string
+	since    string
+}
+
+const logsUsage = "usage: hangar logs [n] [-f|--follow] [-p|--priority debug|info|notice|warning|err|crit|alert|emerg] [--since TIME]"
+
+// parseLogsArgs accepts the positional count in any position plus the
+// documented flags. Priority aliases warn/error are canonicalized to the
+// names journalctl documents.
+func parseLogsArgs(args []string) (logsOptions, error) {
+	opts := logsOptions{lines: 50}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-f" || a == "--follow":
+			opts.follow = true
+		case a == "-p" || a == "--priority":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("%s needs a level\n%s", a, logsUsage)
+			}
+			i++
+			lvl, err := canonicalPriority(args[i])
+			if err != nil {
+				return opts, err
+			}
+			opts.priority = lvl
+		case strings.HasPrefix(a, "--priority="):
+			lvl, err := canonicalPriority(strings.TrimPrefix(a, "--priority="))
+			if err != nil {
+				return opts, err
+			}
+			opts.priority = lvl
+		case a == "--since":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("--since needs a journalctl time\n%s", logsUsage)
+			}
+			i++
+			if args[i] == "" {
+				return opts, fmt.Errorf("--since needs a journalctl time\n%s", logsUsage)
+			}
+			opts.since = args[i]
+		case strings.HasPrefix(a, "--since="):
+			opts.since = strings.TrimPrefix(a, "--since=")
+			if opts.since == "" {
+				return opts, fmt.Errorf("--since needs a journalctl time\n%s", logsUsage)
+			}
+		case strings.HasPrefix(a, "-"):
+			return opts, fmt.Errorf("unknown flag %q\n%s", a, logsUsage)
 		default:
 			v, err := strconv.Atoi(a)
 			if err != nil || v <= 0 || v > 100000 {
-				return fmt.Errorf("usage: hangar logs [n] [-f]  (n = number of lines, default 50)")
+				return opts, fmt.Errorf("line count must be 1–100000, got %q\n%s", a, logsUsage)
 			}
-			n = v
+			opts.lines = v
 		}
+	}
+	return opts, nil
+}
+
+// canonicalPriority maps the documented levels (plus the aliases people
+// type) onto journalctl's names.
+func canonicalPriority(level string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "debug":
+		return "debug", nil
+	case "info":
+		return "info", nil
+	case "notice":
+		return "notice", nil
+	case "warning", "warn":
+		return "warning", nil
+	case "err", "error":
+		return "err", nil
+	case "crit":
+		return "crit", nil
+	case "alert":
+		return "alert", nil
+	case "emerg":
+		return "emerg", nil
+	default:
+		return "", fmt.Errorf("unknown priority %q (want debug|info|notice|warning|err|crit|alert|emerg)\n%s", level, logsUsage)
+	}
+}
+
+// journalArgs builds journalctl's argv. No shell, no string joining: every
+// value is a separate argument, so a --since value can never be executed.
+func journalArgs(unit string, opts logsOptions) []string {
+	args := []string{"-u", unit, "--no-pager", "-o", "short-iso", "-n", strconv.Itoa(opts.lines)}
+	if opts.priority != "" {
+		args = append(args, "-p", opts.priority)
+	}
+	if opts.since != "" {
+		args = append(args, "--since", opts.since)
+	}
+	if opts.follow {
+		args = append(args, "-f")
+	}
+	return args
+}
+
+// cmdLogs tails or dumps the unit's journal. Without a unit there is
+// nothing to read — that is the honest error.
+func cmdLogs(args []string) error {
+	opts, err := parseLogsArgs(args)
+	if err != nil {
+		return err
 	}
 	unit, _, err := detectUnit()
 	if err != nil {
@@ -109,11 +258,7 @@ func cmdLogs(args []string) error {
 	if unit == "" {
 		return errors.New("no systemd unit found — there are no hangar service logs on this machine")
 	}
-	jargs := []string{"-u", unit, "--no-pager", "-o", "short-iso", "-n", strconv.Itoa(n)}
-	if follow {
-		jargs = []string{"-u", unit, "-o", "short-iso", "-n", strconv.Itoa(n), "-f"}
-	}
-	cmd := exec.Command("journalctl", jargs...)
+	cmd := exec.Command("journalctl", journalArgs(unit, opts)...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
