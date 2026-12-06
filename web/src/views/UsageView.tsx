@@ -1,5 +1,5 @@
 import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
 import { BOARD_FOLD_TOKENS, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
 import { isAll, parseDay, periodName, previousWindow, rangeKey, rangeLabel, resolveWindow, sumRows, windowDays, type Range, type RangePresentation, type Window } from "../lib/ranges";
@@ -9,7 +9,7 @@ import type { Line } from "../charts/LineChart";
 import { afterPaint } from "../lib/frame";
 import { useBox } from "../charts/useMeasure";
 import { useOverlayInterval } from "../charts/overlay";
-import { providerColor, providerLabel, providerOrder, SERIES, tailCode } from "../lib/palette";
+import { providerColor, providerLabel, providerOrder, SERIES } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
 import { Dot, Empty, Failed, Fold, Glyph, KpiCard, MenuButton, Notice, QuotaWindowRow, RankRow, Segmented, Skeleton, Switch } from "../components/ui";
 import { DATA_MORPH_MS, SNAPPY, batchLayout, reducedMotion, useFlipPosition } from "../lib/motion";
@@ -17,8 +17,22 @@ import { MotionNumber, wholeNumber } from "../components/MotionNumber";
 import { useNarrow } from "../useNarrow";
 import { useScrollFade } from "../useScrollFade";
 import { FALLBACK_RANGE, failureNote, isMonth, isTimeout } from "../resilience";
-import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
+import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtRate, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
+import {
+  attributeModel,
+  firstTokenAvg as firstTokenMean,
+  indexCatalog,
+  knownProviders,
+  meanLatency as responseMean,
+  measure as measureOf,
+  METRIC_LABELS,
+  metricDefinition,
+  modelMark,
+  outputSpeed as outputPerSecond,
+  type Measures,
+  type SpeedMetric,
+} from "../lib/metrics";
 
 const loadStackChart = () => import("../charts/StackChart");
 const StackChart = lazy(() => loadStackChart().then(({ StackChart }) => ({ default: StackChart })));
@@ -28,7 +42,6 @@ const LineChart = lazy(() => loadLineChart().then(({ LineChart }) => ({ default:
 const CHART_COLORS = Object.values(SERIES);
 
 type Metric = "tokens" | "requests";
-type SpeedMetric = "latency" | "ttft" | "tok/s";
 type GroupBy = "none" | "provider" | "model" | "key" | "account" | "error_kind";
 
 /** Wire row plus the fields the new contract carries but api/types may lag on. */
@@ -46,10 +59,22 @@ type PartName = "provider" | "model" | "key" | "account" | "errorKind";
 /**
  * Where one sub-query's data is. Every section of the page renders on its
  * own data the moment that arrives; a sub-query that failed leaves its
- * section in place with a retry, and everything else keeps what it has.
+ * section in place, and everything else keeps what it has.
+ *
+ * A failed part carries the note its sections show and the engine's own
+ * message when it sent one (`reason`), which is what the read's one Retry
+ * line says. The retry itself is not part of the state: each read is
+ * retried from one place (the strip for the provider and model reads, the
+ * section for the others, or one shared line when every read failed).
  */
-type Part<T> = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "ready"; value: T };
+type Part<T> = { kind: "loading" } | { kind: "failed"; message: string; reason: string | null } | { kind: "ready"; value: T };
 type Parts = Record<PartName, Part<Row[]>>;
+
+/** One sub-query's answer, tagged with the window it was asked for and
+ *  which fetch of that sub-query it is. */
+type Answer =
+  | { name: PartName; window: string; fetch: number; ok: true; reply: UsageReply }
+  | { name: PartName; window: string; fetch: number; ok: false; message: string; reason: string | null; timedOut: boolean };
 type ChartGroup = Exclude<PartName, "errorKind">;
 
 const STILL_LOADING: Part<Row[]> = { kind: "loading" };
@@ -71,6 +96,30 @@ const GROUP_OF: Record<PartName, GroupBy> = {
 };
 
 const OFFLINE = "The engine didn’t answer. Try again in a moment";
+
+/** The two reads behind the KPI strip, named by the figures a failed one
+ *  leaves blank (its one Retry sits on the line that says so). */
+const STRIP_READS: Readonly<Partial<Record<PartName, string>>> = {
+  provider: "Tokens, requests, response time and failures",
+  model: "Models",
+};
+
+/**
+ * What the store holds against the range on screen, in the reply's own
+ * timestamps and never a hard-coded retention (TRK-14): nothing to say when
+ * the store covers the whole range. A range reaching back before the first
+ * row kept says where the data starts; an "All time" that reads a shorter
+ * span than the store keeps says both.
+ */
+function coverageNote(range: Range, win: Window, dataStart: number): string | null {
+  if (!(dataStart > 0)) return null;
+  const first = new Date(dataStart);
+  const since = `${fmtDay(first)}, ${first.getFullYear()}`;
+  // the range reaches back before the first row kept
+  if (dataStart > win.from.getTime()) return `Data starts ${since}`;
+  // the store holds more than this range reads ("All time" reads a fixed span)
+  return isAll(range) ? `Data is kept since ${since}. This view reads ${windowDays(win)}` : null;
+}
 
 /** summary() grew today/window_5m; keep the panel compiling against either. */
 type SummaryX = Summary & {
@@ -222,8 +271,12 @@ const UsageView = memo(function UsageView({
   const meta = useRef<{ start: number; truncated: Partial<Record<PartName, boolean>> }>({ start: 0, truncated: {} });
   const [dataStart, setDataStart] = useState(0);
   const [truncated, setTruncated] = useState(false);
-  /** A refresh failed while the last good numbers stayed on screen. */
-  const [refreshError, setRefreshError] = useState<string | null>(null);
+  /** A refresh that failed while the last good numbers stayed on screen:
+   *  which reads, and the engine's reason for each. */
+  const stale = useRef(new Map<PartName, string | null>());
+  const [staleParts, setStaleParts] = useState<ReadonlyMap<PartName, string | null>>(() => new Map());
+  /** Which reads came from an engine that sends no first-token sample count. */
+  const [ttftEstimated, setTtftEstimated] = useState<Partial<Record<PartName, boolean>>>({});
   const [nonce, setNonce] = useState(0);
   const [metric, setMetric] = useState<Metric>("tokens");
   const [groupBy, setGroupBy] = useState<ChartGroup>("provider");
@@ -237,10 +290,16 @@ const UsageView = memo(function UsageView({
   const visibleSince = useRef(0);
   const [prev, setPrev] = useState<(Prev & { from: number; range: string }) | null>(null);
   const periodRef = useRef("");
-  /** "Try this month again": that one read gets no fallback. */
-  const insist = useRef(false);
-  /** The read in flight; an older one landing late is dropped. */
-  const generation = useRef(0);
+  /** "Try this month again": the two series reads of that range get no
+   *  fallback, once each. */
+  const insist = useRef<{ key: string; left: number } | null>(null);
+  const estimates = useRef<Partial<Record<PartName, boolean>>>({});
+  /** The reads in flight for the window on screen, one promise per query. */
+  const inflight = useRef(new Map<PartName, Promise<Answer>>());
+  /** Which fetch of each query is the wanted one (a refresh asked later wins). */
+  const fetchNo = useRef<Partial<Record<PartName, number>>>({});
+  /** The window the figures on screen belong to; set by its first settled read. */
+  const shownRef = useRef<string | null>(null);
 
   // accounts: the first read on mount, then every 30 s, paused while a popup
   // covers the page
@@ -286,82 +345,141 @@ const UsageView = memo(function UsageView({
   }, []);
 
   /**
-   * Reads the given sub-queries for the window on screen and files each
-   * answer where it belongs. A section whose data is already on screen keeps
-   * it through a failed refresh (the page then says so once); a section that
-   * never got its data says so itself and offers its own retry.
+   * Reads one sub-query for the window on screen, or joins the read of it
+   * that is already in flight: one promise per query, so a Retry pressed
+   * twice, and a refresh that lands meanwhile, are one request whose answer
+   * is filed once under that query (BOTH-02: deduping the same promise).
    *
    * The engine buckets by UTC day, so the panel always asks for HOUR rows
    * and re-aggregates into the browser's own calendar days client-side.
    */
-  const read = useCallback(
-    async (names: PartName[]) => {
-      const mine = ++generation.current;
-      lastReadAt.current = new Date();
-      const q = { from: win.from, to: win.to, bucket: "hour" as const, localDays: win.bucket === "day" };
-      const answers = await Promise.all(
-        names.map(async (name) => {
-          try {
-            return { name, ok: true as const, reply: await fetchUsage({ ...q, group_by: GROUP_OF[name] }) };
-          } catch (err) {
-            return { name, ok: false as const, err };
-          }
+  const startRead = useCallback((name: PartName, w: Window, windowKey: string): Promise<Answer> => {
+    const joined = inflight.current.get(name);
+    if (joined) return joined;
+    const fetch = (fetchNo.current[name] ?? 0) + 1;
+    fetchNo.current[name] = fetch;
+    const q = { from: w.from, to: w.to, bucket: "hour" as const, localDays: w.bucket === "day" };
+    const slot: { promise: Promise<Answer> | null } = { promise: null };
+    const promise: Promise<Answer> = fetchUsage({ ...q, group_by: GROUP_OF[name] })
+      .then(
+        (reply): Answer => ({ name, window: windowKey, fetch, ok: true, reply }),
+        (err: unknown): Answer => ({
+          name,
+          window: windowKey,
+          fetch,
+          ok: false,
+          message: failureNote(err, OFFLINE),
+          reason: err instanceof ApiError ? err.message : null,
+          timedOut: isTimeout(err),
         }),
-      );
-      if (mine !== generation.current) return; // a newer read supersedes this one
+      )
+      .finally(() => {
+        // only its own entry goes: a window change may have started another
+        if (inflight.current.get(name) === slot.promise) inflight.current.delete(name);
+      });
+    slot.promise = promise;
+    inflight.current.set(name, promise);
+    return promise;
+  }, []);
+
+  /** The latest `settle` and the window being read; a promise's
+   *  continuation reads them, so it never closes over a stale render. */
+  const settleRef = useRef<(a: Answer) => void>(() => {});
+  const windowRef = useRef<string | null>(null);
+
+  const read = useCallback(
+    (names: PartName[]) => {
+      lastReadAt.current = new Date();
+      const windowKey = windowRef.current;
+      if (!windowKey) return;
+      for (const name of names) void startRead(name, win, windowKey).then((a) => settleRef.current(a));
+    },
+    [startRead, win],
+  );
+
+  /**
+   * Files one sub-query's answer where it belongs, the moment it arrives: a
+   * section whose data is already on screen keeps it through a failed
+   * refresh (the page then says so once); a section that never got its data
+   * says so itself.
+   */
+  const settle = useCallback(
+    (a: Answer) => {
+      // an answer for a window that is gone, or one that a later read of the
+      // same query has superseded, is dropped
+      if (a.window !== windowRef.current || a.fetch !== fetchNo.current[a.name]) return;
+      // an "again" belongs to the range it was pressed on, and covers the
+      // two series reads once
+      if (insist.current && insist.current.key !== key) insist.current = null;
+      const series = a.name === "provider" || a.name === "model";
+      const excused = series && insist.current !== null;
+      if (insist.current && excused) {
+        insist.current = { key, left: insist.current.left - 1 };
+        if (insist.current.left <= 0) insist.current = null;
+      }
       // The series themselves ran out of time on a month: read this week
-      // instead, once. Never a loop, and never against an explicit
-      // "again".
-      const seriesTimedOut = answers.some(
-        (a) => !a.ok && isTimeout(a.err) && (a.name === "provider" || a.name === "model"),
-      );
-      if (seriesTimedOut && !fallen && isMonth(range) && !insist.current) {
+      // instead, once. Never a loop, and never against an explicit "again".
+      if (!a.ok && a.timedOut && series && !excused && !fallen && isMonth(range)) {
         setFallbackFor(key);
         return;
       }
-      insist.current = false;
       const before = partsRef.current;
-      const next = { ...before };
-      let missed: string | null = null;
-      for (const a of answers) {
-        if (a.ok) {
-          next[a.name] = { kind: "ready", value: normalize(a.reply.rows) };
-          meta.current.truncated[a.name] = Boolean(a.reply.truncated);
-          if (a.name === "provider") meta.current.start = a.reply.data_start ?? 0;
-        } else if (before[a.name].kind === "ready") {
-          missed = failureNote(a.err, OFFLINE);
-        } else {
-          next[a.name] = { kind: "failed", message: failureNote(a.err, OFFLINE) };
-        }
+      let next = before;
+      if (a.ok) {
+        const flag = { estimated: false };
+        next = { ...before, [a.name]: { kind: "ready", value: normalize(a.reply.rows, flag) } };
+        estimates.current[a.name] = flag.estimated;
+        meta.current.truncated[a.name] = Boolean(a.reply.truncated);
+        if (a.name === "provider") meta.current.start = a.reply.data_start ?? 0;
+        stale.current.delete(a.name);
+      } else if (before[a.name].kind === "ready") {
+        // the last good numbers stay on screen
+        stale.current.set(a.name, a.reason);
+      } else {
+        next = { ...before, [a.name]: { kind: "failed", message: a.message, reason: a.reason } };
       }
       partsRef.current = next;
       visibleSince.current = performance.now();
+      const firstOfWindow = shownRef.current !== a.window;
+      shownRef.current = a.window;
       startTransition(() => {
         setParts(next);
-        setDisplay({ range: shownRange, win, requested: key });
+        setStaleParts(new Map(stale.current));
+        setTtftEstimated({ ...estimates.current });
         setDataStart(meta.current.start);
         setTruncated(Object.values(meta.current.truncated).some(Boolean));
-        setRefreshError(missed);
-        onRangeApplied({ requested: key, applied: shownRange, window: win });
+        if (firstOfWindow) {
+          // the window on screen becomes this one with its first settled read
+          setDisplay({ range: shownRange, win, requested: key });
+          onRangeApplied({ requested: key, applied: shownRange, window: win });
+        }
       });
     },
     [win, fallen, range, key, shownRange, onRangeApplied],
   );
+  useEffect(() => {
+    settleRef.current = settle;
+  }, [settle]);
 
   useEffect(() => {
     // A minute tick moves `to` but not the period: refresh quietly instead of
     // flashing a skeleton every 60 seconds.
     const periodKey = `${rangeKey(shownRange)}|${win.from.getTime()}`;
     if (periodRef.current !== periodKey) {
-      // Keep the displayed window together until the next batch settles.
+      // Keep the displayed window together until the new period's first read
+      // settles.
       periodRef.current = periodKey;
       meta.current = { start: 0, truncated: {} };
       partsRef.current = LOADING;
-      setRefreshError(null);
+      stale.current.clear();
+      shownRef.current = null;
+      inflight.current.clear();
+      setStaleParts(new Map());
     }
-    void read(ALL_PARTS);
+    windowRef.current = periodKey;
+    read(ALL_PARTS);
     return () => {
-      generation.current += 1; // what this read started is no longer wanted
+      windowRef.current = null; // what this window started is no longer wanted
     };
   }, [win, shownRange, nonce, read]);
 
@@ -420,27 +538,61 @@ const UsageView = memo(function UsageView({
   }, [display, visibleWindow, visibleRange, dataStart, nonce]);
 
   const reload = () => setNonce((n) => n + 1);
-  /** The month was swapped for a week: read the month again, as asked. */
+  /** The month was swapped for a week: read the month again, as asked, with
+   *  no fallback for the two series reads this time. */
   const tryAgain = () => {
-    insist.current = true;
+    insist.current = { key, left: 2 };
     setFallbackFor(null);
     reload();
   };
-  /** One section's own retry: only what it is missing is read again. */
-  const latestRead = useRef(read);
-  useEffect(() => { latestRead.current = read; }, [read]);
-  const retryPart = useCallback((name: PartName) => void latestRead.current([name]), []);
+  /** Reads the given sub-queries again, and only those: a read's own Retry
+   *  performs that query alone (and joins it if it is already in flight). */
+  const readRef = useRef(read);
+  useEffect(() => {
+    readRef.current = read;
+  }, [read]);
+  const retryParts = useCallback((names: PartName[]) => readRef.current(names), []);
+
+  // What did not load, for the page's notices (BOTH-02): one Retry per
+  // failed read, and one shared line when every read failed.
+  const failedParts = ALL_PARTS.filter((name) => parts[name].kind === "failed");
+  const outage = failedParts.length === ALL_PARTS.length;
+  const reasonsOf = (sources: readonly (string | null | undefined)[]): string[] => [
+    ...new Set(sources.filter((r): r is string => Boolean(r))),
+  ];
+  const outageReasons = reasonsOf(failedParts.map((name) => (parts[name].kind === "failed" ? parts[name].reason : null)));
+  const staleList = [...staleParts];
+  const staleReasons = reasonsOf(staleList.map(([, reason]) => reason));
+  const announce = outage
+    ? "Usage didn’t load."
+    : failedParts.length > 0
+      ? "Some figures didn’t load."
+      : staleList.length > 0
+        ? "Some figures couldn’t be refreshed, showing the last reading."
+        : "";
 
 
   return (
     <div className="view">
       <h1 className="sr-only">Usage</h1>
+      {/* one polite status for the page's reads (it changes when a load
+          outcome changes, never as figures update) */}
+      <p role="status" className="sr-only" data-usage-status>{announce}</p>
       {fallen && (
         <Notice fallback action={{ label: "Try this month again", onClick: tryAgain }}>
           This month took too long, showing this week
         </Notice>
       )}
-      {refreshError && <Notice warn action={{ label: "Retry", onClick: reload }}>{refreshError}</Notice>}
+      {staleList.length > 0 && (
+        <Notice warn action={{ label: "Retry", onClick: () => retryParts(staleList.map(([name]) => name)) }}>
+          Some figures couldn’t be refreshed{staleReasons.length > 0 ? ` (${staleReasons.join("; ")})` : ""}, showing the last reading
+        </Notice>
+      )}
+      {outage && (
+        <Notice warn action={{ label: "Retry failed data", onClick: reload }}>
+          Usage didn’t load{outageReasons.length > 0 ? `: ${outageReasons.join("; ")}` : ""}
+        </Notice>
+      )}
       <Body
         win={visibleWindow}
         range={visibleRange}
@@ -455,7 +607,9 @@ const UsageView = memo(function UsageView({
         cumulative={cumulative}
         setCumulative={setCumulative}
         parts={parts}
-        retry={retryPart}
+        retry={retryParts}
+        outage={outage}
+        ttftEstimated={ttftEstimated}
         accounts={accounts}
         accountsError={accountsError}
         quotaReporters={quotaReporters}
@@ -487,6 +641,8 @@ const Body = memo(function Body({
   setCumulative,
   parts,
   retry,
+  outage,
+  ttftEstimated,
   accounts,
   accountsError,
   quotaReporters,
@@ -512,8 +668,13 @@ const Body = memo(function Body({
   setCumulative: (v: boolean) => void;
   /** Every sub-query's data, each on its own clock. */
   parts: Parts;
-  /** Reads one sub-query again (a section's own retry). */
-  retry: (name: PartName) => void;
+  /** Reads sub-queries again (a read's own retry). */
+  retry: (names: PartName[]) => void;
+  /** Every read failed: the page has one line and one Retry for all of
+   *  them, so no section offers its own. */
+  outage: boolean;
+  /** Which reads came from an engine that sends no first-token sample count. */
+  ttftEstimated: Partial<Record<PartName, boolean>>;
   accounts: Account[] | null;
   accountsError: boolean;
   quotaReporters: QuotaReport[];
@@ -582,54 +743,61 @@ const Body = memo(function Body({
   const errRows = rows("errorKind");
 
   const totals = sumRows(provRows.map(toAgg));
+  /** What the range measured, as the three shared figures read it
+   *  (lib/metrics.ts): the same sums the Reliability chart works from. */
+  const measures: Measures = {
+    requests: totals.requests,
+    latencySum: totals.latencySum,
+    ttftSum: totals.ttftSum,
+    ttftCount: totals.ttftCount,
+    output: totals.out,
+  };
   const tokenTotal = totals.in + totals.out;
   const freshTokens = Math.max(0, tokenTotal - totals.cached);
-  const ttftAvg = totals.ttftCount > 0 ? totals.ttftSum / totals.ttftCount : null;
-  // output tokens per second of generation across the whole range — the same
-  // measured figure the Speed section charts per model
-  const speedAvg = totals.latencySum > 0 ? totals.out / (totals.latencySum / 1000) : null;
-  // the mean time a request took, end to end: the Speed chart's own
-  // "Response time" metric, over every request of the range
-  const meanLatency = totals.requests > 0 ? totals.latencySum / totals.requests : null;
+  // each figure is computed one way wherever it shows: the mean over the
+  // rows that measured it, never over all the rows
+  const ttftAvg = firstTokenMean(measures);
+  const speedAvg = outputPerSecond(measures);
+  const meanLatency = responseMean(measures);
+  /** How each figure is taken, in one sentence with its samples; the cards
+   *  and the chart carry them as tooltips and as the chart's note. */
+  const ttftEstimatedHere = Boolean(ttftEstimated.provider);
+  const responseNote = metricDefinition("latency", measures);
+  const ttftNote = metricDefinition("ttft", measures, ttftEstimatedHere);
+  const speedNote = metricDefinition("tok/s", measures);
 
-  /* --- model catalog: model-family first (duplicate ids across catalogs
-        resolve to the family that owns the model), catalog as backup --- */
-  const MODEL_FAMILY: [RegExp, string][] = [
-    [/^glm/, "zai"],
-    [/^deepseek/, "opencode-go"],
-    [/^pulse/, "opencode-go"],
-    [/^mimo/, "opencode-go"],
-    [/^muse/, "opencode-go"],
-    [/^gpt|^codex/, "codex"],
-    [/^grok/, "grok"],
-  ];
-  const providerForModel = (id: string): string => {
-    const low = (id || "").toLowerCase();
-    for (const [re, prov] of MODEL_FAMILY) if (re.test(low)) return prov;
-    const hit = catalog.get(id) ?? catalog.get(id.split("/").pop() ?? "");
-    return hit ?? guessProvider(id);
+  /* --- which provider a model row belongs to (BOTH-16): the provider the
+         row's own id names, then the catalog when exactly one provider lists
+         that exact id, then (where several do) the one serving in this
+         range, and otherwise nobody: a neutral mark, never a guess from the
+         model's name. The ids are data (the catalog's and the store's). --- */
+  // (a few dozen lookups over the catalog and the provider rows: cheaper
+  // to redo per render than to keep a memo the compiler cannot vouch for)
+  const known = knownProviders(models ?? [], provRows.map((r) => r.group));
+  const attribution = {
+    known,
+    catalog: indexCatalog(models ?? [], known),
+    active: new Set(provRows.filter((r) => r.requests > 0).map((r) => r.group)),
   };
-  const catalog = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const md of models ?? []) {
-      if (!md?.id || !md.provider) continue;
-      const add = (id: string, provider: string) => {
-        const existing = m.get(id);
-        if (existing === undefined || providerOrder(provider) < providerOrder(existing)) m.set(id, provider);
-      };
-      add(md.id, md.provider);
-      const tail = md.id.split("/").pop();
-      if (tail && tail !== md.id) add(tail, md.provider);
-    }
-    return m;
-  }, [models]);
 
   /* --- boards, all over the same rows as the cards. Model ids are deduped
         across provider prefixes so pulse-alpha and opencode-go/pulse-alpha
         land on one row. --- */
-  const dedupeModelKey = (id: string): string => id.replace(/^(opencode-go|openai|anthropic|zai|grok)\//, "");
   const modelBoardAll = useMemo(() => mergeRows(modelRows.map((r) => ({ ...r, group: dedupeModelKey(r.group) })))
     .filter((r) => r.requests > 0 && tok(r) > 0), [modelRows]);
+  /** Each merged model's provider: read off the ids its rows were served
+   *  under first (one of them may name the provider itself), else off the
+   *  merged name. Null is "none known". */
+  const groupProvider = new Map<string, string | null>();
+  for (const r of modelRows) {
+    const g = dedupeModelKey(r.group);
+    if (groupProvider.get(g) == null) groupProvider.set(g, attributeModel(r.group, attribution));
+  }
+  for (const r of modelRows) {
+    const g = dedupeModelKey(r.group);
+    if (groupProvider.get(g) == null) groupProvider.set(g, attributeModel(g, attribution));
+  }
+  const providerForModel = (id: string): string | null => groupProvider.get(id) ?? attributeModel(id, attribution);
   const byVolume = [...modelBoardAll].sort((a, b) => tok(b) - tok(a));
   const modelTokensSum = modelBoardAll.reduce((s, r) => s + tok(r), 0);
   const fav = byVolume[0];
@@ -703,7 +871,8 @@ const Body = memo(function Body({
     return (
       <RankRow
         key={r.group || "unknown"}
-        icon={prov}
+        icon={prov ?? undefined}
+        color={prov ? undefined : providerColor(undefined)}
         title={<span title={r.group || "Unknown"}>{r.group || "Unknown"}</span>}
         meta={`${fmtInt(r.requests)} req`}
         value={fmtCompact(tok(r))}
@@ -878,7 +1047,7 @@ const Body = memo(function Body({
   else switch (groupBy) {
     case "model":
       chartStacks = stackSet(modelChartRows, bucketKeys, keyOf, pick,
-        (g) => tailCode(g) || g, (g) => providerColor(providerForModel(g)), providerForModel);
+        (g) => modelMark(g), (g) => providerColor(providerForModel(g) ?? undefined), (g) => providerForModel(g) ?? undefined);
       break;
     case "key":
       chartStacks = stackSet(keyRows, bucketKeys, keyOf, pick,
@@ -908,73 +1077,86 @@ const Body = memo(function Body({
         series are the top-4 models by range volume. Each line's legend
         figure is the same metric over the whole range, measured the same
         way (sums over sums, never an average of averages). --- */
-  const speedFmt = speedMetric === "tok/s" ? (v: number) => `${fmtCompact(v)}/s` : fmtMs;
+  /** The figure as it is printed: a duration, or a rate with its unit. */
+  const speedFmt = speedMetric === "tok/s" ? (v: number) => `${fmtRate(v)} tok/s` : fmtMs;
   /** One bucket's (or the whole range's) value for the metric on show: a
    *  request with nothing measured is no data, never an instant reply. */
-  const measure = (lat: number, req: number, ttft: number, ttftN: number, output: number): number | null => {
-    if (req === 0) return null;
-    if (speedMetric === "latency") return lat / req;
-    // both averages divide by the rows that actually measured, never by all
-    if (speedMetric === "ttft") return ttftN > 0 ? ttft / ttftN : null;
-    // The API does not provide output or latency for only TTFT-bearing
-    // requests. This is output per end-to-end second across all requests.
-    return lat > 0 ? output / (lat / 1000) : null;
-  };
-  const speedLines: (Line & { avg: number | null })[] = (() => {
+  const measure = (m: Measures): number | null => measureOf(speedMetric, m);
+  const speedLines: (Line & { avg: number | null; provider: string | null })[] = (() => {
     // no traffic in the range, no lines (read off the model rows this chart
     // is drawn from, whatever another sub-query is doing)
     if (!detailReady || !modelRows.some((r) => r.requests > 0) || groups.length < 2) return [];
     return seriesKeys
       .map((key) => {
         const rows = modelRows.filter((r) => dedupeModelKey(r.group) === key);
-        const byBucket = new Map<string, [number, number, number, number, number]>();
-        let lat = 0;
-        let req = 0;
-        let ttft = 0;
-        let ttftN = 0;
-        let output = 0;
+        const byBucket = new Map<string, Measures>();
+        const zero = (): Measures => ({ requests: 0, latencySum: 0, ttftSum: 0, ttftCount: 0, output: 0 });
+        const add = (into: Measures, r: Row) => {
+          const n = ttftCountOf(r);
+          into.requests += r.requests;
+          into.latencySum += r.latency_ms_sum;
+          into.output += r.output_tokens;
+          if (n > 0) {
+            into.ttftSum += r.ttft_ms_sum;
+            into.ttftCount += n;
+          }
+        };
+        const whole = zero();
         for (const r of rows) {
           const bucketKey = keyOf(r);
-          const bucket = byBucket.get(bucketKey) ?? [0, 0, 0, 0, 0];
-          const n = ttftCountOf(r);
-          lat += r.latency_ms_sum;
-          req += r.requests;
-          output += r.output_tokens;
-          bucket[0] += r.latency_ms_sum;
-          bucket[1] += r.requests;
-          bucket[4] += r.output_tokens;
-          if (n > 0) {
-            ttft += r.ttft_ms_sum;
-            ttftN += n;
-            bucket[2] += r.ttft_ms_sum;
-            bucket[3] += n;
-          }
+          const bucket = byBucket.get(bucketKey) ?? zero();
+          add(bucket, r);
+          add(whole, r);
           byBucket.set(bucketKey, bucket);
         }
         const values = groups.map((g) => {
           const bucket = byBucket.get(g.key);
-          return bucket ? measure(bucket[0], bucket[1], bucket[2], bucket[3], bucket[4]) : null;
+          return bucket ? measure(bucket) : null;
         });
+        const provider = providerForModel(key);
         return {
           key,
-          label: tailCode(key) || "Unknown",
-          color: providerColor(providerForModel(key)),
-          icon: providerForModel(key),
+          // the compact name with its family kept (BOTH-12)
+          label: modelMark(key),
+          provider,
+          color: providerColor(provider ?? undefined),
+          icon: provider ?? undefined,
           values,
-          avg: measure(lat, req, ttft, ttftN, output),
+          avg: measure(whole),
         };
       })
       .sort(
         (a, b) =>
-          providerOrder(providerForModel(a.key)) - providerOrder(providerForModel(b.key)) ||
+          providerOrder(providerForModel(a.key) ?? "") - providerOrder(providerForModel(b.key) ?? "") ||
           b.values.reduce<number>((s, v) => s + (v ?? 0), 0) - a.values.reduce<number>((s, v) => s + (v ?? 0), 0),
       );
   })();
+  // two models whose compact names read alike are told apart by their ids
+  const marksNamed = new Map<string, number>();
+  for (const line of speedLines) marksNamed.set(line.label, (marksNamed.get(line.label) ?? 0) + 1);
+  const speedLabel = (line: { key: string; label: string }): string => (marksNamed.get(line.label) === 1 ? line.label : line.key);
 
-  const speedTitle =
-    speedMetric === "latency" ? "Response time" : speedMetric === "ttft" ? "Time to first token" : "Output per second";
+  /** The Reliability chart's title: the metric's one name, and what it is
+   *  drawn per (BOTH-05). */
+  const speedTitle = `${METRIC_LABELS[speedMetric]} by model`;
   const today = summary?.today;
-  const visibleModels = models?.filter((m) => m.visible).length ?? 0;
+  /** What the model rows measured over the range: the samples the chart's
+   *  definition line counts. */
+  const modelTotals = sumRows(modelRows.map(toAgg));
+  const modelMeasures: Measures = {
+    requests: modelTotals.requests,
+    latencySum: modelTotals.latencySum,
+    ttftSum: modelTotals.ttftSum,
+    ttftCount: modelTotals.ttftCount,
+    output: modelTotals.out,
+  };
+  const chartNote = metricDefinition(speedMetric, modelMeasures, Boolean(ttftEstimated.model));
+  /** A failed read's engine message, with its colon: nothing when the engine sent none. */
+  const why = (part: Part<Row[]>): string => (part.kind === "failed" && part.reason ? `: ${part.reason}` : "");
+  /** The reads behind the KPI strip that failed: one line, one Retry each
+   *  (none when the whole page is in outage: its one line says it). */
+  const failedInStrip = outage ? [] : (Object.keys(STRIP_READS) as PartName[]).filter((name) => parts[name].kind === "failed");
+  const coverage = coverageNote(range, win, dataStart);
   // phones and desks show different whole rows before "Show more"
   const shownRows = narrow ? 4 : 5;
   const chartPart = groupBy;
@@ -1050,7 +1232,12 @@ const Body = memo(function Body({
   ) => {
     const part = parts[name];
     if (part.kind === "loading") return <Skeleton rows={4} />;
-    if (part.kind === "failed") return <Failed note={part.message} onRetry={() => retry(name)} />;
+    if (part.kind === "failed") {
+      // the provider and model reads are retried from the strip above; in an
+      // outage the page's one line retries everything
+      const own = !outage && name !== "provider" && name !== "model";
+      return <Failed note={<>{title} didn’t load{why(part)}</>} onRetry={own ? () => retry([name]) : undefined} />;
+    }
     if (rows.length + hidden.length === 0) {
       return (
         <div className="card">
@@ -1087,7 +1274,7 @@ const Body = memo(function Body({
   const keysCard = () => {
     const part = parts.key;
     if (part.kind === "loading") return <Skeleton rows={4} />;
-    if (part.kind === "failed") return <Failed note={part.message} onRetry={() => retry("key")} />;
+    if (part.kind === "failed") return <Failed note={<>Top keys didn’t load{why(part)}</>} onRetry={outage ? undefined : () => retry(["key"])} />;
     if (activeKeys.length === 0 && revokedKeys.length === 0) {
       return (
         <div className="card">
@@ -1122,7 +1309,15 @@ const Body = memo(function Body({
   /* --- the main chart's key: dot, name, value, one chip per series --- */
   const chartLegend = chartEmpty ? null : (
     <div className={`legend${narrow ? " legend--scroll" : ""}`}>
-      {chartStacks.map((st, i) => <LegendChip key={`${groupBy}:${st.key}`} series={st} value={legendTotals[i]} format={metric === "requests" ? wholeNumber : valueFmt} />)}
+      {chartStacks.map((st, i) => (
+        <LegendChip
+          key={`${groupBy}:${st.key}`}
+          series={st}
+          value={legendTotals[i]}
+          format={metric === "requests" ? wholeNumber : valueFmt}
+          note={groupBy === "model" ? providerLabel(providerForModel(st.key) ?? undefined) === "Other" ? undefined : providerLabel(providerForModel(st.key) ?? undefined) : undefined}
+        />
+      ))}
     </div>
   );
   /* The key changes with the chart, in the same commit: its values count up
@@ -1146,13 +1341,22 @@ const Body = memo(function Body({
             </span>
           )}
         </div>
+        {/* A read behind these figures that did not load gets one line, with
+            that read's one Retry (BOTH-02). The figures it left blank keep
+            their labels over a dash; when every read failed, the page's one
+            line above retries all of them and none of these show. */}
+        {failedInStrip.map((name) => (
+          <Notice key={name} warn className="notice-line--strip" action={{ label: "Retry", onClick: () => retry([name]) }}>
+            {STRIP_READS[name]} didn’t load{why(parts[name])}
+          </Notice>
+        ))}
+        {coverage && <p className="coverage">{coverage}</p>}
         <div className="kpi-grid">
           <KpiCard
             lead
             label="Tokens"
             figure={<MotionNumber value={tokenTotal} format={fmtCompact} />}
             state={state("provider")}
-            onRetry={() => retry("provider")}
             delta={delta(tokenTotal, prev?.tokens, period)}
             caption={
               <>
@@ -1163,7 +1367,7 @@ const Body = memo(function Body({
                 )}
                 {fav && (
                   <span title={`Top model: ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)} of tokens)`}>
-                    Top {tailCode(fav.group)} · {fmtPct(tok(fav), modelTokensSum, 0)}
+                    Top {modelMark(fav.group)} · {fmtPct(tok(fav), modelTokensSum, 0)}
                   </span>
                 )}
                 {today && (
@@ -1180,32 +1384,37 @@ const Body = memo(function Body({
             label="Requests"
             figure={<MotionNumber value={totals.requests} format={wholeNumber} />}
             state={state("provider")}
-            onRetry={() => retry("provider")}
             delta={delta(totals.requests, prev?.requests, period)}
             caption={
               <>
+                {/* every usage total leaves client cancels out, said once here */}
+                <span title="Requests, failures, tokens and response time all leave out requests the client cancelled">
+                  Excludes cancelled requests
+                </span>
+                {summary && <span title="Requests in the last minute">{fmtInt(summary.requests_per_minute)} req/min</span>}
                 {today && (
                   <span data-secondary title="Requests so far today (UTC day)">
                     Today {fmtInt(today.requests)}
                   </span>
                 )}
-                {summary && <span title="Requests in the last minute">{fmtInt(summary.requests_per_minute)} req/min</span>}
               </>
             }
             series={requestsSeries}
             partial={partial}
           />
           <KpiCard
-            label="Response time"
+            label={METRIC_LABELS.latency}
+            about={responseNote}
             figure={meanLatency == null ? "—" : <MotionNumber value={meanLatency} format={fmtMs} />}
             state={state("provider")}
-            onRetry={() => retry("provider")}
             delta={meanLatency == null ? null : delta(meanLatency, prev && prev.requests > 0 ? prev.latencySum / prev.requests : null, period)}
             caption={
               <>
-                <span title="Time to first token">TTFT {ttftAvg == null ? "—" : fmtMs(ttftAvg)}</span>
-                <span title="Output tokens per second of generation across the range">
-                  Speed {speedAvg == null ? "—" : `${fmtCompact(speedAvg)}/s`}
+                <span title={ttftNote}>
+                  {METRIC_LABELS.ttft} {ttftAvg == null ? "—" : fmtMs(ttftAvg)}
+                </span>
+                <span title={speedNote}>
+                  {METRIC_LABELS["tok/s"]} {speedAvg == null ? "—" : fmtRate(speedAvg)}
                 </span>
               </>
             }
@@ -1216,16 +1425,10 @@ const Body = memo(function Body({
             label="Models"
             figure={<MotionNumber value={modelBoard.length} format={wholeNumber} />}
             state={state("model")}
-            onRetry={() => retry("model")}
-            caption={
-              models && models.length > 0 ? (
-                <span title={`${fmtInt(modelBoard.length)} models with traffic`}>
-                  {fmtInt(visibleModels)} of {fmtInt(models.length)} enabled
-                </span>
-              ) : (
-                <span title={`${fmtInt(modelBoard.length)} models with traffic`}>with traffic</span>
-              )
-            }
+            // the figure is the models that served traffic in this range and
+            // the caption says so (BOTH-04: it used to show Settings' enabled
+            // count, a different population, under this figure)
+            caption={<span title="Models that served traffic in this range">with traffic</span>}
             series={modelsSeries}
             partial={partial}
           />
@@ -1233,7 +1436,6 @@ const Body = memo(function Body({
             label="Failures"
             figure={<MotionNumber value={totals.errors} format={wholeNumber} />}
             state={state("provider")}
-            onRetry={() => retry("provider")}
             delta={delta(totals.errors, prev?.errors, period)}
             caption={
               <>
@@ -1294,7 +1496,7 @@ const Body = memo(function Body({
         {(!chartReady || chartData.kind === "loading") ? (
           <div className={narrow ? "chart-phone" : ""}><SkLines tall /></div>
         ) : chartData.kind === "failed" ? (
-          <Failed note={chartData.message} onRetry={() => retry(chartPart)} />
+          <Failed note={<>This chart didn’t load{why(chartData)}</>} />
         ) : chartEmpty ? (
           <Empty
             note={
@@ -1326,7 +1528,7 @@ const Body = memo(function Body({
           {(!detailReady || modelPart.kind === "loading") ? (
             <Skeleton rows={2} className="sk--tall" />
           ) : modelPart.kind === "failed" ? (
-            <Failed note={modelPart.message} onRetry={() => retry("model")} />
+            <Failed note={<>Model timings didn’t load{why(modelPart)}</>} />
           ) : (
             speedLines.length > 0 && (
               <div className="card chart-card">
@@ -1334,12 +1536,16 @@ const Body = memo(function Body({
                   <div className="chart-head-row">
                     <div className="card-title">{speedTitle}</div>
                     <div className="card-tools">
+                      {/* the three measurements under their one name each
+                          (BOTH-05); where the card is too narrow for them on
+                          one line, the names wrap inside their options */}
                       <Segmented
                         ariaLabel="Speed metric"
+                        wrap
                         options={[
-                          { value: "latency", label: "Latency" },
-                          { value: "ttft", label: "TTFT" },
-                          { value: "tok/s", label: "Output/s" },
+                          { value: "latency", label: METRIC_LABELS.latency },
+                          { value: "ttft", label: METRIC_LABELS.ttft },
+                          { value: "tok/s", label: METRIC_LABELS["tok/s"] },
                         ]}
                         value={speedMetric}
                         onChange={setSpeedMetric}
@@ -1347,7 +1553,9 @@ const Body = memo(function Body({
                     </div>
                   </div>
                   {/* the key, same row style as the Usage chart's: the plot
-                      below keeps the whole card width for its lines */}
+                      below keeps the whole card width for its lines. A model
+                      is its compact name with the family kept, then the
+                      provider it belongs to (BOTH-12). */}
                   <div ref={speedLegendFade} className={`legend${narrow ? " legend--scroll" : ""}`}>
                     {speedLines.map((line) => {
                       const measured = line.values.some((v) => typeof v === "number" && Number.isFinite(v));
@@ -1358,20 +1566,22 @@ const Body = memo(function Body({
                           title={measured ? undefined : `${line.label}: no data in this range`}
                         >
                           <Dot color={line.color} />
-                          <span className="legend-name">{line.label}</span>
+                          <span className="legend-name">{speedLabel(line)}</span>
+                          {line.provider && <span className="legend-prov">{providerLabel(line.provider)}</span>}
                           {measured && line.avg != null && <span className="legend-value tnum">{speedFmt(line.avg)}</span>}
                         </span>
                       );
                     })}
                   </div>
-                  {speedMetric === "ttft" && <p className="legend-note">May include non-streaming samples</p>}
+                  {/* how the metric on show is measured, and over how many samples */}
+                  <p className="legend-note" data-metric-definition>{chartNote}</p>
                 </div>
                 <div className={narrow ? "chart-phone" : ""}>
                   <SpeedChart
                     groups={groups}
                     lines={speedLines}
                     valueFmt={speedFmt}
-                    ariaLabel={`${speedMetric === "ttft" ? "TTFT" : speedMetric} per model over the window`}
+                    ariaLabel={`${METRIC_LABELS[speedMetric]} per model over the window`}
                     partial={partial}
                     duration={speedMetric !== "tok/s"}
                   />
@@ -1384,12 +1594,15 @@ const Body = memo(function Body({
           {(!detailReady || errorPart.kind === "loading") ? (
             <Skeleton rows={3} />
           ) : errorPart.kind === "failed" ? (
-            <Failed note={errorPart.message} onRetry={() => retry("errorKind")} />
+            <Failed note={<>Failures by kind didn’t load{why(errorPart)}</>} onRetry={outage ? undefined : () => retry(["errorKind"])} />
           ) : (state("provider") === "ready" ? totals.errors > 0 : kindRows.length > 0) ? (
             <ErrorsCard
               kindRows={kindRows.filter((r) => r.errors > 0)}
               total={totals.errors}
               requests={totals.requests}
+              // the total is the provider read's figure: with that read failed
+              // the kinds still count, and the head must not print a zero
+              known={state("provider") === "ready"}
               narrow={narrow}
             />
           ) : null}
@@ -1445,12 +1658,20 @@ const Body = memo(function Body({
   );
 });
 
-function LegendChip({ series, value, format }: { series: Stack; value: number; format: (value: number) => string }) {
+function LegendChip({ series, value, format, note }: {
+  series: Stack;
+  value: number;
+  format: (value: number) => string;
+  /** The provider a model's series belongs to, after its name: the dot
+   *  carries the hue and the word says whose it is. */
+  note?: string;
+}) {
   const ref = useFlipPosition<HTMLSpanElement>();
   return (
     <span ref={ref}>
       <Dot color={series.color} />
       <span className="legend-name">{series.label}</span>
+      {note && <span className="legend-prov">{note}</span>}
       <span className="legend-value tnum"><MotionNumber value={value} format={format} /></span>
     </span>
   );
@@ -1579,11 +1800,14 @@ function ErrorsCard({
   kindRows,
   total,
   requests,
+  known,
   narrow,
 }: {
   kindRows: { key: string; raw: string; label: string; errors: number }[];
   total: number;
   requests: number;
+  /** The provider read (where the total comes from) is on screen. */
+  known: boolean;
   narrow: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -1595,8 +1819,14 @@ function ErrorsCard({
       <div className="list-head">
         <span>Errors by kind</span>
         <span className="list-head-meta tnum">
-          <span className="text-bad">{fmtInt(total)}</span>
-          <span>{fmtPct(total, requests, 1)} of requests</span>
+          {known ? (
+            <>
+              <span className="text-bad">{fmtInt(total)}</span>
+              <span>{fmtPct(total, requests, 1)} of requests</span>
+            </>
+          ) : (
+            <span title="The failures total comes from the provider read, which didn’t load">Total unavailable</span>
+          )}
         </span>
       </div>
       <Fold
@@ -1625,6 +1855,12 @@ function ErrorsCard({
 /* ---------- helpers ---------- */
 
 const tok = (r: Row) => r.input_tokens + r.output_tokens;
+
+/** Model ids are deduped across the providers' own prefixes, so pulse-alpha
+ *  and opencode-go/pulse-alpha land on one row. */
+function dedupeModelKey(id: string): string {
+  return id.replace(/^(opencode-go|openai|anthropic|zai|grok)\//, "");
+}
 
 /** ttft_count with a safe fallback for older backends that omit it. */
 function ttftCountOf(r: Row): number {
@@ -1664,12 +1900,18 @@ function QuotaCard({ account }: { account: QuotaAccountView }) {
 
 /* ---------- rows/format helpers ---------- */
 
-function normalize(rows: Row[] | undefined): Row[] {
+/** `flag.estimated` is set when a row came without `ttft_count` (an engine
+ *  before it sent one): the first-token average over these rows is then an
+ *  estimate, which its definition says. */
+function normalize(rows: Row[] | undefined, flag?: { estimated: boolean }): Row[] {
   // omitempty drops group on empty values; the page keys rows by it
   if (!rows) return [];
   for (const r of rows) {
     r.group ??= "";
-    r.ttft_count ??= r.ttft_ms_sum > 0 ? r.requests : 0;
+    if (r.ttft_count === undefined) {
+      if (flag) flag.estimated = true;
+      r.ttft_count = r.ttft_ms_sum > 0 ? r.requests : 0;
+    }
   }
   return rows;
 }
@@ -1784,11 +2026,3 @@ function stackSet(
     }));
 }
 
-/* model id -> provider, only when the catalog had no answer */
-function guessProvider(modelId: string): string {
-  const id = modelId.toLowerCase();
-  if (id.startsWith("gpt") || id.includes("codex")) return "codex";
-  if (id.startsWith("glm")) return "zai";
-  if (id.startsWith("grok")) return "grok";
-  return "opencode-go";
-}
