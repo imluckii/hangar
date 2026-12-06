@@ -1029,10 +1029,19 @@ func (s *Store) gatherInsight(ctx context.Context, q InsightsQuery, withTools bo
 		return models, tools, nil
 	}
 
+	// Every query below runs in one read-only transaction, so the rollup and
+	// raw edges come from the same committed snapshot and a concurrent batch
+	// cannot split the window across two states.
+	tx, err := s.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, fmt.Errorf("usage: begin insight snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	wholeStart := ceilUTCDay(from)
 	wholeEnd := utcDayStart(to)
 	if wholeStart.Before(wholeEnd) {
-		if err := s.readInsightRollups(ctx, wholeStart, wholeEnd, models, tools, withTools); err != nil {
+		if err := readInsightRollups(ctx, tx, wholeStart, wholeEnd, models, tools, withTools); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1042,7 +1051,7 @@ func (s *Store) gatherInsight(ctx context.Context, q InsightsQuery, withTools bo
 			end = to
 		}
 		if from.Before(end) {
-			if err := s.readRawInsight(ctx, from, end, models, tools); err != nil {
+			if err := readRawInsight(ctx, tx, from, end, models, tools); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -1053,12 +1062,18 @@ func (s *Store) gatherInsight(ctx context.Context, q InsightsQuery, withTools bo
 			start = from
 		}
 		if start.Before(to) {
-			if err := s.readRawInsight(ctx, start, to, models, tools); err != nil {
+			if err := readRawInsight(ctx, tx, start, to, models, tools); err != nil {
 				return nil, nil, err
 			}
 		}
 	}
 	return foldInsightDays(models), foldInsightToolDays(tools), nil
+}
+
+// insightQuerier is the read surface shared by the snapshot transaction and
+// its tests.
+type insightQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 // foldInsightDays merges the per-day buckets into one bucket per model. Every
@@ -1094,8 +1109,8 @@ func foldInsightToolDays(tools map[insightToolKey]*insightToolValue) map[insight
 	return folded
 }
 
-func (s *Store) readInsightRollups(ctx context.Context, from, to time.Time, models map[insightRollupKey]*insightRollup, tools map[insightToolKey]*insightToolValue, withTools bool) error {
-	rows, err := s.reader().QueryContext(ctx, `
+func readInsightRollups(ctx context.Context, q insightQuerier, from, to time.Time, models map[insightRollupKey]*insightRollup, tools map[insightToolKey]*insightToolValue, withTools bool) error {
+	rows, err := q.QueryContext(ctx, `
 		SELECT day_ms, provider, model, rollup_json
 		FROM insight_model_daily WHERE day_ms >= ? AND day_ms < ?`,
 		from.UnixMilli(), to.UnixMilli())
@@ -1128,7 +1143,7 @@ func (s *Store) readInsightRollups(ctx context.Context, from, to time.Time, mode
 	if !withTools {
 		return nil
 	}
-	toolRows, err := s.reader().QueryContext(ctx, `
+	toolRows, err := q.QueryContext(ctx, `
 		SELECT day_ms, provider, model, name, calls, requests
 		FROM insight_tool_daily WHERE day_ms >= ? AND day_ms < ?`,
 		from.UnixMilli(), to.UnixMilli())
@@ -1154,8 +1169,8 @@ func (s *Store) readInsightRollups(ctx context.Context, from, to time.Time, mode
 	return nil
 }
 
-func (s *Store) readRawInsight(ctx context.Context, from, to time.Time, models map[insightRollupKey]*insightRollup, tools map[insightToolKey]*insightToolValue) error {
-	rows, err := s.reader().QueryContext(ctx,
+func readRawInsight(ctx context.Context, q insightQuerier, from, to time.Time, models map[insightRollupKey]*insightRollup, tools map[insightToolKey]*insightToolValue) error {
+	rows, err := q.QueryContext(ctx,
 		`SELECT `+eventCols+` FROM requests WHERE ts >= ? AND ts < ? ORDER BY ts ASC, id ASC`,
 		from.UnixMilli(), to.UnixMilli())
 	if err != nil {
