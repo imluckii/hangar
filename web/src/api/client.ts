@@ -3,12 +3,19 @@
  * a 401 dispatches `hangar:unauthed` so the shell can gate the UI — except
  * on auth endpoints, where a 401 is an answer ("wrong password"), not a
  * session drop.
+ *
+ * Every read takes an optional `signal`. A caller that stops caring (a view
+ * change, a range change, an unmount) aborts it, and that is told apart from
+ * the read's own deadline: a cancelled read rejects with an AbortError and
+ * never reads as "the engine did not answer".
  */
 import type {
   AccountsReply,
   ApiKey,
   AuthStatus,
   AuthUpdateReply,
+  CustomProviderCreate,
+  CustomProviderCreated,
   DeviceLoginPoll,
   DeviceLoginStart,
   EnrollToken,
@@ -16,7 +23,10 @@ import type {
   ForecastReply,
   InsightsReply,
   ModelsReply,
+  OverviewReply,
   PasswordReply,
+  PlanLimitsReply,
+  ProvidersReply,
   QuotaHistory,
   RequestEvent,
   Routing,
@@ -24,26 +34,46 @@ import type {
   SettingsSaveReply,
   StreamEvent,
   StreamGap,
+  StreamsReply,
   Summary,
+  ToolsReply,
   UsageReply,
   VisibilityUpdate,
 } from "./types";
 import type { Bucket, Range } from "../lib/ranges";
 import { resolveWindow } from "../lib/ranges";
+import { rememberAccounts } from "../lib/identity";
+import { setProviderDirectory } from "../lib/palette";
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** The engine's own error type when it sent one: `invalid_request_error`,
+   *  `conflict_error`, `upstream_error`, `server_error`. */
+  type: string | undefined;
+  constructor(status: number, message: string, type?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.type = type;
   }
 }
+
+/** The request was stopped by its caller, not by the engine or a deadline. */
+export const isCancelled = (err: unknown): boolean => err instanceof Error && err.name === "AbortError";
 
 /** The engine's own budget; a slow aggregation over a month overruns it. */
 export const DEFAULT_TIMEOUT_MS = 20_000;
 /** Usage aggregation scans the store — give it room, not three times. */
 export const USAGE_TIMEOUT_MS = 60_000;
+
+/** Options every read accepts. */
+export interface RequestOptions {
+  /** The caller's cancellation: aborting it rejects the read with an
+   *  AbortError (`isCancelled`), which no view should report as a failure. */
+  signal?: AbortSignal | null;
+  /** This read's own deadline, in place of the default. */
+  timeoutMs?: number;
+}
 
 /**
  * Endpoints whose 401 is part of the conversation. A wrong current password
@@ -72,31 +102,39 @@ function dispatchUnauthed(path: string): void {
   window.dispatchEvent(new CustomEvent("hangar:unauthed", { detail: { path } }));
 }
 
+/** The engine's error as its JSON body carries it. */
+interface EngineError {
+  message: string;
+  /** `invalid_request_error`, `conflict_error`, `upstream_error`,
+   *  `server_error`: what kind of refusal it was. */
+  type?: string;
+}
+
 /** The server sends JSON errors, but a gateway 502 is text/plain and a CF
  *  error page is HTML; both must still produce a readable toast. */
-async function errorMessage(res: Response): Promise<string> {
+async function engineError(res: Response): Promise<EngineError> {
   const fallback = res.statusText || `HTTP ${res.status}`;
   let text = "";
   try {
     text = await res.text();
   } catch {
-    return fallback;
+    return { message: fallback };
   }
-  if (!text.trim()) return fallback;
+  if (!text.trim()) return { message: fallback };
   try {
     const body = JSON.parse(text) as {
-      error?: { message?: string } | string;
+      error?: { message?: string; type?: string } | string;
       message?: string;
     };
-    const nested = typeof body?.error === "object" ? body.error?.message : undefined;
+    const nested = typeof body?.error === "object" ? body.error : undefined;
     const flat = typeof body?.error === "string" ? body.error : undefined;
-    const m = nested ?? flat ?? (typeof body?.message === "string" ? body.message : undefined);
-    if (m) return m;
+    const m = nested?.message ?? flat ?? (typeof body?.message === "string" ? body.message : undefined);
+    if (m) return { message: m, type: nested?.type };
   } catch {
     /* not JSON — plain text or an HTML error page */
   }
-  if (/^\s*</.test(text)) return fallback;
-  return text.trim().slice(0, 300) || fallback;
+  if (/^\s*</.test(text)) return { message: fallback };
+  return { message: text.trim().slice(0, 300) || fallback };
 }
 
 // Analytics replies can be several megabytes. Transfer the encoded bytes
@@ -136,26 +174,80 @@ function parseAnalytics(bytes: ArrayBuffer, localDays: boolean): Promise<unknown
   });
 }
 
-async function req<T>(path: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS, localDays = false): Promise<T> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+/** A read's two reasons to stop, as one signal: the caller's own and the
+ *  deadline. Whichever fires first aborts the fetch. */
+function composeSignals(caller: AbortSignal | null | undefined, own: AbortSignal): AbortSignal {
+  if (!caller) return own;
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([caller, own]);
+  const link = new AbortController();
+  const forward = (from: AbortSignal) => link.abort(from.reason);
+  for (const source of [caller, own]) {
+    if (source.aborted) forward(source);
+    else source.addEventListener("abort", () => forward(source), { once: true });
+  }
+  return link.signal;
+}
+
+/** The caller's cancellation as an error: its own reason when it gave one. */
+function cancelled(caller: AbortSignal): Error {
+  const reason: unknown = caller.reason;
+  if (reason instanceof Error) return reason;
+  try {
+    return new DOMException("The request was cancelled", "AbortError");
+  } catch {
+    const err = new Error("The request was cancelled");
+    err.name = "AbortError";
+    return err;
+  }
+}
+
+interface Send {
+  method?: string;
+  body?: string;
+  signal?: AbortSignal | null;
+  timeoutMs?: number;
+  localDays?: boolean;
+  /** A secondary read: its 401 must not sign the shell out on its own, and
+   *  it starts no other reads. */
+  quiet?: boolean;
+}
+
+const isSectionRead = (path: string): boolean =>
+  path.startsWith("/api/admin/usage?") ||
+  path.startsWith("/api/admin/insights?") ||
+  path.startsWith("/api/admin/insights/");
+
+/** A successful read of the panel's own data (anything under /api/admin
+ *  but the auth probes and the directory itself) makes sure the provider
+ *  directory is fresh. */
+function shouldWarm(path: string, send: Send): boolean {
+  return !send.quiet && (send.method ?? "GET") === "GET" && path.startsWith("/api/admin/") && !path.startsWith("/api/admin/auth/");
+}
+
+async function req<T>(path: string, send: Send = {}): Promise<T> {
+  const timeoutMs = send.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const caller = send.signal ?? null;
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), timeoutMs);
+  const signal = composeSignals(caller, deadline.signal);
   try {
     const res = await fetch(path, {
-      ...init,
-      signal: controller.signal,
-      headers: { "Content-Type": "application/json", ...init?.headers },
+      method: send.method ?? "GET",
+      body: send.body,
+      signal,
+      headers: { "Content-Type": "application/json" },
     });
     if (!res.ok) {
-      const message = await errorMessage(res);
-      if (res.status === 401 && !isAuthEndpoint(path)) dispatchUnauthed(path);
-      throw new ApiError(res.status, message);
+      const { message, type } = await engineError(res);
+      if (res.status === 401 && !send.quiet && !isAuthEndpoint(path)) dispatchUnauthed(path);
+      throw new ApiError(res.status, message, type);
     }
+    if (shouldWarm(path, send)) warmProviders();
     if (res.status === 204) return undefined as T;
-    const analytics = path.startsWith("/api/admin/usage?") || path.startsWith("/api/admin/insights?");
-    if (analytics) {
+    if (isSectionRead(path)) {
       const bytes = await res.arrayBuffer();
       try {
-        return await parseAnalytics(bytes, localDays) as T;
+        return (await parseAnalytics(bytes, Boolean(send.localDays))) as T;
       } catch {
         throw new ApiError(res.status, "the engine's reply was not JSON");
       }
@@ -168,7 +260,10 @@ async function req<T>(path: string, init?: RequestInit, timeoutMs = DEFAULT_TIME
       throw new ApiError(res.status, "the engine's reply was not JSON");
     }
   } catch (err) {
-    if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+    // the caller's own stop is never the engine's fault: it reads as an
+    // AbortError, not as a read that timed out
+    if (caller?.aborted) throw cancelled(caller);
+    if (deadline.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
       throw new ApiError(0, `engine did not answer in ${Math.round(timeoutMs / 1000)}s`);
     }
     throw err;
@@ -177,12 +272,54 @@ async function req<T>(path: string, init?: RequestInit, timeoutMs = DEFAULT_TIME
   }
 }
 
-const get = <T,>(path: string, timeoutMs?: number) => req<T>(path, undefined, timeoutMs);
-const post = <T,>(path: string, body?: unknown) =>
-  req<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
-const put = <T,>(path: string, body: unknown) =>
-  req<T>(path, { method: "PUT", body: JSON.stringify(body) });
-const del = <T,>(path: string) => req<T>(path, { method: "DELETE" });
+/* ---------- the provider directory ---------- */
+
+const DIRECTORY_TTL_MS = 60_000;
+/** The last directory read: when it settled and what it settled to. */
+let directoryRead: { at: number; promise: Promise<ProvidersReply> } | null = null;
+
+function readProviders(): Promise<ProvidersReply> {
+  let settled = () => {};
+  const promise = req<ProvidersReply>("/api/admin/providers", { quiet: true }).then(
+    (reply) => {
+      settled();
+      setProviderDirectory(reply?.providers);
+      return reply;
+    },
+    (err: unknown) => {
+      settled(); // a failed read is not tried again until the minute is up
+      throw err;
+    },
+  );
+  const record = { at: Date.now(), promise };
+  settled = () => {
+    record.at = Date.now();
+  };
+  directoryRead = record;
+  return promise;
+}
+
+/**
+ * The engine's directory feeds the one provider table every screen reads its
+ * names from. Any successful admin GET makes sure it is fresh, at most once a
+ * minute: a view that never asks for it (a chart legend, the live feed) still
+ * shows the names the engine reports. A failed read never reaches the shell
+ * as a failure of its own; the fallback names stand until one lands.
+ */
+function warmProviders(): void {
+  if (directoryRead && Date.now() - directoryRead.at < DIRECTORY_TTL_MS) return;
+  void readProviders().catch(() => {
+    /* the fallback names stand until a read lands */
+  });
+}
+
+const get = <T,>(path: string, opts?: RequestOptions) =>
+  req<T>(path, { signal: opts?.signal, timeoutMs: opts?.timeoutMs });
+const post = <T,>(path: string, body?: unknown, opts?: RequestOptions) =>
+  req<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body), signal: opts?.signal, timeoutMs: opts?.timeoutMs });
+const put = <T,>(path: string, body: unknown, opts?: RequestOptions) =>
+  req<T>(path, { method: "PUT", body: JSON.stringify(body), signal: opts?.signal, timeoutMs: opts?.timeoutMs });
+const del = <T,>(path: string, opts?: RequestOptions) => req<T>(path, { method: "DELETE", signal: opts?.signal, timeoutMs: opts?.timeoutMs });
 
 export interface UsageQuery {
   from?: Date;
@@ -193,6 +330,8 @@ export interface UsageQuery {
   window?: string;
   /** Combine UTC-hour rows by browser-local date before returning them. */
   localDays?: boolean;
+  /** The caller's cancellation. */
+  signal?: AbortSignal;
 }
 
 /** Auth changes broadcast to sibling tabs; a logout must not linger on
@@ -244,6 +383,9 @@ export interface EventStreamHandle {
  * reconnect, which the server replays from its ring). Pings are real named
  * events, so silence is detectable: 45s of nothing closes the stream and
  * reports `closed` instead of pretending to be live forever.
+ *
+ * The sequence is a transport cursor only. Rows are identified by the
+ * `event_id` the engine puts on every event (see RequestEvent).
  */
 export function openEventStream(handlers: StreamHandlers): EventStreamHandle {
   const es = new EventSource("/api/admin/events/stream");
@@ -274,7 +416,7 @@ export function openEventStream(handlers: StreamHandlers): EventStreamHandle {
     }
     const id = parseID(rawID, seq);
     seq = id;
-    if (id !== null) event.seq = id; // canonical dedupe key for the feed
+    if (id !== null) event.seq = id; // transport cursor, not the row's identity
     handlers.onEvent?.({ seq: id, event });
   };
 
@@ -331,6 +473,34 @@ export interface SubscribeOptions {
   onPing?: () => void;
 }
 
+/* ---------- the Insights section reads ---------- */
+
+/** A section read over one of the engine's presets. The wire default is 7d,
+ *  so the panel always says which it wants. */
+export type SectionWindow = "24h" | "7d" | "30d";
+
+/** A section read over an explicit span, inside the last 30×24h: RFC3339
+ *  timestamps or integer unix seconds, from inclusive and to exclusive. */
+export interface SectionBounds {
+  from: string | number;
+  to: string | number;
+}
+
+export type SectionQuery = { window: SectionWindow } | SectionBounds;
+
+/** `window=24h` alone, or `from` and `to` together: exactly one of the two
+ *  shapes the section routes accept. Anything else is refused (400). */
+function sectionPath(base: string, q: SectionQuery): string {
+  const p = new URLSearchParams();
+  if ("window" in q) {
+    p.set("window", q.window);
+  } else {
+    p.set("from", String(q.from));
+    p.set("to", String(q.to));
+  }
+  return `${base}?${p.toString()}`;
+}
+
 export const api = {
   authStatus: () => get<AuthStatus>("/api/admin/auth/status"),
   login: (password: string) => post<{ ok?: boolean }>("/api/admin/login", { password }),
@@ -354,11 +524,22 @@ export const api = {
     }
     if (q.bucket) p.set("bucket", q.bucket);
     if (q.group_by) p.set("group_by", q.group_by);
-    return req<UsageReply>(`/api/admin/usage?${p.toString()}`, undefined, USAGE_TIMEOUT_MS, q.localDays);
+    return req<UsageReply>(`/api/admin/usage?${p.toString()}`, {
+      timeoutMs: USAGE_TIMEOUT_MS,
+      localDays: q.localDays,
+      signal: q.signal,
+    });
   },
 
   summary: () => get<Summary>("/api/admin/summary"),
-  accounts: () => get<AccountsReply>("/api/admin/accounts"),
+
+  /** The pool's accounts. Their labels and provider names also refresh the
+   *  panel's account and provider tables as they arrive. */
+  accounts: (opts?: RequestOptions) =>
+    get<AccountsReply>("/api/admin/accounts", opts).then((r) => {
+      rememberAccounts(r?.accounts);
+      return r;
+    }),
   pauseAccount: (id: string) => post(`/api/admin/accounts/${encodeURIComponent(id)}/pause`),
   resumeAccount: (id: string) => post(`/api/admin/accounts/${encodeURIComponent(id)}/resume`),
   deleteAccount: (id: string) => del(`/api/admin/accounts/${encodeURIComponent(id)}`),
@@ -374,10 +555,24 @@ export const api = {
     post<DeviceLoginPoll>("/api/admin/accounts/login/poll", { device_code: deviceCode }),
   deviceLoginCancel: (deviceCode: string) =>
     post("/api/admin/accounts/login/cancel", { device_code: deviceCode }),
-  /** Paste-key providers (zai, opencode-go): the engine validates the key
-   *  against the provider catalog and registers the account. */
+  /** Paste-key providers: the engine validates the key against the
+   *  provider's catalog and registers the account. Which providers take a
+   *  key is the directory's say (`api.providers`). */
   accountKey: (provider: string, label: string, key: string) =>
     post<DeviceLoginPoll>("/api/admin/accounts/key", { provider, label, key }),
+
+  /** The provider directory: every provider the engine knows, with its
+   *  display name, how its accounts are added and whether it is serving.
+   *  Shared: callers inside a minute of each other get the one read. */
+  providers: (opts?: { fresh?: boolean }) => {
+    if (opts?.fresh) directoryRead = null;
+    if (directoryRead && Date.now() - directoryRead.at < DIRECTORY_TTL_MS) return directoryRead.promise;
+    return readProviders();
+  },
+  /** A provider and its first account, in one config transaction. The key
+   *  goes up once and is never returned; a refusal names what to change. */
+  createCustomProvider: (body: CustomProviderCreate, opts?: RequestOptions) =>
+    post<CustomProviderCreated>("/api/admin/providers/custom", body, opts),
 
   keys: () => get<{ keys: ApiKey[] }>("/api/admin/keys").then((r) => r.keys),
   mintKey: (name: string, rpm = 0) =>
@@ -425,6 +620,7 @@ export const api = {
    *  than the live file is refused (409) instead of overwriting it. */
   saveConfig: (config_yaml: string, config_rev?: string) =>
     put<SettingsSaveReply>("/api/admin/settings", { config_yaml, config_rev }),
+
   /** Mint/rotate reply carries the new secret exactly once. */
   updateAuth: (auth_mode: string, regenerate_secret: boolean, password?: string) =>
     post<AuthUpdateReply>("/api/admin/settings/auth", {
@@ -440,7 +636,10 @@ export const api = {
    *  calls and the plan-limit history, all scoped to one window (plan
    *  limits always cover the retention horizon). One store scan — the
    *  usage budget, not the default. The same admin guard as every other
-   *  /api/admin route protects it. */
+   *  /api/admin route protects it.
+   *
+   *  The compatibility read, kept for callers outside the panel. The panel's
+   *  Insights page reads the sections below instead. */
   insights: (range: Range, now = new Date()) => {
     const p = new URLSearchParams();
     if (range.kind === "preset" && range.id === "all") {
@@ -450,13 +649,27 @@ export const api = {
       p.set("from", String(Math.floor(win.from.getTime() / 1000)));
       p.set("to", String(Math.floor(win.to.getTime() / 1000)));
     }
-    return get<InsightsReply>(`/api/admin/insights?${p.toString()}`, USAGE_TIMEOUT_MS);
+    return get<InsightsReply>(`/api/admin/insights?${p.toString()}`, { timeoutMs: USAGE_TIMEOUT_MS });
   },
 
+  /** Per-model requests, tokens, error classes and timing. */
+  insightsOverview: (q: SectionQuery, opts?: RequestOptions) =>
+    get<OverviewReply>(sectionPath("/api/admin/insights/overview", q), opts),
+  /** Per-model pauses and output speed. */
+  insightsStreams: (q: SectionQuery, opts?: RequestOptions) =>
+    get<StreamsReply>(sectionPath("/api/admin/insights/streams", q), opts),
+  /** Tool calls, ranked. */
+  insightsTools: (q: SectionQuery, opts?: RequestOptions) =>
+    get<ToolsReply>(sectionPath("/api/admin/insights/tools", q), opts),
+  /** Quota windows, cycles and changes: always the last 30 days, whatever
+   *  the traffic range is. Takes no parameters. */
+  planLimits: (opts?: RequestOptions) => get<PlanLimitsReply>("/api/admin/insights/plan-limits", opts),
+
   /** Quota burn projection for every polled window; `account` narrows it. */
-  forecast: (account?: string) =>
+  forecast: (account?: string, opts?: RequestOptions) =>
     get<ForecastReply>(
       account ? `/api/admin/forecast?account=${encodeURIComponent(account)}` : "/api/admin/forecast",
+      opts,
     ),
 
   eventsRecent: (limit = 60) =>
@@ -464,8 +677,8 @@ export const api = {
 
   /**
    * Live feed — returns a closer. The callback gets each request with the
-   * server sequence attached, so the feed's dedupe key survives reconnects
-   * and replays. `lastEventId` is reachable through openEventStream.
+   * server sequence attached; rows are told apart by the `event_id` the
+   * engine puts on each. `lastEventId` is reachable through openEventStream.
    */
   subscribeEvents(
     cb: (e: RequestEvent) => void,

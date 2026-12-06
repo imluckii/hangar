@@ -82,15 +82,19 @@ test("the ramp steps up: page, card, float, raised", () => {
 });
 
 test("every provider's series color clears 3:1 on a card and on a hovered row", () => {
+  // one table: each known id, its fallback name, its hue. Custom providers
+  // and unknown ids take the neutral slate, never a hue that means another one
   assert.deepEqual(
-    PROVIDERS.map((p) => `${p.id} ${providerColor(p.id)}`),
+    PROVIDERS.map((p) => `${p.id} ${p.label} ${p.color}`),
     [
-      "codex #4d8df5",
-      "opencode-go #f2c14e",
-      "zai #8f6fe8",
-      "grok #e8619f",
-      "tinygrad #3fbfb2",
-      "other #7d94a6",
+      "codex Codex #4d8df5",
+      "claude Claude #7d94a6",
+      "grok Grok #e8619f",
+      "opencode-go OpenCode Go #f2c14e",
+      "zai Z.ai #8f6fe8",
+      "tinygrad Tinygrad #3fbfb2",
+      "cursor Cursor #7d94a6",
+      "other Unknown provider #7d94a6",
     ],
   );
   for (const p of PROVIDERS) {
@@ -102,4 +106,5 @@ test("every provider's series color clears 3:1 on a card and on a hovered row", 
   // an unknown provider is the slate, never a color that means another one
   assert.equal(providerColor("nope"), providerColor("other"));
   assert.equal(providerColor(undefined), providerColor("other"));
+  assert.equal(providerColor("some-custom-gateway"), providerColor("other"));
 });
