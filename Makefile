@@ -9,7 +9,7 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 DATE    ?= $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
 LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
-.PHONY: all build build-web release test vet fmt clean run tidy
+.PHONY: all build build-web release release-check test vet fmt clean run tidy
 
 all: build
 
@@ -30,27 +30,58 @@ build-web:
 	  > web/dist/.placeholder
 
 RELEASE_DIR := dist/release
-# -s -w strip symbol tables (version stays, via ldflags); CGO_ENABLED=0
-# makes the binary fully static (pure-Go sqlite) so it runs on any Linux of
-# the right arch.
-RELEASE_LDFLAGS := -s -w $(LDFLAGS)
+
+# A release is cut from exactly one stable tag on a clean tree. The tag is the
+# release identity: install.sh and `hangar update` look the version up by
+# release name, so a `git describe` name like v1.0.0-206-gabc1234 (untagged or
+# overridden VERSION) would build artifacts nobody can discover. These are
+# read once at parse time and re-checked in release-check.
+STABLE_TAG_RE  := ^v[0-9]+\.[0-9]+\.[0-9]+$$
+RELEASE_TAG    := $(shell git describe --tags --exact-match 2>/dev/null)
+RELEASE_COMMIT := $(shell git rev-parse --short=7 HEAD 2>/dev/null)
+VERSION_ORIGIN := $(origin VERSION)
+
+release-check:
+	@set -eu; \
+	  tag='$(RELEASE_TAG)'; \
+	  if [ -z "$$tag" ]; then \
+	    echo "make release: HEAD is not tagged; tag it vX.Y.Z and retry (dev builds can use 'make build')" >&2; \
+	    exit 1; \
+	  fi; \
+	  if ! printf '%s\n' "$$tag" | grep -Eqx '$(STABLE_TAG_RE)'; then \
+	    echo "make release: tag '$$tag' is not a stable vX.Y.Z release tag" >&2; \
+	    exit 1; \
+	  fi; \
+	  if [ '$(VERSION_ORIGIN)' != 'file' ]; then \
+	    echo "make release: VERSION was substituted ('$(VERSION)'); a release takes its version from the tag" >&2; \
+	    exit 1; \
+	  fi; \
+	  if [ -n "$$(git status --porcelain)" ]; then \
+	    echo "make release: working tree is dirty; commit or stash first" >&2; \
+	    git status --short >&2; \
+	    exit 1; \
+	  fi; \
+	  echo "release-check: $$tag on $(RELEASE_COMMIT), clean tree"
 
 # release cross-compiles the two shipped architectures with the panel
-# embedded and the git-describe version baked in, then writes a sha256sums
-# file next to them:
-#   dist/release/hangar_<version>_linux_amd64
-#   dist/release/hangar_<version>_linux_arm64
+# embedded and the tag/commit baked in, then writes a sha256sums file next to
+# them:
+#   dist/release/hangar_<tag>_linux_amd64
+#   dist/release/hangar_<tag>_linux_arm64
 #   dist/release/sha256sums
-# VERSION comes from `git describe --tags --always --dirty`; a clean tag
-# checkout yields exactly "vX.Y.Z", a dirty tree honestly says so.
-# Attach all three files to a GitHub release and install.sh / hangar update
-# become fully one-command for strangers.
-release: build-web
+# It refuses to run unless HEAD carries a stable vX.Y.Z tag and the tree is
+# clean, so publication is one path: push the tag and let
+# .github/workflows/release.yml build and attach these files. GitHub Actions
+# additionally verifies the ELF architecture and both `version` outputs and
+# bundles install.sh with the docs worker's LICENSE and THIRD-PARTY.md.
+release:
+	@$(MAKE) --no-print-directory release-check
+	@$(MAKE) --no-print-directory build-web
 	@mkdir -p $(RELEASE_DIR)
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(RELEASE_LDFLAGS)" -o $(RELEASE_DIR)/hangar_$(VERSION)_linux_amd64 ./cmd/hangar
-	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(RELEASE_LDFLAGS)" -o $(RELEASE_DIR)/hangar_$(VERSION)_linux_arm64 ./cmd/hangar
-	cd $(RELEASE_DIR) && sha256sum hangar_$(VERSION)_linux_amd64 hangar_$(VERSION)_linux_arm64 > sha256sums
-	@echo "release $(VERSION) in $(RELEASE_DIR)/:"
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w -X main.version=$(RELEASE_TAG) -X main.commit=$(RELEASE_COMMIT) -X main.date=$(DATE)" -o $(RELEASE_DIR)/hangar_$(RELEASE_TAG)_linux_amd64 ./cmd/hangar
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w -X main.version=$(RELEASE_TAG) -X main.commit=$(RELEASE_COMMIT) -X main.date=$(DATE)" -o $(RELEASE_DIR)/hangar_$(RELEASE_TAG)_linux_arm64 ./cmd/hangar
+	cd $(RELEASE_DIR) && sha256sum hangar_$(RELEASE_TAG)_linux_amd64 hangar_$(RELEASE_TAG)_linux_arm64 > sha256sums
+	@echo "release $(RELEASE_TAG) in $(RELEASE_DIR)/:"
 	@ls -la $(RELEASE_DIR)
 
 test:
