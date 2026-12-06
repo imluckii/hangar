@@ -37,8 +37,21 @@ func TestInsightsSectionBudgets(t *testing.T) {
 	path := filepath.Join(dir, "usage.db")
 	reuse := false
 	if fixture != "" {
-		path = fixture
 		if _, err := os.Stat(fixture); err == nil {
+			// Copy the operator's backup through VACUUM INTO: this test writes
+			// a live-writer case and must never mutate the source file or
+			// inherit its WAL.
+			src, err := sql.Open("sqlite", "file:"+fixture+"?mode=ro&_pragma=busy_timeout(5000)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := src.Exec(`VACUUM INTO ?`, path); err != nil {
+				src.Close()
+				t.Fatal(err)
+			}
+			if err := src.Close(); err != nil {
+				t.Fatal(err)
+			}
 			reuse = true
 		}
 	}
@@ -55,20 +68,20 @@ func TestInsightsSectionBudgets(t *testing.T) {
 		if err := seed.Close(); err != nil {
 			t.Fatal(err)
 		}
-		// Settle the WAL and collect planner stats so the reads below measure
-		// the queries, not first-run page allocation.
-		db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(`ANALYZE`); err != nil {
-			t.Fatal(err)
-		}
-		db.Close()
 	}
+	// Settle the WAL and collect planner stats so the reads below measure
+	// the queries, not first-run page allocation.
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`ANALYZE`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
 
 	store, err := usage.Open(path, usage.Options{})
 	if err != nil {
