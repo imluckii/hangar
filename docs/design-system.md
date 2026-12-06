@@ -6,11 +6,10 @@
 > `web/README.md`. The document below is the earlier M21 system, kept as
 > the record of the rules that preceded it.
 
-Design lead: GLM 5.3 Flash (design sub-agent), 2026-11-14. Lucky chose the
+Design lead: GLM 5.3 Flash (design sub-agent), 2026-11-14. The owner chose the
 color *roles* and the references; every hex, type rule, motion spec and
-page layout below is this document's decision, reviewed against the brief
-(`/root/hangar/.briefs/m21-ui-revamp.md`) and the four reference images
-before finalizing.
+page layout below is this document's decision, reviewed against the four
+reference images before finalizing.
 
 The pixel references are the spec:
 - ref-1 (settings/nav): quiet icon rail, grouped list, soft selection pill.
@@ -477,12 +476,12 @@ below) → sections 24px apart, cards 12px apart. ONE hero per screen.
 │    │                                                                │
 │    │  Accounts                        [All 2] [Codex 1] [Zai 1]    │
 │    │  ┌────────────────────────────────────────────────────────┐   │
-│    │  │ ● codex-example01                    Active [Pause] │   │
+│    │  │ ● codex-work                            Active [Pause] │   │
 │    │  │   5h window   ▬▬▬▬▬░░░░░ 10%   resets in 3h 50m        │   │
 │    │  │   Weekly      ▬▬▬▬▬▬▬▬░░ 83%   resets in 1d 21h        │   │
 │    │  │   Recorded 4m ago                                      │   │
 │    │  ├────────────────────────────────────────────────────────┤   │
-│    │  │ ● zai-workspace …                                      │   │
+│    │  │ ● zai-plan …                                           │   │
 │    │  └────────────────────────────────────────────────────────┘   │
 │    │                                                                │
 │    │  Traffic                                                       │
@@ -516,7 +515,7 @@ below) → sections 24px apart, cards 12px apart. ONE hero per screen.
 │ └──────────────┴──────────────┘ │
 │ Accounts  [All 2] [Codex 1]     │
 │ ┌─────────────────────────────┐ │
-│ │ ● codex-lucky…    Active    │ │
+│ │ ● codex-work…     Active    │ │
 │ │ 5h     ▬▬▬▬░░░░ 10%         │ │
 │ │ Weekly ▬▬▬▬▬▬░░ 83%         │ │
 │ │ resets in 3h 50m   [Pause]  │ │
@@ -570,7 +569,7 @@ arrive as accounts serve requests."
 │  Accounts                                          [+ Add account] │
 │  Sign in providers and manage their quota windows.                 │
 │  ┌──────────────────────────────────────────────────────────────┐  │
-│  │ ● codex-example01      Active            [Pause] [Remove] │  │
+│  │ ● codex-work              Active            [Pause] [Remove] │  │
 │  │   5h  ▬▬▬▬▬░░░░ 10% · resets 3h 50m                          │  │
 │  │   wk  ▬▬▬▬▬▬▬░░ 83% · resets 1d 21h                          │  │
 │  │   24h: 312 requests / 41.2k in / 8.1k out  · seen 4m ago     │  │
@@ -581,7 +580,7 @@ arrive as accounts serve requests."
 ```
 
 - Rows keep LimitBars + identity + burn; Remove opens DangerConfirm
-  ("Remove codex-example01? The auth file stays on disk; you can add
+  ("Remove codex-work? The auth file stays on disk; you can add
   it again." / buttons "Remove" danger + "Cancel").
 - Add wizard (existing AddAccountWizard) restyled: provider picker as
   chip row (with dots), label input, device-code panel — code in Plex
@@ -597,8 +596,8 @@ arrive as accounts serve requests."
 │  Environments                                 [+ Connect machine]  │
 │  Machines that reach the proxy through an environment token.       │
 │  ┌──────────────────────────────────────────────────────────────┐  │
-│  │ lucky-laptop       macOS · v1.4.2          Connected 12m ago │  │
-│  │ key env-lucky-laptop (mono)  1,204 requests   [Disable key]  │  │
+│  │ work-laptop        macOS · v1.4.2          Connected 12m ago │  │
+│  │ key env-work-laptop (mono)  1,204 requests   [Disable key]   │  │
 │  └──────────────────────────────────────────────────────────────┘  │
 ```
 
@@ -619,7 +618,7 @@ arrive as accounts serve requests."
 │  Consumer keys for clients that call the proxy.                    │
 │  ┌──────────────────────────────────────────────────────────────┐  │
 │  │ lcd-demo      hk-9f3e…21ab (mono)        60 rpm   [Disable]  │  │
-│  │ Bound to codex-lucky… · last used 12m ago        [Delete]    │  │
+│  │ Bound to codex-work… · last used 12m ago        [Delete]     │  │
 │  └──────────────────────────────────────────────────────────────┘  │
 ```
 
