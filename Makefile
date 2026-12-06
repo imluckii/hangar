@@ -21,13 +21,10 @@ build: build-web
 build-web:
 	cd web && npm ci && npm run build
 	@# vite wipes web/dist on every build; recreate the tracked placeholder
-	@# (with its content) so go:embed stays satisfiable and the tree clean.
-	@printf '%s\n' \
-	  'dist is the Vite build output (index.html + hashed assets/), produced by' \
-	  '`make build-web` (npm ci + npm run build). The .placeholder file keeps' \
-	  '`go:embed all:dist` in web/embed.go satisfiable on a fresh checkout before' \
-	  'the first web build; the real build output is gitignored and lands here.' \
-	  > web/dist/.placeholder
+	@# with its exact committed content so go:embed stays satisfiable and the
+	@# tree is still clean for a following `make release` (which refuses a
+	@# dirty tree). web/package.json runs the same line as its postbuild hook.
+	@printf '%s\n' 'placeholder: web/dist is a build artifact.' > web/dist/.placeholder
 
 RELEASE_DIR := dist/release
 
