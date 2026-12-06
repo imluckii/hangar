@@ -3,12 +3,21 @@
  * The engine retains 720h (30 days), so every longer window is the same
  * data — "All" is honest about that: it reads the whole store and the meta
  * line reports where the data actually starts.
+ *
+ * Insights selects from a second, smaller set: three elapsed windows that
+ * each end at the moment they are read (the section API's own presets), plus
+ * the same custom span. Its API has a hard horizon of the past 30×24h, so
+ * Insights has no "All" and its calendar offers nothing older.
  */
 import { addDays, fmtDay, localDayKey, localMidnight } from "./format.ts"; // .ts: see the note in fold.ts
 
 export type Bucket = "minute" | "hour" | "day";
 
-export type RangeId = "today" | "week" | "month" | "all";
+/** Usage's calendar presets, then Insights' elapsed windows. */
+export type RangeId = "today" | "week" | "month" | "all" | "24h" | "7d" | "30d";
+
+/** An elapsed window; the spelling is the section API's own `window` value. */
+export type ElapsedId = Extract<RangeId, "24h" | "7d" | "30d">;
 
 export interface PresetRange {
   kind: "preset";
@@ -30,18 +39,58 @@ export type Range = PresetRange | CustomRange;
 
 export const DEFAULT_RANGE: Range = { kind: "preset", id: "all" };
 
+/** Every preset's name on its control and in the picker. */
+const LABELS: Record<RangeId, string> = {
+  today: "Today",
+  week: "This week",
+  month: "This month",
+  all: "All time",
+  "24h": "Last 24 hours",
+  "7d": "Last 7 days",
+  "30d": "Last 30 days",
+};
+
 export const RANGES: { id: RangeId; label: string; note: string }[] = [
-  { id: "today", label: "Today", note: "hourly" },
-  { id: "week", label: "This week", note: "daily" },
-  { id: "month", label: "This month", note: "daily" },
-  { id: "all", label: "All time", note: "kept 30 days" },
+  { id: "today", label: LABELS.today, note: "hourly" },
+  { id: "week", label: LABELS.week, note: "daily" },
+  { id: "month", label: LABELS.month, note: "daily" },
+  { id: "all", label: LABELS.all, note: "kept 30 days" },
 ];
+
+/**
+ * Insights' three windows. Each is an elapsed span ending at the request:
+ * the longest read that reliably fits the engine's budget leads, so the
+ * page opens on data rather than on a timeout (all time never did fit).
+ */
+export const INSIGHTS_RANGES: { id: RangeId; label: string; note: string }[] = [
+  { id: "24h", label: LABELS["24h"], note: "" },
+  { id: "7d", label: LABELS["7d"], note: "" },
+  { id: "30d", label: LABELS["30d"], note: "" },
+];
+
+export const INSIGHTS_DEFAULT_RANGE: Range = presetRange("24h");
+
+/** The section API reads nothing older or longer than this. */
+export const INSIGHTS_HORIZON_MS = 30 * 86_400_000;
+
+const ELAPSED_MS: Record<ElapsedId, number> = {
+  "24h": 86_400_000,
+  "7d": 7 * 86_400_000,
+  "30d": INSIGHTS_HORIZON_MS,
+};
+
+export function isElapsed(id: RangeId): id is ElapsedId {
+  return Object.hasOwn(ELAPSED_MS, id);
+}
 
 const PRESET_PERIOD: Record<RangeId, string> = {
   today: "the same length of time yesterday",
   week: "the equal-length period before this week",
   month: "the equal-length period before this month",
   all: "",
+  "24h": "",
+  "7d": "",
+  "30d": "",
 };
 
 export function presetRange(id: RangeId): PresetRange {
@@ -57,6 +106,17 @@ export function rangeKey(range: Range): string {
   return range.kind === "preset" ? `p:${range.id}` : `c:${range.from}:${range.to}`;
 }
 
+/** The range a `rangeKey` spells, for a reply that was tagged with one;
+ *  null for a key no range here spells. */
+export function rangeFromKey(key: string): Range | null {
+  if (key.startsWith("p:")) {
+    const id = key.slice(2) as RangeId;
+    return Object.hasOwn(LABELS, id) ? presetRange(id) : null;
+  }
+  const m = /^c:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/.exec(key);
+  return m ? { kind: "custom", from: m[1], to: m[2] } : null;
+}
+
 /** "2026-12-02" -> local midnight of that day. */
 export function parseDay(day: string): Date {
   const [y, m, d] = day.split("-").map(Number);
@@ -65,7 +125,7 @@ export function parseDay(day: string): Date {
 
 /** The trigger's face and every chart title: "This month", "Nov 3 → Nov 12". */
 export function rangeLabel(range: Range, now = new Date()): string {
-  if (range.kind === "preset") return RANGES.find((r) => r.id === range.id)?.label ?? "All time";
+  if (range.kind === "preset") return LABELS[range.id] ?? "All time";
   const start = parseDay(range.from);
   const end = parseDay(range.to);
   const sameYear = start.getFullYear() === end.getFullYear();
@@ -112,12 +172,54 @@ export function resolveWindow(range: Range, now: Date): Window {
       title: rangeLabel(range, n),
     };
   }
+  // an elapsed window runs back from the clock, not from a calendar edge
+  if (isElapsed(range.id)) {
+    return {
+      from: new Date(n.getTime() - ELAPSED_MS[range.id]),
+      to: n,
+      bucket: range.id === "24h" ? "hour" : "day",
+      title: rangeLabel(range, n),
+    };
+  }
   const from = range.id === "today" ? localMidnight(n)
     : range.id === "week" ? new Date(n.getFullYear(), n.getMonth(), n.getDate() - (n.getDay() + 6) % 7)
     : range.id === "month" ? new Date(n.getFullYear(), n.getMonth(), 1)
     : localMidnight(addDays(n, -29));
   const short = n.getTime() - from.getTime() < 48 * 3600_000;
   return { from, to: n, bucket: range.id !== "all" && short ? "hour" : "day", title: rangeLabel(range, n) };
+}
+
+/** How long a selection reads, in ms: the basis of "longer than 24 hours".
+ *  "All time" reads the whole store (30 days). */
+export function rangeSpanMs(range: Range, now = new Date()): number {
+  if (isAll(range)) return INSIGHTS_HORIZON_MS;
+  const w = resolveWindow(range, now);
+  return Math.max(0, w.to.getTime() - w.from.getTime());
+}
+
+export type SectionQuery = { window: ElapsedId } | { from: number; to: number };
+
+/**
+ * What a windowed section read asks for. A preset goes by name — the
+ * engine resolves it at a UTC minute boundary and reports the bounds it
+ * applied, which the page then shows. A custom span goes as both ends in
+ * integer seconds, inside the API's 30×24h horizon (the calendar's floor
+ * already keeps it there). A Usage preset has no name on this API; the
+ * window of its own length stands in, so no read is ever sent `all`.
+ */
+export function sectionQuery(range: Range, now = new Date()): SectionQuery {
+  if (range.kind === "preset") {
+    if (isElapsed(range.id)) return { window: range.id };
+    return { window: range.id === "today" ? "24h" : range.id === "week" ? "7d" : "30d" };
+  }
+  const w = resolveWindow(range, now);
+  const nowS = Math.floor(now.getTime() / 1000);
+  // the horizon is the API's rule; a span that somehow reaches past it is
+  // pulled back inside rather than sent to be refused
+  const from = Math.max(Math.floor(w.from.getTime() / 1000), nowS - INSIGHTS_HORIZON_MS / 1000);
+  const to = Math.min(Math.floor(w.to.getTime() / 1000), nowS);
+  // nothing of the span is inside the horizon: read the whole horizon
+  return to > from ? { from, to } : { window: "30d" };
 }
 
 /** The baseline is the same elapsed duration, ending at the displayed start. */
@@ -180,6 +282,23 @@ export function sumRows(rows: AggRow[]): Totals {
     t.ttftCount += r.ttft_count ?? 0;
   }
   return t;
+}
+
+export type SectionName = "streams" | "tools";
+
+/**
+ * A windowed section's path. A preset goes by name (`window=24h`, never
+ * left to the wire's own `7d` default); a custom span goes as both ends.
+ */
+export function sectionPath(section: SectionName, range: Range, now = new Date()): string {
+  const q = sectionQuery(range, now);
+  const p = new URLSearchParams();
+  if ("window" in q) p.set("window", q.window);
+  else {
+    p.set("from", String(q.from));
+    p.set("to", String(q.to));
+  }
+  return `/api/admin/insights/${section}?${p.toString()}`;
 }
 
 /** The period a delta is measured against, already clamped to retained data. */

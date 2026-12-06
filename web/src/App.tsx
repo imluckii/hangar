@@ -9,7 +9,7 @@ import { RangePicker } from "./components/RangePicker";
 import { fmtInt } from "./lib/format";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
 import { EASE_OUT, SNAPPY, SOFT, guardCssAnimations, observeBelowFold, reducedMotion, scrollAtLastPaint, useFlowPresence, useSelectionThumb } from "./lib/motion";
-import { DEFAULT_RANGE, rangeKey, rangeLabel, type Range, type RangePresentation } from "./lib/ranges";
+import { DEFAULT_RANGE, INSIGHTS_DEFAULT_RANGE, INSIGHTS_RANGES, RANGES, rangeKey, rangeLabel, type Range, type RangeId, type RangePresentation } from "./lib/ranges";
 guardCssAnimations();
 document.documentElement.style.setProperty("--spring-snappy", SNAPPY);
 document.documentElement.style.setProperty("--spring-soft", SOFT);
@@ -100,15 +100,26 @@ export default function App() {
   const [shell, setShell] = useState<Shell>(initial);
   const [opened, setOpened] = useState(() => new Set([initial]));
 
-  // One range for the two analytics views: Usage and Insights read the same
-  // window, so switching between them never changes the story under it. Its
-  // control lives in the tab strip, so there is never a second one in a page.
+  // One range for Usage: its control lives in the tab strip, so there is
+  // never a second one in a page.
   const [range, setRange] = useState<Range>(DEFAULT_RANGE);
   const [usageRange, setUsageRange] = useState<RangePresentation>();
+  // Insights selects from its own, smaller set: elapsed windows that end at
+  // the request, the last 24 hours first (the read that always fits the
+  // engine's budget). It is a selection of its own, so opening Insights or
+  // narrowing its read never changes the window Usage shows.
+  const [insightsSelection, setInsightsSelection] = useState<Range>(INSIGHTS_DEFAULT_RANGE);
   const [insightsRange, setInsightsRange] = useState<RangePresentation>();
+  const onInsights = shell === "insights";
+  const selection = onInsights ? insightsSelection : range;
   const activeRange = shell === "usage" ? usageRange : insightsRange;
   const requested = rangeKey(range);
-  const rangePending = requested !== (activeRange?.requested ?? rangeKey(DEFAULT_RANGE));
+  const shownRequested = rangeKey(selection);
+  // Insights is pending until its own selection settles, the first time
+  // too; Usage waits, as ever, for a change from its default
+  const rangePending = onInsights
+    ? activeRange?.requested !== shownRequested
+    : shownRequested !== (activeRange?.requested ?? rangeKey(DEFAULT_RANGE));
   // The Usage chart's cumulative drawing. Its switch sits beside the range
   // (the strip's "..." card); the chart it shapes reads it from here.
   const [cumulative, setCumulative] = useState(false);
@@ -454,19 +465,21 @@ export default function App() {
           navigate={navigate}
           showRange={analytics}
           showChartOptions={shell === "usage"}
-          range={range}
+          range={selection}
           presentation={activeRange}
           rangePending={analytics && rangePending}
-          setRange={setRange}
+          setRange={onInsights ? setInsightsSelection : setRange}
+          presets={onInsights ? INSIGHTS_RANGES : RANGES}
           cumulative={cumulative}
           setCumulative={setCumulative}
         />
         {strip.mounted && <StaleStrip setNode={strip.setNode} onRetry={retry} />}
         {/* all four views stay mounted — a tab switch back never refetches
-            or re-skeletons what is already on the client. Insights is the
-            one store scan that waits for its first showing. The top bar and
-            the tab strip are this column's first children, not a wrapper of
-            their own: a sticky element sticks only inside its parent. */}
+            or re-skeletons what is already on the client. Insights reads its
+            sections the first time it is shown, and aborts them whenever it
+            is hidden. The top bar and the tab strip are this column's first
+            children, not a wrapper of their own: a sticky element sticks
+            only inside its parent. */}
         <main ref={holdSkeletons} className="relative flex-1 min-h-0">
           <div ref={(el) => {
               hosts.current.usage = el;
@@ -483,7 +496,12 @@ export default function App() {
             }} className={`view-host${shell === "insights" ? "" : " hidden"}`}>
             {opened.has("insights") && (authed ? (
               <Suspense fallback={<BootView view="insights" range={range} />}>
-                <InsightsView active={shell === "insights"} range={range} onRangeApplied={setInsightsRange} />
+                <InsightsView
+                  active={shell === "insights"}
+                  range={insightsSelection}
+                  onRangeChange={setInsightsSelection}
+                  onRangeApplied={setInsightsRange}
+                />
               </Suspense>
             ) : <BootView view="insights" range={range} />)}
             {!opened.has("insights") && shell === "insights" && <BootView view="insights" range={range} />}
@@ -590,9 +608,10 @@ function TopBar({ feed }: { feed: FeedLamp }) {
 /** The tab strip: the four views as one bordered group, the active tab the
  *  raised surface (the raised tab is the state; it carries no lamp), and on
  *  the right whatever shapes the view on screen: the range on the two
- *  analytics views, the chart's "..." card on Usage. Narrower than both
- *  together, the controls take a second row; the tab group itself scrolls
- *  sideways before it ever clips. */
+ *  analytics views (each with its own presets and its own selection), the
+ *  chart's "..." card on Usage. Narrower than both together, the controls
+ *  take a second row; the tab group itself scrolls sideways before it ever
+ *  clips. */
 function TabStrip({
   view,
   navigate,
@@ -602,6 +621,7 @@ function TabStrip({
   presentation,
   rangePending,
   setRange,
+  presets,
   cumulative,
   setCumulative,
 }: {
@@ -613,6 +633,8 @@ function TabStrip({
   presentation?: RangePresentation;
   rangePending: boolean;
   setRange: (r: Range) => void;
+  /** The presets the range control offers for the view on screen. */
+  presets: readonly { id: RangeId; label: string; note: string }[];
   cumulative: boolean;
   setCumulative: (v: boolean) => void;
 }) {
@@ -636,7 +658,7 @@ function TabStrip({
         </div>
         {(showRange || showChartOptions) && (
           <div className="tab-tools">
-            {showRange && <RangePicker range={range} presentation={presentation} onChange={setRange} />}
+            {showRange && <RangePicker range={range} presentation={presentation} onChange={setRange} presets={presets} />}
             {showChartOptions && !narrow && (
               <KebabMenu label="Chart options">
                 <div className="kebab-row">

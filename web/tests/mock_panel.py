@@ -3,15 +3,27 @@
 The browser suites point at an isolated 127.0.0.1:81xx engine. This module
 needs no engine: it serves web/dist and answers /api/admin/* from fixtures
 shaped like the engine's replies, so a headless check can drive the panel's
-read-only surfaces and reach states a live store rarely shows at once (a
-full window, a stale reading, the 20-tool cap).
+read-only surfaces and reach states a live store rarely shows at once.
 
     python3 web/tests/mock_panel.py             # serve until interrupted
     from mock_panel import MockPanel            # in-process
-    with MockPanel() as panel: ... panel.url
+    with MockPanel() as panel: ... panel.url    # 127.0.0.1:8198 unless taken
+
+    with MockPanel(port=0) as panel: ...        # any free port
+
+The Insights fixtures follow the section API contract (decisions-data.md,
+"Insights API contract for the panel"): `GET /api/admin/insights/streams`
+and `/tools` take a window, `/plan-limits` takes none, and the forecast
+carries `projection_status`. Between them they hold one row of every state
+the page must tell apart: a measured zero and an absent gap, a window that
+is full, one a projection fills, one near its limit, a rolling window, an
+unknown one, a stale reading, a low-confidence estimate, the same model
+name on two providers, and a capped tool list. There is no route for the
+legacy `/api/admin/insights` aggregate or for Overview: the page must never
+ask for either, and a hit on either is recorded like any other.
 
 Fixtures are built against the clock when `reset()` runs, so countdowns and
-"seen ago" lines read the same whenever a check runs. `hits` records every
+"read Nm ago" lines read the same whenever a check runs. `hits` records every
 API request as "METHOD path?query".
 """
 
@@ -19,14 +31,16 @@ import json
 import mimetypes
 import pathlib
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DIST = ROOT / "web" / "dist"
 H = timedelta(hours=1)
 MIN = timedelta(minutes=1)
+DAY = timedelta(days=1)
 COOKIE_NAME = "mock_session"
 
 
@@ -97,199 +111,267 @@ def accounts_fixture(now: datetime) -> dict:
 
 
 def forecast_fixture(now: datetime) -> dict:
-    """Every verdict the engine can return, one window each."""
+    """One projection of every status the wire spells, keyed the way the
+    panel joins it: by account, provider and window key together."""
     seen = iso(now - 2 * MIN)
     rows = [
-        # draining, high confidence: the plain case
-        {"account_id": "opencode-go-primary", "provider": "opencode-go", "window_key": "rolling",
-         "window_label": "Rolling", "window_seconds": 18000, "percent_used": 31.4,
-         "resets_at": iso(now + 3 * H), "slope_per_hour": 3.21, "hours_to_full": 21.3,
-         "projected_full_at": iso(now - 2 * MIN + timedelta(hours=21.3)), "confidence": "high",
-         "samples": 289, "since_ts": iso(now - 90 * H), "last_seen_ts": seen},
-        # draining on three samples: said to be a low-confidence estimate
+        # the urgent one: filling in under twenty minutes, before its reset
+        {"account_id": "zai-coding", "provider": "zai", "window_key": "5h",
+         "window_label": "5-hour window", "kind": "fixed", "window_seconds": 18000, "percent_used": 96.1,
+         "resets_at": iso(now + 42 * MIN), "slope_per_hour": 12.4, "hours_to_full": 0.31,
+         "projected_full_at": iso(now + 18.6 * MIN), "confidence": "high",
+         "samples": 58, "since_ts": iso(now - 4 * H), "last_seen_ts": seen,
+         "projection_status": "projected"},
+        # rising on three samples: a projection nobody should lead with
         {"account_id": "opencode-go-primary", "provider": "opencode-go", "window_key": "weekly",
-         "window_label": "Weekly", "window_seconds": 604800, "percent_used": 58.2,
+         "window_label": "Weekly", "kind": "fixed", "window_seconds": 604800, "percent_used": 58.2,
          "resets_at": iso(now + 51 * H), "slope_per_hour": 0.84, "hours_to_full": 49.8,
-         "projected_full_at": iso(now - 2 * MIN + timedelta(hours=49.8)), "confidence": "low",
-         "samples": 3, "since_ts": iso(now - 4 * H), "last_seen_ts": seen},
-        # the projection lands after the reset: no depletion time at all
+         "projected_full_at": iso(now + 49.8 * H), "confidence": "low",
+         "samples": 3, "since_ts": iso(now - 4 * H), "last_seen_ts": seen,
+         "projection_status": "projected"},
+        # the projection lands after the reset: it recovers first
         {"account_id": "opencode-go-primary", "provider": "opencode-go", "window_key": "monthly",
-         "window_label": "Monthly", "window_seconds": 2592000, "percent_used": 44.9,
+         "window_label": "Monthly", "kind": "fixed", "window_seconds": 2592000, "percent_used": 44.9,
          "resets_at": iso(now + 268 * H), "slope_per_hour": 0.31, "resets_before_full": True,
-         "confidence": "high", "samples": 301, "since_ts": iso(now - 96 * H), "last_seen_ts": seen},
-        # draining fast: under twenty minutes of headroom, projected today
-        {"account_id": "zai-coding", "provider": "zai", "window_key": "5h", "window_label": "5-hour window",
-         "window_seconds": 18000, "percent_used": 96.1, "resets_at": iso(now + 42 * MIN),
-         "slope_per_hour": 12.4, "hours_to_full": 0.31,
-         "projected_full_at": iso(now - 2 * MIN + timedelta(minutes=18.6)), "confidence": "high",
-         "samples": 58, "since_ts": iso(now - 4 * H), "last_seen_ts": seen},
-        # a flat slope: nothing to project, and no hours_to_full key at all
+         "confidence": "high", "samples": 301, "since_ts": iso(now - 96 * H), "last_seen_ts": seen,
+         "projection_status": "resets_before_full"},
+        # flat: nothing to project from
         {"account_id": "zai-coding", "provider": "zai", "window_key": "weekly",
-         "window_label": "Weekly", "window_seconds": 604800, "percent_used": 12.7,
+         "window_label": "Weekly", "kind": "fixed", "window_seconds": 604800, "percent_used": 12.7,
          "resets_at": iso(now + 96 * H), "slope_per_hour": 0.0, "confidence": "high",
-         "samples": 412, "since_ts": iso(now - 9 * H), "last_seen_ts": seen},
-        # a reading three hours old: the poller has been missing
-        {"account_id": "grok-main", "provider": "grok", "window_key": "weekly",
-         "window_label": "Weekly", "window_seconds": 604800, "percent_used": 100.0,
-         "resets_at": iso(now + 31 * H), "slope_per_hour": 128.4, "hours_to_full": 0.0,
-         "projected_full_at": iso(now - 3 * H), "confidence": "low", "samples": 2,
-         "since_ts": iso(now - 9 * H), "last_seen_ts": iso(now - 3 * H)},
-        # draining on a stale reading
+         "samples": 412, "since_ts": iso(now - 9 * H), "last_seen_ts": seen,
+         "projection_status": "insufficient"},
+        # a rolling window: no depletion time, ever
+        {"account_id": "opencode-go-primary", "provider": "opencode-go", "window_key": "rolling",
+         "window_label": "Rolling", "kind": "rolling", "percent_used": 31.4,
+         "slope_per_hour": 0.0, "confidence": "low", "samples": 289,
+         "since_ts": iso(now - 90 * H), "last_seen_ts": seen, "projection_status": "rolling"},
+        # a window the poller has stopped seeing: the projection is stale too
         {"account_id": "zai-spare", "provider": "zai", "window_key": "5h",
-         "window_label": "5-hour window", "window_seconds": 18000, "percent_used": 22.5,
+         "window_label": "5-hour window", "kind": "fixed", "window_seconds": 18000, "percent_used": 100.0,
          "resets_at": iso(now + 50 * MIN), "slope_per_hour": 0.09, "hours_to_full": 861.1,
-         "projected_full_at": iso(now + 35 * H * 24), "confidence": "low", "samples": 5,
-         "since_ts": iso(now - 50 * MIN), "last_seen_ts": iso(now - 50 * MIN)},
-        # an account that was removed inside the fit window
+         "confidence": "low", "samples": 5, "since_ts": iso(now - 50 * MIN),
+         "last_seen_ts": iso(now - 50 * MIN), "projection_status": "stale"},
+        # a removed account's window, recovering before it fills
         {"account_id": "zai-old", "provider": "zai", "window_key": "5h",
-         "window_label": "5-hour window", "window_seconds": 18000, "percent_used": 61.0,
-         "resets_at": iso(now + 2 * H), "slope_per_hour": 4.4, "hours_to_full": 8.8,
-         "projected_full_at": iso(now + 6 * H + 48 * MIN), "confidence": "high",
-         "samples": 40, "since_ts": iso(now - 30 * H), "last_seen_ts": iso(now - 6 * H)},
+         "window_label": "5-hour window", "kind": "fixed", "window_seconds": 18000, "percent_used": 61.0,
+         "resets_at": iso(now + 2 * H), "slope_per_hour": 4.4, "resets_before_full": True,
+         "confidence": "high", "samples": 40, "since_ts": iso(now - 30 * H),
+         "last_seen_ts": iso(now - 6 * H), "projection_status": "resets_before_full"},
     ]
     return {"from": iso(now - 48 * H), "to": iso(now), "forecast": rows}
 
 
-def tools_fixture() -> list:
-    """Four models with tools. Calls exceed the requests that made them:
-    one request can call a tool many times."""
-    return [
-        {"provider": "zai", "model": "glm-5.3-flash", "requests": 190, "calls": 804, "tools": [
-            {"name": "read", "calls": 412, "requests": 190},
-            {"name": "bash", "calls": 201, "requests": 120},
-            {"name": "edit", "calls": 118, "requests": 88},
-            {"name": "grep", "calls": 73, "requests": 61}]},
-        {"provider": "codex", "model": "gpt-6.2-sol", "requests": 112, "calls": 480, "tools": [
-            {"name": "shell", "calls": 230, "requests": 96},
-            {"name": "read", "calls": 140, "requests": 80},
-            {"name": "apply_patch", "calls": 110, "requests": 52}]},
-        {"provider": "opencode-go", "model": "deepseek-v4.1-flash", "requests": 64, "calls": 151, "tools": [
-            {"name": "read", "calls": 61, "requests": 40},
-            {"name": "bash", "calls": 44, "requests": 31},
-            {"name": "write", "calls": 22, "requests": 18},
-            {"name": "glob", "calls": 12, "requests": 12},
-            {"name": "webfetch", "calls": 7, "requests": 6},
-            {"name": "todowrite", "calls": 5, "requests": 5}]},
-        {"provider": "grok", "model": "grok-4.7", "requests": 21, "calls": 38, "tools": [
-            {"name": "bash", "calls": 20, "requests": 14},
-            {"name": "read", "calls": 18, "requests": 12}]},
-        {"provider": "zai", "model": "glm-5.4", "requests": 9, "calls": 11, "tools": []},
+def tool_row(name, calls, requests):
+    return {"name": name, "calls": calls, "requests": requests}
+
+
+TOOL_MODELS = [
+    ("zai", "glm-5.3-flash", 190, 804, False, [
+        tool_row("read", 412, 190), tool_row("bash", 201, 120), tool_row("edit", 118, 88),
+        tool_row("grep", 73, 61)]),
+    ("codex", "gpt-6.2-sol", 112, 480, False, [
+        tool_row("shell", 230, 96), tool_row("read", 140, 80), tool_row("apply_patch", 110, 52)]),
+    ("opencode-go", "deepseek-v4.1-flash", 64, 151, False, [
+        tool_row("read", 61, 40), tool_row("bash", 44, 31), tool_row("write", 22, 18),
+        tool_row("glob", 12, 12), tool_row("webfetch", 7, 6), tool_row("todowrite", 5, 5)]),
+    ("grok", "grok-4.7", 21, 38, False, [
+        tool_row("bash", 20, 14), tool_row("read", 18, 12)]),
+    # tools were called, but no names were recorded for this model
+    ("zai", "glm-5.4", 9, 11, False, []),
+]
+
+
+def tools_fixture(now: datetime) -> dict:
+    """Five models with tools, shaped as the section reply: exact totals,
+    the leaderboard summed across every model before any cut, and the
+    per-model lists with their own truncation flags."""
+    models = [
+        {"provider": p, "model": m, "requests": r, "calls": c,
+         "tools": tools, "tool_names_truncated": capped}
+        for p, m, r, c, capped, tools in TOOL_MODELS
     ]
+    across: dict[str, list[int]] = {}
+    for _, _, _, _, _, tools in TOOL_MODELS:
+        for t in tools:
+            hit = across.setdefault(t["name"], [0, 0])
+            hit[0] += t["calls"]
+            hit[1] += t["requests"]
+    top = [{"name": n, "calls": c, "requests": r} for n, (c, r) in across.items()]
+    top.sort(key=lambda t: (-t["calls"], t["name"]))
+    return {
+        "totals": {"requests": sum(m["requests"] for m in models), "calls": sum(m["calls"] for m in models)},
+        "top_tools": top[:20], "tool_names_truncated": len(top) > 20,
+        "tools": models, "models_truncated": False,
+    }
 
 
 def plan_limits_fixture(now: datetime) -> dict:
-    """Windows as last polled, completed cycles (a 5-hour window holds many
-    in 30 days), and one change of every kind the engine writes."""
-
-    def cycles(account_id, provider, key, count, hours):
-        rows = []
-        for i in range(1, count + 1):
-            start, end = now - hours * H * (i + 1), now - hours * H * i
-            rows.append({"account_id": account_id, "provider": provider, "window_key": key,
-                         "start_ts": iso(start), "end_ts": iso(end),
-                         "peak_percent": 40 + (i * 17) % 57, "requests": 120 + (i * 37) % 400,
-                         "input_tokens": 48_200_000 - i * 1_100_000, "output_tokens": 9_100_000 - i * 210_000})
-        return rows
-
+    """Every plan window on the wire's shape. Read in the page's urgency
+    order they are: the window that is full, the one a reliable projection
+    fills, the one near its limit, the rest by percent used, and last the
+    reading that cannot vouch for itself."""
+    seen = iso(now - 2 * MIN)
     windows = [
         {"account_id": "opencode-go-primary", "provider": "opencode-go", "window_key": "rolling",
-         "window_label": "Rolling", "window_seconds": 18000, "percent_used": 31.4,
-         "resets_at": iso(now + 3 * H), "since_ts": iso(now - 90 * H), "observations": 289},
+         "window_label": "Rolling", "kind": "rolling", "window_seconds": 18000, "percent_used": 31.4,
+         "resets_at": None, "since_ts": iso(now - 90 * H), "last_seen_ts": seen,
+         "observations": 289, "freshness": "current"},
         {"account_id": "opencode-go-primary", "provider": "opencode-go", "window_key": "weekly",
-         "window_label": "Weekly", "window_seconds": 604800, "percent_used": 58.2,
-         "resets_at": iso(now + 51 * H), "since_ts": iso(now - 4 * H), "observations": 3},
+         "window_label": "Weekly", "kind": "fixed", "window_seconds": 604800, "percent_used": 58.2,
+         "resets_at": iso(now + 51 * H), "since_ts": iso(now - 4 * H), "last_seen_ts": seen,
+         "observations": 3, "freshness": "current"},
         {"account_id": "opencode-go-primary", "provider": "opencode-go", "window_key": "monthly",
-         "window_label": "Monthly", "window_seconds": 2592000, "percent_used": 44.9,
-         "resets_at": iso(now + 268 * H), "since_ts": iso(now - 96 * H), "observations": 301},
-        {"account_id": "zai-coding", "provider": "zai", "window_key": "5h", "window_label": "5-hour window",
-         "window_seconds": 18000, "percent_used": 96.1, "resets_at": iso(now + 42 * MIN),
-         "since_ts": iso(now - 4 * H), "observations": 58},
-        {"account_id": "zai-coding", "provider": "zai", "window_key": "weekly", "window_label": "Weekly",
-         "window_seconds": 604800, "percent_used": 12.7, "resets_at": iso(now + 96 * H),
-         "since_ts": iso(now - 9 * H), "observations": 412},
-        # two accounts that are no longer configured: the same provider, the
-        # same window key, listed so that the second cuts between the first
-        # one's two windows. Each must still file under one card of its own.
-        # Every unknown account shares a rank, so only its id keeps its
-        # windows together; a live engine with no configured accounts showed
-        # one account split across three cards.
-        {"account_id": "zai-old", "provider": "zai", "window_key": "5h", "window_label": "5-hour window",
-         "window_seconds": 18000, "percent_used": 61.0, "resets_at": iso(now + 2 * H),
-         "since_ts": iso(now - 30 * H), "observations": 40},
-        {"account_id": "zai-gone", "provider": "zai", "window_key": "5h", "window_label": "5-hour window",
-         "window_seconds": 18000, "percent_used": 88.0, "resets_at": iso(now + H),
-         "since_ts": iso(now - 50 * H), "observations": 44},
-        {"account_id": "zai-old", "provider": "zai", "window_key": "weekly", "window_label": "Weekly",
-         "window_seconds": 604800, "percent_used": 37.0, "resets_at": iso(now + 2 * H),
-         "since_ts": iso(now - 6 * H), "observations": 40},
-        # a window the provider reports without a reset instant
-        {"account_id": "zai-spare", "provider": "zai", "window_key": "5h", "window_label": "5-hour window",
-         "window_seconds": 18000, "percent_used": 22.5, "since_ts": iso(now - 50 * MIN), "observations": 5},
-        # a full window on a three-hour-old reading: the forecast must say
-        # "full now" on it, in the stale color
-        {"account_id": "grok-main", "provider": "grok", "window_key": "weekly", "window_label": "Weekly",
-         "window_seconds": 604800, "percent_used": 100.0, "resets_at": iso(now + 31 * H),
-         "since_ts": iso(now - 9 * H), "observations": 2},
-        # a header-snapshot window: the engine never projects it, and the
-        # card must not grow a forecast line
-        {"account_id": "codex-main", "provider": "codex", "window_key": "5h", "window_label": "5-hour window",
-         "window_seconds": 18000, "percent_used": 64.0, "resets_at": iso(now + 2 * H),
-         "since_ts": iso(now - 2 * H), "observations": 1},
+         "window_label": "Monthly", "kind": "fixed", "window_seconds": 2592000, "percent_used": 44.9,
+         "resets_at": iso(now + 268 * H), "since_ts": iso(now - 96 * H), "last_seen_ts": seen,
+         "observations": 301, "freshness": "current"},
+        {"account_id": "zai-coding", "provider": "zai", "window_key": "5h",
+         "window_label": "5-hour window", "kind": "fixed", "window_seconds": 18000, "percent_used": 96.1,
+         "resets_at": iso(now + 42 * MIN), "since_ts": iso(now - 4 * H), "last_seen_ts": seen,
+         "observations": 58, "freshness": "current"},
+        {"account_id": "zai-coding", "provider": "zai", "window_key": "weekly",
+         "window_label": "Weekly", "kind": "fixed", "window_seconds": 604800, "percent_used": 12.7,
+         "resets_at": iso(now + 96 * H), "since_ts": iso(now - 9 * H), "last_seen_ts": seen,
+         "observations": 412, "freshness": "current"},
+        # full on a fresh reading
+        {"account_id": "grok-main", "provider": "grok", "window_key": "weekly",
+         "window_label": "Weekly", "kind": "fixed", "window_seconds": 604800, "percent_used": 100.0,
+         "resets_at": iso(now + 31 * H), "since_ts": iso(now - 9 * H), "last_seen_ts": seen,
+         "observations": 2, "freshness": "current"},
+        # two accounts that are no longer configured. Each must still stand
+        # on its own row under its provider's name, never its id.
+        {"account_id": "zai-gone", "provider": "zai", "window_key": "5h",
+         "window_label": "5-hour window", "kind": "fixed", "window_seconds": 18000, "percent_used": 88.0,
+         "resets_at": iso(now + H), "since_ts": iso(now - 50 * H), "last_seen_ts": seen,
+         "observations": 44, "freshness": "current"},
+        {"account_id": "zai-old", "provider": "zai", "window_key": "5h",
+         "window_label": "5-hour window", "kind": "fixed", "window_seconds": 18000, "percent_used": 61.0,
+         "resets_at": iso(now + 2 * H), "since_ts": iso(now - 30 * H), "last_seen_ts": seen,
+         "observations": 40, "freshness": "current"},
+        {"account_id": "zai-old", "provider": "zai", "window_key": "weekly",
+         "window_label": "Weekly", "kind": "fixed", "window_seconds": 604800, "percent_used": 37.0,
+         "resets_at": iso(now + 2 * H), "since_ts": iso(now - 6 * H), "last_seen_ts": seen,
+         "observations": 40, "freshness": "current"},
+        # a window the poller stopped seeing: stale, whatever it last said
+        {"account_id": "zai-spare", "provider": "zai", "window_key": "5h",
+         "window_label": "5-hour window", "kind": "fixed", "window_seconds": 18000, "percent_used": 100.0,
+         "resets_at": iso(now + 50 * MIN), "since_ts": iso(now - 50 * MIN),
+         "last_seen_ts": iso(now - 50 * MIN), "observations": 5, "freshness": "stale"},
+        # a header-snapshot window: no length, no reset instant, no forecast
+        {"account_id": "codex-main", "provider": "codex", "window_key": "5h",
+         "window_label": "5-hour window", "kind": "unknown", "window_seconds": 0, "percent_used": 64.0,
+         "resets_at": None, "since_ts": iso(now - 2 * H), "last_seen_ts": seen,
+         "observations": 1, "freshness": "current"},
+        {"account_id": "codex-main", "provider": "codex", "window_key": "weekly",
+         "window_label": "Weekly", "kind": "unknown", "window_seconds": 0, "percent_used": 41.0,
+         "resets_at": None, "since_ts": iso(now - 2 * H), "last_seen_ts": seen,
+         "observations": 1, "freshness": "current"},
     ]
-    cyc = (cycles("opencode-go-primary", "opencode-go", "rolling", 30, 5)
-           + cycles("opencode-go-primary", "opencode-go", "weekly", 4, 168)
-           + cycles("zai-coding", "zai", "5h", 20, 5))
-    cyc.sort(key=lambda c: c["start_ts"], reverse=True)
+
+    def cycle(account_id, provider, key, start, end, i, idle=False):
+        return {"account_id": account_id, "provider": provider, "window_key": key,
+                "start_ts": iso(start), "end_ts": iso(end),
+                "peak_percent": 0 if idle else 40 + (i * 17) % 57,
+                "requests": 0 if idle else 120 + (i * 37) % 400,
+                "input_tokens": 0 if idle else 48_200_000 - i * 1_100_000,
+                "output_tokens": 0 if idle else 9_100_000 - i * 210_000,
+                "cancelled_requests": 0 if idle else i % 3,
+                "cancelled_input_tokens": 0 if idle else 1_000_000 * (i % 3),
+                "cancelled_output_tokens": 0 if idle else 90_000 * (i % 3)}
+
+    cycles = []
+    # six cycles with traffic, then four idle ones, newest first
+    for i in range(1, 11):
+        cycles.append(cycle("zai-coding", "zai", "5h", now - 5 * H * (i + 1), now - 5 * H * i, i, idle=i > 6))
+    for i in range(1, 4):
+        cycles.append(cycle("opencode-go-primary", "opencode-go", "rolling", now - 5 * H * (i + 1), now - 5 * H * i, i))
+    cycles.append(cycle("grok-main", "grok", "weekly", now - 7 * DAY * 2, now - 7 * DAY, 1))
+    cycles.sort(key=lambda c: c["start_ts"], reverse=True)
     events = [
         {"ts": iso(now - 3 * H), "account_id": "opencode-go-primary", "provider": "opencode-go",
-         "window_key": "monthly", "kind": "window_added", "old_value": "", "new_value": "Monthly"},
+         "window_key": "monthly", "kind": "window_added", "old_value": None, "new_value": "Monthly"},
         {"ts": iso(now - 26 * H), "account_id": "zai-coding", "provider": "zai",
          "window_key": "weekly", "kind": "label_changed", "old_value": "Weekly", "new_value": "Weekly Plus"},
-        {"ts": iso(now - 2 * H * 24), "account_id": "zai-old", "provider": "zai",
-         "window_key": "5h", "kind": "window_removed", "old_value": "5-hour window", "new_value": ""},
-        {"ts": iso(now - 4 * H * 24), "account_id": "opencode-go-primary", "provider": "opencode-go",
+        {"ts": iso(now - 2 * DAY), "account_id": "zai-old", "provider": "zai",
+         "window_key": "5h", "kind": "window_removed", "old_value": "5-hour window", "new_value": None},
+        {"ts": iso(now - 4 * DAY), "account_id": "opencode-go-primary", "provider": "opencode-go",
          "window_key": "rolling", "kind": "window_length_changed", "old_value": "3600", "new_value": "18000"},
-        {"ts": iso(now - 6 * H * 24), "account_id": "zai-coding", "provider": "zai",
-         "window_key": "5h", "kind": "window_added", "old_value": "", "new_value": "5-hour window"},
-        {"ts": iso(now - 9 * H * 24), "account_id": "grok-main", "provider": "grok",
-         "window_key": "weekly", "kind": "window_added", "old_value": "", "new_value": "Weekly"},
-        {"ts": iso(now - 12 * H * 24), "account_id": "zai-spare", "provider": "zai",
-         "window_key": "5h", "kind": "window_added", "old_value": "", "new_value": "5-hour window"},
-        {"ts": iso(now - 15 * H * 24), "account_id": "opencode-go-primary", "provider": "opencode-go",
-         "window_key": "weekly", "kind": "window_added", "old_value": "", "new_value": "Weekly"},
+        {"ts": iso(now - 6 * DAY), "account_id": "zai-coding", "provider": "zai",
+         "window_key": "5h", "kind": "window_added", "old_value": None, "new_value": "5-hour window"},
+        {"ts": iso(now - 9 * DAY), "account_id": "grok-main", "provider": "grok",
+         "window_key": "weekly", "kind": "window_added", "old_value": None, "new_value": "Weekly"},
+        {"ts": iso(now - 12 * DAY), "account_id": "zai-spare", "provider": "zai",
+         "window_key": "5h", "kind": "window_added", "old_value": None, "new_value": "5-hour window"},
+        {"ts": iso(now - 15 * DAY), "account_id": "opencode-go-primary", "provider": "opencode-go",
+         "window_key": "weekly", "kind": "window_added", "old_value": None, "new_value": "Weekly"},
     ]
-    return {"windows": windows, "cycles": cyc, "events": events}
+    return {"from": iso(now - 30 * DAY), "to": iso(now), "as_of": iso(now), "server_ms": 12,
+            "windows": windows, "cycles": cycles, "events": events, "cycles_truncated": False}
 
 
 def streams_fixture() -> list:
-    """Seven models, the server's order (most streams first)."""
+    """One row per provider/model series, the server's order (most streams
+    first). Between them: a measured zero, an absent gap, a speed with too
+    few samples, rows under the sample floor, and the same model name on
+    two providers."""
     return [
-        {"provider": "codex", "model": "gpt-6.2-sol", "streams": 412, "stall_requests": 9, "stalls": 14,
-         "gap_p50_ms": 48.5, "gap_p95_ms": 212.3, "tps_p50": 41.73},
-        {"provider": "zai", "model": "glm-5.3-flash", "streams": 238, "stall_requests": 0, "stalls": 0,
-         "gap_p50_ms": 95.2, "gap_p95_ms": 310.0, "tps_p50": 63.4},
-        {"provider": "opencode-go", "model": "deepseek-v4.1-flash", "streams": 187, "stall_requests": 21,
-         "stalls": 38, "gap_p50_ms": 142.1, "gap_p95_ms": 1840.9, "tps_p50": 22.5},
-        {"provider": "grok", "model": "grok-4.7", "streams": 96, "stall_requests": 2, "stalls": 2,
-         "gap_p50_ms": 61.0, "gap_p95_ms": 402.7, "tps_p50": 35.1},
-        {"provider": "zai", "model": "glm-5.4", "streams": 44, "stall_requests": 1, "stalls": 3,
-         "gap_p50_ms": 70.4, "gap_p95_ms": 255.0, "tps_p50": 58.9},
-        {"provider": "codex", "model": "gpt-6.1-terra", "streams": 12, "stall_requests": 0, "stalls": 0,
-         "gap_p50_ms": 52.0, "gap_p95_ms": 140.0, "tps_p50": 30.2},
-        # one measured gap: p50 and p95 are the same instant
-        {"provider": "opencode-go", "model": "pulse-alpha", "streams": 3, "stall_requests": 0, "stalls": 0,
-         "gap_p50_ms": 120.0, "gap_p95_ms": 120.0, "tps_p50": 18.0},
+        {"provider": "codex", "model": "gpt-6.2-sol", "streams": 412, "measured_streams": 396,
+         "stall_requests": 9, "stalls": 14, "stall_rate_pct": 2.27, "gap_max_p95_ms": 212.3,
+         "throughput_samples": 350, "output_tokens_per_sec": 41.73},
+        # the same model, two transports: two rows, never one
+        {"provider": "tinygrad", "model": "tinygrad/zai-org/GLM-5.3-Flash", "streams": 205,
+         "measured_streams": 201, "stall_requests": 3, "stalls": 5, "stall_rate_pct": 1.49,
+         "gap_max_p95_ms": 1800.0, "throughput_samples": 140, "output_tokens_per_sec": 175.2},
+        {"provider": "zai", "model": "glm-5.3-flash", "streams": 238, "measured_streams": 230,
+         "stall_requests": 0, "stalls": 0, "stall_rate_pct": 0.0, "gap_max_p95_ms": 310.0,
+         "throughput_samples": 201, "output_tokens_per_sec": 63.4},
+        {"provider": "opencode-go", "model": "deepseek-v4.1-flash", "streams": 187,
+         "measured_streams": 187, "stall_requests": 21, "stalls": 38, "stall_rate_pct": 11.23,
+         "gap_max_p95_ms": 1840.9, "throughput_samples": 120, "output_tokens_per_sec": 22.5},
+        {"provider": "grok", "model": "grok-4.7", "streams": 96, "measured_streams": 96,
+         "stall_requests": 2, "stalls": 2, "stall_rate_pct": 2.08, "gap_max_p95_ms": 402.7,
+         "throughput_samples": 90, "output_tokens_per_sec": 35.1},
+        {"provider": "zai", "model": "glm-5.4", "streams": 44, "measured_streams": 40,
+         "stall_requests": 1, "stalls": 3, "stall_rate_pct": 2.5, "gap_max_p95_ms": 255.0,
+         "throughput_samples": 39, "output_tokens_per_sec": 58.9},
+        # under the sample floor, and too few speed samples for a figure
+        {"provider": "codex", "model": "gpt-6.1-terra", "streams": 12, "measured_streams": 12,
+         "stall_requests": 0, "stalls": 0, "stall_rate_pct": 0.0, "gap_max_p95_ms": 140.0,
+         "throughput_samples": 6, "output_tokens_per_sec": None},
+        # a measured zero: the gap was there and it was 0 ms
+        {"provider": "opencode-go", "model": "pulse-alpha", "streams": 3, "measured_streams": 3,
+         "stall_requests": 0, "stalls": 0, "stall_rate_pct": 0.0, "gap_max_p95_ms": 0,
+         "throughput_samples": 2, "output_tokens_per_sec": None},
+        # streamed, but nothing was there to measure: no gap, no stall rate
+        {"provider": "opencode-go", "model": "pulse-beta", "streams": 5, "measured_streams": 0,
+         "stall_requests": 0, "stalls": 0, "stall_rate_pct": None, "gap_max_p95_ms": None,
+         "throughput_samples": 0, "output_tokens_per_sec": None},
     ]
 
 
-def insights_fixture(now: datetime, window_name: str) -> dict:
-    return {
-        "window": window_name, "from": "" if window_name == "all" else iso(now - timedelta(hours=24)),
-        "to": iso(now), "data_start": int((now - 29 * H * 24).timestamp() * 1000),
-        "models": [], "sessions": [], "session_count": 0, "environments": [], "clients": [],
-        "streams": streams_fixture(), "tools": tools_fixture(),
-        "plan_limits": plan_limits_fixture(now),
-    }
+PRESETS = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
+
+
+def window_meta(query: str, now: datetime) -> dict:
+    """The bounds the engine applies, resolved the way it resolves them: a
+    preset at the UTC minute boundary, a custom span as it was sent."""
+    q = parse_qs(query)
+    if "window" in q:
+        name = q["window"][0]
+        if name not in PRESETS:
+            raise ValueError(f"unknown window {name!r}")
+        end = now.replace(second=0, microsecond=0)
+        return {"window": name, "from": iso(end - PRESETS[name]), "to": iso(end), "as_of": iso(end)}
+    if "from" in q and "to" in q:
+        start = datetime.fromtimestamp(int(q["from"][0]), timezone.utc)
+        end = datetime.fromtimestamp(int(q["to"][0]), timezone.utc)
+        return {"window": "custom", "from": iso(start), "to": iso(end), "as_of": iso(now)}
+    raise ValueError("a windowed section takes window= or both from and to")
+
+
+def section_reply(body: dict, query: str, now: datetime) -> dict:
+    return {**window_meta(query, now), **body,
+            "data_start": int((now - 29 * DAY).timestamp() * 1000), "server_ms": 8}
 
 
 def fixtures(now: datetime) -> dict:
@@ -297,42 +379,56 @@ def fixtures(now: datetime) -> dict:
     return {
         "GET /api/admin/accounts": accounts_fixture(now),
         "GET /api/admin/keys": {"keys": [{"name": "env-nas", "key_hash": "a" * 64, "disabled": False,
-                                          "accounts": [], "last_used": iso(now)}]},
+                                           "accounts": [], "last_used": iso(now)}]},
         "GET /api/admin/models": {"models": [], "unknown_hidden": []},
         "GET /api/admin/environments": {"environments": []},
         "GET /api/admin/routing": {"strategy": "fill-first", "session_affinity": True, "affinity_ttl": "12h",
-                                   "failover": {"max_attempts": 3, "cooldown": "5m", "transient_statuses": [429, 502]},
-                                   "model_providers": {}},
+                                    "failover": {"max_attempts": 3, "cooldown": "5m", "transient_statuses": [429, 502]},
+                                    "model_providers": {}},
         "GET /api/admin/settings": {"bind": {"host": "127.0.0.1", "port": 8080},
-                                    "auth": {"auth_mode": "password", "has_secret": False},
-                                    "first_run": False, "config_yaml": "providers: {}\n"},
+                                     "auth": {"auth_mode": "password", "has_secret": False},
+                                     "first_run": False, "config_yaml": "providers: {}\n"},
         "GET /api/admin/summary": {"requests_per_minute": 2, "active_sessions": 1,
-                                   "keys": {"enabled": 1, "total": 1},
-                                   "pool": {"strategy": "fill-first", "total_accounts": 5, "active_accounts": 5,
-                                            "paused_accounts": 0, "cooldown_accounts": 0, "error_accounts": 0},
-                                   "today": {"requests": 1204, "errors": 3, "tokens_in": 812000000,
-                                             "tokens_out": 61000000, "cached": 120000000}},
+                                    "keys": {"enabled": 1, "total": 1},
+                                    "pool": {"strategy": "fill-first", "total_accounts": 5, "active_accounts": 5,
+                                             "paused_accounts": 0, "cooldown_accounts": 0, "error_accounts": 0},
+                                    "today": {"requests": 1204, "errors": 3, "tokens_in": 812000000,
+                                              "tokens_out": 61000000, "cached": 120000000}},
         "GET /api/admin/usage": {"rows": [], "truncated": False, "data_start": 0},
         "GET /api/admin/events/recent": {"events": []},
         "GET /api/admin/forecast": forecast_fixture(now),
+        "GET /api/admin/insights/plan-limits": plan_limits_fixture(now),
     }
 
 
 class MockPanel:
     """The scripted panel. `override(method, path, reply)` replaces one
     read's reply: `reply` is a JSON body, a `(status, body)` tuple, or a
-    callable taking the query string and returning either — or None, which
-    hands that request back to the fixtures. `remove(path)` drops an
-    override; `fail(path)` answers 503 in the engine's error shape."""
+    callable taking the query string and returning either. None from a
+    callable hands that request back to the fixtures. `remove(path)` drops
+    an override; `fail(path)` answers an error in the engine's shape;
+    `slow(path, seconds)` answers with the fixtures after a delay;
+    `stall(path)` holds the request open past any client deadline.
+    """
 
     def __init__(self, port: int = 8198):
-        self.url = f"http://127.0.0.1:{port}"
         self.hits: list[str] = []
         self._overrides: dict[str, object] = {}
         self._lock = threading.Lock()
-        self._fixtures = fixtures(datetime.now(timezone.utc))
+        # the instant the fixtures were built at: a check computes the
+        # countdowns and clock times it expects from this, not from its own
+        self.now = datetime.now(timezone.utc)
+        self._fixtures = fixtures(self.now)
         handler = self._handler()
-        self._server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+        try:
+            self._server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+        except OSError:
+            # the default is taken: another suite's mock is running on this
+            # box (workers share it). Any free loopback port serves as well.
+            if port == 0:
+                raise
+            self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
         self._server.daemon_threads = True
         self._thread = threading.Thread(target=self._server.serve_forever, name="mock-panel", daemon=True)
 
@@ -348,7 +444,8 @@ class MockPanel:
     def reset(self) -> None:
         """Rebuild the fixtures against the clock and forget every request."""
         with self._lock:
-            self._fixtures = fixtures(datetime.now(timezone.utc))
+            self.now = datetime.now(timezone.utc)
+            self._fixtures = fixtures(self.now)
             self.hits.clear()
 
     # -- scripting --
@@ -360,11 +457,32 @@ class MockPanel:
         with self._lock:
             self._overrides.pop(f"{method} {path}", None)
 
-    def fail(self, method: str, path: str, message: str = "Couldn’t read that; retry.") -> None:
-        self.override(method, path, (503, {"error": {"message": message}}))
+    def fail(self, method: str, path: str, message: str = "Couldn’t read that; retry.", status: int = 503) -> None:
+        self.override(method, path, (status, {"error": {"message": message, "type": "server_error"}}))
+
+    def slow(self, method: str, path: str, seconds: float) -> None:
+        """Answer with the fixtures, but only after `seconds`."""
+        def _slow(query):
+            time.sleep(seconds)
+            return None
+        self.override(method, path, _slow)
+
+    def stall(self, method: str, path: str, seconds: float = 8.0) -> None:
+        """Hold the request open past the moment a check moves on. (Not past
+        a client deadline: a held request keeps one of the browser's six
+        connections per host, and a page reloaded behind three of them
+        loads slowly for reasons of its own.)"""
+        def _stall(query):
+            time.sleep(seconds)
+            return (504, {"error": {"message": "too late", "type": "server_error"}})
+        self.override(method, path, _stall)
 
     def hit_count(self, method: str, path: str, contains: str | None = None) -> int:
         return sum(1 for h in self.hits if h.startswith(f"{method} {path}") and (contains is None or contains in h))
+
+    def last_hit(self, method: str, path: str) -> str | None:
+        found = [h for h in self.hits if h.startswith(f"{method} {path}")]
+        return found[-1] if found else None
 
     # -- plumbing --
     def _handler(self):
@@ -377,25 +495,33 @@ class MockPanel:
                 pass
 
             def _send(self, status: int, body: bytes, content_type: str) -> None:
-                self.send_response(status)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                if self.command != "HEAD":
-                    self.wfile.write(body)
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass  # the client went away first: its call, not a failure
 
             def _json(self, status: int, payload, headers: dict | None = None) -> None:
+                # a scripted read that outlived the client's deadline finds
+                # the socket closed: that is the cancellation under test
                 body = json.dumps(payload).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                for name, value in (headers or {}).items():
-                    self.send_header(name, value)
-                self.end_headers()
-                if self.command != "HEAD":
-                    self.wfile.write(body)
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    for name, value in (headers or {}).items():
+                        self.send_header(name, value)
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
 
             def do_HEAD(self):
                 self.do_GET()
@@ -422,6 +548,15 @@ class MockPanel:
                 self._send(200, target.read_bytes(), typ)
 
             def do_POST(self):
+                # the body is drained before the reply: on a keep-alive
+                # connection bytes left unread would be parsed as the start
+                # of the next request on it
+                length = int(self.headers.get("Content-Length") or 0)
+                while length > 0:
+                    chunk = self.rfile.read(min(length, 65536))
+                    if not chunk:
+                        break
+                    length -= len(chunk)
                 return self._api("POST", urlparse(self.path))
 
             def _api(self, method: str, url) -> None:
@@ -449,14 +584,24 @@ class MockPanel:
                 if key == "GET /api/admin/auth/status":
                     return self._json(200, {"password_set": True, "authed": signed_in,
                                             "auth_mode": "password", "version": "mock"})
-                if key == "GET /api/admin/insights":
-                    with panel._lock:
-                        return self._json(200, insights_fixture(datetime.now(timezone.utc),
-                                                                query.removeprefix("window=") or "24h"))
+                # The windowed sections take the window they are asked for;
+                # a bad query is the engine's own 400.
+                if key in ("GET /api/admin/insights/streams", "GET /api/admin/insights/tools"):
+                    now = datetime.now(timezone.utc)
+                    try:
+                        meta = window_meta(query, now)
+                    except ValueError as err:
+                        return self._json(400, {"error": {"message": str(err), "type": "invalid_request_error"}})
+                    # streams: rows under `streams` plus the model cap flag;
+                    # tools: the board itself (totals, leaderboard, models)
+                    body = ({"streams": streams_fixture(), "models_truncated": False} if key.endswith("streams")
+                            else tools_fixture(now))
+                    return self._json(200, section_reply(body, query, now))
                 with panel._lock:
                     payload = panel._fixtures.get(key)
                 if payload is None:
-                    return self._json(404, {"error": {"message": f"no route for {key}"}})
+                    return self._json(404, {"error": {"message": f"no route for {key}",
+                                                      "type": "invalid_request_error"}})
                 return self._json(200, payload)
 
         return Handler

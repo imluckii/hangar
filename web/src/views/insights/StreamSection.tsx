@@ -1,161 +1,127 @@
-import { useState, type CSSProperties } from "react";
-import type { StreamInsight } from "../../api/types";
-import { axisMax } from "../../charts/scale";
-import { providerColor } from "../../lib/palette";
-import { speedRange, streamTotals, toCount } from "../../lib/insights";
-import { fmtInt, fmtMs, fmtPct, fmtRate } from "../../lib/format";
-import { showMore } from "../../lib/fold";
-import { Empty, Fold, KpiCard, RankRow } from "../../components/ui";
-import { ModelTitle } from "./ModelTitle";
-
-/** Models on the first view of each streaming card; the rest folds. */
-const SHOWN = 6;
+import { useId, useState } from "react";
+import {
+  MIN_MEASURED_STREAMS,
+  fmtGapMs,
+  fmtSpeed,
+  fmtStallPct,
+  stallCounts,
+  type StreamRanking,
+  type StreamSeries,
+} from "../../lib/insights";
+import { fmtInt } from "../../lib/format";
+import { Empty, Glyph } from "../../components/ui";
+import { ModelTitle, ProviderName } from "./ModelTitle";
 
 /**
- * Streaming quality: the gap chart leads (it is the section's primary
- * chart, and the first card on the page) beside what the gaps added up to,
- * then each model's speed and stalls. The bars are not a table: every model
- * shares one scale, so a longer bar is a rougher stream at a glance, and
- * the figures sit on the row so nothing has to be read off an axis.
+ * Streaming quality: which model and provider stalled, and how fast it
+ * wrote. One readable row per provider/model series, the well-sampled rows
+ * ranked by the share of replies that stalled. Every figure is printed
+ * with its evidence beside it and nothing is a bar: a speed or a gap has
+ * no honest shared scale (one outlier once flattened every other row).
+ *
+ * Rows under the sample floor are not compared with the rest: they sit in
+ * "Few measurements" with their counts. A measured zero prints "0 ms"; no
+ * measurement prints "No gap measured".
  */
-export function StreamSection({ streams }: { streams: StreamInsight[] }) {
-  const [gapsOpen, setGapsOpen] = useState(false);
-  const [speedOpen, setSpeedOpen] = useState(false);
-  const totals = streamTotals(streams);
-  const speed = speedRange(streams);
-  // one scale for every bar: the widest p95, snapped nice like the charts
-  const scale = axisMax(streams.map((s) => s.gap_p95_ms));
-  const bySpeed = [...streams].sort(
-    (a, b) => toCount(b.tps_p50) - toCount(a.tps_p50) || toCount(b.streams) - toCount(a.streams),
-  );
-  const fastest = bySpeed[0] ? toCount(bySpeed[0].tps_p50) : 0;
+export function StreamSection({ ranking }: { ranking: StreamRanking }) {
+  const [toggled, setToggled] = useState<boolean | null>(null);
+  const id = useId();
+  // with nothing well-sampled the small rows are the section: shown open
+  const fewOpen = toggled ?? ranking.lead.length === 0;
 
-  if (streams.length === 0) {
+  if (ranking.lead.length === 0 && ranking.few.length === 0) {
     return (
       <div className="card">
-        <Empty note="No streamed replies with a gap to measure in this range. A one-token reply has none" />
+        <Empty note="No streamed replies in this range." />
       </div>
     );
   }
 
-  const gapRow = (s: StreamInsight) => {
-    const color = providerColor(s.provider);
-    const p50 = Math.max(0, toCount(s.gap_p50_ms));
-    const p95 = Math.max(p50, toCount(s.gap_p95_ms));
-    const gaps = (
-      <span className="rk-meta tnum whitespace-nowrap" title="Median gap, then 95th-percentile gap">
-        {fmtMs(p50)} <span aria-hidden>→</span> {fmtMs(p95)}
+  /** One figure with its evidence: "11%", then "21 of 187 replies". */
+  const cell = (label: string, fig: string, note?: string) => (
+    <div className="ins-sr-cell">
+      <span className="ins-sr-label">{label}</span>
+      <span className="ins-sr-fig">
+        {fig}
+        {note && <span className="ins-sr-note">{note}</span>}
       </span>
-    );
-    const bar =
-      p95 > 0 ? (
-        <span className="gapbar" style={{ "--bar": color } as CSSProperties} aria-hidden>
-          <i className="p95" style={{ transform: `scaleX(${p95 / scale})` }} />
-          <i className="p50" style={{ transform: `scaleX(${p50 / scale})` }} />
-        </span>
-      ) : null;
-    return (
-      <div key={`${s.provider}/${s.model}`} className="row rank-row">
-        <div className="rk-wide">
-          <ModelTitle model={s.model} provider={s.provider} grow />
-          {gaps}
-          {bar}
-        </div>
-        <div className="rk-narrow">
-          <div className="rk-line">
-            <ModelTitle model={s.model} provider={s.provider} grow />
-            {gaps}
-          </div>
-          {bar}
-        </div>
-      </div>
-    );
-  };
+    </div>
+  );
 
-  const stalled = totals.stalled > 0;
-  // the title (a ModelTitle) carries the provider dot; the bar takes the
-  // provider color alone
-  const speedRow = (s: StreamInsight) => (
-    <RankRow
-      key={`${s.provider}/${s.model}`}
-      barColor={providerColor(s.provider)}
-      title={<ModelTitle model={s.model} provider={s.provider} />}
-      value={`${fmtRate(s.tps_p50)} tok/s`}
-      meta={
-        <span className={s.stall_requests > 0 ? "text-warn" : undefined}>
-          {fmtInt(toCount(s.streams))} streams ·{" "}
-          {s.stall_requests > 0
-            ? `${fmtInt(toCount(s.stall_requests))} stalled · ${fmtInt(toCount(s.stalls))} stalls`
-            : "no stalls"}
-        </span>
-      }
-      share={fastest > 0 ? s.tps_p50 / fastest : 0}
-      bar
-    />
+  const pauses = (s: StreamSeries) => (s.stalls === 1 ? "1 pause" : `${fmtInt(s.stalls)} pauses`);
+
+  const row = (s: StreamSeries) => (
+    <li key={s.key} className="ins-sr">
+      <div className="ins-sr-model">
+        <ModelTitle model={s.model} provider={s.provider} />
+        <ProviderName id={s.provider} />
+      </div>
+      {cell(
+        "Stalled replies",
+        s.stallRate === null ? "No gap measured" : fmtStallPct(s.stallRate * 100),
+        s.stallRate === null ? undefined : ` · ${stallCounts(s)}`,
+      )}
+      {cell("Longest pause", fmtGapMs(s.gapP95Ms), ` · ${pauses(s)}`)}
+      {cell(
+        "Output speed",
+        s.speed === null ? "Not enough speed measurements" : fmtSpeed(s.speed),
+        s.speed === null ? undefined : ` · ${fmtInt(s.speedSamples)} samples`,
+      )}
+    </li>
+  );
+
+  // a row under the floor: its counts, and no share to compare
+  const fewRow = (s: StreamSeries) => (
+    <li key={s.key} className="ins-sr ins-sr--few">
+      <div className="ins-sr-model">
+        <ModelTitle model={s.model} provider={s.provider} />
+        <ProviderName id={s.provider} />
+      </div>
+      {cell("Stalled replies", stallCounts(s), " replies stalled")}
+      {cell("Longest pause", fmtGapMs(s.gapP95Ms), ` · ${pauses(s)}`)}
+      {cell(
+        "Output speed",
+        s.speed === null ? "Not enough speed measurements" : fmtSpeed(s.speed),
+        s.speed === null ? undefined : ` · ${fmtInt(s.speedSamples)} samples`,
+      )}
+    </li>
   );
 
   return (
-    <div className="stack">
-      {/* the chart, beside what the gaps added up to over the whole range */}
-      <div className="duo duo--flush">
-        <div className="card barlist list-cq span-8">
-          <div className="list-head">
-            <span>Gap between tokens</span>
-            <span className="list-head-meta">
-              <span className="flex items-center gap-2"><i className="swatch" aria-hidden />p50</span>
-              <span className="flex items-center gap-2"><i className="swatch light" aria-hidden />p95</span>
-            </span>
+    <div className="card ins-list">
+      {ranking.lead.length > 0 ? (
+        <>
+          <div className="ins-cols ins-sr-cols" aria-hidden="true">
+            <span>Model</span>
+            <span>Provider</span>
+            <span>Stalled replies</span>
+            <span>Longest pause</span>
+            <span>Output speed</span>
           </div>
-          {streams.slice(0, SHOWN).map(gapRow)}
-          {streams.length > SHOWN && (
-            <Fold
-              open={gapsOpen}
-              peekRows={1}
-              moreLabel={showMore(streams.length - SHOWN, "model")}
-              lessLabel="Show fewer"
-              onToggle={() => setGapsOpen((v) => !v)}
-            >
-              {streams.slice(SHOWN).map(gapRow)}
-            </Fold>
-          )}
-        </div>
-
-        <div className="kpi-grid span-4">
-          <KpiCard label="Streams" figure={fmtInt(totals.streams)} caption="Replies with a gap measured" />
-          <KpiCard
-            label="Stalled"
-            figure={fmtInt(totals.stalled)}
-            tone={stalled ? "var(--color-warn)" : undefined}
-            caption={stalled ? `${fmtPct(totals.stalled, totals.streams, 0)} of streams` : "None in this range"}
-          />
-          <KpiCard label="Stalls" figure={fmtInt(totals.stalls)} caption="Gaps over 2s" />
-          <KpiCard
-            label="Output speed"
-            figure={speed ? (speed.min === speed.max ? fmtRate(speed.max) : `${fmtRate(speed.min)}–${fmtRate(speed.max)}`) : "—"}
-            caption="Tok/s, median per model"
-          />
-        </div>
-      </div>
-
-      {/* speed and stalls, model by model: the fastest sets the bar */}
-      <div className="card barlist list-cq">
-        <div className="list-head">
-          <span>Output speed</span>
-          <span className="list-head-meta">Tok/s, median per model</span>
-        </div>
-        {bySpeed.slice(0, SHOWN).map(speedRow)}
-        {bySpeed.length > SHOWN && (
-          <Fold
-            open={speedOpen}
-            peekRows={1}
-            moreLabel={showMore(bySpeed.length - SHOWN, "model")}
-            lessLabel="Show fewer"
-            onToggle={() => setSpeedOpen((v) => !v)}
+          <ul className="ins-rows">{ranking.lead.map(row)}</ul>
+        </>
+      ) : (
+        <p className="ins-pad ins-note">
+          No model has {MIN_MEASURED_STREAMS} measured replies in this range, so none is ranked.
+        </p>
+      )}
+      {ranking.few.length > 0 && (
+        <>
+          <button
+            type="button"
+            className="ins-toggle ins-toggle--foot"
+            aria-expanded={fewOpen}
+            aria-controls={fewOpen ? id : undefined}
+            onClick={() => setToggled(!fewOpen)}
           >
-            {bySpeed.slice(SHOWN).map(speedRow)}
-          </Fold>
-        )}
-      </div>
+            <span className="ins-chev" aria-hidden="true">
+              <Glyph name="chevron" />
+            </span>
+            {fewOpen ? "Hide" : "Show"} {ranking.few.length} models with few measurements
+          </button>
+          {fewOpen && <ul id={id} className="ins-rows ins-rows--few">{ranking.few.map(fewRow)}</ul>}
+        </>
+      )}
     </div>
   );
 }
