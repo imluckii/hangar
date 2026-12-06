@@ -1,0 +1,12 @@
+Hangar
+Copyright 2026 imluckii
+
+Hangar is licensed under the Apache License, Version 2.0. The complete
+licence text is in LICENSE.
+
+Hangar includes third-party software and font assets. The required notices,
+licence texts and source links are in THIRD-PARTY.md, which is also embedded
+in the binary and printed by `hangar notices`.
+
+The names and marks of upstream providers belong to their owners. Hangar is
+not affiliated with or endorsed by those providers.
