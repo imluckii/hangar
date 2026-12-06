@@ -664,16 +664,15 @@ async def main():
 
             async def few_measurements():
                 streams = sec(page, "Streaming quality")
-                toggle = streams.get_by_role("button", name="Few measurements (3)", exact=True)
                 check(await streams.locator(".ins-sr--few").count() == 0, "the small rows are not folded")
-                await tap(page, toggle)
-                await expect(toggle).to_have_attribute("aria-expanded", "true")
+                await tap(page, streams.get_by_role("button", name="Show 3 models with few measurements", exact=True))
+                await expect(streams.get_by_role("button", name="Hide 3 models with few measurements", exact=True)).to_have_attribute("aria-expanded", "true")
                 few = [(await r.inner_text()).replace("\n", " ") for r in await streams.locator("li.ins-sr--few").all()]
                 check("0 ms" in few[1] and "No gap measured" not in few[1], f"a measured zero must print 0 ms: {few[1]!r}")
                 check("No gap measured" in few[2], f"an absent gap must say so: {few[2]!r}")
                 check("Not enough speed measurements" in few[0], f"a speed under the sample floor: {few[0]!r}")
                 check(not any("%" in f.split("Longest pause")[0] for f in few), f"a small cohort was given a share: {few}")
-                await tap(page, toggle)
+                await tap(page, streams.get_by_role("button", name="Hide 3 models with few measurements", exact=True))
                 await expect(streams.locator(".ins-sr--few")).to_have_count(0)
             await step("rows under the sample floor sit in Few measurements with their counts and no share; a measured zero prints 0 ms, "
                        "no measurement prints No gap measured, too few speed samples say so", few_measurements)
@@ -725,7 +724,7 @@ async def main():
                 await tap(page, tools.get_by_role("button", name="Show 4 more", exact=True))
                 await expect(tools.locator("li.ins-tl")).to_have_count(10)
                 await expect(tools.get_by_role("button", name="Show 4 more", exact=True)).to_have_count(0)
-                by_model = tools.get_by_role("button", name="By model (5)", exact=True)
+                by_model = tools.get_by_role("button", name="Show tools by model (5)", exact=True)
                 check(await tools.locator(".ins-tm").count() == 0, "the model breakdown is not closed")
                 await tap(page, by_model)
                 await expect(tools.locator(".ins-tm")).to_have_count(5)
@@ -734,7 +733,7 @@ async def main():
                 check("804 calls · 190 requests" in glm_text and "read 412 calls · 190 requests" in glm_text, f"the model's counts: {glm_text!r}")
                 check(await tools.locator(".ins-rows--models .rk-track, .ins-rows--models .pctbar").count() == 0, "a model's tools are drawn as bars")
                 await expect(tools.locator(".ins-tm").filter(has_text="glm-5.4").get_by_text("No tool names recorded", exact=True)).to_be_visible()
-                await tap(page, tools.get_by_role("button", name="By model (5)", exact=True))
+                await tap(page, tools.get_by_role("button", name="Hide tools by model (5)", exact=True))
                 await expect(tools.locator(".ins-tm")).to_have_count(0)
             await step("the leaderboard grows by a Show 4 more press and the model breakdown sits closed behind one disclosure, as plain counts",
                        tool_more_and_models)

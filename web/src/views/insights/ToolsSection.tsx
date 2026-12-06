@@ -113,7 +113,7 @@ export function ToolsSection({ board }: { board: ToolBoard }) {
         <span className="ins-chev" aria-hidden="true">
           <Glyph name="chevron" />
         </span>
-        By model ({board.models.length})
+        {modelsOpen ? "Hide" : "Show"} tools by model ({board.models.length})
       </button>
       {modelsOpen && <ul id={id} className="ins-rows ins-rows--models">{board.models.map(model)}</ul>}
     </div>

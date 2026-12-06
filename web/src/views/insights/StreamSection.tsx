@@ -117,7 +117,7 @@ export function StreamSection({ ranking }: { ranking: StreamRanking }) {
             <span className="ins-chev" aria-hidden="true">
               <Glyph name="chevron" />
             </span>
-            Few measurements ({ranking.few.length})
+            {fewOpen ? "Hide" : "Show"} {ranking.few.length} models with few measurements
           </button>
           {fewOpen && <ul id={id} className="ins-rows ins-rows--few">{ranking.few.map(fewRow)}</ul>}
         </>
