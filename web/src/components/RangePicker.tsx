@@ -24,7 +24,10 @@ import { Glyph, Sheet } from "./ui";
 const SHEET_BELOW = "(max-width: 639px)";
 
 /**
- * The time filter: four honest presets and a custom day span.
+ * The time filter: a view's presets and a custom day span.
+ *
+ * Each view passes its own `presets`: Usage its four calendar windows,
+ * Insights its three elapsed ones. The custom calendar is shared.
  *
  * On a desk it is one card opened from the bordered trigger in the tab
  * strip, position:fixed off the trigger's rect (like MenuButton), so cards
@@ -36,10 +39,12 @@ const SHEET_BELOW = "(max-width: 639px)";
  * Sheet gives it the slide, the backdrop, the drag to dismiss and the
  * history entry every phone sheet has.
  */
-export function RangePicker({ range, presentation, onChange }: {
+export function RangePicker({ range, presentation, onChange, presets = RANGES }: {
   range: Range;
   presentation?: RangePresentation;
   onChange: (r: Range) => void;
+  /** The presets this view can pick, in order. */
+  presets?: readonly { id: RangeId; label: string; note: string }[];
 }) {
   const [open, setOpen] = useState(false);
   /** The phone sheet is up. */
@@ -309,7 +314,7 @@ export function RangePicker({ range, presentation, onChange }: {
           label="Time range"
         >
           <div ref={listRef} className="range-list" role="group" aria-label="Ranges" onKeyDown={onListKey}>
-            {RANGES.map((r) => {
+            {presets.map((r) => {
               const on = range.kind === "preset" && range.id === r.id;
               return (
                 <button key={r.id} type="button" className="range-option" aria-pressed={on} onClick={() => pickSheet(r.id)}>
@@ -375,7 +380,7 @@ export function RangePicker({ range, presentation, onChange }: {
                   aria-label="Ranges"
                   onKeyDown={onListKey}
                 >
-                  {RANGES.map((r) => {
+                  {presets.map((r) => {
                     const on = range.kind === "preset" && range.id === r.id;
                     return (
                       <button
