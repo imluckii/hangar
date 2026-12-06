@@ -6,8 +6,8 @@
 #             architecture and the baked-in tag/commit, then hash and upload
 #   publish - attach exactly the expected files to the GitHub release
 #
-# LICENSE and THIRD-PARTY.md are mandatory assets: until they land in the
-# tree, the assets job fails and nothing is published (fail closed), instead
+# LICENSE, NOTICE and THIRD-PARTY.md are mandatory assets: until they land in
+# the tree, the assets job fails and nothing is published (fail closed), instead
 # of shipping binaries with no license or notices.
 #
 # There is no manual upload path: tag the approved commit and push the tag.
@@ -62,7 +62,7 @@ jobs:
       - name: Require every release asset in the tree
         run: |
           set -eu
-          for f in install.sh LICENSE THIRD-PARTY.md; do
+          for f in install.sh LICENSE NOTICE THIRD-PARTY.md; do
             if [ ! -s "$f" ]; then
               echo "::error file=$f::release asset $f is missing or empty; publication fails closed"
               exit 1
@@ -118,11 +118,11 @@ jobs:
             *) echo "::error::arm64 version '$got' does not start '$want'"; exit 1 ;;
           esac
 
-          # Bundle the five shipped files and hash exactly those.
+          # Bundle the six shipped files and hash exactly those.
           cd dist/release
-          cp ../../install.sh ../../LICENSE ../../THIRD-PARTY.md .
+          cp ../../install.sh ../../LICENSE ../../NOTICE ../../THIRD-PARTY.md .
           sha256sum "hangar_${TAG}_linux_amd64" "hangar_${TAG}_linux_arm64" \
-            install.sh LICENSE THIRD-PARTY.md > sha256sums
+            install.sh LICENSE NOTICE THIRD-PARTY.md > sha256sums
           sha256sum -c sha256sums
 
       - name: Upload the release bundle
@@ -155,14 +155,14 @@ jobs:
           set -eu
           cd release-assets
           for f in "hangar_${TAG}_linux_amd64" "hangar_${TAG}_linux_arm64" \
-                   install.sh LICENSE THIRD-PARTY.md sha256sums; do
+                   install.sh LICENSE NOTICE THIRD-PARTY.md sha256sums; do
             if [ ! -s "$f" ]; then
               echo "::error::release asset $f is missing; refusing to publish"
               exit 1
             fi
           done
           set -- *
-          if [ "$#" -ne 6 ]; then
+          if [ "$#" -ne 7 ]; then
             echo "::error::unexpected files in the release bundle"; printf '%s\n' "$@"; exit 1
           fi
           sha256sum -c sha256sums
@@ -178,5 +178,6 @@ jobs:
             "hangar_${TAG}_linux_arm64" \
             install.sh \
             LICENSE \
+            NOTICE \
             THIRD-PARTY.md \
             sha256sums
