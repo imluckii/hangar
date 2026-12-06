@@ -49,6 +49,27 @@ func TestParseDefaults(t *testing.T) {
 	}
 }
 
+func TestZenBaseAndRetentionDefaults(t *testing.T) {
+	// An omitted zen_base_url with a nonempty ZenModels list selects the
+	// documented inference base; the empty list serves no Zen models.
+	zen := mustParse(t, `providers:
+  opencode-go:
+    zen_models: ["muse-ember-1.0"]
+`)
+	if got := zen.Providers.OpencodeGo.ZenBaseURL; got != "https://opencode.ai/inference/openai/v1" {
+		t.Errorf("omitted zen_base_url = %q, want the documented default", got)
+	}
+	if got := mustParse(t, "{}").Providers.OpencodeGo.ZenBaseURL; got != "" {
+		t.Errorf("empty zen_models resolved a Zen base: %q", got)
+	}
+
+	// Explicit zero retention keeps the 720h default instead of promising
+	// eternal rows; negative stays invalid (covered above).
+	if got := mustParse(t, "usage:\n  retention: 0\n").Usage.Retention.D(); got != 720*time.Hour {
+		t.Errorf("retention 0 = %v, want 720h", got)
+	}
+}
+
 func TestParseFullSurface(t *testing.T) {
 	cfg := mustParse(t, fmt.Sprintf(`
 server:

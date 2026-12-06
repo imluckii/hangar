@@ -161,10 +161,22 @@ func (m *Manager) Watch(ctx context.Context) error {
 // swaps the live snapshot (subscribers are notified; the file watcher then
 // sees a no-op reload). Returns the new live snapshot.
 func (m *Manager) Edit(fn func(*Config)) (*Config, error) {
+	return m.EditChecked(func(c *Config) error {
+		fn(c)
+		return nil
+	})
+}
+
+// EditChecked is Edit with a fallible mutation. A conflict returned by fn
+// aborts before the save and before any subscriber is notified, so a caller
+// can re-read and retry without writing a half-applied revision.
+func (m *Manager) EditChecked(fn func(*Config) error) (*Config, error) {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
 	draft := m.Current().Clone()
-	fn(draft)
+	if err := fn(draft); err != nil {
+		return nil, err
+	}
 	draft.ApplyDefaults()
 	if err := draft.Validate(); err != nil {
 		return nil, fmt.Errorf("config: refusing to save invalid config: %w", err)
@@ -176,28 +188,30 @@ func (m *Manager) Edit(fn func(*Config)) (*Config, error) {
 	return draft, nil
 }
 
-// reload reads the file and swaps the snapshot when valid.
+// reload reads the file and swaps the snapshot when valid. The audit event is
+// emitted only for real reloads: a failed read/parse keeps the last good
+// snapshot and reports a stable reason without echoing file content.
 func (m *Manager) reload() {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
-	// A temporarily missing file is not a request to erase credentials and
-	// reopen bootstrap/lab mode. Defaults are only appropriate at startup.
-	cfg, err := Load(m.path)
+
+	raw, err := os.ReadFile(m.path)
 	if err != nil {
-		m.logger.Error("config reload failed; keeping previous config", "error", err)
+		m.logReloadFailed(reloadFailureRead)
+		return
+	}
+	cfg, err := Parse(raw)
+	if err != nil {
+		m.logReloadFailed(reloadFailureInvalid)
 		return
 	}
 	old := m.Current()
 	if cfgEquals(old, cfg) {
-		m.logger.Debug("config reloaded; no changes")
+		m.logReload(old, cfg, false)
 		return
 	}
 	m.Update(cfg)
-	m.logger.Info("config reloaded",
-		"accounts", len(cfg.Accounts),
-		"api_keys", len(cfg.APIKeys),
-		"strategy", cfg.Routing.Strategy,
-	)
+	m.logReload(old, cfg, true)
 }
 
 func cfgEquals(a, b *Config) bool {
