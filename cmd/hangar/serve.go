@@ -4,10 +4,12 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -17,9 +19,9 @@ import (
 	"github.com/imluckii/hangar/internal/provider"
 	"github.com/imluckii/hangar/internal/provider/claude"
 	"github.com/imluckii/hangar/internal/provider/codex"
+	"github.com/imluckii/hangar/internal/provider/custom"
 	"github.com/imluckii/hangar/internal/provider/grok"
 	"github.com/imluckii/hangar/internal/provider/opencodego"
-	"github.com/imluckii/hangar/internal/provider/tinygrad"
 	"github.com/imluckii/hangar/internal/provider/zai"
 	"github.com/imluckii/hangar/internal/server"
 	"github.com/imluckii/hangar/internal/usage"
@@ -82,19 +84,91 @@ func cmdServe(args []string) error {
 	}()
 
 	current := cfgMgr.Current()
-	codexProvider := codex.New(current.Providers.Codex, current.DataDir)
-	claudeProvider := claude.New(current.Providers.Claude, current.DataDir)
-	grokProvider := grok.New(current.Providers.Grok, current.DataDir)
-	goProvider := opencodego.New(current.Providers.OpencodeGo, current.DataDir)
-	zaiProvider := zai.New(current.Providers.Zai, current.DataDir)
-	tinygradProvider := tinygrad.New(current.Providers.Tinygrad, current.DataDir)
-	providers := map[string]provider.Provider{
-		codexProvider.Name():    codexProvider,
-		claudeProvider.Name():   claudeProvider,
-		grokProvider.Name():     grokProvider,
-		goProvider.Name():       goProvider,
-		zaiProvider.Name():      zaiProvider,
-		tinygradProvider.Name(): tinygradProvider,
+	providers := map[string]provider.Provider{}
+	// Boot registration is the eligibility decision: a built-in subscription
+	// provider is built only when providers.<id>.enabled is explicitly true,
+	// and every configured custom provider is built from its definition.
+	// A live flip to false is still blocked per request in the server.
+	if current.ProviderEnabled("codex") {
+		p := codex.New(current.Providers.Codex, current.DataDir)
+		providers[p.Name()] = p
+	}
+	if current.ProviderEnabled("claude") {
+		p := claude.New(current.Providers.Claude, current.DataDir)
+		providers[p.Name()] = p
+	}
+	if current.ProviderEnabled("grok") {
+		p := grok.New(current.Providers.Grok, current.DataDir)
+		providers[p.Name()] = p
+	}
+	if current.ProviderEnabled("opencode-go") {
+		p := opencodego.New(current.Providers.OpencodeGo, current.DataDir)
+		providers[p.Name()] = p
+	}
+	if current.ProviderEnabled("zai") {
+		p := zai.New(current.Providers.Zai, current.DataDir)
+		providers[p.Name()] = p
+	}
+	for id, settings := range current.EffectiveCustomProviders() {
+		if !current.ProviderEnabled(id) {
+			continue
+		}
+		providers[id] = custom.New(id, settings, current.DataDir)
+	}
+	// The legacy tinygrad package stays for `hangar login` (the admin
+	// worker); serve no longer constructs it. A legacy tinygrad account is
+	// served by the synthesized custom provider above.
+
+	// One warning per account whose provider spelling has no client: the
+	// row stays in the config but cannot route until it is fixed.
+	unknownWarned := map[string]bool{}
+	for _, a := range current.EnabledAccounts() {
+		if _, ok := providers[a.Provider]; ok {
+			continue
+		}
+		if unknownWarned[a.Provider] {
+			continue
+		}
+		unknownWarned[a.Provider] = true
+		logger.Warn("account provider is not registered; check the spelling and the provider's enabled flag",
+			"provider", a.Provider, "account_id", a.ID)
+	}
+
+	// Model-ownership hooks for chat routing: which pool serves a given
+	// model id (all cached in-process, no per-request upstream round-trips).
+	codexServes := func(model string) bool {
+		if p, ok := providers["codex"].(*codex.Client); ok {
+			return p.ServesModel(model)
+		}
+		return false
+	}
+	grokServes := func(ctx context.Context, model string) (bool, error) {
+		if p, ok := providers["grok"].(*grok.Client); ok {
+			return p.ServesModel(ctx, model)
+		}
+		return false, nil
+	}
+	goServes := func(ctx context.Context, model string) (bool, error) {
+		if p, ok := providers["opencode-go"].(*opencodego.Client); ok {
+			return p.ServesModel(ctx, model)
+		}
+		return false, nil
+	}
+	zaiServes := func(ctx context.Context, model string) (bool, error) {
+		p, ok := providers["zai"].(*zai.Client)
+		if !ok {
+			return false, nil
+		}
+		// Read the LIVE config: accounts are hot-loaded after startup, and a
+		// frozen boot snapshot would keep ownership dark until a restart.
+		for _, a := range cfgMgr.Current().EnabledAccounts() {
+			if a.Provider != p.Name() {
+				continue
+			}
+			acct := provider.Account{ID: a.ID, Provider: a.Provider, Label: a.Label, AuthFile: a.AuthFile}
+			return p.ServesModel(ctx, acct, model)
+		}
+		return false, nil
 	}
 
 	p := pool.New(cfgMgr, providers, logger)
@@ -135,30 +209,10 @@ func cmdServe(args []string) error {
 		// Model-ownership hooks for chat routing: which pool serves a
 		// given model id (all cached in-process, no per-request
 		// upstream round-trips).
-		CodexServesModel: codexProvider.ServesModel,
-		GrokServesModel:  grokProvider.ServesModel,
-		ZaiServesModel: func(ctx context.Context, model string) (bool, error) {
-			for _, a := range current.EnabledAccounts() {
-				if a.Provider == zaiProvider.Name() {
-					acct := provider.Account{ID: a.ID, Provider: a.Provider, Label: a.Label, AuthFile: a.AuthFile}
-					return zaiProvider.ServesModel(ctx, acct, model)
-				}
-			}
-			return false, nil
-		},
-		TinygradServesModel: func(ctx context.Context, model string) (bool, error) {
-			// Read the LIVE config, not the boot snapshot: the account is
-			// usually hot-loaded after startup (config watcher), and a
-			// frozen snapshot would keep ownership dark until a restart.
-			for _, a := range cfgMgr.Current().EnabledAccounts() {
-				if a.Provider == tinygradProvider.Name() {
-					acct := provider.Account{ID: a.ID, Provider: a.Provider, Label: a.Label, AuthFile: a.AuthFile}
-					return tinygradProvider.ServesModel(ctx, acct, model)
-				}
-			}
-			return false, nil
-		},
-		OpencodeGoServesModel: goProvider.ServesModel,
+		CodexServesModel:      codexServes,
+		GrokServesModel:       grokServes,
+		ZaiServesModel:        zaiServes,
+		OpencodeGoServesModel: goServes,
 	})
 
 	// Quota history sampler: one goroutine, dies with the server's ctx.
@@ -169,11 +223,9 @@ func cmdServe(args []string) error {
 	go srv.StartQuotaPollers(ctx)
 
 	if forcedLoopback {
-		logger.Warn("first run: no admin password set — panel and API stay loopback-only",
-			"bind", effectiveBind, "configured_bind", cfgMgr.Current().Server.Bind, "flag_bind", boolStr(*bind != ""))
-		logger.Info("set the admin password (>= 8 chars) to finish setup:")
-		logger.Info(fmt.Sprintf("  curl -X POST http://%s/api/admin/password -H 'Content-Type: application/json' -d '{\"password\":\"<choose-a-password>\"}'", effectiveBind))
-		logger.Info("after setting it, restart hangar to bind as configured (server.bind / --bind applies verbatim; ':8080' exposes the panel to the network on purpose)")
+		logger.Warn("first run: no admin password set — panel and API stay loopback-only until one is set",
+			"bind", effectiveBind, "configured_bind", cfgMgr.Current().Server.Bind,
+			"flag_bind", boolStr(*bind != ""), "docs", "https://github.com/imluckii/hangar#first-run")
 	} else if !server.IsLoopbackBind(effectiveBind) {
 		logger.Warn("server.bind is not loopback — the panel and API are reachable from the network",
 			"bind", effectiveBind, "admin_password", boolStr(cfgMgr.Current().Admin.PasswordHash != ""))
@@ -240,5 +292,77 @@ func newLogger(level string) *slog.Logger {
 	default:
 		lvl = slog.LevelInfo
 	}
+	// Under systemd the journal records every line at the same default
+	// priority, so `journalctl -p` is useless. When stderr is a journal
+	// stream, prefix each record with its syslog priority (debug=7, info=6,
+	// warning=4, error=3); a plain terminal keeps plain text.
+	if _, journaled := os.LookupEnv("JOURNAL_STREAM"); journaled {
+		w := &priorityWriter{w: os.Stderr, mu: &sync.Mutex{}, startOfLine: true}
+		base := slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl})
+		return slog.New(&journalHandler{inner: base, w: w})
+	}
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
+}
+
+// priorityWriter prefixes each line with the syslog priority of the record
+// currently being handled. The handler holds mu for the whole record, so the
+// prefix and its line can never interleave with another writer.
+type priorityWriter struct {
+	w           io.Writer
+	mu          *sync.Mutex
+	level       int
+	startOfLine bool
+}
+
+func (p *priorityWriter) Write(b []byte) (int, error) {
+	if p.startOfLine && len(b) > 0 {
+		if _, err := fmt.Fprintf(p.w, "<%d>", p.level); err != nil {
+			return 0, err
+		}
+	}
+	n, err := p.w.Write(b)
+	if n > 0 {
+		p.startOfLine = b[n-1] == '\n'
+	}
+	return n, err
+}
+
+// journalHandler sets the priority for each record before the text handler
+// writes it.
+type journalHandler struct {
+	inner slog.Handler
+	w     *priorityWriter
+}
+
+func (h *journalHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.inner.Enabled(ctx, level)
+}
+
+func (h *journalHandler) Handle(ctx context.Context, r slog.Record) error {
+	h.w.mu.Lock()
+	defer h.w.mu.Unlock()
+	h.w.level = journalPriority(r.Level)
+	return h.inner.Handle(ctx, r)
+}
+
+func (h *journalHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &journalHandler{inner: h.inner.WithAttrs(attrs), w: h.w}
+}
+
+func (h *journalHandler) WithGroup(name string) slog.Handler {
+	return &journalHandler{inner: h.inner.WithGroup(name), w: h.w}
+}
+
+// journalPriority maps slog levels to syslog priorities.
+func journalPriority(level slog.Level) int {
+	switch {
+	case level >= slog.LevelError:
+		return 3
+	case level >= slog.LevelWarn:
+		return 4
+	case level >= slog.LevelInfo:
+		return 6
+	default:
+		return 7
+	}
 }
