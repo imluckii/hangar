@@ -759,3 +759,61 @@ func TestDoThrottleRelaysWhenDisabled(t *testing.T) {
 		t.Fatalf("calls = %v, want a single attempt on a then b", calls)
 	}
 }
+
+// TestRegistryConcurrentSnapshotBuild: concurrent first requests for one
+// config snapshot all observe the same cached registry. Before the lock
+// covered the build, two callers could build and store different pointers.
+func TestRegistryConcurrentSnapshotBuild(t *testing.T) {
+	f := newFixture(t, nil)
+	cfg := f.mgr.Current()
+
+	const workers = 32
+	ptrs := make([]*registry, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(i int) {
+			defer wg.Done()
+			ptrs[i] = f.pool.registry(cfg)
+		}(i)
+	}
+	wg.Wait()
+
+	for i, reg := range ptrs {
+		if reg == nil || reg.cfg != cfg {
+			t.Fatalf("worker %d got %+v", i, reg)
+		}
+		if reg != ptrs[0] {
+			t.Fatalf("workers saw different registry pointers (%p vs %p)", reg, ptrs[0])
+		}
+	}
+}
+
+// TestRegistryConcurrentCallsShareOneSnapshot: concurrent first callers must
+// agree on one registry pointer (the old check-then-build-then-store raced
+// and could hand different callers different snapshots).
+func TestRegistryConcurrentCallsShareOneSnapshot(t *testing.T) {
+	f := newFixture(t, nil)
+	cfg := f.mgr.Current()
+
+	const n = 16
+	regs := make([]*registry, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			regs[i] = f.pool.registry(cfg)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i := 1; i < n; i++ {
+		if regs[i] != regs[0] {
+			t.Fatalf("registry[%d] = %p, registry[0] = %p", i, regs[i], regs[0])
+		}
+	}
+}
