@@ -275,42 +275,56 @@ async function req<T>(path: string, send: Send = {}): Promise<T> {
 /* ---------- the provider directory ---------- */
 
 const DIRECTORY_TTL_MS = 60_000;
-/** The last directory read: when it settled and what it settled to. */
-let directoryRead: { at: number; promise: Promise<ProvidersReply> } | null = null;
+/** The last directory read: whether it has settled and how, when it settled,
+ *  and what it settled to. */
+let directoryState: { at: number; settled: boolean; ok: boolean; promise: Promise<ProvidersReply> } | null = null;
 
 function readProviders(): Promise<ProvidersReply> {
-  let settled = () => {};
+  let settle = (_ok: boolean) => {};
   const promise = req<ProvidersReply>("/api/admin/providers", { quiet: true }).then(
     (reply) => {
-      settled();
+      settle(true);
       setProviderDirectory(reply?.providers);
       return reply;
     },
     (err: unknown) => {
-      settled(); // a failed read is not tried again until the minute is up
+      settle(false);
       throw err;
     },
   );
-  const record = { at: Date.now(), promise };
-  settled = () => {
+  const record = { at: Date.now(), settled: false, ok: false, promise };
+  settle = (ok: boolean) => {
+    record.settled = true;
+    record.ok = ok;
     record.at = Date.now();
   };
-  directoryRead = record;
+  directoryState = record;
   return promise;
 }
 
 /**
  * The engine's directory feeds the one provider table every screen reads its
  * names from. Any successful admin GET makes sure it is fresh, at most once a
- * minute: a view that never asks for it (a chart legend, the live feed) still
- * shows the names the engine reports. A failed read never reaches the shell
- * as a failure of its own; the fallback names stand until one lands.
+ * minute whether it succeeded or failed: a view that never asks for it (a
+ * chart legend, the live feed) still shows the names the engine reports. A
+ * failed read never reaches the shell as a failure of its own; the fallback
+ * names stand until one lands.
  */
 function warmProviders(): void {
-  if (directoryRead && Date.now() - directoryRead.at < DIRECTORY_TTL_MS) return;
+  if (directoryState?.settled && Date.now() - directoryState.at < DIRECTORY_TTL_MS) return;
+  if (directoryState && !directoryState.settled) return; // already on its way
   void readProviders().catch(() => {
     /* the fallback names stand until a read lands */
   });
+}
+
+/** The directory for a caller that asked for it: the read in flight, or a
+ *  success less than a minute old. A failure is never handed back twice, so
+ *  a retry is always a real read. */
+function providers(fresh: boolean): Promise<ProvidersReply> {
+  const state = directoryState;
+  if (state && (!state.settled || (!fresh && state.ok && Date.now() - state.at < DIRECTORY_TTL_MS))) return state.promise;
+  return readProviders();
 }
 
 const get = <T,>(path: string, opts?: RequestOptions) =>
@@ -563,12 +577,8 @@ export const api = {
 
   /** The provider directory: every provider the engine knows, with its
    *  display name, how its accounts are added and whether it is serving.
-   *  Shared: callers inside a minute of each other get the one read. */
-  providers: (opts?: { fresh?: boolean }) => {
-    if (opts?.fresh) directoryRead = null;
-    if (directoryRead && Date.now() - directoryRead.at < DIRECTORY_TTL_MS) return directoryRead.promise;
-    return readProviders();
-  },
+   *  Shared: callers inside a minute of a success get the one read. */
+  providers: (opts?: { fresh?: boolean }) => providers(Boolean(opts?.fresh)),
   /** A provider and its first account, in one config transaction. The key
    *  goes up once and is never returned; a refusal names what to change. */
   createCustomProvider: (body: CustomProviderCreate, opts?: RequestOptions) =>
