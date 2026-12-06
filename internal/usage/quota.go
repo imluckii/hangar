@@ -40,12 +40,17 @@ const (
 // QuotaSnapshot's primary/secondary pair it keeps the upstream window key and
 // human label, so history stays readable per provider after a restart.
 type QuotaWindowSnapshot struct {
-	TS            time.Time  `json:"ts"`
-	AccountID     string     `json:"account_id"`
-	Provider      string     `json:"provider,omitempty"`
-	Key           string     `json:"key"`
-	Label         string     `json:"label"`
-	PercentUsed   float64    `json:"percent_used"`
+	TS          time.Time `json:"ts"`
+	AccountID   string    `json:"account_id"`
+	Provider    string    `json:"provider,omitempty"`
+	Key         string    `json:"key"`
+	Label       string    `json:"label"`
+	PercentUsed float64   `json:"percent_used"`
+	// CapturedAt is when this poll or header capture actually observed the
+	// upstream state. The sampler re-records the same capture repeatedly;
+	// only a newer capture advances observation coverage or the missing
+	// window streak. Zero means TS.
+	CapturedAt    time.Time  `json:"captured_at,omitempty"`
 	WindowSeconds int64      `json:"window_seconds,omitempty"`
 	ResetsAt      *time.Time `json:"resets_at,omitempty"`
 }
@@ -144,6 +149,9 @@ func (s *Store) RecordQuotaWindows(snaps []QuotaWindowSnapshot) {
 	for _, snap := range snaps {
 		if snap.TS.IsZero() {
 			snap.TS = s.now()
+		}
+		if snap.CapturedAt.IsZero() {
+			snap.CapturedAt = snap.TS
 		}
 		if snap.AccountID == "" || snap.Key == "" {
 			continue
@@ -255,21 +263,27 @@ func (s *Store) applyQuotaWindowBatch(batch []QuotaWindowSnapshot) error {
 func (s *Store) applyQuotaWindowGroup(snaps []QuotaWindowSnapshot) error {
 	account, provider := snaps[0].AccountID, snaps[0].Provider
 	reportTS := snaps[0].TS
+	capture := snaps[0].CapturedAt
 	for _, snap := range snaps[1:] {
 		if snap.TS.After(reportTS) {
 			reportTS = snap.TS
 		}
+		if snap.CapturedAt.After(capture) {
+			capture = snap.CapturedAt
+		}
 	}
+	if capture.IsZero() {
+		capture = reportTS
+	}
+	groupKey := quotaStateKey(account, provider)
 	// A report older than the newest stored observation is a replay, not a
 	// poll: it may insert a missing key through the per-row stale check but
-	// must not advance the watcher.
-	var accountLast sql.NullInt64
-	if err := s.db.QueryRow(
-		`SELECT MAX(ts) FROM quota_windows WHERE account_id = ? AND provider = ?`,
-		account, provider).Scan(&accountLast); err != nil {
-		return fmt.Errorf("usage: quota window state: %w", err)
+	// must not advance the watcher. Re-recording the same capture (the
+	// 5-minute sampler, fan-out) must not advance coverage either.
+	observe := true
+	if last, ok := s.quotaCapture[groupKey]; ok && !capture.After(time.Unix(last, 0)) {
+		observe = false
 	}
-	observe := !(accountLast.Valid && reportTS.Unix() < accountLast.Int64)
 	if strings.HasPrefix(account, "\x00") {
 		// FlushNow's sentinel: persist and delete, never emit events.
 		observe = false
@@ -284,10 +298,23 @@ func (s *Store) applyQuotaWindowGroup(snaps []QuotaWindowSnapshot) error {
 	present := make(map[string]bool, len(snaps))
 	for _, snap := range snaps {
 		present[snap.Key] = true
+		stale, err := s.quotaWindowStale(tx, snap)
+		if err != nil {
+			return err
+		}
+		if stale {
+			// Never let an older observation change window-event state or
+			// rewrite the series backwards.
+			continue
+		}
 		if observe {
 			if err := s.observeQuotaWindow(tx, snap); err != nil {
 				return err
 			}
+		} else {
+			// A re-recorded capture keeps its original observation instant so
+			// a later write of the same capture cannot move freshness forward.
+			snap.TS = capture
 		}
 		if err := s.insertQuotaWindowTx(tx, snap); err != nil {
 			return err
@@ -298,7 +325,33 @@ func (s *Store) applyQuotaWindowGroup(snaps []QuotaWindowSnapshot) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if observe {
+		if s.quotaCapture == nil {
+			s.quotaCapture = make(map[string]int64)
+		}
+		if capture.Unix() > s.quotaCapture[groupKey] {
+			s.quotaCapture[groupKey] = capture.Unix()
+		}
+	}
+	return nil
+}
+
+// quotaWindowStale reports whether snap is older than the newest stored
+// observation for its identity. One indexed lookup per row on the writer
+// goroutine; the unique (account, provider, key, ts) index covers it.
+func (s *Store) quotaWindowStale(tx *sql.Tx, snap QuotaWindowSnapshot) (bool, error) {
+	var last sql.NullInt64
+	err := tx.QueryRow(
+		`SELECT MAX(ts) FROM quota_windows
+		 WHERE account_id = ? AND provider = ? AND window_key = ?`,
+		snap.AccountID, snap.Provider, snap.Key).Scan(&last)
+	if err != nil {
+		return false, fmt.Errorf("usage: quota window staleness: %w", err)
+	}
+	return last.Valid && snap.TS.Unix() < last.Int64, nil
 }
 
 // observeQuotaWindow compares one present window with the watcher state and
@@ -395,9 +448,9 @@ func (s *Store) insertQuotaWindowTx(tx *sql.Tx, snap QuotaWindowSnapshot) error 
 	)
 	err := tx.QueryRow(
 		`SELECT ts, percent_used, window_seconds, window_label, resets_at
-		 FROM quota_windows WHERE account_id = ? AND window_key = ?
+		 FROM quota_windows WHERE account_id = ? AND provider = ? AND window_key = ?
 		 ORDER BY ts DESC, rowid DESC LIMIT 1`,
-		snap.AccountID, snap.Key,
+		snap.AccountID, snap.Provider, snap.Key,
 	).Scan(&lastTs, &lastPct, &lastSecs, &lastLabel, &lastReset)
 	switch {
 	case err == nil:
@@ -406,6 +459,20 @@ func (s *Store) insertQuotaWindowTx(tx *sql.Tx, snap QuotaWindowSnapshot) error 
 		}
 		resetSame := (!lastReset.Valid && snap.ResetsAt == nil) ||
 			(lastReset.Valid && snap.ResetsAt != nil && lastReset.Int64 == snap.ResetsAt.Unix())
+		// A fixed window's reset instant wobbles by seconds around the true
+		// boundary. Treat a drift within tolerance as the same reset when the
+		// rest of the observation is unchanged; the 90-second cadence cap
+		// still applies.
+		if !resetSame && snap.WindowSeconds > 0 && lastSecs == snap.WindowSeconds &&
+			lastReset.Valid && snap.ResetsAt != nil {
+			drift := snap.ResetsAt.Unix() - lastReset.Int64
+			if drift < 0 {
+				drift = -drift
+			}
+			if drift <= quotaResetTolerance(snap.WindowSeconds) {
+				resetSame = true
+			}
+		}
 		unchanged := eqWithin(lastPct, snap.PercentUsed) &&
 			lastSecs == snap.WindowSeconds && resetSame &&
 			lastLabel == snap.Label
@@ -425,7 +492,12 @@ func (s *Store) insertQuotaWindowTx(tx *sql.Tx, snap QuotaWindowSnapshot) error 
 	_, err = tx.Exec(
 		`INSERT INTO quota_windows
 		 (ts, account_id, provider, window_key, window_label, percent_used, window_seconds, resets_at)
-		 VALUES (?,?,?,?,?,?,?,?)`,
+		 VALUES (?,?,?,?,?,?,?,?)
+		 ON CONFLICT(account_id, provider, window_key, ts) DO UPDATE SET
+		   window_label = excluded.window_label,
+		   percent_used = excluded.percent_used,
+		   window_seconds = excluded.window_seconds,
+		   resets_at = excluded.resets_at`,
 		snap.TS.Unix(), snap.AccountID, snap.Provider, snap.Key, snap.Label,
 		snap.PercentUsed, snap.WindowSeconds, resetArg)
 	if err != nil {

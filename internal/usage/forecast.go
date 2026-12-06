@@ -41,6 +41,7 @@ type ForecastWindow struct {
 	Provider      string     `json:"provider"`
 	WindowKey     string     `json:"window_key"`
 	WindowLabel   string     `json:"window_label"`
+	Kind          WindowKind `json:"kind"`
 	WindowSeconds int64      `json:"window_seconds,omitempty"`
 	PercentUsed   float64    `json:"percent_used"`
 	ResetsAt      *time.Time `json:"resets_at,omitempty"`
@@ -57,6 +58,7 @@ type ForecastWindow struct {
 	// resets_at: the cycle ends before it depletes, so no depletion time is
 	// reported.
 	ResetsBeforeFull bool      `json:"resets_before_full,omitempty"`
+	ProjectionStatus string    `json:"projection_status"`
 	Confidence       string    `json:"confidence"` // high|low
 	Samples          int       `json:"samples"`
 	Since            time.Time `json:"since_ts"`
@@ -64,6 +66,24 @@ type ForecastWindow struct {
 	// stale snapshot is visible to the caller.
 	LastSeenTS time.Time `json:"last_seen_ts"`
 }
+
+// Projection statuses. Status precedence: rolling/unknown, then stale, then
+// full, projected or resets_before_full, then insufficient.
+const (
+	ProjectionProjected        = "projected"
+	ProjectionFull             = "full"
+	ProjectionResetsBeforeFull = "resets_before_full"
+	ProjectionInsufficient     = "insufficient"
+	ProjectionStale            = "stale"
+	ProjectionRolling          = "rolling"
+	ProjectionUnknown          = "unknown"
+	// forecastStaleAfter suppresses a fixed projection this long after its
+	// last observation, or once its reset instant has passed.
+	forecastStaleAfter = 10 * time.Minute
+	// ForecastMinSamples is the distinct-observation floor for any
+	// projection.
+	ForecastMinSamples = 3
+)
 
 // PlanLimitWindow is the current state of one quota window as the pollers
 // observed it: the latest percentage, the reset instant and window duration
@@ -75,12 +95,25 @@ type PlanLimitWindow struct {
 	Provider      string     `json:"provider"`
 	WindowKey     string     `json:"window_key"`
 	WindowLabel   string     `json:"window_label"`
-	WindowSeconds int64      `json:"window_seconds,omitempty"`
+	Kind          WindowKind `json:"kind"`
+	WindowSeconds int64      `json:"window_seconds"`
 	PercentUsed   float64    `json:"percent_used"`
-	ResetsAt      *time.Time `json:"resets_at,omitempty"`
+	ResetsAt      *time.Time `json:"resets_at"`
 	SinceTS       time.Time  `json:"since_ts"`
+	LastSeenTS    time.Time  `json:"last_seen_ts"`
 	Observations  int        `json:"observations"`
+	// Freshness is current within ten minutes of the last observation and
+	// stale afterwards.
+	Freshness string `json:"freshness"`
 }
+
+// Plan window freshness values.
+const (
+	FreshnessCurrent = "current"
+	FreshnessStale   = "stale"
+	// planWindowStaleAfter matches the forecast's staleness horizon.
+	planWindowStaleAfter = 10 * time.Minute
+)
 
 // PlanLimitCycle is one completed reset-to-reset span of a window, with the
 // traffic that landed inside it and the highest percentage observed. It is a
@@ -97,6 +130,12 @@ type PlanLimitCycle struct {
 	Requests     int64     `json:"requests"`
 	InputTokens  int64     `json:"input_tokens"`
 	OutputTokens int64     `json:"output_tokens"`
+	// Cancelled* carry the attributed client-cancel subtotal separately, so
+	// the legacy requests/tokens fields keep their historical cancel-free
+	// meaning. The new Plan limits path adds each subtotal to its field.
+	CancelledRequests     int64 `json:"cancelled_requests"`
+	CancelledInputTokens  int64 `json:"cancelled_input_tokens"`
+	CancelledOutputTokens int64 `json:"cancelled_output_tokens"`
 }
 
 // PlanLimitEvent is one add/remove/length/label change seen by the pollers.
@@ -118,6 +157,8 @@ type PlanLimits struct {
 	Windows []PlanLimitWindow `json:"windows"`
 	Cycles  []PlanLimitCycle  `json:"cycles"`
 	Events  []PlanLimitEvent  `json:"events"`
+	// CyclesTruncated reports that the 200-cycle cap cut the newest list.
+	CyclesTruncated bool `json:"cycles_truncated"`
 }
 
 // quotaHistoryRow is one quota_windows sample.
@@ -140,43 +181,18 @@ type quotaHistorySeries struct {
 }
 
 // quotaWindowHistory reads the recent polled series grouped per window.
-// accountID empty means every account.
-func (s *Store) quotaWindowHistory(ctx context.Context, since time.Time, accountID string) ([]*quotaHistorySeries, error) {
-	query := `SELECT ts, account_id, provider, window_key, window_label,
-		percent_used, window_seconds, resets_at FROM quota_windows WHERE ts >= ?`
-	args := []any{since.Unix()}
-	if accountID != "" {
-		query += " AND account_id = ?"
-		args = append(args, accountID)
-	}
-	query += " ORDER BY ts ASC, rowid ASC"
-	rows, err := s.reader().QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("usage: quota history: %w", err)
-	}
-	defer rows.Close()
-	index := make(map[string]*quotaHistorySeries)
-	var out []*quotaHistorySeries
-	for rows.Next() {
-		var (
-			ts     int64
-			acct   string
-			prov   string
-			key    string
-			label  string
-			pct    float64
-			secs   int64
-			resets sql.NullInt64
-		)
-		if err := rows.Scan(&ts, &acct, &prov, &key, &label, &pct, &secs, &resets); err != nil {
-			return nil, fmt.Errorf("usage: quota history: %w", err)
-		}
+// accountID empty means every account. One predecessor observation per
+// identity (the newest row before since) is included so the first in-range
+// boundary can be classified without inventing one. The predecessor only
+// seeds segmentation; cycles still need two evidenced in-range boundaries.
+func (s *Store) quotaWindowHistory(ctx context.Context, since, until time.Time, accountID string) ([]*quotaHistorySeries, error) {
+	seriesByKey := make(map[string]*quotaHistorySeries)
+	appendRow := func(acct, prov, key, label string, ts int64, pct float64, secs int64, resets sql.NullInt64) {
 		k := acct + "\x00" + prov + "\x00" + key
-		series := index[k]
+		series := seriesByKey[k]
 		if series == nil {
 			series = &quotaHistorySeries{AccountID: acct, Provider: prov, Key: key}
-			index[k] = series
-			out = append(out, series)
+			seriesByKey[k] = series
 		}
 		row := quotaHistoryRow{
 			TS:            time.Unix(ts, 0).UTC(),
@@ -189,11 +205,102 @@ func (s *Store) quotaWindowHistory(ctx context.Context, since time.Time, account
 			row.ResetsAt = &t
 		}
 		series.Rows = append(series.Rows, row)
-		series.Label = label
-		series.WindowSeconds = secs
+	}
+
+	const cols = `ts, account_id, provider, window_key, window_label,
+		percent_used, window_seconds, resets_at`
+	query := `SELECT ` + cols + ` FROM quota_windows WHERE ts >= ?`
+	args := []any{since.Unix()}
+	if !until.IsZero() {
+		query += " AND ts <= ?"
+		args = append(args, until.Unix())
+	}
+	if accountID != "" {
+		query += " AND account_id = ?"
+		args = append(args, accountID)
+	}
+	query += " ORDER BY account_id, provider, window_key, ts ASC, rowid ASC"
+	rows, err := s.reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("usage: quota history: %w", err)
+	}
+	type ident struct{ account, provider, key string }
+	inRange := make(map[ident]bool)
+	for rows.Next() {
+		var (
+			ts     int64
+			acct   string
+			prov   string
+			key    string
+			label  string
+			pct    float64
+			secs   int64
+			resets sql.NullInt64
+		)
+		if err := rows.Scan(&ts, &acct, &prov, &key, &label, &pct, &secs, &resets); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("usage: quota history: %w", err)
+		}
+		inRange[ident{acct, prov, key}] = true
+		appendRow(acct, prov, key, label, ts, pct, secs, resets)
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, fmt.Errorf("usage: quota history: %w", err)
+	}
+	rows.Close()
+
+	// One predecessor per identity present in range.
+	predQuery := `SELECT ` + cols + ` FROM (
+		  SELECT ts, account_id, provider, window_key, window_label,
+		         percent_used, window_seconds, resets_at,
+		         ROW_NUMBER() OVER (
+		           PARTITION BY account_id, provider, window_key
+		           ORDER BY ts DESC, rowid DESC) AS rn
+		  FROM quota_windows WHERE ts < ?`
+	predArgs := []any{since.Unix()}
+	if accountID != "" {
+		predQuery += " AND account_id = ?"
+		predArgs = append(predArgs, accountID)
+	}
+	predQuery += `) WHERE rn = 1`
+	predRows, err := s.reader().QueryContext(ctx, predQuery, predArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("usage: quota history predecessor: %w", err)
+	}
+	defer predRows.Close()
+	for predRows.Next() {
+		var (
+			ts     int64
+			acct   string
+			prov   string
+			key    string
+			label  string
+			pct    float64
+			secs   int64
+			resets sql.NullInt64
+		)
+		if err := predRows.Scan(&ts, &acct, &prov, &key, &label, &pct, &secs, &resets); err != nil {
+			return nil, fmt.Errorf("usage: quota history predecessor: %w", err)
+		}
+		if !inRange[ident{acct, prov, key}] {
+			continue
+		}
+		appendRow(acct, prov, key, label, ts, pct, secs, resets)
+	}
+	if err := predRows.Err(); err != nil {
+		return nil, fmt.Errorf("usage: quota history predecessor: %w", err)
+	}
+
+	out := make([]*quotaHistorySeries, 0, len(seriesByKey))
+	for _, series := range seriesByKey {
+		sort.SliceStable(series.Rows, func(i, j int) bool {
+			return series.Rows[i].TS.Before(series.Rows[j].TS)
+		})
+		last := series.Rows[len(series.Rows)-1]
+		series.Label = last.Label
+		series.WindowSeconds = last.WindowSeconds
+		out = append(out, series)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].AccountID != out[j].AccountID {
@@ -207,23 +314,21 @@ func (s *Store) quotaWindowHistory(ctx context.Context, since time.Time, account
 	return out, nil
 }
 
-// quotaResetAdvanced reports a reset implied by the reset instant moving
-// forward: a fixed window reports the same instant until it flips.
-func quotaResetAdvanced(prev, cur *time.Time) bool {
-	if prev == nil || cur == nil {
-		return false
-	}
-	return cur.After(*prev)
-}
-
-// quotaCycleStarts returns the index where the current cycle begins and the
-// indices where each earlier cycle begins. A reset is a drop of more than
-// resetDropPoints, or the reset instant moving forward.
+// quotaCycleStarts returns the indices where each cycle in one fixed-duration
+// segment begins. Index 0 is the segment's first observation; the others are
+// evidenced boundaries. Duration changes are handled by splitting the series
+// first, so no cycle can span a schedule change.
 func quotaCycleStarts(rows []quotaHistoryRow) []int {
 	starts := []int{0}
+	if len(rows) < 2 {
+		return starts
+	}
+	windowSeconds := rows[0].WindowSeconds
+	if windowSeconds <= 0 {
+		return starts
+	}
 	for i := 1; i < len(rows); i++ {
-		drop := rows[i-1].PercentUsed - rows[i].PercentUsed
-		if drop > resetDropPoints || quotaResetAdvanced(rows[i-1].ResetsAt, rows[i].ResetsAt) {
+		if quotaBoundary(rows[i-1], rows[i], windowSeconds) {
 			starts = append(starts, i)
 		}
 	}
@@ -269,16 +374,17 @@ func linearSlopePerHour(rows []quotaHistoryRow) float64 {
 }
 
 // Forecast projects every quota window's time-to-full from the current
-// cycle's burn rate. Reset jumps are excluded by fitting only the samples
-// since the most recent reset, and a projection that lands after the known
-// reset instant is reported as resets_before_full instead of a depletion
-// time. Each row carries its newest observation timestamp so stale snapshots
-// stay visible.
+// cycle's burn rate. Fixed windows use evidenced reset boundaries only, so
+// reset jitter no longer starts bogus cycles; rolling and unknown windows
+// report percentage evidence without a projection. A projection that lands
+// after a known reset is reported as resets_before_full instead of a
+// depletion time. Each row carries its newest observation timestamp so stale
+// snapshots stay visible.
 func (s *Store) Forecast(ctx context.Context, now, since time.Time) ([]ForecastWindow, error) {
 	if since.IsZero() {
 		since = now.Add(-ForecastHistory)
 	}
-	series, err := s.quotaWindowHistory(ctx, since, "")
+	series, err := s.quotaWindowHistory(ctx, since, now, "")
 	if err != nil {
 		return nil, err
 	}
@@ -287,45 +393,78 @@ func (s *Store) Forecast(ctx context.Context, now, since time.Time) ([]ForecastW
 		if len(win.Rows) == 0 {
 			continue
 		}
-		starts := quotaCycleStarts(win.Rows)
-		cycle := dedupeQuotaRows(win.Rows[starts[len(starts)-1]:])
-		if len(cycle) == 0 {
+		rows := dedupeQuotaRows(win.Rows)
+		for len(rows) > 0 && rows[0].TS.Before(since) {
+			// Plan reads one predecessor to classify its first edge; the
+			// forecast's slope window is strictly the requested horizon.
+			rows = rows[1:]
+		}
+		if len(rows) == 0 {
 			continue
 		}
-		latest := cycle[len(cycle)-1]
-		slope := linearSlopePerHour(cycle)
+		latest := rows[len(rows)-1]
+		kind := QuotaWindowKind(win.Key, latest.WindowSeconds)
 		f := ForecastWindow{
 			AccountID:     win.AccountID,
 			Provider:      win.Provider,
 			WindowKey:     win.Key,
 			WindowLabel:   win.Label,
+			Kind:          kind,
 			WindowSeconds: win.WindowSeconds,
 			PercentUsed:   round2(latest.PercentUsed),
 			ResetsAt:      latest.ResetsAt,
-			SlopePerHour:  round4(slope),
 			Confidence:    "low",
-			Samples:       len(cycle),
-			Since:         cycle[0].TS,
 			LastSeenTS:    latest.TS,
 		}
+		cycle := rows
+		if kind == WindowKindFixed {
+			segs := splitQuotaSegments(rows)
+			seg := segs[len(segs)-1]
+			starts := quotaCycleStarts(seg)
+			cycle = dedupeQuotaRows(seg[starts[len(starts)-1]:])
+			if len(cycle) == 0 {
+				cycle = seg[len(seg)-1:]
+			}
+		}
+		f.Samples = len(cycle)
+		f.Since = cycle[0].TS
+		f.SlopePerHour = round4(linearSlopePerHour(cycle))
 		if len(cycle) >= ForecastHighConfidence {
 			f.Confidence = "high"
 		}
-		if f.PercentUsed >= 100 {
+
+		if kind != WindowKindFixed {
+			f.ProjectionStatus = string(kind)
+			out = append(out, f)
+			continue
+		}
+		stale := now.Sub(latest.TS) > forecastStaleAfter
+		if latest.ResetsAt != nil && !latest.ResetsAt.After(now) {
+			stale = true
+		}
+		switch {
+		case stale:
+			f.ProjectionStatus = ProjectionStale
+		case f.PercentUsed >= 100:
 			zero := 0.0
-			f.HoursToFull = &zero
 			at := latest.TS
+			f.HoursToFull = &zero
 			f.ProjectedFullAt = &at
-		} else if slope > 0 {
-			hours := round2((100 - f.PercentUsed) / slope)
+			f.ProjectionStatus = ProjectionFull
+		case len(cycle) < ForecastMinSamples || f.SlopePerHour <= 0:
+			f.ProjectionStatus = ProjectionInsufficient
+		default:
+			hours := round2((100 - f.PercentUsed) / f.SlopePerHour)
 			at := latest.TS.Add(time.Duration(hours * float64(time.Hour)))
 			// A projection past the known reset instant is not depletion of
 			// this cycle: report the expiry evidence instead of a bogus time.
 			if f.ResetsAt != nil && at.After(*f.ResetsAt) {
 				f.ResetsBeforeFull = true
+				f.ProjectionStatus = ProjectionResetsBeforeFull
 			} else {
 				f.HoursToFull = &hours
 				f.ProjectedFullAt = &at
+				f.ProjectionStatus = ProjectionProjected
 			}
 		}
 		out = append(out, f)
@@ -342,87 +481,174 @@ func (s *Store) Forecast(ctx context.Context, now, since time.Time) ([]ForecastW
 	return out, nil
 }
 
+// cycleRow is one completed cycle plus the identity its traffic query is
+// keyed by.
+type cycleRow struct {
+	PlanLimitCycle
+	account, provider, key string
+}
+
+// cycleTrafficQueryHook observes each per-account cycle-traffic query. Tests
+// use it to assert one indexed query per distinct account; production leaves
+// it nil.
+var cycleTrafficQueryHook func(account string)
+
+// planCycleCap bounds the returned cycle list; the newest wins.
+const planCycleCap = 200
+
 // PlanLimitHistory builds the insights plan_limits section over the quota
 // retention horizon (PlanHistoryRange), not the forecast's 48h slope window:
 // the timeline should show several resets when the stored history has them.
 // It reports observed evidence only: percent used, window duration and reset
-// instants exactly as the providers expose them. When an upstream publishes
-// only a percentage and a window length, no absolute numeric cap is inferred
-// or claimed.
+// instants exactly as the providers expose them. Completed cycles need two
+// evidenced boundaries inside the horizon, a fixed positive duration and no
+// observation gap longer than the window; the first edge and gapped spans
+// stay partial. Traffic is read once per account and assigned to intervals in
+// Go, so cycle count never multiplies queries.
 func (s *Store) PlanLimitHistory(ctx context.Context, now time.Time) (PlanLimits, error) {
+	from := now.Add(-PlanHistoryRange())
 	out := PlanLimits{
 		Windows: []PlanLimitWindow{},
 		Cycles:  []PlanLimitCycle{},
 		Events:  []PlanLimitEvent{},
 	}
-	series, err := s.quotaWindowHistory(ctx, now.Add(-PlanHistoryRange()), "")
+	series, err := s.quotaWindowHistory(ctx, from, now, "")
 	if err != nil {
 		return PlanLimits{}, err
 	}
+	events, err := s.planLimitEvents(ctx, from, now)
+	if err != nil {
+		return PlanLimits{}, err
+	}
+	out.Events = events
+	removed := removedWindows(events)
+
+	var pending []cycleRow
 	for _, win := range series {
 		if len(win.Rows) == 0 {
 			continue
 		}
-		starts := quotaCycleStarts(win.Rows)
-		currentStart := starts[len(starts)-1]
-		currentRows := dedupeQuotaRows(win.Rows[currentStart:])
-		latest := win.Rows[len(win.Rows)-1]
-		out.Windows = append(out.Windows, PlanLimitWindow{
-			AccountID:     win.AccountID,
-			Provider:      win.Provider,
-			WindowKey:     win.Key,
-			WindowLabel:   win.Label,
-			WindowSeconds: win.WindowSeconds,
-			PercentUsed:   round2(latest.PercentUsed),
-			ResetsAt:      latest.ResetsAt,
-			SinceTS:       win.Rows[currentStart].TS,
-			Observations:  len(currentRows),
-		})
-		// Completed cycles: every span between consecutive reset starts.
-		for k := 0; k+1 < len(starts); k++ {
-			from, to := starts[k], starts[k+1]
-			cycleRows := win.Rows[from:to]
-			if len(cycleRows) == 0 {
+		rows := dedupeQuotaRows(win.Rows)
+		latest := rows[len(rows)-1]
+		kind := QuotaWindowKind(win.Key, latest.WindowSeconds)
+		if !removed[struct{ account, provider, key string }{win.AccountID, win.Provider, win.Key}] {
+			since := rows[0].TS
+			observations := len(rows)
+			if kind == WindowKindFixed {
+				segs := splitQuotaSegments(rows)
+				seg := segs[len(segs)-1]
+				starts := quotaCycleStarts(seg)
+				since = seg[starts[len(starts)-1]].TS
+				observations = len(seg) - starts[len(starts)-1]
+			}
+			freshness := FreshnessStale
+			if now.Sub(latest.TS) <= planWindowStaleAfter {
+				freshness = FreshnessCurrent
+			}
+			out.Windows = append(out.Windows, PlanLimitWindow{
+				AccountID:     win.AccountID,
+				Provider:      win.Provider,
+				WindowKey:     win.Key,
+				WindowLabel:   win.Label,
+				Kind:          kind,
+				WindowSeconds: win.WindowSeconds,
+				PercentUsed:   round2(latest.PercentUsed),
+				ResetsAt:      latest.ResetsAt,
+				SinceTS:       since,
+				LastSeenTS:    latest.TS,
+				Observations:  observations,
+				Freshness:     freshness,
+			})
+		}
+		if kind != WindowKindFixed {
+			continue
+		}
+		for _, seg := range splitQuotaSegments(rows) {
+			if seg[0].WindowSeconds <= 0 {
 				continue
 			}
-			peak := cycleRows[0].PercentUsed
-			for _, r := range cycleRows {
-				if r.PercentUsed > peak {
-					peak = r.PercentUsed
+			starts := quotaCycleStarts(seg)
+			// Both boundaries must be observed inside the horizon; the first
+			// edge (index 0) is partial by definition.
+			for i := 1; i+1 < len(starts); i++ {
+				startIdx, endIdx := starts[i], starts[i+1]
+				startTS, endTS := seg[startIdx].TS, seg[endIdx].TS
+				if startTS.Before(from) || endTS.Before(from) || endTS.After(now) {
+					continue
 				}
+				if quotaSpanGapped(seg[startIdx:endIdx+1], seg[0].WindowSeconds) {
+					continue
+				}
+				peak := seg[startIdx].PercentUsed
+				for _, r := range seg[startIdx:endIdx] {
+					if r.PercentUsed > peak {
+						peak = r.PercentUsed
+					}
+				}
+				pending = append(pending, cycleRow{
+					PlanLimitCycle: PlanLimitCycle{
+						AccountID:   win.AccountID,
+						Provider:    win.Provider,
+						WindowKey:   win.Key,
+						StartTS:     startTS,
+						EndTS:       endTS,
+						PeakPercent: round2(peak),
+					},
+					account:  win.AccountID,
+					provider: win.Provider,
+					key:      win.Key,
+				})
 			}
-			startTS, endTS := cycleRows[0].TS, win.Rows[to].TS
-			var requests, in, outTok int64
-			if err := s.reader().QueryRowContext(ctx, `
-				SELECT COUNT(*), COALESCE(SUM(input_tokens), 0),
-				       COALESCE(SUM(output_tokens), 0)
-				FROM requests
-				WHERE account = ? AND ts >= ? AND ts < ? AND `+cancelPredicate,
-				win.AccountID, startTS.UnixMilli(), endTS.UnixMilli(),
-			).Scan(&requests, &in, &outTok); err != nil {
-				return PlanLimits{}, fmt.Errorf("usage: plan cycle traffic: %w", err)
-			}
-			out.Cycles = append(out.Cycles, PlanLimitCycle{
-				AccountID:    win.AccountID,
-				Provider:     win.Provider,
-				WindowKey:    win.Key,
-				StartTS:      startTS,
-				EndTS:        endTS,
-				PeakPercent:  round2(peak),
-				Requests:     requests,
-				InputTokens:  in,
-				OutputTokens: outTok,
-			})
 		}
 	}
 
+	if err := s.fillCycleTraffic(ctx, pending); err != nil {
+		return PlanLimits{}, err
+	}
+	for _, p := range pending {
+		out.Cycles = append(out.Cycles, p.PlanLimitCycle)
+	}
+	sort.Slice(out.Cycles, func(i, j int) bool {
+		if !out.Cycles[i].StartTS.Equal(out.Cycles[j].StartTS) {
+			return out.Cycles[i].StartTS.After(out.Cycles[j].StartTS)
+		}
+		if out.Cycles[i].AccountID != out.Cycles[j].AccountID {
+			return out.Cycles[i].AccountID < out.Cycles[j].AccountID
+		}
+		if out.Cycles[i].Provider != out.Cycles[j].Provider {
+			return out.Cycles[i].Provider < out.Cycles[j].Provider
+		}
+		return out.Cycles[i].WindowKey < out.Cycles[j].WindowKey
+	})
+	if len(out.Cycles) > planCycleCap {
+		out.Cycles = out.Cycles[:planCycleCap]
+		out.CyclesTruncated = true
+	}
+	sort.Slice(out.Windows, func(i, j int) bool {
+		if out.Windows[i].AccountID != out.Windows[j].AccountID {
+			return out.Windows[i].AccountID < out.Windows[j].AccountID
+		}
+		if out.Windows[i].Provider != out.Windows[j].Provider {
+			return out.Windows[i].Provider < out.Windows[j].Provider
+		}
+		return out.Windows[i].WindowKey < out.Windows[j].WindowKey
+	})
+	return out, nil
+}
+
+// planLimitEvents reads the newest events inside [from, now). Events outside
+// the same horizon the windows use are ignored, and the list is capped.
+func (s *Store) planLimitEvents(ctx context.Context, from, now time.Time) ([]PlanLimitEvent, error) {
 	rows, err := s.reader().QueryContext(ctx, `
 		SELECT ts, account_id, provider, window_key, kind, old_value, new_value
-		FROM plan_limit_events ORDER BY ts DESC, id DESC LIMIT ?`, planEventLimit)
+		FROM plan_limit_events WHERE ts >= ? AND ts < ?
+		ORDER BY ts DESC, id DESC LIMIT ?`,
+		from.Unix(), now.Unix(), planEventLimit)
 	if err != nil {
-		return PlanLimits{}, fmt.Errorf("usage: plan limit events: %w", err)
+		return nil, fmt.Errorf("usage: plan limit events: %w", err)
 	}
 	defer rows.Close()
+	out := make([]PlanLimitEvent, 0, planEventLimit)
 	for rows.Next() {
 		var (
 			ts int64
@@ -430,18 +656,136 @@ func (s *Store) PlanLimitHistory(ctx context.Context, now time.Time) (PlanLimits
 		)
 		if err := rows.Scan(&ts, &ev.AccountID, &ev.Provider, &ev.WindowKey,
 			&ev.Kind, &ev.OldValue, &ev.NewValue); err != nil {
-			return PlanLimits{}, fmt.Errorf("usage: plan limit events: %w", err)
+			return nil, fmt.Errorf("usage: plan limit events: %w", err)
 		}
 		ev.TS = time.Unix(ts, 0).UTC()
-		out.Events = append(out.Events, ev)
+		out = append(out, ev)
 	}
 	if err := rows.Err(); err != nil {
-		return PlanLimits{}, fmt.Errorf("usage: plan limit events: %w", err)
+		return nil, fmt.Errorf("usage: plan limit events: %w", err)
 	}
-	sort.Slice(out.Cycles, func(i, j int) bool {
-		return out.Cycles[i].StartTS.After(out.Cycles[j].StartTS)
-	})
 	return out, nil
+}
+
+// removedWindows marks identities whose newest event in the horizon is a
+// removal. They stay out of current windows until a later add arrives.
+func removedWindows(events []PlanLimitEvent) map[struct{ account, provider, key string }]bool {
+	latest := make(map[struct{ account, provider, key string }]PlanLimitEvent)
+	for _, ev := range events {
+		k := struct{ account, provider, key string }{ev.AccountID, ev.Provider, ev.WindowKey}
+		if prev, ok := latest[k]; !ok || ev.TS.After(prev.TS) {
+			latest[k] = ev
+		}
+	}
+	out := make(map[struct{ account, provider, key string }]bool)
+	for k, ev := range latest {
+		if ev.Kind == "window_removed" {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// quotaSpanGapped reports an observation gap longer than one full window
+// inside a cycle span; such a span is partial and cannot be a completed
+// cycle.
+func quotaSpanGapped(rows []quotaHistoryRow, windowSeconds int64) bool {
+	limit := time.Duration(windowSeconds) * time.Second
+	for i := 1; i < len(rows); i++ {
+		if rows[i].TS.Sub(rows[i-1].TS) > limit {
+			return true
+		}
+	}
+	return false
+}
+
+// fillCycleTraffic attributes request rows to completed cycles. One forward
+// scan per distinct account covers every cycle that account has, using
+// idx_requests_account(account, ts); interval assignment happens in Go.
+// Rejected pre-pool rows and WebSocket connection records are excluded;
+// cancels and partial usage count, with the cancel subtotal tracked
+// separately so the legacy fields keep their historical meaning.
+func (s *Store) fillCycleTraffic(ctx context.Context, pending []cycleRow) error {
+	if len(pending) == 0 {
+		return nil
+	}
+	type span struct{ start, end time.Time }
+	ranges := make(map[string]span)
+	perAccount := make(map[string][]int)
+	for i := range pending {
+		p := &pending[i]
+		sp, ok := ranges[p.AccountID]
+		if !ok {
+			ranges[p.AccountID] = span{p.StartTS, p.EndTS}
+		} else {
+			if p.StartTS.Before(sp.start) {
+				sp.start = p.StartTS
+			}
+			if p.EndTS.After(sp.end) {
+				sp.end = p.EndTS
+			}
+			ranges[p.AccountID] = sp
+		}
+		perAccount[p.AccountID] = append(perAccount[p.AccountID], i)
+	}
+	for account, idxs := range perAccount {
+		if cycleTrafficQueryHook != nil {
+			cycleTrafficQueryHook(account)
+		}
+		sp := ranges[account]
+		rows, err := s.reader().QueryContext(ctx, `
+			SELECT ts, provider, face, status, error_kind, outcome, input_tokens, output_tokens
+			FROM requests
+			WHERE account = ? AND ts >= ? AND ts < ?
+			ORDER BY ts ASC`, account, sp.start.UnixMilli(), sp.end.UnixMilli())
+		if err != nil {
+			return fmt.Errorf("usage: plan cycle traffic: %w", err)
+		}
+		for rows.Next() {
+			var (
+				ms        int64
+				provider  string
+				face      string
+				status    int
+				kind      string
+				outcome   string
+				in, outTk int64
+			)
+			if err := rows.Scan(&ms, &provider, &face, &status, &kind, &outcome, &in, &outTk); err != nil {
+				rows.Close()
+				return fmt.Errorf("usage: plan cycle traffic: %w", err)
+			}
+			if outcome == string(OutcomeRejected) || face == "responses-ws" {
+				continue
+			}
+			ts := time.UnixMilli(ms).UTC()
+			cancelled := status == 499 || kind == "cancel" || outcome == string(OutcomeCancelled)
+			for _, i := range idxs {
+				p := &pending[i]
+				if p.provider != provider {
+					continue
+				}
+				if ts.Before(p.StartTS) || !ts.Before(p.EndTS) {
+					continue
+				}
+				if cancelled {
+					p.CancelledRequests++
+					p.CancelledInputTokens += in
+					p.CancelledOutputTokens += outTk
+					continue
+				}
+				p.Requests++
+				p.InputTokens += in
+				p.OutputTokens += outTk
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("usage: plan cycle traffic: %w", err)
+		}
+		rows.Close()
+	}
+	return nil
 }
 
 func round4(v float64) float64 {

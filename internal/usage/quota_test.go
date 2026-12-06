@@ -163,3 +163,55 @@ func TestLastSeenByAccount(t *testing.T) {
 		t.Errorf("last seen b = %v, want %v", seen["b"], t1)
 	}
 }
+
+// Re-recording the same capture under a newer report timestamp must not add a
+// row or move the window's freshness forward.
+func TestQuotaWindowRepeatedCaptureKeepsFreshness(t *testing.T) {
+	s := openStore(t, Options{})
+	captured := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	s.RecordQuotaWindows([]QuotaWindowSnapshot{{
+		TS: captured, CapturedAt: captured, AccountID: "acct", Provider: "codex",
+		Key: "weekly", Label: "Weekly", PercentUsed: 40, WindowSeconds: 604800,
+	}})
+	s.FlushNow()
+
+	replay := QuotaWindowSnapshot{
+		TS: captured.Add(10 * time.Minute), CapturedAt: captured,
+		AccountID: "acct", Provider: "codex", Key: "weekly", Label: "Weekly",
+		PercentUsed: 40, WindowSeconds: 604800,
+	}
+	s.RecordQuotaWindows([]QuotaWindowSnapshot{replay})
+	s.FlushNow()
+
+	var count int
+	var lastTS int64
+	if err := s.db.QueryRow(`SELECT COUNT(*), MAX(ts) FROM quota_windows
+		WHERE account_id = 'acct' AND provider = 'codex' AND window_key = 'weekly'`).
+		Scan(&count, &lastTS); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || lastTS != captured.Unix() {
+		t.Errorf("rows/last ts = %d/%d, want 1/%d (same capture)", count, lastTS, captured.Unix())
+	}
+}
+
+// Two providers reusing one account ID stay separate series; the cycle trailer
+// is attributed only to the matching provider.
+func TestQuotaWindowProviderIdentity(t *testing.T) {
+	s := openStore(t, Options{})
+	base := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	for _, prov := range []string{"codex", "zai"} {
+		s.RecordQuotaWindows([]QuotaWindowSnapshot{{
+			TS: base, CapturedAt: base, AccountID: "shared", Provider: prov,
+			Key: "weekly", Label: "Weekly", PercentUsed: 10, WindowSeconds: 604800,
+		}})
+	}
+	s.FlushNow()
+	rows, err := s.QuotaWindowSeries(context.Background(), base.Add(-time.Hour), "shared", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v, want one per provider", rows)
+	}
+}

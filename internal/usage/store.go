@@ -43,6 +43,11 @@ type Store struct {
 	// window, plus how many consecutive reports omitted it. Drives
 	// plan_limit_events.
 	quotaWindowState map[string]map[string]quotaWindowMeta
+	// quotaCapture remembers the newest capture instant observed per
+	// (account, provider) group. Sampler re-writes of the same capture must
+	// not advance coverage or age windows toward removal. Writer-goroutine
+	// only.
+	quotaCapture map[string]int64
 
 	// chMu guards closed and the queue sends: Record may not send on a
 	// closed channel, and Close may not close one under a live sender.
@@ -67,6 +72,7 @@ type Store struct {
 	droppedQuotaWindows atomic.Int64
 	droppedRows         atomic.Int64
 	retriedBatches      atomic.Int64
+	normalizedEvents    atomic.Int64
 	lastDropLog         atomic.Int64 // unix nanos of the last rate-limited drop log
 }
 
@@ -79,12 +85,17 @@ type StoreStats struct {
 	DroppedQuotaWindows int64 `json:"dropped_quota_windows"`
 	DroppedRows         int64 `json:"dropped_rows"`
 	RetriedBatches      int64 `json:"retried_batches"`
+	// NormalizedEvents counts events whose impossible counts or timings were
+	// corrected before publication.
+	NormalizedEvents int64 `json:"normalized_events"`
 }
 
 // Options configures Open.
 type Options struct {
 	// Retention drops rows older than this on boot and daily afterwards.
-	// Zero keeps rows forever.
+	// The app config resolves an omitted or zero usage.retention to 720h
+	// before Open is called (see internal/config), so a zero here only
+	// happens for direct callers that deliberately disable the sweep.
 	Retention time.Duration
 	Logger    *slog.Logger
 	// Now overrides the clock (tests). Nil uses time.Now.
@@ -214,6 +225,18 @@ func Open(path string, opts Options) (*Store, error) {
 }
 
 func (s *Store) migrate() error {
+	version, err := s.userVersion()
+	if err != nil {
+		return fmt.Errorf("usage: read schema version: %w", err)
+	}
+	// Refuse to touch a database written by a newer binary: the readers
+	// below do not know its shape, and silently "migrating" it would either
+	// fail halfway or corrupt a downgraded install. Rollback is restoring a
+	// backup and the previous binary.
+	if version > schemaVersionV7 {
+		return fmt.Errorf("usage: database schema v%d is newer than this binary's v%d; restore a backup and the previous binary",
+			version, schemaVersionV7)
+	}
 	const schema = `
 CREATE TABLE IF NOT EXISTS requests (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -260,6 +283,9 @@ CREATE INDEX IF NOT EXISTS idx_requests_account ON requests (account, ts);
 	}
 	if err := s.migrateV6(); err != nil {
 		return fmt.Errorf("usage: migrate v6: %w", err)
+	}
+	if err := s.migrateV7(); err != nil {
+		return fmt.Errorf("usage: migrate v7: %w", err)
 	}
 	return nil
 }
@@ -486,7 +512,11 @@ func (s *Store) migrateV6() error {
 	})
 }
 
-// ModelFact is one catalog row the server syncs into the models table.
+// ModelFact is one catalog row the server syncs into the models table. Only
+// the identity and context window are persisted: v7 retired the unread
+// display, reasoning-level, visibility and seen-timestamp columns. The other
+// fields stay on the struct so existing callers keep compiling; they no
+// longer reach the database or the change hash.
 type ModelFact struct {
 	Provider        string
 	Name            string
@@ -496,9 +526,9 @@ type ModelFact struct {
 	Visible         bool
 }
 
-// SyncModels upserts the catalog snapshot. Rows absent from the snapshot
-// keep their history untouched (last_seen_ts stops advancing). Cheap no-op
-// while the catalog hash is unchanged. The whole check-then-write is
+// SyncModels upserts the catalog snapshot. Rows absent from the snapshot keep
+// their history untouched (the catalog row is not deleted). Cheap no-op while
+// the catalog hash is unchanged. The whole check-then-write is
 // single-flight: a second concurrent call waits, sees the updated hash and
 // returns, so two syncs can never interleave inserts.
 func (s *Store) SyncModels(facts []ModelFact, now time.Time) {
@@ -512,37 +542,23 @@ func (s *Store) SyncModels(facts []ModelFact, now time.Time) {
 		return
 	}
 
-	nowSec := now.Unix()
-	levels := func(v []string) string {
-		b, _ := json.Marshal(v)
-		return string(b)
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		s.logger.Warn("usage: sync models", "error", err)
 		return
 	}
 	stmt, err := tx.Prepare(`INSERT INTO models
-		(provider, name, display_name, context_window, reasoning_levels, visible, first_seen_ts, last_seen_ts)
-		VALUES (?,?,?,?,?,?,?,?)
+		(provider, name, context_window)
+		VALUES (?,?,?)
 		ON CONFLICT(provider, name) DO UPDATE SET
-		  display_name = excluded.display_name,
-		  context_window = excluded.context_window,
-		  reasoning_levels = excluded.reasoning_levels,
-		  visible = excluded.visible,
-		  last_seen_ts = excluded.last_seen_ts`)
+		  context_window = excluded.context_window`)
 	if err != nil {
 		_ = tx.Rollback()
 		s.logger.Warn("usage: sync models", "error", err)
 		return
 	}
 	for _, f := range facts {
-		vis := 0
-		if f.Visible {
-			vis = 1
-		}
-		if _, err := stmt.Exec(f.Provider, f.Name, f.DisplayName, f.ContextWindow,
-			levels(f.ReasoningLevels), vis, nowSec, nowSec); err != nil {
+		if _, err := stmt.Exec(f.Provider, f.Name, f.ContextWindow); err != nil {
 			_ = stmt.Close()
 			_ = tx.Rollback()
 			s.logger.Warn("usage: sync models", "error", err)
@@ -568,12 +584,9 @@ func catalogHash(facts []ModelFact) string {
 	})
 	h := sha256.New()
 	for _, f := range sorted {
-		// Join list elements with \x1f rather than %v: %v renders ["a b"]
-		// and ["a","b"] identically, so a catalog whose levels changed
-		// shape would hash the same and never be written.
-		fmt.Fprintf(h, "%s\x1f%s\x1f%s\x1f%d\x1f%t\x1f%s\n",
-			f.Provider, f.Name, f.DisplayName, f.ContextWindow, f.Visible,
-			strings.Join(f.ReasoningLevels, "\x1f"))
+		// Only stored fields participate: a display-name or visibility
+		// change must not force a rewrite the table cannot represent.
+		fmt.Fprintf(h, "%s\x1f%s\x1f%d\n", f.Provider, f.Name, f.ContextWindow)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -590,10 +603,9 @@ func (s *Store) Record(e Event) {
 	if s.retention > 0 && e.Time.Before(s.now().Add(-s.retention)) {
 		return
 	}
-	if e.TotalTok == 0 {
-		e.TotalTok = e.InputTok + e.OutputTok
+	if corrected := normalizeEvent(&e); corrected {
+		s.normalizedEvents.Add(1)
 	}
-	e.Effort = normalizeEffort(e.Effort)
 
 	enqueued := false
 	s.chMu.RLock()
@@ -624,6 +636,151 @@ func normalizeEffort(effort string) string {
 	return effort
 }
 
+// normalizeEvent corrects the integrity violations v7 refuses to persist and
+// reports whether anything changed. It runs once in Record, before the queue
+// and the live fan-out, so a subscriber and the database see the same row and
+// an insert retry never normalizes twice.
+//
+// Rules (tracking contract):
+//   - negative token counts clamp to zero;
+//   - cached ≤ input, cache-write ≤ input−cached, reasoning ≤ output;
+//   - total is input + output, always recomputed;
+//   - negative latency floors to zero;
+//   - first-token timing must fit inside [0, latency];
+//   - generation must fit inside [0, latency−first-token].
+//
+// Nullable measurements stay null when they were not measured; a measured
+// zero is kept.
+func normalizeEvent(e *Event) bool {
+	corrected := false
+	clamp := func(v *int64) {
+		if *v < 0 {
+			*v = 0
+			corrected = true
+		}
+	}
+	clamp(&e.InputTok)
+	clamp(&e.OutputTok)
+	clamp(&e.CachedTok)
+	clamp(&e.CacheWriteTok)
+	clamp(&e.ReasoningTok)
+	if e.LatencyMS < 0 {
+		e.LatencyMS = 0
+		corrected = true
+	}
+	if e.CachedTok > e.InputTok {
+		e.CachedTok = e.InputTok
+		corrected = true
+	}
+	if maxWrite := e.InputTok - e.CachedTok; e.CacheWriteTok > maxWrite {
+		e.CacheWriteTok = maxWrite
+		corrected = true
+	}
+	if e.ReasoningTok > e.OutputTok {
+		e.ReasoningTok = e.OutputTok
+		corrected = true
+	}
+	if total := e.InputTok + e.OutputTok; e.TotalTok != total {
+		e.TotalTok = total
+		corrected = true
+	}
+	// Compatibility seam: callers that still set the deprecated fields (the
+	// server's pre-v7 writers) keep working. Only positive legacy values map,
+	// because a zero ttft meant "unmeasured". The alias is not an integrity
+	// correction, so it does not bump the normalized counter.
+	if e.FirstTokenMS == nil && e.TTFTMS > 0 {
+		ms := e.TTFTMS
+		e.FirstTokenMS = &ms
+	}
+	if e.AttemptCount == nil && e.Attempts > 0 {
+		n := e.Attempts
+		e.AttemptCount = &n
+	}
+	if e.FirstTokenMS != nil {
+		ms := *e.FirstTokenMS
+		if ms < 0 || ms > e.LatencyMS {
+			e.FirstTokenMS = nil
+			corrected = true
+		}
+	}
+	if e.GenerationMS != nil {
+		ms := *e.GenerationMS
+		budget := e.LatencyMS
+		if e.FirstTokenMS != nil {
+			budget -= *e.FirstTokenMS
+		}
+		if ms < 0 || ms > budget {
+			e.GenerationMS = nil
+			corrected = true
+		}
+	}
+	if e.AttemptCount != nil && *e.AttemptCount < 0 {
+		zero := 0
+		e.AttemptCount = &zero
+		corrected = true
+	}
+	// Keep the deprecated fields populated for the live fan-out and the
+	// legacy compatibility wire; they are not persisted separately.
+	if e.FirstTokenMS != nil {
+		e.TTFTMS = *e.FirstTokenMS
+	} else {
+		e.TTFTMS = 0
+	}
+	if e.AttemptCount != nil {
+		e.Attempts = *e.AttemptCount
+	}
+	e.Effort = normalizeEffort(e.Effort)
+	if e.RequestID != "" && e.EventID == "" {
+		e.EventID = e.RequestID
+	}
+	e.UsageState = normalizeUsageState(e.UsageState)
+	e.Outcome = normalizeOutcome(e.Outcome)
+	if e.ErrorCode != "" {
+		if normalized := NormalizeErrorCode(e.ErrorCode); normalized != e.ErrorCode {
+			e.ErrorCode = normalized
+			corrected = true
+		}
+	}
+	if e.ErrorCode == "" && e.Error != "" {
+		// A caller handed us text but no registry code: derive the code from
+		// the recorded status/class and replace the text with fixed safe copy.
+		e.ErrorCode = FixedErrorCode(e.Status, e.ErrorKind)
+		if e.ErrorCode == "" {
+			e.ErrorCode = CodeInternalError
+		}
+		corrected = true
+	}
+	if e.ErrorCode != "" {
+		if fixed := ErrorMessage(e.ErrorCode); e.Error != fixed {
+			e.Error = fixed
+			corrected = true
+		}
+	} else if e.Error != "" {
+		e.Error = ""
+		corrected = true
+	}
+	return corrected
+}
+
+// normalizeUsageState keeps only the three stored values; empty stays empty
+// so a legacy row keeps meaning "derive on read".
+func normalizeUsageState(v string) string {
+	switch UsageState(v) {
+	case UsageStateReported, UsageStateUnknown, UsageStateNotApplicable:
+		return v
+	}
+	return ""
+}
+
+// normalizeOutcome keeps only the five outcome values; empty stays empty.
+func normalizeOutcome(v string) string {
+	switch Outcome(v) {
+	case OutcomeOK, OutcomeError, OutcomeCancelled, OutcomeRejected, OutcomeInterrupted:
+		return v
+	}
+	return ""
+}
+
 // logDrop logs a loss warning at most once per second across the process, so
 // a full queue or a failing disk cannot flood the log. The counters in
 // Stats() stay exact regardless.
@@ -652,6 +809,7 @@ func (s *Store) Stats() StoreStats {
 		DroppedQuotaWindows: s.droppedQuotaWindows.Load(),
 		DroppedRows:         s.droppedRows.Load(),
 		RetriedBatches:      s.retriedBatches.Load(),
+		NormalizedEvents:    s.normalizedEvents.Load(),
 	}
 }
 
@@ -821,90 +979,46 @@ func (s *Store) insertBatchOnce(batch []Event) error {
 	defer func() { _ = tx.Rollback() }()
 	stmt, err := tx.Prepare(`INSERT INTO requests
 		(ts, account, provider, model, key_name, face, stream, status,
-		 latency_ms, ttft_ms, input_tokens, output_tokens, cached_tokens,
-		 reasoning_tokens, cache_write_tokens, finish, bytes_in, bytes_out,
-		 attempts, session, user_agent, effort, error_kind, error,
-		 gap_p50_ms, gap_max_ms, stalls, tps_p50, tool_calls, tools_json)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		 latency_ms, input_tokens, output_tokens, cached_tokens,
+		 reasoning_tokens, cache_write_tokens, finish, effort, error_kind, error,
+		 gap_p50_ms, gap_max_ms, stalls, tps_p50, tool_calls, tools_json,
+		 request_id, attempt_count, first_token_ms, generation_ms,
+		 usage_state, outcome, error_code)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
-	sampleStmt, err := tx.Prepare(`INSERT OR REPLACE INTO stream_samples
-		(request_id, t_ms, out_tokens) VALUES (?,?,?)`)
-	if err != nil {
-		return err
-	}
-	defer sampleStmt.Close()
-	toolStmt, err := tx.Prepare(`INSERT INTO session_tools
-		(session, tool, calls, first_ts, last_ts) VALUES (?,?,?,?,?)
-		ON CONFLICT(session, tool) DO UPDATE SET
-		  calls = calls + excluded.calls,
-		  first_ts = MIN(first_ts, excluded.first_ts),
-		  last_ts = MAX(last_ts, excluded.last_ts)`)
-	if err != nil {
-		return err
-	}
-	defer toolStmt.Close()
 
-	sampled := false
 	for _, e := range batch {
-		res, err := stmt.Exec(
+		if _, err := stmt.Exec(
 			e.Time.UnixMilli(), e.AccountID, e.Provider, e.Model, e.KeyName,
-			e.Face, boolInt(e.Stream), e.Status, e.LatencyMS, e.TTFTMS,
+			e.Face, boolInt(e.Stream), e.Status, e.LatencyMS,
 			e.InputTok, e.OutputTok, e.CachedTok, e.ReasoningTok, e.CacheWriteTok,
-			e.Finish, e.BytesIn, e.BytesOut, e.Attempts, e.Session, e.UserAgent,
-			e.Effort, e.ErrorKind, e.Error, e.GapP50MS, e.GapMaxMS, e.Stalls,
-			e.TPSP50, e.ToolCalls, toolsJSON(e.Tools),
-		)
-		if err != nil {
+			e.Finish, e.Effort, e.ErrorKind, e.Error, e.GapP50MS, e.GapMaxMS,
+			e.Stalls, e.TPSP50, e.ToolCalls, toolsJSON(e.Tools),
+			nullableString(e.RequestID), e.AttemptCount, e.FirstTokenMS,
+			e.GenerationMS, e.UsageState, e.Outcome, e.ErrorCode,
+		); err != nil {
 			return err
-		}
-		requestID, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		if len(e.Samples) > 0 {
-			sampled = true
-			for _, p := range e.Samples {
-				if _, err := sampleStmt.Exec(requestID, p.TMS, p.OutTokens); err != nil {
-					return err
-				}
-			}
-		}
-		if e.Session != "" && len(e.Tools) > 0 {
-			ts := e.Time.UnixMilli()
-			for _, tool := range e.Tools {
-				calls := tool.Calls
-				if calls < 1 {
-					calls = 1
-				}
-				if _, err := toolStmt.Exec(e.Session, tool.Name, calls, ts, ts); err != nil {
-					return err
-				}
-			}
 		}
 	}
-	if sampled {
-		if _, err := tx.Exec(trimStreamSamplesSQL); err != nil {
-			return err
-		}
+	// Rollups commit with the rows they summarise: a crash cannot leave one
+	// without the other.
+	if err := updateInsightRollups(context.Background(), tx, batch, s.now(), s.retention); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
 
-// streamSampleKeep is how many sampled requests keep their raw stream curve.
-const streamSampleKeep = 500
-
-// trimStreamSamplesSQL drops the raw points of every sampled request older
-// than the newest streamSampleKeep, keeping the ring tiny without a scan of
-// the whole requests table (the primary key prefix makes the distinct scan
-// index-only).
-const trimStreamSamplesSQL = `
-	DELETE FROM stream_samples WHERE request_id < (
-	  SELECT MIN(request_id) FROM (
-	    SELECT DISTINCT request_id FROM stream_samples
-	    ORDER BY request_id DESC LIMIT 500))`
+// nullableString stores an empty identity as SQL NULL so the unique partial
+// request-id index only covers real correlations.
+func nullableString(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
 
 // toolsJSON renders the per-request tool summary for requests.tools_json:
 // deduped names with their call counts, capped at ToolNameCap. Arguments and
@@ -961,22 +1075,44 @@ func (s *Store) Sweep(ctx context.Context) (int64, error) {
 	cutoff := s.now().Add(-s.retention).UnixMilli()
 	var total int64
 	for {
-		res, err := s.db.ExecContext(ctx,
-			`DELETE FROM requests WHERE rowid IN (
-			   SELECT rowid FROM requests WHERE ts < ? LIMIT ?)`,
-			cutoff, sweepChunk)
+		n, err := s.sweepChunk(ctx, cutoff)
 		if err != nil {
-			return total, fmt.Errorf("usage: sweep: %w", err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return total, fmt.Errorf("usage: sweep: %w", err)
+			return total, err
 		}
 		total += n
 		if n < sweepChunk || ctx.Err() != nil {
 			return total, nil
 		}
 	}
+}
+
+// sweepChunk deletes one bounded batch of expired rows and prunes the
+// matching rollup contribution in the same transaction, so an expired day
+// never stays readable through a rollup after its raw rows are gone.
+func (s *Store) sweepChunk(ctx context.Context, cutoffMS int64) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("usage: sweep: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
+		`DELETE FROM requests WHERE rowid IN (
+		   SELECT rowid FROM requests WHERE ts < ? LIMIT ?)`,
+		cutoffMS, sweepChunk)
+	if err != nil {
+		return 0, fmt.Errorf("usage: sweep: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("usage: sweep: %w", err)
+	}
+	if err := pruneInsightRollups(ctx, tx, s.now(), s.retention); err != nil {
+		return 0, fmt.Errorf("usage: sweep rollups: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("usage: sweep: %w", err)
+	}
+	return n, nil
 }
 
 // Close stops the writer, drains queued events, closes the queues and the
@@ -1008,35 +1144,102 @@ func (s *Store) Close() error {
 	return s.closeErr
 }
 
-const eventCols = `ts, account, provider, model, key_name, face, stream,
+const eventCols = `id, ts, account, provider, model, key_name, face, stream,
 	status, latency_ms, ttft_ms, input_tokens, output_tokens, cached_tokens,
 	reasoning_tokens, cache_write_tokens, finish, bytes_in, bytes_out,
-	attempts, session, user_agent, effort, error_kind, error,
-	gap_p50_ms, gap_max_ms, stalls, tps_p50, tool_calls, tools_json`
+	attempts, effort, error_kind, error,
+	gap_p50_ms, gap_max_ms, stalls, tps_p50, tool_calls, tools_json,
+	request_id, attempt_count, first_token_ms, generation_ms,
+	usage_state, outcome, error_code`
 
 func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 	var (
-		e      Event
-		stream int
-		millis int64
-		tools  string
+		e             Event
+		id            int64
+		stream        int
+		millis        int64
+		tools         string
+		legacyTTFT    int64
+		legacyAttempt int64
+		requestID     sql.NullString
+		attemptCount  sql.NullInt64
+		firstTokenMS  sql.NullInt64
+		generationMS  sql.NullInt64
 	)
-	err := row.Scan(&millis, &e.AccountID, &e.Provider, &e.Model, &e.KeyName,
-		&e.Face, &stream, &e.Status, &e.LatencyMS, &e.TTFTMS,
+	err := row.Scan(&id, &millis, &e.AccountID, &e.Provider, &e.Model, &e.KeyName,
+		&e.Face, &stream, &e.Status, &e.LatencyMS, &legacyTTFT,
 		&e.InputTok, &e.OutputTok, &e.CachedTok, &e.ReasoningTok, &e.CacheWriteTok,
-		&e.Finish, &e.BytesIn, &e.BytesOut, &e.Attempts, &e.Session, &e.UserAgent,
+		&e.Finish, &e.BytesIn, &e.BytesOut, &legacyAttempt,
 		&e.Effort, &e.ErrorKind, &e.Error,
-		&e.GapP50MS, &e.GapMaxMS, &e.Stalls, &e.TPSP50, &e.ToolCalls, &tools)
+		&e.GapP50MS, &e.GapMaxMS, &e.Stalls, &e.TPSP50, &e.ToolCalls, &tools,
+		&requestID, &attemptCount, &firstTokenMS, &generationMS,
+		&e.UsageState, &e.Outcome, &e.ErrorCode)
 	if err != nil {
 		return Event{}, err
 	}
 	e.Time = time.UnixMilli(millis).UTC()
 	e.Stream = stream != 0
 	e.TotalTok = e.InputTok + e.OutputTok
+	e.RequestID = requestID.String
+	if e.RequestID != "" {
+		e.EventID = e.RequestID
+	} else {
+		// Legacy rows have no correlation id. Stable identity is the row id,
+		// never a timestamp, so same-millisecond requests cannot collide.
+		e.EventID = fmt.Sprintf("db_%d", id)
+	}
+	if attemptCount.Valid {
+		n := int(attemptCount.Int64)
+		e.AttemptCount = &n
+		e.Attempts = n
+	} else {
+		e.Attempts = int(legacyAttempt)
+	}
+	if firstTokenMS.Valid {
+		ms := firstTokenMS.Int64
+		e.FirstTokenMS = &ms
+		e.TTFTMS = ms
+	} else {
+		// Compatibility read: pre-v7 rows keep their recorded value.
+		e.TTFTMS = legacyTTFT
+	}
+	if generationMS.Valid {
+		ms := generationMS.Int64
+		e.GenerationMS = &ms
+	}
+	if e.UsageState == "" {
+		e.UsageState = legacyUsageState(e)
+	}
+	if e.Outcome == "" {
+		e.Outcome = ClassifyLegacyOutcome(e.Status, e.ErrorKind)
+	}
+	if e.ErrorCode == "" && e.Error != "" {
+		// Defensive: a raw legacy message must never reach the wire.
+		e.ErrorCode = FixedErrorCode(e.Status, e.ErrorKind)
+		if e.ErrorCode == "" {
+			e.ErrorCode = CodeInternalError
+		}
+	}
+	if e.ErrorCode != "" {
+		e.Error = ErrorMessage(e.ErrorCode)
+	} else {
+		e.Error = ""
+	}
 	if uses := decodeTools(tools); len(uses) > 0 {
 		e.Tools = uses
 	}
 	return e, nil
+}
+
+// legacyUsageState infers v7 usage evidence from a pre-v7 row: any positive
+// token count means the provider reported usage; otherwise unknown. It never
+// invents counts or timings.
+func legacyUsageState(e Event) string {
+	if e.InputTok > 0 || e.OutputTok > 0 || e.CachedTok > 0 ||
+		e.CacheWriteTok > 0 || e.ReasoningTok > 0 {
+		return string(UsageStateReported)
+	}
+	return string(UsageStateUnknown)
 }
 
 // decodeTools reads requests.tools_json back into ToolUse rows, call counts
@@ -1277,9 +1480,17 @@ func ValidGroupBy(g GroupBy) bool {
 	return err == nil
 }
 
-// cancelPredicate drops client cancels, which are not failures: they were
-// recorded as 502 stream errors before v4 (see migrateV4) and are 499 today.
+// cancelPredicate still identifies the legacy cancel encoding (v4 turned
+// 502 context-canceled into 499/cancel). It is kept for the quota-traffic
+// readers that must include cancels.
 const cancelPredicate = `status != 499 AND error_kind != 'cancel'`
+
+// usageDenominatorPredicate preserves the legacy Usage/summary request
+// denominator: cancels stay out, and v7's pre-pool rejections and
+// server-drain interruptions are excluded alongside them rather than
+// inflating request/error counts. Legacy rows store empty outcome and pass.
+const usageDenominatorPredicate = cancelPredicate +
+	` AND outcome NOT IN ('rejected','interrupted')`
 
 // Aggregate buckets requests since q.Since by q.Bucket (and q.GroupBy when
 // not none). Rows come back ordered by bucket, then group. Cancelled
@@ -1293,7 +1504,7 @@ func (s *Store) Aggregate(ctx context.Context, q AggregateQuery) ([]AggRow, erro
 	if err != nil {
 		return nil, err
 	}
-	condition := "ts >= ? AND " + cancelPredicate
+	condition := "ts >= ? AND " + usageDenominatorPredicate
 	args := []any{fmtStr, q.Since.UnixMilli()}
 	if !q.Until.IsZero() {
 		condition += " AND ts < ?"
@@ -1308,8 +1519,12 @@ func (s *Store) Aggregate(ctx context.Context, q AggregateQuery) ([]AggRow, erro
 		       COALESCE(SUM(output_tokens), 0),
 		       COALESCE(SUM(cached_tokens), 0),
 		       COALESCE(SUM(latency_ms), 0),
-		       COALESCE(SUM(CASE WHEN ttft_ms > 0 AND stream = 1 THEN ttft_ms ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN ttft_ms > 0 AND stream = 1 THEN 1 ELSE 0 END), 0)
+		       COALESCE(SUM(CASE WHEN first_token_ms IS NOT NULL AND stream = 1
+		                         AND status >= 200 AND status < 400
+		                    THEN first_token_ms ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN first_token_ms IS NOT NULL AND stream = 1
+		                         AND status >= 200 AND status < 400
+		                    THEN 1 ELSE 0 END), 0)
 		FROM requests
 		WHERE %s
 		GROUP BY bucket, grp
@@ -1351,7 +1566,7 @@ func (s *Store) StatsSince(ctx context.Context, since time.Time) (TimeStats, err
 	err := s.reader().QueryRowContext(ctx, `
 		SELECT COUNT(*),
 		       COALESCE(SUM(CASE WHEN status >= 400 OR error_kind != '' THEN 1 ELSE 0 END), 0)
-		FROM requests WHERE ts >= ? AND `+cancelPredicate, since.UnixMilli(),
+		FROM requests WHERE ts >= ? AND `+usageDenominatorPredicate, since.UnixMilli(),
 	).Scan(&st.Requests, &st.Errors)
 	if err != nil {
 		return TimeStats{}, fmt.Errorf("usage: stats: %w", err)
