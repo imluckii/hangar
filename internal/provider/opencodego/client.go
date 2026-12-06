@@ -66,7 +66,7 @@ func New(settings config.OpencodeGoSettings, dataDir string) *Client {
 	c := &Client{
 		baseURL:    strings.TrimSuffix(settings.BaseURL, "/"),
 		dataDir:    dataDir,
-		httpClient: &http.Client{Timeout: 0}, // streaming: no overall timeout
+		httpClient: provider.NewHTTPClient(), // streaming: no overall timeout
 	}
 	zenBase := strings.TrimSuffix(strings.TrimSpace(settings.ZenBaseURL), "/")
 	if zenBase != "" && len(settings.ZenModels) > 0 {

@@ -48,7 +48,7 @@ func New(settings config.ZaiSettings, dataDir string) *Client {
 	if base == "" {
 		base = defaultBaseURL
 	}
-	return &Client{baseURL: base, dataDir: dataDir, catalogs: make(map[string]zaiCatalogCache), httpClient: &http.Client{Timeout: 0}}
+	return &Client{baseURL: base, dataDir: dataDir, catalogs: make(map[string]zaiCatalogCache), httpClient: provider.NewHTTPClient()}
 }
 
 // Name identifies the provider.
