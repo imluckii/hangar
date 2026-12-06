@@ -78,6 +78,7 @@ class Engine:
             {"id": "zai", "label": "Z.ai", "kind": "builtin", "login": "disabled", "faces": ["chat"], "activation": "unavailable"},
             {"id": "acme", "label": "Acme Lab", "kind": "custom", "login": "key", "faces": ["chat"], "activation": "active"},
             {"id": "example-gateway", "label": "Example Gateway", "kind": "custom", "login": "key", "faces": ["chat"], "activation": "restart_required"},
+            {"id": "headers-lab", "label": "Headers Lab", "kind": "custom", "login": "key", "faces": ["chat"], "activation": "active"},
         ]
         self.accounts = [
             {"id": "codex-desk", "provider": "codex", "label": "Codex-desk", "state": "active", "plan": "plus",
@@ -96,6 +97,16 @@ class Engine:
              "provider_label": "Acme Lab", "provider_kind": "custom", "activation": "active",
              "base_host": "api.acme.test", "quota_mode": "none",
              "requests_24h": 12, "tokens_in_24h": 40_000, "tokens_out_24h": 9_000, "last_seen": iso(now - 40 * MIN)},
+            # header capture: the first account has a snapshot, the second is still waiting for one
+            {"id": "headers-main", "provider": "headers-lab", "label": "Headers main", "state": "active",
+             "provider_label": "Headers Lab", "provider_kind": "custom", "activation": "active",
+             "base_host": "headers.example", "quota_mode": "openai-headers",
+             "requests_24h": 3, "tokens_in_24h": 1_000, "tokens_out_24h": 500, "last_seen": iso(now - 50 * MIN),
+             "limits": {"captured_at": iso(now - MIN), "primary": {"percent_used": 12.0, "window_seconds": 3600, "resets_in_seconds": 600}}},
+            {"id": "headers-lab", "provider": "headers-lab", "label": "Headers Lab", "state": "active",
+             "provider_label": "Headers Lab", "provider_kind": "custom", "activation": "active",
+             "base_host": "headers.example", "quota_mode": "openai-headers",
+             "requests_24h": 0, "tokens_in_24h": 0, "tokens_out_24h": 0},
             {"id": "example-gateway", "provider": "example-gateway", "label": "Example Gateway", "state": "error",
              "reason": "provider not registered: example-gateway",
              "provider_label": "Example Gateway", "provider_kind": "custom", "activation": "restart_required",
@@ -113,9 +124,13 @@ class Engine:
     # -- what the engine answers --
 
     def providers_reply(self):
+        """GET /api/admin/providers: built-ins in picker order, then the
+        custom ids sorted lexically, as the engine lists them."""
         if self.directory_down:
             return error(404, "unknown admin endpoint", "invalid_request_error")
-        return (200, {"providers": self.providers})
+        builtin = [p for p in self.providers if p["kind"] == "builtin"]
+        custom = sorted((p for p in self.providers if p["kind"] == "custom"), key=lambda p: p["id"])
+        return (200, {"providers": builtin + custom})
 
     def create_provider(self, body: dict):
         """POST /api/admin/providers/custom, by the contract: 201, or 400,
@@ -589,6 +604,12 @@ async def main():
                     check(piece in body, f"a custom account does not say {piece!r}: {body!r}")
                 body = await (account_row("Example Gateway")).inner_text()
                 check("Restart required" in body and "not registered" not in body, f"a pending provider does not read Restart required: {body!r}")
+                body = await (account_row("Headers Lab")).inner_text()
+                check("Custom · headers.example" in body and "Waiting for quota headers" in body,
+                      f"a custom account capturing headers without a snapshot does not say so: {body!r}")
+                body = await (account_row("Headers main")).inner_text()
+                check("Waiting for quota headers" not in body and "No quota reported" not in body,
+                      f"a custom account with a header snapshot still says it is waiting: {body!r}")
                 banner = section(page, "Accounts").locator(".banner")
                 check("Restart required" in await banner.inner_text() and "sudo systemctl restart hangar" in await banner.inner_text(),
                       "the restart banner does not say what to do")
@@ -723,6 +744,14 @@ async def main():
                 check(re.search(r"Last request\n(Today|Yesterday) \d\d:\d\d", text), f"the account has no human Last request: {text!r}")
                 check("Requests, last 24 hours" in text and "Tokens, last 24 hours" in text, "the account's figures do not name their period")
                 await close_sheet()
+                await press(page, account_row("Headers Lab"))
+                text = await dialog(page).inner_text()
+                check(re.search(r"Quota\nWaiting for quota headers", text), f"header capture without a snapshot is not explained: {text!r}")
+                await close_sheet()
+                await press(page, account_row("Headers main"))
+                check(await dialog(page).locator(".quota-row").count() == 1, "a captured header snapshot did not draw its meter")
+                check("Waiting for quota headers" not in await dialog(page).inner_text(), "a meter and the waiting note are both shown")
+                await close_sheet()
             await step("an account sheet separates the provider's name from its stable ID, shows Custom, the host, the restart state in place "
                        "of a registry error, Last request and the 24-hour figures by name", account_sheet)
 
@@ -737,12 +766,12 @@ async def main():
             # ---------- the picker is the engine's directory ----------
             async def picker():
                 await open_picker(page)
-                await picker_has(["Codex", "Claude", "Grok", "OpenCode Go", "Z.ai", "Acme Lab", "Example Gateway", "Custom provider…"])
+                await picker_has(["Codex", "Claude", "Grok", "OpenCode Go", "Z.ai", "Acme Lab", "Example Gateway", "Headers Lab", "Custom provider…"])
                 rows = dialog(page).locator(".sheet-body .row-btn")
                 check(await rows.nth(1).locator(".row-sub").inner_text() == "Browser sign-in", "Claude is not listed with its login kind")
                 check(await rows.nth(3).locator(".row-sub").inner_text() == "API key", "OpenCode Go is not listed as a key provider")
                 zai = rows.nth(4)
-                check(await zai.is_disabled() and "Not available in this configuration" in await zai.inner_text(), "an unavailable provider can start a login")
+                check(await zai.is_disabled() and "Unavailable in this configuration" in await zai.inner_text(), "an unavailable provider can start a login")
                 # it is still in the page to be read and reached: pressing it starts nothing
                 ENGINE.hits.clear()
                 await settle(page)
@@ -765,7 +794,7 @@ async def main():
                 await press(page, dialog(page).get_by_role("button", name="Start over", exact=True))
                 await expect(dialog(page).locator(".sheet-title")).to_have_text("Add account")
                 check(any(h["path"] == "/api/admin/accounts/login/cancel" for h in ENGINE.hits), "leaving a sign-in did not cancel it")
-                await picker_has(["Codex", "Claude", "Grok", "OpenCode Go", "Z.ai", "Acme Lab", "Example Gateway", "Custom provider…"])
+                await picker_has(["Codex", "Claude", "Grok", "OpenCode Go", "Z.ai", "Acme Lab", "Example Gateway", "Headers Lab", "Custom provider…"])
                 await press(page, dialog(page).get_by_role("button", name=re.compile("^OpenCode Go")))
                 key = dialog(page).get_by_label("API key", exact=True)
                 await expect(key).to_be_focused()
@@ -892,7 +921,7 @@ async def main():
 
             async def key_cleared():
                 await open_picker(page)
-                await picker_has(["Codex", "Claude", "Grok", "OpenCode Go", "Z.ai", "Acme Lab", "Example Gateway", "Example Gateway 2", "Custom provider…"])
+                await picker_has(["Codex", "Claude", "Grok", "OpenCode Go", "Z.ai", "Acme Lab", "Example Gateway", "Example Gateway 2", "Headers Lab", "Custom provider…"])
                 await press(page, dialog(page).get_by_role("button", name=re.compile("^Custom provider…")))
                 d = dialog(page)
                 check(await d.get_by_label("Name", exact=True).input_value() == "", "a reopened form kept its name")

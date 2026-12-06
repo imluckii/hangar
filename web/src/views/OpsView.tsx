@@ -807,7 +807,9 @@ type StepMode = ProviderLogin | "custom";
 /** How a provider's sign-in reads under its name in the picker: the login
  *  kind the engine reports, never a list of the panel's own. */
 function loginLine(p: ProviderMeta): string {
-  const kind = p.login === "device" ? "Browser sign-in" : p.login === "key" ? "API key" : "Not available in this configuration";
+  // the engine's own words for a login it refuses: "Provider unavailable in
+  // this configuration"
+  const kind = p.login === "device" ? "Browser sign-in" : p.login === "key" ? "API key" : "Unavailable in this configuration";
   const parts = [kind];
   if (p.kind === "custom") parts.push("Custom");
   if (p.activation === "restart_required") parts.push("Restart required");
