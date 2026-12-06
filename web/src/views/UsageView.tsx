@@ -17,7 +17,7 @@ import { MotionNumber, wholeNumber } from "../components/MotionNumber";
 import { useNarrow } from "../useNarrow";
 import { useScrollFade } from "../useScrollFade";
 import { FALLBACK_RANGE, failureNote, isMonth, isTimeout } from "../resilience";
-import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtRate, fmtStamp, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
+import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtRate, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
 import {
   attributeModel,
@@ -839,7 +839,7 @@ const Body = memo(function Body({
       const u = usageKeyRows.find((r) => r.group === k.name);
       return {
         group: k.name,
-        lastUsed: k.last_used ? fmtStamp(new Date(k.last_used)) : "never",
+        lastUsed: k.last_used ? humanStamp(new Date(k.last_used)) : "never",
         scope: k.accounts && k.accounts.length > 0 ? `only ${k.accounts.map(scopeName).join(", ")}` : "all clients",
         tok: u ? tok(u) : 0,
       };
@@ -1770,6 +1770,13 @@ function SpeedChart({
   );
 }
 
+/** A moment in words: "Dec 7, 03:55", with the year once it is not this
+ *  one. A key's last use reads as a time, not as a stamp to decode. */
+function humanStamp(d: Date): string {
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.getFullYear() === new Date().getFullYear() ? `${fmtDay(d)}, ${hm}` : `${fmtDay(d)}, ${d.getFullYear()}, ${hm}`;
+}
+
 /** A key as one bar-list row: its name, then when it was last used and what
  *  it can reach, and the traffic it carried (its track is a share of the
  *  busiest key's). */
@@ -1779,7 +1786,7 @@ function KeyRow({ row, top, revoked }: { row: { group: string; lastUsed: string;
     <RankRow
       className={revoked ? "rank-row--muted" : ""}
       title={name}
-      sub={`Used ${row.lastUsed} · ${row.scope}`}
+      sub={`Last used ${row.lastUsed} · ${row.scope}`}
       value={row.tok > 0 ? fmtCompact(row.tok) : "—"}
       share={top > 0 ? row.tok / top : 0}
       bar

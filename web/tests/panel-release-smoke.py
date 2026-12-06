@@ -702,6 +702,10 @@ async def main():
                 await expect(definition).to_contain_text("Output tokens per second")
                 values = await card.locator(".legend-value").all_inner_texts()
                 check(values and all(v.endswith("tok/s") for v in values), f"the speed figures carry no unit: {values}")
+                # a key's last use is a time in words, named as such (BOTH-11)
+                keys = page.locator(".barlist", has_text="Top keys").locator(".rank-row").first
+                key_line = (await keys.inner_text()).replace("\n", " ")
+                check("Last used" in key_line and re.search(r"Last used \w{3} \d+, \d\d:\d\d", key_line), f"a key's row reads {key_line!r}")
                 # the main chart grouped by model: the family in the key, the provider after it
                 await tap(page, page.get_by_role("button", name="Group by", exact=True))
                 await page.wait_for_timeout(500)

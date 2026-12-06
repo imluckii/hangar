@@ -511,6 +511,12 @@
     flex-wrap: wrap;
     gap: 8px;
     margin-left: auto;
+    /* the controls keep their width: beside the title where they fit, on a
+       line of their own where they do not. Squeezed instead, a segmented
+       control whose options are whole names wrapped its words while the
+       title beside it still had room. */
+    flex: 0 0 auto;
+    max-width: 100%;
   }
   /* a card head's controls are one height: 28px, like the segmented control
      beside them */
@@ -1167,7 +1173,10 @@
     align-items: stretch;
   }
   .seg--wrap > button {
-    flex: 1 1 0;
+    /* each option keeps its natural width while the row has the room for
+       all of them; shared equally, a short name's spare width sat unused
+       while its longer neighbours wrapped */
+    flex: 0 1 auto;
     min-width: 0;
     white-space: normal;
     text-align: center;
