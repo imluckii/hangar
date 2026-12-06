@@ -194,23 +194,10 @@ func TestAdminInsightsPopulated(t *testing.T) {
 		t.Errorf("m2 context = %d/%v, want absent", m2.window, m2.fill)
 	}
 
-	if out.SessionCount != 2 {
-		t.Errorf("session_count = %d, want 2", out.SessionCount)
-	}
-	sessions := make(map[string]int64)
-	for _, s := range out.Sessions {
-		sessions[s.Session] = s.Requests
-		if s.Environment != "laptop" {
-			t.Errorf("session %q environment = %q, want laptop", s.Session, s.Environment)
-		}
-	}
-	if sessions["s1"] != 2 || sessions["s2"] != 1 {
-		t.Errorf("sessions = %+v, want s1=2 s2=1", sessions)
-	}
-	for _, s := range out.Sessions {
-		if s.Session == "s1" && s.SpanSeconds != 120 {
-			t.Errorf("s1 span = %d, want 120", s.SpanSeconds)
-		}
+	// Session and user-agent values are scrubbed on the v7 wire. The legacy
+	// shape still answers, but only with empty safe details.
+	if out.SessionCount != 0 || len(out.Sessions) != 0 {
+		t.Errorf("sessions = %d/%+v, want none after scrub", out.SessionCount, out.Sessions)
 	}
 
 	clients := make(map[string]string, len(out.Clients))
@@ -221,14 +208,8 @@ func TestAdminInsightsPopulated(t *testing.T) {
 		}
 		clients[c.Client] = version
 	}
-	if clients["opencode"] != "2.4.0" {
-		t.Errorf("opencode cell = %q, want 2.4.0", clients["opencode"])
-	}
-	if clients["T3 Code"] != "0.1.12-nightly.20261121.5051" {
-		t.Errorf("T3 Code cell = %q", clients["T3 Code"])
-	}
-	if clients["unknown"] != "" {
-		t.Errorf("empty-UA request missing from matrix: %+v", out.Clients)
+	if len(out.Clients) != 1 || clients["unknown"] != "" {
+		t.Errorf("clients = %+v, want one unknown bucket", out.Clients)
 	}
 
 	// all covers the same rows and still answers.
