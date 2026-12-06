@@ -43,7 +43,7 @@ func TestDeriveOpencodeModel(t *testing.T) {
 		{"explicit empty type", `{"type":""}`, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := deriveOpencodeModel(provider.Model{ID: "glm-5.4", Raw: json.RawMessage(tt.raw)}, false)
+			got, ok := deriveOpencodeModel(provider.Model{ID: "glm-5.4", Raw: json.RawMessage(tt.raw)}, false, false)
 			if tt.want == "" {
 				if ok {
 					t.Fatalf("unexpected model: %+v", got)
@@ -54,6 +54,33 @@ func TestDeriveOpencodeModel(t *testing.T) {
 				t.Fatalf("got %s, want %s", mustJSON(got), tt.want)
 			}
 		})
+	}
+}
+
+// CP-08: a definition that serves Responses only through the legacy chat
+// translation must not advertise tools, reasoning or effort variants, even
+// when the upstream catalog claims them. The native Chat face keeps working;
+// only the advertised metadata changes.
+func TestDeriveOpencodeModelGatesResponsesCompat(t *testing.T) {
+	full := json.RawMessage(`{"name":"Tiny","capabilities":{"tools":{"supported":true},"temperature":true,"reasoning":{"supported":true,"effort":["low","high"]}}}`)
+	got, ok := deriveOpencodeModel(provider.Model{ID: "tiny", Raw: full}, false, true)
+	if !ok {
+		t.Fatal("gated model was dropped")
+	}
+	if got.ToolCall == nil || *got.ToolCall || got.Reasoning == nil || *got.Reasoning {
+		t.Fatalf("gated model advertises tools/reasoning: %s", mustJSON(got))
+	}
+	if got.Variants == nil || len(*got.Variants) != 0 {
+		t.Fatalf("gated model advertises effort variants: %s", mustJSON(got))
+	}
+	if got.Temperature == nil || !*got.Temperature {
+		t.Errorf("temperature is forwarded on both faces and should stay advertised: %s", mustJSON(got))
+	}
+	// A bare entry would otherwise inherit models.dev capabilities; gating
+	// must be explicit rather than an omission.
+	bare, ok := deriveOpencodeModel(provider.Model{ID: "bare"}, false, true)
+	if !ok || bare.ToolCall == nil || *bare.ToolCall || bare.Reasoning == nil || *bare.Reasoning {
+		t.Fatalf("gated bare model = %s", mustJSON(bare))
 	}
 }
 
@@ -284,6 +311,53 @@ func TestT3OpencodeModelsDevVariants(t *testing.T) {
 				t.Fatalf("got %s, want %s", got, want)
 			}
 		})
+	}
+}
+
+// TestT3VisibleModelsAddsConfiguredContext pins the sync half of the context
+// precedence: the picker payload carries the operator's pin so OpenCode sees
+// the same window as /v1/models.
+func TestT3VisibleModelsAddsConfiguredContext(t *testing.T) {
+	s, _ := relayHarness(t, "opencode-go", nil)
+	s.modelsCache.put("opencode-go", []provider.Model{
+		{ID: "beam", Raw: json.RawMessage(`{"name":"Beam"}`)},
+	}, time.Now())
+	if _, err := s.cfg.Edit(func(c *config.Config) {
+		c.Models = &config.Models{ContextWindows: map[string]int64{"opencode-go/beam": 524288}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blocks := requestT3OpencodeBlocks(t, s)
+	want := `{"prefix":"opencode-go-relay/","hidden":[],"models":[{"id":"beam","name":"Beam","limit":{"context":524288},"variants":{}}]}`
+	if len(blocks) != 1 || !equalOpencodeJSON(blocks[0], []byte(want)) {
+		t.Fatalf("got %s, want %s", blocks, want)
+	}
+}
+
+// TestUnmappedCustomProviderIsNotFronted pins CP-06 for custom ids: a custom
+// provider participates in the picker and the OpenCode model-map edits only
+// through an explicit t3.opencode_blocks entry, never by defaulting to its own
+// id. The native OpenCode block it might belong to stays untouched.
+func TestUnmappedCustomProviderIsNotFronted(t *testing.T) {
+	s, _ := relayHarness(t, "acme", nil)
+	if _, err := s.cfg.Edit(func(c *config.Config) {
+		c.CustomProviders = map[string]config.CustomProvider{"acme": {BaseURL: "https://acme.test/v1"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if blocks := requestT3OpencodeBlocks(t, s); len(blocks) != 0 {
+		t.Fatalf("unmapped custom provider got a picker block: %s", blocks)
+	}
+
+	// An explicit mapping (the migration's shape) fronts exactly that block.
+	if _, err := s.cfg.Edit(func(c *config.Config) {
+		c.T3.OpencodeBlocks = map[string]string{"acme": "acme-block"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blocks := requestT3OpencodeBlocks(t, s)
+	if len(blocks) != 1 || !strings.Contains(string(blocks[0]), `"prefix":"acme-block/"`) {
+		t.Fatalf("explicit mapping was not fronted: %s", blocks)
 	}
 }
 

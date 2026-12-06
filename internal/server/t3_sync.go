@@ -39,8 +39,8 @@ var t3DriverProviders = map[string]string{
 
 // defaultOpencodeBlocks maps a hangar provider to the opencode provider
 // block (slug prefix) the opencode config serves it under. A provider
-// missing here is served under its own name (tinygrad -> tinygrad/...).
-// The t3.opencode_blocks config key overrides individual entries.
+// missing here is not fronted at all: a custom id only participates through
+// an explicit t3.opencode_blocks entry, which overrides individual defaults.
 var defaultOpencodeBlocks = map[string]string{
 	"zai":         "zai-coding-plan",
 	"opencode-go": "opencode-go-relay",
@@ -78,10 +78,18 @@ type t3InstancePreferences struct {
 type t3Preferences map[string]t3InstancePreferences
 
 // opencodeBlockFor resolves the opencode slug prefix for a hangar provider,
-// or "" when opencode does not front it. The subscription providers behind
-// t3's own drivers (codex, grok, claude) are not fronted unless the config
-// says so: those models reach t3 through their own instance, and a codex/
-// prefix in the opencode instance would belong to some other codex block.
+// or "" when opencode does not front it. Only explicit mappings front a
+// block: t3.opencode_blocks first, then the built-in defaults. A generic
+// provider is never mapped by its own id, because the sync edits that
+// block's static model map and an unmapped id may belong to some unrelated
+// provider in the operator's OpenCode config. The legacy tinygrad identity is
+// the one exception: the compatibility resolver keeps its historical block
+// until the migration writes t3.opencode_blocks.tinygrad.
+//
+// The subscription providers behind t3's own drivers (codex, grok, claude)
+// are not fronted unless the config says so: those models reach t3 through
+// their own instance, and a codex/ prefix in the opencode instance would
+// belong to some other codex block.
 func opencodeBlockFor(cfg *config.Config, providerName string) string {
 	if b, ok := cfg.T3.OpencodeBlocks[providerName]; ok && b != "" {
 		return b
@@ -89,12 +97,24 @@ func opencodeBlockFor(cfg *config.Config, providerName string) string {
 	if b, ok := defaultOpencodeBlocks[providerName]; ok {
 		return b
 	}
-	for _, driverProvider := range t3DriverProviders {
-		if driverProvider == providerName {
-			return ""
-		}
+	if providerName == config.LegacyTinygradProvider && legacyTinygradIdentity(cfg) {
+		return config.LegacyTinygradProvider
 	}
-	return providerName
+	return ""
+}
+
+// legacyTinygradIdentity reports whether tinygrad is still served by the
+// compatibility resolver rather than an operator's explicit custom entry.
+// The migration's t3.opencode_blocks.tinygrad entry replaces this path.
+func legacyTinygradIdentity(cfg *config.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	if _, explicit := cfg.CustomProviders[config.LegacyTinygradProvider]; explicit {
+		return false
+	}
+	_, synthesized := cfg.EffectiveCustomProviders()[config.LegacyTinygradProvider]
+	return synthesized
 }
 
 // t3ModelPreferences derives visibility from the hidden list and describes
@@ -111,12 +131,16 @@ func (s *Server) t3ModelPreferences(cfg *config.Config, catalogs []providerListi
 	byProvider := map[string][]string{}
 	var bare []string
 	for _, entry := range cfg.HiddenModels() {
-		if p, id, ok := strings.Cut(entry, "/"); ok && p != "" && id != "" {
-			byProvider[p] = append(byProvider[p], id)
+		selector, err := cfg.ParseModelSelector(entry)
+		if err != nil {
+			continue // unreachable for a validated config
+		}
+		if selector.Qualified() {
+			byProvider[selector.Provider] = append(byProvider[selector.Provider], selector.Model)
 			continue
 		}
-		if entry != "" {
-			bare = append(bare, entry)
+		if selector.Model != "" {
+			bare = append(bare, selector.Model)
 		}
 	}
 	hiddenFor := func(p string) []string {
@@ -126,13 +150,13 @@ func (s *Server) t3ModelPreferences(cfg *config.Config, catalogs []providerListi
 	for _, catalog := range catalogs {
 		byCatalog[catalog.provider] = catalog
 	}
-	visibility := newModelVisibility(cfg.HiddenModels())
+	visibility := modelVisibilityFromConfig(cfg)
 	blockFor := func(p, prefix string, modelsDevBacked bool) t3Block {
 		catalog, ok := byCatalog[p]
 		return t3Block{
 			Prefix:             prefix,
 			Hidden:             hiddenFor(p),
-			Models:             t3VisibleModels(catalog, visibility, modelsDevBacked),
+			Models:             s.t3VisibleModels(cfg, catalog, visibility, modelsDevBacked),
 			CatalogUnavailable: !ok || catalog.err != nil || catalog.stale,
 		}
 	}

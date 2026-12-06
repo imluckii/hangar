@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/provider"
 )
 
@@ -43,7 +44,13 @@ type opencodeVariant struct {
 	ReasoningEffort string `json:"reasoningEffort"`
 }
 
-func deriveOpencodeModel(model provider.Model, modelsDevBacked bool) (opencodeModel, bool) {
+// deriveOpencodeModel projects one catalog entry into the static model map.
+// gateCapabilities is set for a custom provider whose Responses face is the
+// legacy chat translation: that path refuses tools, structured output and
+// reasoning controls, so the metadata must not advertise them even when the
+// upstream's own catalog does. The native Chat face keeps working; only the
+// advertised capability set changes.
+func deriveOpencodeModel(model provider.Model, modelsDevBacked, gateCapabilities bool) (opencodeModel, bool) {
 	var raw struct {
 		Name  string          `json:"name"`
 		Type  json.RawMessage `json:"type"`
@@ -96,7 +103,10 @@ func deriveOpencodeModel(model provider.Model, modelsDevBacked bool) (opencodeMo
 	if caps == nil {
 		// Omission lets OpenCode inherit the models.dev variants by model ID.
 		// Other blocks use an empty map to suppress generic effort levels.
-		if !modelsDevBacked {
+		if gateCapabilities {
+			out.ToolCall, out.Reasoning = ptr(false), ptr(false)
+			out.Variants = &map[string]opencodeVariant{}
+		} else if !modelsDevBacked {
 			out.Variants = &map[string]opencodeVariant{}
 		}
 		return out, true
@@ -111,23 +121,65 @@ func deriveOpencodeModel(model provider.Model, modelsDevBacked bool) (opencodeMo
 		}
 		out.Variants = &variants
 	}
+	if gateCapabilities {
+		out.ToolCall, out.Reasoning = ptr(false), ptr(false)
+		out.Variants = &map[string]opencodeVariant{}
+	}
 	return out, true
 }
 
-func t3VisibleModels(catalog providerListing, visibility modelVisibility, modelsDevBacked bool) []t3Model {
+// responsesChatPassthru reports whether the provider serves Responses only by
+// translating it to Chat. Such a definition refuses tools, structured output
+// and reasoning controls on that face, so advertisements must match.
+func responsesChatPassthru(cfg *config.Config, providerName string) bool {
+	if cfg == nil {
+		return false
+	}
+	definition, ok := cfg.EffectiveCustomProviders()[providerName]
+	return ok && definition.ResponsesCompat == config.ResponsesCompatChatPassthru
+}
+
+func (s *Server) t3VisibleModels(cfg *config.Config, catalog providerListing, visibility modelVisibility, modelsDevBacked bool) []t3Model {
 	out := make([]t3Model, 0, len(catalog.models))
 	seen := make(map[string]bool, len(catalog.models))
 	for _, m := range catalog.models {
 		if m.ID == "" || seen[m.ID] || visibility.rowHidden(catalog.provider, m.ID) {
 			continue
 		}
-		if model, ok := deriveOpencodeModel(m, modelsDevBacked); ok {
-			out = append(out, t3Model{ID: m.ID, opencodeModel: model})
-			seen[m.ID] = true
+		model, ok := deriveOpencodeModel(m, modelsDevBacked, responsesChatPassthru(cfg, catalog.provider))
+		if !ok {
+			continue
 		}
+		// The same context precedence the listing and the admin rows use:
+		// a pin, custom per-model pin or learned window wins, and a catalog
+		// that publishes no limit still gets one.
+		if window := s.contextWindowFor(cfg, catalog.provider, m.ID, 0); window > 0 {
+			model = withOpencodeContext(model, window)
+		}
+		out = append(out, t3Model{ID: m.ID, opencodeModel: model})
+		seen[m.ID] = true
 	}
 	slices.SortFunc(out, func(a, b t3Model) int { return strings.Compare(a.ID, b.ID) })
 	return out
+}
+
+// withOpencodeContext sets the model's own OpenCode context limit from a
+// resolved window, keeping any native output limit. An entry the catalog
+// already sizes is left alone.
+func withOpencodeContext(model opencodeModel, window int64) opencodeModel {
+	if window <= 0 {
+		return model
+	}
+	if model.Limit != nil && model.Limit.Context != nil && *model.Limit.Context > 0 {
+		return model
+	}
+	limit := opencodeLimit{}
+	if model.Limit != nil {
+		limit = *model.Limit
+	}
+	limit.Context = &window
+	model.Limit = &limit
+	return model
 }
 
 func (s *Server) queueOpencodeSync(reason string) {
