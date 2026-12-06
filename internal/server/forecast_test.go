@@ -20,6 +20,8 @@ type forecastReply struct {
 		HoursToFull      *float64 `json:"hours_to_full"`
 		ProjectedFullAt  string   `json:"projected_full_at"`
 		ResetsBeforeFull bool     `json:"resets_before_full"`
+		ProjectionStatus string   `json:"projection_status"`
+		Kind             string   `json:"kind"`
 		Confidence       string   `json:"confidence"`
 		Samples          int      `json:"samples"`
 		LastSeenTS       string   `json:"last_seen_ts"`
@@ -30,9 +32,11 @@ type forecastReply struct {
 // honours the account filter.
 func TestAdminForecastEndpoint(t *testing.T) {
 	h := newHarnessN(t, []string{"a", "b"}, nil, true)
-	base := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second)
+	// Samples must be fresh relative to the request: the forecast suppresses a
+	// fixed projection more than ten minutes after the newest poll.
+	base := time.Now().UTC().Add(-30 * time.Minute).Truncate(time.Second)
 	reset := base.Add(48 * time.Hour)
-	resetSoon := base.Add(90 * time.Minute)
+	resetSoon := base.Add(time.Hour)
 
 	h.store.RecordQuotaWindows([]usage.QuotaWindowSnapshot{
 		{TS: base, AccountID: "a", Provider: "codex", Key: "weekly", Label: "Weekly",
@@ -42,10 +46,17 @@ func TestAdminForecastEndpoint(t *testing.T) {
 	})
 	h.store.FlushNow()
 	h.store.RecordQuotaWindows([]usage.QuotaWindowSnapshot{
-		{TS: base.Add(time.Hour), AccountID: "a", Provider: "codex", Key: "weekly", Label: "Weekly",
-			PercentUsed: 30, WindowSeconds: 604800, ResetsAt: &reset},
-		{TS: base.Add(time.Hour), AccountID: "b", Provider: "zai", Key: "weekly", Label: "Weekly",
-			PercentUsed: 90, WindowSeconds: 604800, ResetsAt: &resetSoon},
+		{TS: base.Add(15 * time.Minute), AccountID: "a", Provider: "codex", Key: "weekly", Label: "Weekly",
+			PercentUsed: 22.5, WindowSeconds: 604800, ResetsAt: &reset},
+		{TS: base.Add(15 * time.Minute), AccountID: "b", Provider: "zai", Key: "weekly", Label: "Weekly",
+			PercentUsed: 82.5, WindowSeconds: 604800, ResetsAt: &resetSoon},
+	})
+	h.store.FlushNow()
+	h.store.RecordQuotaWindows([]usage.QuotaWindowSnapshot{
+		{TS: base.Add(30 * time.Minute), AccountID: "a", Provider: "codex", Key: "weekly", Label: "Weekly",
+			PercentUsed: 25, WindowSeconds: 604800, ResetsAt: &reset},
+		{TS: base.Add(30 * time.Minute), AccountID: "b", Provider: "zai", Key: "weekly", Label: "Weekly",
+			PercentUsed: 85, WindowSeconds: 604800, ResetsAt: &resetSoon},
 	})
 	h.store.FlushNow()
 
@@ -64,22 +75,22 @@ func TestAdminForecastEndpoint(t *testing.T) {
 		byAccount[win.AccountID] = i
 	}
 	a := out.Forecast[byAccount["a"]]
-	if a.PercentUsed != 30 || a.SlopePerHour != 10 {
-		t.Errorf("account a = %+v, want 30%% at 10/h", a)
+	if a.PercentUsed != 25 || a.SlopePerHour != 10 {
+		t.Errorf("account a = %+v, want 25%% at 10/h", a)
 	}
-	if a.HoursToFull == nil || *a.HoursToFull != 7 {
-		t.Errorf("account a hours_to_full = %v, want 7", a.HoursToFull)
+	if a.HoursToFull == nil || *a.HoursToFull != 7.5 {
+		t.Errorf("account a hours_to_full = %v, want 7.5", a.HoursToFull)
 	}
-	if a.ProjectedFullAt == "" || a.Confidence != "low" || a.Samples != 2 {
+	if a.ProjectedFullAt == "" || a.Confidence != "low" || a.Samples != 3 {
 		t.Errorf("account a projection = %+v", a)
 	}
 	seen, err := time.Parse(time.RFC3339, a.LastSeenTS)
-	if err != nil || !seen.Equal(base.Add(time.Hour)) {
+	if err != nil || !seen.Equal(base.Add(30*time.Minute)) {
 		t.Errorf("account a last_seen_ts = %q (%v), want the newest sample", a.LastSeenTS, err)
 	}
 
-	// Account b would deplete an hour after its last sample, but its window
-	// resets 30 minutes after that: report the reset, not a depletion time.
+	// Account b would deplete in 1.5 hours, after its window resets in 30
+	// minutes: report the reset, not a depletion time.
 	b := out.Forecast[byAccount["b"]]
 	if !b.ResetsBeforeFull || b.HoursToFull != nil || b.ProjectedFullAt != "" {
 		t.Errorf("account b = %+v, want resets_before_full and no depletion time", b)
