@@ -207,89 +207,117 @@ func (s *Store) quotaWindowHistory(ctx context.Context, since, until time.Time, 
 		series.Rows = append(series.Rows, row)
 	}
 
-	const cols = `ts, account_id, provider, window_key, window_label,
-		percent_used, window_seconds, resets_at`
-	query := `SELECT ` + cols + ` FROM quota_windows WHERE ts >= ?`
-	args := []any{since.Unix()}
+	// Find the identities present in the range through the ts index, then read
+	// each identity through the (account, provider, key, ts) index. A single
+	// ORDER BY identity,ts query would scan the whole retained window history
+	// to avoid a sort, which makes the 48h forecast pay for the 30d range.
+	type ident struct{ account, provider, key string }
+	identQuery := `SELECT DISTINCT account_id, provider, window_key FROM quota_windows WHERE ts >= ?`
+	identArgs := []any{since.Unix()}
 	if !until.IsZero() {
-		query += " AND ts <= ?"
-		args = append(args, until.Unix())
+		identQuery += " AND ts <= ?"
+		identArgs = append(identArgs, until.Unix())
 	}
 	if accountID != "" {
-		query += " AND account_id = ?"
-		args = append(args, accountID)
+		identQuery += " AND account_id = ?"
+		identArgs = append(identArgs, accountID)
 	}
-	query += " ORDER BY account_id, provider, window_key, ts ASC, rowid ASC"
-	rows, err := s.reader().QueryContext(ctx, query, args...)
+	idRows, err := s.reader().QueryContext(ctx, identQuery, identArgs...)
 	if err != nil {
-		return nil, fmt.Errorf("usage: quota history: %w", err)
+		return nil, fmt.Errorf("usage: quota history identities: %w", err)
 	}
-	type ident struct{ account, provider, key string }
-	inRange := make(map[ident]bool)
-	for rows.Next() {
-		var (
-			ts     int64
-			acct   string
-			prov   string
-			key    string
-			label  string
-			pct    float64
-			secs   int64
-			resets sql.NullInt64
-		)
-		if err := rows.Scan(&ts, &acct, &prov, &key, &label, &pct, &secs, &resets); err != nil {
+	var idents []ident
+	for idRows.Next() {
+		var id ident
+		if err := idRows.Scan(&id.account, &id.provider, &id.key); err != nil {
+			idRows.Close()
+			return nil, fmt.Errorf("usage: quota history identities: %w", err)
+		}
+		idents = append(idents, id)
+	}
+	if err := idRows.Err(); err != nil {
+		idRows.Close()
+		return nil, fmt.Errorf("usage: quota history identities: %w", err)
+	}
+	idRows.Close()
+
+	// The identity is already known, so leave it and the label out of the
+	// per-row projection: scanning three repeated strings per row dominates
+	// the cost at 30 days of poll history. The label is read once per series
+	// from its newest row below.
+	const rangeCols = `ts, percent_used, window_seconds, resets_at`
+	rangeQuery := `SELECT ` + rangeCols + ` FROM quota_windows
+		WHERE account_id = ? AND provider = ? AND window_key = ? AND ts >= ?`
+	for _, id := range idents {
+		args := []any{id.account, id.provider, id.key, since.Unix()}
+		q := rangeQuery
+		if !until.IsZero() {
+			q += " AND ts <= ?"
+			args = append(args, until.Unix())
+		}
+		// Unique identity+ts lets the index satisfy this order directly.
+		q += " ORDER BY ts ASC"
+		rows, err := s.reader().QueryContext(ctx, q, args...)
+		if err != nil {
+			return nil, fmt.Errorf("usage: quota history: %w", err)
+		}
+		for rows.Next() {
+			var (
+				ts     int64
+				pct    float64
+				secs   int64
+				resets sql.NullInt64
+			)
+			if err := rows.Scan(&ts, &pct, &secs, &resets); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("usage: quota history: %w", err)
+			}
+			appendRow(id.account, id.provider, id.key, "", ts, pct, secs, resets)
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("usage: quota history: %w", err)
 		}
-		inRange[ident{acct, prov, key}] = true
-		appendRow(acct, prov, key, label, ts, pct, secs, resets)
-	}
-	if err := rows.Err(); err != nil {
 		rows.Close()
-		return nil, fmt.Errorf("usage: quota history: %w", err)
 	}
-	rows.Close()
 
-	// One predecessor per identity present in range.
-	predQuery := `SELECT ` + cols + ` FROM (
-		  SELECT ts, account_id, provider, window_key, window_label,
-		         percent_used, window_seconds, resets_at,
-		         ROW_NUMBER() OVER (
-		           PARTITION BY account_id, provider, window_key
-		           ORDER BY ts DESC, rowid DESC) AS rn
-		  FROM quota_windows WHERE ts < ?`
-	predArgs := []any{since.Unix()}
-	if accountID != "" {
-		predQuery += " AND account_id = ?"
-		predArgs = append(predArgs, accountID)
-	}
-	predQuery += `) WHERE rn = 1`
-	predRows, err := s.reader().QueryContext(ctx, predQuery, predArgs...)
-	if err != nil {
-		return nil, fmt.Errorf("usage: quota history predecessor: %w", err)
-	}
-	defer predRows.Close()
-	for predRows.Next() {
+	// One predecessor per identity present in range. The identity index reads
+	// it backwards directly instead of ranking the full history.
+	predQuery := `SELECT ` + rangeCols + ` FROM quota_windows
+		WHERE account_id = ? AND provider = ? AND window_key = ? AND ts < ?
+		ORDER BY ts DESC LIMIT 1`
+	for _, id := range idents {
 		var (
 			ts     int64
-			acct   string
-			prov   string
-			key    string
-			label  string
 			pct    float64
 			secs   int64
 			resets sql.NullInt64
 		)
-		if err := predRows.Scan(&ts, &acct, &prov, &key, &label, &pct, &secs, &resets); err != nil {
+		err := s.reader().QueryRowContext(ctx, predQuery, id.account, id.provider, id.key, since.Unix()).
+			Scan(&ts, &pct, &secs, &resets)
+		switch {
+		case err == sql.ErrNoRows:
+			continue
+		case err != nil:
 			return nil, fmt.Errorf("usage: quota history predecessor: %w", err)
 		}
-		if !inRange[ident{acct, prov, key}] {
+		appendRow(id.account, id.provider, id.key, "", ts, pct, secs, resets)
+	}
+
+	// Series label is the newest observation's label; older labels are not
+	// part of the current window identity.
+	labelQuery := `SELECT window_label FROM quota_windows
+		WHERE account_id = ? AND provider = ? AND window_key = ?
+		ORDER BY ts DESC LIMIT 1`
+	for _, id := range idents {
+		series := seriesByKey[id.account+"\x00"+id.provider+"\x00"+id.key]
+		if series == nil {
 			continue
 		}
-		appendRow(acct, prov, key, label, ts, pct, secs, resets)
-	}
-	if err := predRows.Err(); err != nil {
-		return nil, fmt.Errorf("usage: quota history predecessor: %w", err)
+		if err := s.reader().QueryRowContext(ctx, labelQuery, id.account, id.provider, id.key).
+			Scan(&series.Label); err != nil && err != sql.ErrNoRows {
+			return nil, fmt.Errorf("usage: quota history label: %w", err)
+		}
 	}
 
 	out := make([]*quotaHistorySeries, 0, len(seriesByKey))
@@ -298,7 +326,6 @@ func (s *Store) quotaWindowHistory(ctx context.Context, since, until time.Time, 
 			return series.Rows[i].TS.Before(series.Rows[j].TS)
 		})
 		last := series.Rows[len(series.Rows)-1]
-		series.Label = last.Label
 		series.WindowSeconds = last.WindowSeconds
 		out = append(out, series)
 	}
@@ -404,6 +431,12 @@ func (s *Store) Forecast(ctx context.Context, now, since time.Time) ([]ForecastW
 		}
 		latest := rows[len(rows)-1]
 		kind := QuotaWindowKind(win.Key, latest.WindowSeconds)
+		resets := latest.ResetsAt
+		if kind != WindowKindFixed {
+			// Reset evidence only belongs to a fixed window; a rolling or
+			// unknown window reports percentage evidence alone.
+			resets = nil
+		}
 		f := ForecastWindow{
 			AccountID:     win.AccountID,
 			Provider:      win.Provider,
@@ -412,7 +445,7 @@ func (s *Store) Forecast(ctx context.Context, now, since time.Time) ([]ForecastW
 			Kind:          kind,
 			WindowSeconds: win.WindowSeconds,
 			PercentUsed:   round2(latest.PercentUsed),
-			ResetsAt:      latest.ResetsAt,
+			ResetsAt:      resets,
 			Confidence:    "low",
 			LastSeenTS:    latest.TS,
 		}
@@ -545,6 +578,10 @@ func (s *Store) PlanLimitHistory(ctx context.Context, now time.Time) (PlanLimits
 			if now.Sub(latest.TS) <= planWindowStaleAfter {
 				freshness = FreshnessCurrent
 			}
+			resets := latest.ResetsAt
+			if kind != WindowKindFixed {
+				resets = nil
+			}
 			out.Windows = append(out.Windows, PlanLimitWindow{
 				AccountID:     win.AccountID,
 				Provider:      win.Provider,
@@ -553,7 +590,7 @@ func (s *Store) PlanLimitHistory(ctx context.Context, now time.Time) (PlanLimits
 				Kind:          kind,
 				WindowSeconds: win.WindowSeconds,
 				PercentUsed:   round2(latest.PercentUsed),
-				ResetsAt:      latest.ResetsAt,
+				ResetsAt:      resets,
 				SinceTS:       since,
 				LastSeenTS:    latest.TS,
 				Observations:  observations,
