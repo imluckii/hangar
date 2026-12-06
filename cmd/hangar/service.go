@@ -1,15 +1,19 @@
 package main
 
 import (
-	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/server"
@@ -17,18 +21,42 @@ import (
 
 // `hangar service install` — managed systemd unit for the engine.
 //
-// Writes a user-agnostic SYSTEM unit (/etc/systemd/system/hangar.service —
-// no User=, it runs as root unless an operator edits it) with
-// WorkingDirectory pinned to the config dir and an explicit HOME (system
-// units do not inherit one), then daemon-reload + enable --now. Works over
-// ssh: no TTY, no prompts. `hangar service uninstall` reverses it cleanly.
+// Writes a SYSTEM unit (/etc/systemd/system/hangar.service by default) that
+// runs as the dedicated, unprivileged hangar user. The state directory and
+// config are provisioned 0700/0600 and owned by that user; the binary and
+// unit stay root-owned. A unit always carries the hardening flags release
+// installs promise (REL-14).
+//
+// It is the ONE unit renderer: install.sh calls it instead of writing its
+// own heredoc, so the two entry points cannot drift. `hangar service
+// uninstall` reverses it cleanly.
 //
 // The unit name derives from the file name, so a custom --unit-path
 // /etc/systemd/system/hangar-test.service manages an independent instance
 // (handy for running more than one hangar, and for testing).
 
-// defaultUnitPath is where the managed unit lives.
-const defaultUnitPath = "/etc/systemd/system/hangar.service"
+const (
+	// defaultUnitPath is where the managed unit lives.
+	defaultUnitPath = "/etc/systemd/system/hangar.service"
+	// serviceUser/serviceGroup run the unit. Dedicated on purpose: no root,
+	// no login shell, home = the state directory.
+	serviceUser  = "hangar"
+	serviceGroup = "hangar"
+	// defaultServicePort is the bind a fresh install writes.
+	defaultServicePort = "8080"
+)
+
+// unitSpec is everything renderUnit needs. It is a struct so tests and
+// future flags do not have to keep a seven-argument signature in sync.
+type unitSpec struct {
+	Bin            string
+	ConfigPath     string
+	User           string
+	Group          string
+	Home           string
+	WorkDir        string
+	ReadWritePaths []string
+}
 
 func cmdService(args []string) error {
 	if len(args) == 0 {
@@ -49,12 +77,15 @@ func serviceInstall(args []string) error {
 	configPath := fs.String("config", "config.yaml", "path to config.yaml the service runs with")
 	execPath := fs.String("exec", "", "hangar binary the service runs (default: this one)")
 	unitPath := fs.String("unit-path", defaultUnitPath, "unit file to write")
-	force := fs.Bool("force", false, "overwrite an existing unit")
+	force := fs.Bool("force", false, "replace an existing unit (the old one is backed up first)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("usage: hangar service install [--config path] [--force] [--unit-path path] [--exec path]")
+		return errors.New("usage: hangar service install [--config path] [--exec path] [--unit-path path] [--force]")
+	}
+	if os.Geteuid() != 0 {
+		return reexecSudo(append([]string{"service", "install"}, args...)...)
 	}
 	if err := requireSystemd(); err != nil {
 		return err
@@ -68,17 +99,68 @@ func serviceInstall(args []string) error {
 	if err != nil {
 		return fmt.Errorf("resolve config path: %w", err)
 	}
-	if _, err := os.Stat(cfgAbs); errors.Is(err, os.ErrNotExist) {
-		// Not fatal: serve bootstraps a default config on first start. Say
-		// so, the operator may have mistyped the path.
-		fmt.Printf("note: %s does not exist yet — serve will create it with defaults on first start\n", cfgAbs)
-	}
-	home, err := homeDir()
-	if err != nil {
+	if err := validateServicePaths(cfgAbs); err != nil {
 		return err
 	}
 
-	if err := writeUnit(*unitPath, bin, cfgAbs, home, *force); err != nil {
+	stateDir := filepath.Dir(cfgAbs)
+	_, statErr := os.Stat(cfgAbs)
+	cfgCreated := errors.Is(statErr, os.ErrNotExist)
+	if !cfgCreated && statErr != nil {
+		return fmt.Errorf("read config %s: %w", cfgAbs, statErr)
+	}
+	createdDir := false
+	if fi, err := os.Stat(stateDir); errors.Is(err, os.ErrNotExist) {
+		createdDir = true
+	} else if err != nil {
+		return fmt.Errorf("stat %s: %w", stateDir, err)
+	} else if !fi.IsDir() {
+		return fmt.Errorf("%s exists but is not a directory", stateDir)
+	}
+
+	// Plan before any change, so a FORCE rerun is announced rather than
+	// discovered from git history.
+	fmt.Println("plan:")
+	fmt.Printf("  binary       %s (root-owned)\n", bin)
+	if cfgCreated {
+		fmt.Printf("  config       %s (created, %s:%s, 0600)\n", cfgAbs, serviceUser, serviceGroup)
+	} else {
+		fmt.Printf("  config       %s (preserved — YAML is never rewritten by service install)\n", cfgAbs)
+	}
+	if createdDir {
+		fmt.Printf("  state dir    %s (created, %s:%s, 0700)\n", stateDir, serviceUser, serviceGroup)
+	} else {
+		fmt.Printf("  state dir    %s (preserved, ownership not changed)\n", stateDir)
+	}
+	fmt.Printf("  runs as      %s:%s\n", serviceUser, serviceGroup)
+
+	uid, gid, err := ensureServiceAccount(stateDir)
+	if err != nil {
+		return err
+	}
+	if createdDir {
+		if _, err := ensureStateDir(stateDir, uid, gid); err != nil {
+			return err
+		}
+	}
+	if cfgCreated {
+		if err := writeDefaultConfig(cfgAbs, serviceBind(), uid, gid); err != nil {
+			return err
+		}
+	} else if err := checkExistingConfig(cfgAbs, uid, gid); err != nil {
+		return err
+	}
+
+	// The config decides which extra directories the service must write
+	// (usage database, auth files). ProtectSystem=strict makes everything
+	// else read-only.
+	cfg, cfgErr := config.LoadOrDefault(cfgAbs)
+	if cfgErr != nil {
+		return fmt.Errorf("read config %s: %w", cfgAbs, cfgErr)
+	}
+	rw := writablePaths(stateDir, cfg)
+
+	if err := writeUnit(*unitPath, unitSpecFor(bin, cfgAbs, rw), *force); err != nil {
 		return err
 	}
 
@@ -86,28 +168,285 @@ func serviceInstall(args []string) error {
 	if err := systemctl("daemon-reload"); err != nil {
 		return err
 	}
-	if err := systemctl("enable", "--now", name); err != nil {
-		return err
+	if systemctlIsActive(name) {
+		if err := systemctl("restart", name); err != nil {
+			return err
+		}
+		fmt.Printf("  service      %s restarted on the installed binary\n", name)
+	} else {
+		if err := systemctl("enable", "--now", name); err != nil {
+			return err
+		}
+		fmt.Printf("  service      %s enabled and started\n", name)
 	}
-	fmt.Printf("service %s enabled and started\n", name)
 	printServicePointers(name, cfgAbs)
 	return nil
 }
 
-// writeUnit renders and writes the unit file, refusing to clobber an
-// existing one unless force is set.
-func writeUnit(unitPath, bin, configPath, home string, force bool) error {
-	if _, err := os.Stat(unitPath); err == nil && !force {
-		return fmt.Errorf("unit already exists at %s (pass --force to overwrite)", unitPath)
+// serviceBind is the bind a fresh default config gets. install.sh passes
+// HANGAR_PORT so a nondefault port lands in the file the unit actually
+// reads (REL-20).
+func serviceBind() string {
+	if b := strings.TrimSpace(os.Getenv("HANGAR_BIND")); b != "" {
+		return b
 	}
-	unit := renderUnit(bin, configPath, home)
+	port := strings.TrimSpace(os.Getenv("HANGAR_PORT"))
+	if port == "" {
+		port = defaultServicePort
+	}
+	if strings.Contains(port, ":") {
+		return port
+	}
+	return net.JoinHostPort("127.0.0.1", port)
+}
+
+// writablePaths lists the directories the unit may write. The config dir
+// always qualifies; data_dir is resolved the way serve resolves it.
+func writablePaths(stateDir string, cfg *config.Config) []string {
+	paths := []string{stateDir}
+	if cfg != nil && cfg.DataDir != "" {
+		dataDir := cfg.DataDir
+		if !filepath.IsAbs(dataDir) {
+			dataDir = filepath.Join(stateDir, dataDir)
+		}
+		if !samePath(dataDir, stateDir) && !strings.HasPrefix(dataDir, stateDir+string(os.PathSeparator)) {
+			paths = append(paths, dataDir)
+		}
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		p = filepath.Clean(p)
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func samePath(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }
+
+// validateServicePaths rejects layouts the hardened unit cannot serve:
+// ProtectHome=yes hides every home directory, and a group/world-writable
+// state dir is not private.
+func validateServicePaths(configPath string) error {
+	stateDir := filepath.Dir(configPath)
+	if underHome(stateDir) {
+		return fmt.Errorf("config path %s is under a home directory; the unit sets ProtectHome=yes, so move it to a system path such as /var/lib/hangar/config.yaml", configPath)
+	}
+	if fi, err := os.Stat(stateDir); err == nil {
+		if fi.Mode().Perm()&0o022 != 0 {
+			return fmt.Errorf("state dir %s is writable by other users (mode %04o); choose a private path or chmod 0700 it before installing", stateDir, fi.Mode().Perm())
+		}
+	}
+	return nil
+}
+
+func underHome(p string) bool {
+	p = filepath.Clean(p)
+	for _, root := range []string{"/root", "/home", "/Users", "/var/home"} {
+		if p == root || strings.HasPrefix(p, root+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureServiceAccount creates the system user/group when missing and
+// returns their numeric ids. home is the state directory the unit uses.
+func ensureServiceAccount(home string) (int, int, error) {
+	if u, err := user.Lookup(serviceUser); err == nil {
+		uid, _ := strconv.Atoi(u.Uid)
+		gid, _ := strconv.Atoi(u.Gid)
+		// The unit names Group=hangar, so prefer that group's numeric id
+		// over the user's primary group when they differ.
+		if g, gerr := user.LookupGroup(serviceGroup); gerr == nil {
+			if id, err := strconv.Atoi(g.Gid); err == nil {
+				gid = id
+			}
+		}
+		return uid, gid, nil
+	}
+	if _, err := exec.LookPath("useradd"); err != nil {
+		return 0, 0, errors.New("the hangar service user is missing and useradd is not installed; create a system user hangar and retry")
+	}
+	// Ensure the group exists first (some distros ship useradd without
+	// --user-group semantics for system accounts).
+	if _, err := user.LookupGroup(serviceGroup); err != nil {
+		if gadd, err := exec.LookPath("groupadd"); err == nil {
+			if out, err := exec.Command(gadd, "--system", serviceGroup).CombinedOutput(); err != nil {
+				return 0, 0, fmt.Errorf("create group %s: %v (%s)", serviceGroup, err, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	out, err := exec.Command("useradd",
+		"--system", "--no-create-home",
+		"--home-dir", home,
+		"--shell", "/usr/sbin/nologin",
+		"--gid", serviceGroup, serviceUser).CombinedOutput()
+	if err != nil {
+		return 0, 0, fmt.Errorf("create user %s: %v (%s)", serviceUser, err, strings.TrimSpace(string(out)))
+	}
+	u, err := user.Lookup(serviceUser)
+	if err != nil {
+		return 0, 0, fmt.Errorf("look up the new %s user: %w", serviceUser, err)
+	}
+	uid, _ := strconv.Atoi(u.Uid)
+	gid, _ := strconv.Atoi(u.Gid)
+	if g, gerr := user.LookupGroup(serviceGroup); gerr == nil {
+		if id, err := strconv.Atoi(g.Gid); err == nil {
+			gid = id
+		}
+	}
+	return uid, gid, nil
+}
+
+// ensureStateDir creates the state directory 0700 owned by the service
+// user. Existing directories are never chowned recursively (or at all) —
+// only a directory this call created is touched.
+func ensureStateDir(dir string, uid, gid int) (bool, error) {
+	if fi, err := os.Stat(dir); err == nil {
+		if !fi.IsDir() {
+			return false, fmt.Errorf("%s exists but is not a directory", dir)
+		}
+		return false, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("stat %s: %w", dir, err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, fmt.Errorf("create state dir %s: %w", dir, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return false, fmt.Errorf("chmod %s: %w", dir, err)
+	}
+	if err := os.Chown(dir, uid, gid); err != nil {
+		return false, fmt.Errorf("chown %s to %s:%s: %w", dir, serviceUser, serviceGroup, err)
+	}
+	return true, nil
+}
+
+// writeDefaultConfig seeds a fresh config with the loopback bind. O_EXCL so
+// a race can never truncate an operator's file.
+func writeDefaultConfig(path, bind string, uid, gid int) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create config %s: %w", path, err)
+	}
+	body := fmt.Sprintf("server:\n  bind: %q\n", bind)
+	if _, err := f.WriteString(body); err != nil {
+		f.Close()
+		return fmt.Errorf("write config %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close config %s: %w", path, err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("chmod %s: %w", path, err)
+	}
+	if err := os.Chown(path, uid, gid); err != nil {
+		return fmt.Errorf("chown %s to %s:%s: %w", path, serviceUser, serviceGroup, err)
+	}
+	return nil
+}
+
+// checkExistingConfig refuses to start a unit that cannot read its config.
+// It never changes ownership: an existing tree belongs to its operator.
+func checkExistingConfig(path string, uid, gid int) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("read config %s: %w", path, err)
+	}
+	mode := fi.Mode().Perm()
+	owner, ownerKnown := fileOwnerUID(fi)
+	group, groupKnown := fileGroupGID(fi)
+	readable := mode&0o004 != 0 ||
+		(ownerKnown && owner == uid && mode&0o400 != 0) ||
+		(groupKnown && group == gid && mode&0o040 != 0)
+	if !readable {
+		return fmt.Errorf("%s is not readable by %s (mode %04o, owner uid %d); run: chown %s:%s %s && chmod 0600 %s",
+			path, serviceUser, mode, owner, serviceUser, serviceGroup, path, path)
+	}
+	if mode&0o077 != 0 {
+		fmt.Printf("warning: %s is readable by other users (mode %04o); chmod 0600 %s\n", path, mode, path)
+	}
+	return nil
+}
+
+// fileOwnerUID reads the numeric owner from stat data where the platform
+// exposes it (Linux and the BSDs).
+func fileOwnerUID(fi os.FileInfo) (int, bool) {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return int(st.Uid), true
+	}
+	return 0, false
+}
+
+// fileGroupGID reads the numeric group from stat data where the platform
+// exposes it. A root-owned 0640 root:hangar config is readable by the
+// service through its group and must be accepted.
+func fileGroupGID(fi os.FileInfo) (int, bool) {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return int(st.Gid), true
+	}
+	return 0, false
+}
+
+// writeUnit renders and writes the unit file. With force it backs up the
+// existing file first and prints both paths; without force an existing
+// unit is left untouched but the command still succeeds (a rerun must be
+// able to refresh the binary without rewriting the unit).
+func writeUnit(unitPath string, spec unitSpec, force bool) error {
+	existing, err := os.ReadFile(unitPath)
+	switch {
+	case err == nil:
+		if !force {
+			fmt.Printf("  unit         %s (preserved; pass --force to replace)\n", unitPath)
+			return nil
+		}
+		backup := fmt.Sprintf("%s.bak-%d", unitPath, time.Now().Unix())
+		if err := os.WriteFile(backup, existing, 0o600); err != nil {
+			return fmt.Errorf("back up the existing unit to %s: %w", backup, err)
+		}
+		fmt.Printf("  unit         %s (replaced; backup at %s)\n", unitPath, backup)
+	case errors.Is(err, os.ErrNotExist):
+		fmt.Printf("  unit         %s (created)\n", unitPath)
+	default:
+		return fmt.Errorf("read existing unit %s: %w", unitPath, err)
+	}
+	unit := renderUnit(spec)
 	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
 		return fmt.Errorf("create unit dir: %w", err)
 	}
-	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(unitPath), ".hangar-unit-*")
+	if err != nil {
+		return fmt.Errorf("create unit temp file: %w", err)
+	}
+	name := tmp.Name()
+	defer func() {
+		if name != "" {
+			_ = os.Remove(name)
+		}
+	}()
+	if _, err := tmp.WriteString(unit); err != nil {
+		tmp.Close()
 		return fmt.Errorf("write unit: %w", err)
 	}
-	fmt.Printf("wrote %s\n", unitPath)
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return fmt.Errorf("chmod unit: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("sync unit: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close unit: %w", err)
+	}
+	if err := os.Rename(name, unitPath); err != nil {
+		return fmt.Errorf("install unit %s: %w", unitPath, err)
+	}
+	name = ""
 	return nil
 }
 
@@ -119,6 +458,9 @@ func serviceUninstall(args []string) error {
 	}
 	if fs.NArg() != 0 {
 		return errors.New("usage: hangar service uninstall [--unit-path path]")
+	}
+	if os.Geteuid() != 0 {
+		return reexecSudo(append([]string{"service", "uninstall"}, args...)...)
 	}
 	if err := requireSystemd(); err != nil {
 		return err
@@ -142,10 +484,24 @@ func serviceUninstall(args []string) error {
 	return nil
 }
 
-// renderUnit builds the system unit. User-agnostic by design: no User=
-// line, explicit HOME, working directory on the config so relative
-// data_dir/auth files land next to it.
-func renderUnit(bin, configPath, home string) string {
+// unitSpecFor builds the render spec for a config path.
+func unitSpecFor(bin, configPath string, readWrite []string) unitSpec {
+	return unitSpec{
+		Bin:            bin,
+		ConfigPath:     configPath,
+		User:           serviceUser,
+		Group:          serviceGroup,
+		Home:           filepath.Dir(configPath),
+		WorkDir:        filepath.Dir(configPath),
+		ReadWritePaths: readWrite,
+	}
+}
+
+// renderUnit builds the hardened system unit. The service runs as a
+// dedicated unprivileged user with no new privileges, a private /tmp, a
+// read-only filesystem except its state dirs, no home access and an empty
+// capability bounding set.
+func renderUnit(spec unitSpec) string {
 	var b strings.Builder
 	b.WriteString("# Managed by `hangar service install` — edits survive until the next --force install.\n")
 	b.WriteString("[Unit]\n")
@@ -155,14 +511,28 @@ func renderUnit(bin, configPath, home string) string {
 	b.WriteString("Wants=network-online.target\n\n")
 	b.WriteString("[Service]\n")
 	b.WriteString("Type=simple\n")
-	fmt.Fprintf(&b, "ExecStart=%s serve --config %s\n", systemdQuote(bin), systemdQuote(configPath))
-	fmt.Fprintf(&b, "WorkingDirectory=%s\n", systemdEscape(filepath.Dir(configPath)))
-	fmt.Fprintf(&b, "Environment=HOME=%s\n", home)
+	fmt.Fprintf(&b, "User=%s\n", spec.User)
+	fmt.Fprintf(&b, "Group=%s\n", spec.Group)
+	fmt.Fprintf(&b, "ExecStart=%s serve --config %s\n", systemdQuote(spec.Bin), systemdQuote(spec.ConfigPath))
+	fmt.Fprintf(&b, "WorkingDirectory=%s\n", systemdEscape(spec.WorkDir))
+	fmt.Fprintf(&b, "Environment=HOME=%s\n", systemdEscape(spec.Home))
 	b.WriteString("Restart=on-failure\n")
 	b.WriteString("RestartSec=5s\n")
-	b.WriteString("# config.yaml (0600) and account credentials live under the working dir\n")
-	b.WriteString("UMask=0077\n\n")
-	b.WriteString("[Install]\n")
+	b.WriteString("UMask=0077\n")
+	b.WriteString("NoNewPrivileges=yes\n")
+	b.WriteString("PrivateTmp=yes\n")
+	b.WriteString("ProtectSystem=strict\n")
+	b.WriteString("ProtectHome=yes\n")
+	b.WriteString("CapabilityBoundingSet=\n")
+	b.WriteString("AmbientCapabilities=\n")
+	if len(spec.ReadWritePaths) > 0 {
+		escaped := make([]string, 0, len(spec.ReadWritePaths))
+		for _, p := range spec.ReadWritePaths {
+			escaped = append(escaped, systemdEscape(p))
+		}
+		fmt.Fprintf(&b, "ReadWritePaths=%s\n", strings.Join(escaped, " "))
+	}
+	b.WriteString("\n[Install]\n")
 	b.WriteString("WantedBy=multi-user.target\n")
 	return b.String()
 }
@@ -205,17 +575,6 @@ func resolveExec(execPath string) (string, error) {
 	return filepath.Clean(abs), nil
 }
 
-// homeDir mirrors what a login session would give the service.
-func homeDir() (string, error) {
-	if h := os.Getenv("HOME"); h != "" {
-		return h, nil
-	}
-	if h, err := os.UserHomeDir(); err == nil && h != "" {
-		return h, nil
-	}
-	return "", errors.New("could not determine HOME (set it in your shell and retry)")
-}
-
 // requireSystemd fails fast with a clear message on non-systemd boxes
 // (containers, macOS dev machines).
 func requireSystemd() error {
@@ -227,18 +586,38 @@ func requireSystemd() error {
 
 // systemctl runs systemctl and turns failures into descriptive errors.
 func systemctl(args ...string) error {
-	cmd := exec.Command("systemctl", args...)
-	var out bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return systemctlContext(ctx, args...)
+}
+
+// systemctlContext is systemctl with a caller-supplied budget (update bounds
+// the restart to 30s so a wedged unit cannot hang the whole command).
+func systemctlContext(ctx context.Context, args ...string) error {
+	cmd := exec.CommandContext(ctx, "systemctl", args...)
+	var out strings.Builder
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
 		detail := strings.TrimSpace(out.String())
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("systemctl %s: timed out", strings.Join(args, " "))
+		}
 		if detail != "" {
 			return fmt.Errorf("systemctl %s: %s", strings.Join(args, " "), detail)
 		}
 		return fmt.Errorf("systemctl %s: %w", strings.Join(args, " "), err)
 	}
 	return nil
+}
+
+// systemctlIsActive asks systemd whether the unit is running; false covers
+// "unknown unit" and non-systemd hosts alike.
+func systemctlIsActive(name string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", name)
+	return cmd.Run() == nil
 }
 
 // printServicePointers tells the operator where to look next: status,

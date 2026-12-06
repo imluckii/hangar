@@ -65,7 +65,7 @@ func reexecSudo(args ...string) error {
 		return errors.New("this needs root (swapping the binary and managing the service) — re-run as root or install sudo")
 	}
 	cmd := exec.Command(sudo,
-		append([]string{"--preserve-env=HANGAR_REPO,HANGAR_API,HANGAR_UNIT,HANGAR_HEALTH_URL,GITHUB_TOKEN", self}, args...)...)
+		append([]string{"--preserve-env=HANGAR_REPO,HANGAR_API,HANGAR_UNIT,HANGAR_HEALTH_URL,HANGAR_PORT,HANGAR_BIND,GITHUB_TOKEN", self}, args...)...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -216,7 +216,7 @@ func healthURL(unitContent string) string {
 
 // healthURLFromBind turns a listen address into a dialable /health URL.
 // Wildcard hosts are dialed on loopback — the health check is local by
-// definition.
+// definition. IPv6 literals are bracketed through net.JoinHostPort.
 func healthURLFromBind(bind string) string {
 	host, port, err := splitHostPort(bind)
 	if err != nil {
@@ -226,7 +226,7 @@ func healthURLFromBind(bind string) string {
 	case "", "0.0.0.0", "::", "::0":
 		host = "127.0.0.1"
 	}
-	return "http://" + host + ":" + port + "/health"
+	return "http://" + net.JoinHostPort(host, port) + "/health"
 }
 
 // installBinary swaps a new binary in atomically: write a sibling temp
@@ -266,16 +266,44 @@ func installBinary(dst string, data []byte) error {
 }
 
 // backupBinary copies dst next to itself (".hangar-prev") so a failed
-// update can restore it. Returns the backup path.
+// update can restore it. The copy is staged in the same directory and
+// renamed, so a crash never leaves a half-written backup behind. Returns
+// the backup path.
 func backupBinary(dst string) (string, error) {
 	data, err := os.ReadFile(dst)
 	if err != nil {
-		return "", fmt.Errorf("read the current binary: %w", err)
+		return "", fmt.Errorf("read the current binary %s: %w", dst, err)
 	}
 	bak := dst + ".hangar-prev"
-	if err := os.WriteFile(bak, data, 0o755); err != nil {
-		return "", fmt.Errorf("write backup %s: %w", bak, err)
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".hangar-prev-*")
+	if err != nil {
+		return "", fmt.Errorf("create backup next to %s: %w", dst, err)
 	}
+	name := tmp.Name()
+	defer func() {
+		if name != "" {
+			_ = os.Remove(name)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return "", fmt.Errorf("write backup %s: %w", name, err)
+	}
+	if err := tmp.Chmod(0o755); err != nil {
+		tmp.Close()
+		return "", fmt.Errorf("chmod backup %s: %w", name, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return "", fmt.Errorf("sync backup %s: %w", name, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("close backup %s: %w", name, err)
+	}
+	if err := os.Rename(name, bak); err != nil {
+		return "", fmt.Errorf("install backup %s: %w", bak, err)
+	}
+	name = ""
 	return bak, nil
 }
 
