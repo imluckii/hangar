@@ -1,0 +1,424 @@
+package pool
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/imluckii/hangar/internal/config"
+	"github.com/imluckii/hangar/internal/provider"
+)
+
+var cooldownEpoch = time.Unix(1_760_000_000, 0).UTC()
+
+// windowErr is a spent quota window that names its reset (codex
+// usage_limit_reached with resets_at).
+func windowErr(reset time.Time) error {
+	return &provider.StatusError{
+		Code: http.StatusTooManyRequests,
+		Body: fmt.Sprintf(`{"error":{"type":"usage_limit_reached","resets_at":%d}}`, reset.Unix()),
+	}
+}
+
+// codexHeaderErr is a spent quota window carrying only reset headers.
+func codexHeaderErr(reset time.Time) error {
+	return &provider.StatusError{
+		Code:    http.StatusTooManyRequests,
+		Body:    `{"error":{"type":"usage_limit_reached"}}`,
+		Headers: http.Header{"X-Codex-Primary-Reset-At": {strconv.FormatInt(reset.Unix(), 10)}},
+	}
+}
+
+// generic429 carries no reset and no recognizable marker.
+func generic429() error {
+	return &provider.StatusError{Code: http.StatusTooManyRequests, Body: `{"error":{"message":"slow down"}}`}
+}
+
+// captureLogs swaps the pool logger for a DEBUG handler writing to a buffer.
+func captureLogs(f *fixture) *bytes.Buffer {
+	var buf bytes.Buffer
+	f.pool.logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return &buf
+}
+
+func benchOf(t *testing.T, f *fixture, id string) bench {
+	t.Helper()
+	f.pool.mu.Lock()
+	defer f.pool.mu.Unlock()
+	b, ok := f.pool.cooldown[id]
+	if !ok {
+		t.Fatalf("account %q is not benched", id)
+	}
+	return b
+}
+
+func TestCooldownWindowUsesAdvertisedReset(t *testing.T) {
+	f := newFixture(t, nil)
+	now := f.fakeClock(cooldownEpoch)
+	reset := cooldownEpoch.Add(2 * time.Hour)
+
+	f.pool.Report("a", windowErr(reset))
+	if got := benchOf(t, f, "a").until; !got.Equal(reset) {
+		t.Fatalf("bench until = %v, want the advertised reset %v", got, reset)
+	}
+	if pick, err := f.pool.Pick("m", "", nil); err != nil || pick.Account.ID != "b" {
+		t.Fatalf("pick = %+v err = %v, want b", pick, err)
+	}
+
+	// One minute before the reset the account is still cooling.
+	*now = reset.Add(-time.Minute)
+	if pick, err := f.pool.Pick("m", "", nil); err != nil || pick.Account.ID != "b" {
+		t.Fatalf("before reset: pick = %+v err = %v", pick, err)
+	}
+	// After it, fill-first returns to a and the bench is gone.
+	*now = reset.Add(time.Second)
+	if pick, err := f.pool.Pick("m", "", nil); err != nil || pick.Account.ID != "a" {
+		t.Fatalf("after reset: pick = %+v err = %v", pick, err)
+	}
+	f.pool.mu.Lock()
+	_, cooled := f.pool.cooldown["a"]
+	f.pool.mu.Unlock()
+	if cooled {
+		t.Fatal("expired bench survived the pick")
+	}
+}
+
+func TestCooldownCodexResetHeader(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(cooldownEpoch)
+	reset := cooldownEpoch.Add(45 * time.Minute)
+
+	f.pool.Report("a", codexHeaderErr(reset))
+	if got := benchOf(t, f, "a").until; !got.Equal(reset) {
+		t.Fatalf("bench until = %v, want %v", got, reset)
+	}
+}
+
+func TestCooldownThrottleUsesRetryAfter(t *testing.T) {
+	f := newFixture(t, nil) // configured fallback is one hour
+	f.fakeClock(cooldownEpoch)
+
+	f.pool.Report("a", throttleErr(90*time.Second))
+	if got, want := benchOf(t, f, "a").until, cooldownEpoch.Add(90*time.Second); !got.Equal(want) {
+		t.Fatalf("throttle bench until = %v, want %v", got, want)
+	}
+	if pick, _ := f.pool.Pick("m", "", nil); pick.Account.ID != "b" {
+		t.Fatalf("pick = %q, want b", pick.Account.ID)
+	}
+	// The operator reason stays bounded but names the status class.
+	for _, st := range f.pool.Statuses() {
+		if st.ID == "a" && !strings.Contains(st.Reason, "429") {
+			t.Fatalf("cooldown reason = %q, want 429", st.Reason)
+		}
+	}
+}
+
+func TestCooldownZai1308UsesConfiguredFallback(t *testing.T) {
+	f := newFixture(t, nil) // configured fallback is one hour
+	f.fakeClock(cooldownEpoch)
+
+	// A spent z.ai window that names no reset cannot shorten the bench.
+	f.pool.Report("a", &provider.StatusError{
+		Code: http.StatusTooManyRequests,
+		Body: `{"error":{"code":"1308","message":"Usage limit reached for glm-5.4"}}`,
+	})
+	if got, want := benchOf(t, f, "a").until, cooldownEpoch.Add(time.Hour); !got.Equal(want) {
+		t.Fatalf("1308 bench until = %v, want %v", got, want)
+	}
+}
+
+func TestCooldownThrottleWithoutHintIsThirtySeconds(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(cooldownEpoch)
+
+	// z.ai 1302 with no reset head: the 30s throttle default, not the
+	// configured hour (F-02).
+	f.pool.Report("a", throttleErr())
+	if got, want := benchOf(t, f, "a").until, cooldownEpoch.Add(30*time.Second); !got.Equal(want) {
+		t.Fatalf("no-hint throttle bench until = %v, want 30s", got)
+	}
+}
+
+func TestCooldownGenericUsesConfiguredFallback(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(cooldownEpoch)
+
+	f.pool.Report("a", generic429())
+	if got, want := benchOf(t, f, "a").until, cooldownEpoch.Add(time.Hour); !got.Equal(want) {
+		t.Fatalf("generic bench until = %v, want configured fallback %v", got, want)
+	}
+}
+
+// A zero-valued cooldown means the documented default (five minutes), not
+// the old one-minute fallback (F-14).
+func TestCooldownZeroFallsBackToFiveMinutes(t *testing.T) {
+	until, _ := cooldownFor(&config.Config{}, provider.ClassQuota, generic429(), cooldownEpoch)
+	if got := until.Sub(cooldownEpoch); got != 5*time.Minute {
+		t.Fatalf("zero-cooldown bench = %v, want 5m", got)
+	}
+	authUntil, _ := cooldownFor(&config.Config{}, provider.ClassAuth, errors.New("invalid_grant"), cooldownEpoch)
+	if got := authUntil.Sub(cooldownEpoch); got != 5*time.Minute {
+		t.Fatalf("zero-cooldown auth bench = %v, want 5m", got)
+	}
+}
+
+func TestCooldownNeverShortensALongerBench(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(cooldownEpoch)
+	reset := cooldownEpoch.Add(2 * time.Hour)
+
+	f.pool.Report("a", windowErr(reset))
+	f.pool.Report("a", throttleErr(30*time.Second)) // a concurrent shorter failure
+	if got := benchOf(t, f, "a").until; !got.Equal(reset) {
+		t.Fatalf("shorter failure shortened the bench to %v, want %v", got, reset)
+	}
+}
+
+func TestCooldownExpiryLogsWarmOnce(t *testing.T) {
+	f := newFixture(t, nil)
+	now := f.fakeClock(cooldownEpoch)
+	logs := captureLogs(f)
+
+	f.pool.Report("a", windowErr(cooldownEpoch.Add(30*time.Second)))
+	*now = cooldownEpoch.Add(31 * time.Second)
+
+	f.pool.Statuses()
+	if got := strings.Count(logs.String(), "msg="+accountWarmEvent); got != 1 {
+		t.Fatalf("warm events = %d, want 1\n%s", got, logs.String())
+	}
+	if !strings.Contains(logs.String(), "outcome=expired") {
+		t.Fatalf("warm event missing outcome=expired: %s", logs.String())
+	}
+	// A second read cannot repeat the event.
+	f.pool.Statuses()
+	if got := strings.Count(logs.String(), "msg="+accountWarmEvent); got != 1 {
+		t.Fatalf("warm events after second read = %d, want 1", got)
+	}
+}
+
+func TestClearCooldownLogsClearedOnce(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(cooldownEpoch)
+	logs := captureLogs(f)
+
+	f.pool.Report("a", windowErr(cooldownEpoch.Add(time.Hour)))
+	if !f.pool.ClearCooldown("a") {
+		t.Fatal("ClearCooldown reported no bench")
+	}
+	if got := strings.Count(logs.String(), "msg="+accountWarmEvent); got != 1 {
+		t.Fatalf("warm events = %d, want 1\n%s", got, logs.String())
+	}
+	if !strings.Contains(logs.String(), "outcome=cleared") {
+		t.Fatalf("warm event missing outcome=cleared: %s", logs.String())
+	}
+	if f.pool.ClearCooldown("a") {
+		t.Fatal("second clear reported a bench")
+	}
+
+	// Clearing an already-expired bench must report expiry, not a second
+	// clear event.
+	logs.Reset()
+	f.pool.Report("b", windowErr(cooldownEpoch.Add(time.Second)))
+	f.pool.clock = func() time.Time { return cooldownEpoch.Add(2 * time.Second) }
+	if f.pool.ClearCooldown("b") {
+		t.Fatal("expired bench reported as live")
+	}
+	if got := strings.Count(logs.String(), "msg="+accountWarmEvent); got != 1 {
+		t.Fatalf("warm events = %d, want 1\n%s", got, logs.String())
+	}
+	if !strings.Contains(logs.String(), "outcome=expired") {
+		t.Fatalf("expired clear logged the wrong outcome: %s", logs.String())
+	}
+}
+
+func TestAccountCoolingIsWarnThenDebug(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(cooldownEpoch)
+	logs := captureLogs(f)
+
+	f.pool.Report("a", windowErr(cooldownEpoch.Add(time.Hour)))
+	f.pool.Report("a", windowErr(cooldownEpoch.Add(2*time.Hour))) // extension
+
+	if got := strings.Count(logs.String(), "level=WARN msg="+accountCoolingEvent); got != 1 {
+		t.Fatalf("WARN cooling events = %d, want 1\n%s", got, logs.String())
+	}
+	if got := strings.Count(logs.String(), "level=DEBUG msg="+accountCoolingEvent); got != 1 {
+		t.Fatalf("DEBUG cooling events = %d, want 1\n%s", got, logs.String())
+	}
+	if !strings.Contains(logs.String(), "cooldown_ms=") {
+		t.Fatalf("cooling event missing cooldown_ms: %s", logs.String())
+	}
+}
+
+func TestAllCandidatesCoolingWarnsOncePerMinute(t *testing.T) {
+	f := newFixture(t, nil)
+	now := f.fakeClock(cooldownEpoch)
+	logs := captureLogs(f)
+
+	for _, id := range []string{"a", "b", "c"} {
+		f.pool.Report(id, windowErr(cooldownEpoch.Add(time.Hour)))
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := f.pool.Pick("m", "", nil); err == nil {
+			t.Fatal("all-cooling pick succeeded")
+		}
+	}
+	if got := strings.Count(logs.String(), "msg="+allCoolingEvent); got != 1 {
+		t.Fatalf("all-cooling events = %d, want 1\n%s", got, logs.String())
+	}
+	*now = cooldownEpoch.Add(61 * time.Second)
+	if _, err := f.pool.Pick("m", "", nil); err == nil {
+		t.Fatal("all-cooling pick succeeded")
+	}
+	if got := strings.Count(logs.String(), "msg="+allCoolingEvent); got != 2 {
+		t.Fatalf("all-cooling events after a minute = %d, want 2", got)
+	}
+}
+
+func TestCoolingErrorReportsEarliestReset(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(cooldownEpoch)
+	soon := cooldownEpoch.Add(90 * time.Second)
+
+	f.pool.Report("a", windowErr(cooldownEpoch.Add(time.Hour)))
+	f.pool.Report("b", windowErr(cooldownEpoch.Add(2*time.Hour)))
+	f.pool.Report("c", throttleErr(90*time.Second))
+
+	_, err := f.pool.Pick("m", "", nil)
+	var cooling *CoolingError
+	if !errors.As(err, &cooling) {
+		t.Fatalf("err = %v, want *CoolingError", err)
+	}
+	if !cooling.RetryAt.Equal(soon) {
+		t.Fatalf("RetryAt = %v, want earliest %v", cooling.RetryAt, soon)
+	}
+	if !cooling.Quota {
+		t.Fatal("mixed cooling must report Quota")
+	}
+}
+
+func TestCoolingErrorAuthOnlyIsNotQuota(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Accounts = cfg.Accounts[:1]
+	})
+	f.fakeClock(cooldownEpoch)
+	f.pool.Report("a", errors.New("oauth refresh: invalid_grant (400)"))
+
+	_, err := f.pool.Pick("m", "", nil)
+	var cooling *CoolingError
+	if !errors.As(err, &cooling) {
+		t.Fatalf("err = %v, want *CoolingError", err)
+	}
+	if cooling.Quota {
+		t.Fatal("auth-only cooling reported Quota")
+	}
+}
+
+func TestAffinityNeverPinsACoolingAccount(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(cooldownEpoch)
+
+	// Bind s1 to a, then cool a: the session must move to b.
+	if _, err := Do(f.pool, context.Background(), "m", "s1", nil, exec); err != nil {
+		t.Fatal(err)
+	}
+	f.pool.Report("a", windowErr(cooldownEpoch.Add(time.Hour)))
+
+	pick, err := f.pool.Pick("m", "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pick.Account.ID != "b" {
+		t.Fatalf("session pinned to cooling account %q", pick.Account.ID)
+	}
+}
+
+func TestAttemptFailuresCarryFixedCodes(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(cooldownEpoch)
+	marker := "body-marker-must-not-leak"
+	f.fake.setErr("a", &provider.StatusError{
+		Code: http.StatusTooManyRequests,
+		Body: `{"error":"` + marker + `"}`,
+	})
+	res, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Attempts) != 1 {
+		t.Fatalf("attempts = %+v", res.Attempts)
+	}
+	att := res.Attempts[0]
+	if att.Error != provider.ErrorCodeUpstreamRejected || strings.Contains(att.Error, marker) {
+		t.Fatalf("attempt error = %q, want the fixed code", att.Error)
+	}
+	if att.Class != "quota" {
+		t.Fatalf("attempt class = %q, want quota", att.Class)
+	}
+	if res.AttemptCount != 2 {
+		t.Fatalf("attempt count = %d, want 2", res.AttemptCount)
+	}
+}
+
+func TestUpstreamAttemptAndFailoverEvents(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(cooldownEpoch)
+	logs := captureLogs(f)
+	f.fake.setErr("a", statusErr(http.StatusInternalServerError))
+
+	res, err := Do(f.pool, WithRequestID(context.Background(), "req_0123456789abcdef0123456789abcdef"), "m", "", nil, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Account.ID != "b" || res.AttemptCount != 2 {
+		t.Fatalf("res = %+v", res)
+	}
+	out := logs.String()
+	if got := strings.Count(out, "msg="+upstreamAttemptEvent); got != 2 {
+		t.Fatalf("upstream_attempt events = %d, want 2\n%s", got, out)
+	}
+	if !strings.Contains(out, "attempt=1") || !strings.Contains(out, "attempt=2") {
+		t.Fatalf("attempt numbers missing:\n%s", out)
+	}
+	if !strings.Contains(out, "class=transient") || !strings.Contains(out, "class=ok") {
+		t.Fatalf("attempt classes missing:\n%s", out)
+	}
+	if !strings.Contains(out, "upstream_status=500") {
+		t.Fatalf("failed attempt missing upstream_status:\n%s", out)
+	}
+	if got := strings.Count(out, "msg="+routingFailoverEvent); got != 1 {
+		t.Fatalf("routing_failover events = %d, want 1\n%s", got, out)
+	}
+	if !strings.Contains(out, "from_account_id=a") || !strings.Contains(out, "to_account_id=b") {
+		t.Fatalf("failover event lacks accounts:\n%s", out)
+	}
+	if !strings.Contains(out, "request_id=req_0123456789abcdef0123456789abcdef") {
+		t.Fatalf("request id missing from pool events:\n%s", out)
+	}
+}
+
+func TestNoFailoverEventOnSameAccountHold(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Failover.HoldThrottle = config.HoldThrottle{Enabled: true, MaxWait: config.Duration(10 * time.Second)}
+	})
+	f.fakeClock(cooldownEpoch)
+	logs := captureLogs(f)
+	f.fake.setErr("a", throttleErr(2*time.Second))
+
+	if _, err := Do(f.pool, context.Background(), "m", "s1", nil, exec); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(logs.String(), "msg="+routingFailoverEvent); got != 0 {
+		t.Fatalf("same-account hold logged routing_failover %d times\n%s", got, logs.String())
+	}
+	if got := strings.Count(logs.String(), "msg="+accountWarmEvent); got != 1 {
+		t.Fatalf("hold success warm events = %d, want 1", got)
+	}
+}

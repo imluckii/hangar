@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -140,6 +141,21 @@ func newFixture(t *testing.T, mutate func(*config.Config, string)) *fixture {
 		fake: fake,
 		dir:  dir,
 	}
+}
+
+// fakeClock pins the pool clock and makes waits instant: sleep advances the
+// clock instead of blocking. It returns the clock so tests can move it.
+func (f *fixture) fakeClock(start time.Time) *time.Time {
+	now := start
+	f.pool.clock = func() time.Time { return now }
+	f.pool.sleep = func(ctx context.Context, d time.Duration) bool {
+		if err := ctx.Err(); err != nil {
+			return false
+		}
+		now = now.Add(d)
+		return true
+	}
+	return &now
 }
 
 // exec is the Do closure used by every routing test: it routes through the
@@ -328,13 +344,33 @@ func TestCooldownSkipsAndRecovers(t *testing.T) {
 	}
 }
 
-func TestAllCoolingServesSoonest(t *testing.T) {
+// An all-cooling pool refuses the request instead of executing on the
+// soonest-to-expire account: another call would only extend the window.
+func TestAllCoolingRefusesWithoutExecuting(t *testing.T) {
 	f := newFixture(t, func(cfg *config.Config, dir string) {
 		cfg.Accounts = cfg.Accounts[:1]
 	})
 	f.pool.Report("a", statusErr(429))
-	if _, err := f.pool.Pick("m", "", nil); err != nil {
-		t.Fatalf("single cooling account must still serve: %v", err)
+
+	_, err := f.pool.Pick("m", "", nil)
+	var cooling *CoolingError
+	if !errors.As(err, &cooling) {
+		t.Fatalf("Pick err = %v, want *CoolingError", err)
+	}
+	if !cooling.Quota || cooling.RetryAt.IsZero() {
+		t.Fatalf("cooling = %+v, want quota cooling with a retry instant", cooling)
+	}
+
+	before := len(f.fake.callLog())
+	res, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
+	if !errors.As(err, &cooling) {
+		t.Fatalf("Do err = %v, want *CoolingError", err)
+	}
+	if res.AttemptCount != 0 || len(res.Attempts) != 0 {
+		t.Fatalf("all-cooling request executed: %+v", res)
+	}
+	if got := len(f.fake.callLog()) - before; got != 0 {
+		t.Fatalf("executed %d times on an all-cooling pool", got)
 	}
 }
 
@@ -602,21 +638,27 @@ func TestDoCancelledContext(t *testing.T) {
 
 // ---- Do: the throttle hold ----
 
-// throttleErr is z.ai's per-minute request cap, the shape the hold waits out.
-func throttleErr() error {
-	return &provider.StatusError{
+// throttleErr is z.ai's per-minute request cap, the shape the hold waits
+// out. A reset sets the Retry-After head the hold uses as its wait.
+func throttleErr(reset ...time.Duration) error {
+	e := &provider.StatusError{
 		Code: http.StatusTooManyRequests,
 		Body: `{"error":{"code":"1302","message":"Rate limit reached for requests"}}`,
 	}
+	if len(reset) > 0 && reset[0] > 0 {
+		e.Headers = http.Header{"Retry-After": {strconv.Itoa(int(reset[0].Seconds()))}}
+	}
+	return e
 }
 
 func TestDoHoldThrottleWaitsOutCap(t *testing.T) {
 	f := newFixture(t, func(cfg *config.Config, dir string) {
 		cfg.Routing.Failover.HoldThrottle = config.HoldThrottle{Enabled: true, MaxWait: config.Duration(10 * time.Second)}
 	})
+	f.fakeClock(time.Unix(1_700_000_000, 0))
 	// The cap trips once and clears: the hold re-runs the same request on
 	// the same account instead of benching it or failing over.
-	f.fake.setErr("a", throttleErr())
+	f.fake.setErr("a", throttleErr(2*time.Second))
 	res, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
 	if err != nil {
 		t.Fatal(err)
@@ -627,21 +669,49 @@ func TestDoHoldThrottleWaitsOutCap(t *testing.T) {
 	if calls := f.fake.callLog(); len(calls) != 2 || calls[0] != "a" || calls[1] != "a" {
 		t.Fatalf("calls = %v, want a held retry on a", calls)
 	}
+	if res.AttemptCount != 2 || len(res.Attempts) != 1 {
+		t.Fatalf("attempts = %d failures = %+v, want 2/1", res.AttemptCount, res.Attempts)
+	}
 	f.pool.mu.Lock()
 	_, cooled := f.pool.cooldown["a"]
 	f.pool.mu.Unlock()
 	if cooled {
-		t.Fatal("throttled account was benched; the hold should have cleared it")
+		t.Fatal("throttled account was left benched; the successful hold should clear it")
 	}
 }
 
-func TestDoHoldThrottleGivesUpAndBenches(t *testing.T) {
+func TestDoHoldThrottleSpendsAttemptBudget(t *testing.T) {
 	f := newFixture(t, func(cfg *config.Config, dir string) {
-		// A cap that outlasts the hold budget: the request is released as
-		// the throttle it is, and routing benches + fails over as before.
-		cfg.Routing.Failover.HoldThrottle = config.HoldThrottle{Enabled: true, MaxWait: config.Duration(700 * time.Millisecond)}
+		cfg.Routing.Failover.HoldThrottle = config.HoldThrottle{Enabled: true, MaxWait: config.Duration(10 * time.Second)}
 	})
-	f.fake.setStickyErr("a", throttleErr())
+	f.fakeClock(time.Unix(1_700_000_000, 0))
+	// A cap that never clears: the hold spends every allowed attempt on
+	// the same account, then routing benches it.
+	f.fake.setStickyErr("a", throttleErr(time.Second))
+	_, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
+	var se *provider.StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusTooManyRequests {
+		t.Fatalf("err = %v, want the throttle", err)
+	}
+	// max_attempts=3: one execution plus two held retries.
+	if calls := f.fake.callLog(); len(calls) != 3 {
+		t.Fatalf("calls = %v, want the attempt budget spent on a", calls)
+	}
+	f.pool.mu.Lock()
+	_, cooled := f.pool.cooldown["a"]
+	f.pool.mu.Unlock()
+	if !cooled {
+		t.Fatal("a spent hold should bench the account like any 429")
+	}
+}
+
+func TestDoHoldSkipsThrottleBeyondBudget(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Failover.HoldThrottle = config.HoldThrottle{Enabled: true, MaxWait: config.Duration(time.Second)}
+	})
+	f.fakeClock(time.Unix(1_700_000_000, 0))
+	// The advertised reset does not fit max_wait: do not hold at all.
+	f.fake.setStickyErr("a", throttleErr(5*time.Minute))
 	res, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
 	if err != nil {
 		t.Fatal(err)
@@ -649,20 +719,28 @@ func TestDoHoldThrottleGivesUpAndBenches(t *testing.T) {
 	if res.Account.ID != "b" {
 		t.Fatalf("served by %q, want failover to b", res.Account.ID)
 	}
-	calls := f.fake.callLog()
-	if len(calls) < 2 || calls[0] != "a" || calls[len(calls)-1] != "b" {
-		t.Fatalf("calls = %v, want held retries on a then b", calls)
+	if calls := f.fake.callLog(); len(calls) != 2 || calls[0] != "a" || calls[1] != "b" {
+		t.Fatalf("calls = %v, want a then b", calls)
 	}
-	for _, c := range calls[:len(calls)-1] {
-		if c != "a" {
-			t.Fatalf("hold gave up early: %v", calls)
-		}
+}
+
+func TestDoHoldThrottleHonorsCancellation(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Failover.HoldThrottle = config.HoldThrottle{Enabled: true, MaxWait: config.Duration(10 * time.Second)}
+	})
+	f.fakeClock(time.Unix(1_700_000_000, 0))
+	f.fake.setStickyErr("a", throttleErr(2*time.Second))
+	ctx, cancel := context.WithCancel(context.Background())
+	f.pool.sleep = func(ctx context.Context, d time.Duration) bool {
+		cancel()
+		return false
 	}
-	f.pool.mu.Lock()
-	_, cooled := f.pool.cooldown["a"]
-	f.pool.mu.Unlock()
-	if !cooled {
-		t.Fatal("a spent hold should bench the account like any 429")
+	_, err := Do(f.pool, ctx, "m", "s1", nil, exec)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if calls := f.fake.callLog(); len(calls) != 1 || calls[0] != "a" {
+		t.Fatalf("calls = %v, want a single attempt", calls)
 	}
 }
 
