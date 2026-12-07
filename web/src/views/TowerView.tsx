@@ -1,101 +1,77 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { MotionNumber, wholeNumber } from "../components/MotionNumber";
 import { api } from "../api/client";
-import type { RequestEvent } from "../api/types";
+import type { Account } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, providerLabel, tailCode } from "../lib/palette";
 import { Dot, Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton, TailCode } from "../components/ui";
-import { displayKeyName } from "../lib/identity";
+import { displayAccountName, displayKeyName } from "../lib/identity";
 import { useScrollFade } from "../useScrollFade";
+import { useOverlayInterval } from "../charts/overlay";
 import { SNAPPY, canAnimate, currentTranslateY, reducedMotion, scrollAtLastPaint, scrollSettled, useFlowPresence } from "../lib/motion";
 import type { FeedLamp } from "../App";
+import {
+  FEED_START,
+  attemptsOf,
+  eventClock,
+  eventId,
+  eventKey,
+  eventMs,
+  failureClass,
+  failureReason,
+  firstTokenMs,
+  isCancel,
+  isFailure,
+  isFailureOrCancel,
+  mergeEvents,
+  nextConn,
+  openLiveStream,
+  pillTone,
+  reportedTokens,
+  retriesOf,
+  statusWord,
+  type FeedConn,
+  type FeedSignal,
+  type LiveEvent,
+} from "../lib/live-events";
 
 /** Rows the feed keeps. */
 const CAP = 150;
 /** A connected feed that says nothing for this long is probably stalled. */
 const STALL_MS = 45_000;
+/** A stream the browser is still reconnecting is a blip for this long
+ *  before the feed says it is reconnecting (LOG-10). */
+const RECONNECT_GRACE_MS = 2_000;
 /** Held rows go back in one commit each, this far apart: every row lands as
  *  its own arrival and the rows under it take their own step. */
 const DRAIN_STEP_MS = 60;
 /** ...but a long pause does not trickle for seconds: whatever is held is in
  *  within this, the step shrinking as the queue grows. */
 const DRAIN_MAX_MS = 1000;
-/** The status line's window, and how often its clock moves. */
-const RECENT_MS = 5 * 60_000;
-const RECENT_TICK_MS = 30_000;
 
 /** A menu card is on screen (a portal on <body>, kept through its exit). */
 const menuOnScreen = () => document.querySelector(".menu-card") !== null;
 
-type Conn = "connecting" | "live" | "disconnected";
-
-/** The stream may grow a server sequence and a completion timestamp; use both
- *  when they are there and fall back to the stored event alone when not. */
-type ExtraFields = RequestEvent & {
-  seq?: number | string;
-  id?: number | string;
-  completed_at?: string;
-};
+/** The engine's request ID, as the logging contract spells it. */
+const REQUEST_ID = /^req_[0-9a-f]{32}$/;
 
 /**
- * Use the same time+model+key identity for persisted and streamed rows.
- * The timestamp is normalized to milliseconds because the stream can send
- * finer precision than the store. Dedupe and React keys share this identity.
+ * The tower: every request the pool served, live. `onLamp` is handed the
+ * feed's state for the top bar's lamp; the stream itself is owned here.
  */
-function eventKey(e: RequestEvent): string {
-  const ms = Date.parse(e.time);
-  return `${Number.isFinite(ms) ? ms : e.time}|${e.model}|${e.key_name ?? ""}`;
-}
-
-/** The clock a row is ordered and stamped by: completion when the engine
- *  sends it (a request is only in the log once it finished), start otherwise. */
-function eventClock(e: RequestEvent): string {
-  const done = (e as ExtraFields).completed_at;
-  return done && done !== "" ? done : e.time;
-}
-
-function eventMs(e: RequestEvent): number {
-  const ms = Date.parse(eventClock(e));
-  return Number.isFinite(ms) ? ms : 0;
-}
-
-/**
- * Dedupe, sort newest-first, cap. Pure, so it is safe inside a state updater;
- * incoming rows win over the copy already on screen.
- */
-function mergeEvents(prev: readonly RequestEvent[], incoming: readonly RequestEvent[]): RequestEvent[] {
-  const seen = new Set<string>();
-  const out: RequestEvent[] = [];
-  for (const e of [...incoming, ...prev]) {
-    const k = eventKey(e);
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(e);
-  }
-  out.sort((a, b) => eventMs(b) - eventMs(a));
-  return out.slice(0, CAP);
-}
-
-/** The feed's stamp in the browser's timezone. */
-function rowClock(e: RequestEvent): string {
-  const d = new Date(eventClock(e));
-  return Number.isNaN(d.getTime()) ? "—" : fmtClock(d);
-}
-
-const isFailure = (e: RequestEvent) => e.status !== 499 && e.error_kind !== "cancel" && (e.status >= 400 || !!e.error_kind);
-const isCancel = (e: RequestEvent) => e.status === 499 || e.error_kind === "cancel";
-const isFailureOrCancel = (e: RequestEvent) => isFailure(e) || isCancel(e);
-
-/** The tower: every request the pool served, live. `onLamp` is handed the
- *  feed's state for the top bar's lamp; the stream itself is owned here. */
 export default function TowerView({ onLamp, showLedger = true }: {
   onLamp?: (lamp: FeedLamp) => void;
   showLedger?: boolean;
 }) {
-  const [events, setEvents] = useState<RequestEvent[] | null>(null);
-  const [conn, setConn] = useState<Conn>("connecting");
+  const [events, setEvents] = useState<LiveEvent[] | null>(null);
+  /** The connection, as the stream's signals make it (lib/live-events.ts). */
+  const [conn, setConn] = useState<FeedConn>(FEED_START);
+  /** A reconnecting stream that has been down past its grace. */
+  const [graceOver, setGraceOver] = useState(false);
   const [stale, setStale] = useState(false);
-  const [authNote, setAuthNote] = useState<string | null>(null);
+  /** What the one auth probe of this outage found: the session stands
+   *  (true), is gone (false), or could not be read (null). */
+  const [authed, setAuthed] = useState<boolean | null>(null);
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [paused, setPaused] = useState(false);
   const [buffered, setBuffered] = useState(0);
@@ -105,6 +81,12 @@ export default function TowerView({ onLamp, showLedger = true }: {
   /** The environment is the key a request came in on. */
   const [envFilter, setEnvFilter] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState<string | null>(null);
+  /** The account that served (or last tried) a request. */
+  const [accountFilter, setAccountFilter] = useState<string | null>(null);
+  /** Rows whose failure details are open. */
+  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
+  /** The pool's accounts, for an account's name and its filter. */
+  const [accounts, setAccounts] = useState<Account[] | null>(null);
   /** The filter row's right edge fades while more chips wait past it. */
   const filtersFade = useScrollFade<HTMLDivElement>();
   const [search, setSearch] = useState("");
@@ -116,21 +98,29 @@ export default function TowerView({ onLamp, showLedger = true }: {
   /** A menu card is on screen: the ledger holds still under it. */
   const menuRef = useRef(false);
   /** Rows received while held (paused, or under a menu), oldest first. */
-  const queue = useRef<RequestEvent[]>([]);
+  const queue = useRef<LiveEvent[]>([]);
   const drainTimer = useRef(0);
   const lastEvent = useRef(0);
+  /** The auth probe this outage has run (see FeedConn.probe). */
+  const probed = useRef(0);
 
   useEffect(() => {
     let dead = false;
     lastEvent.current = Date.now();
 
-    const close = api.subscribeEvents(
-      (e) => {
+    const signal = (s: FeedSignal) => {
+      if (dead) return;
+      liveRef.current = s !== "retry" && s !== "closed" && s !== "reset";
+      setConn((c) => nextConn(c, s));
+    };
+
+    const close = openLiveStream({
+      onSignal: signal,
+      onEvent: (e) => {
         if (dead) return;
         lastEvent.current = Date.now();
-        liveRef.current = true;
         setStale(false);
-        setConn("live");
+        signal("event");
         if (pausedRef.current || menuRef.current) {
           queue.current = [...queue.current, e].slice(-CAP);
           // a paused feed counts its held rows on the head; a menu owns the
@@ -138,45 +128,16 @@ export default function TowerView({ onLamp, showLedger = true }: {
           if (pausedRef.current && !menuRef.current) setBuffered(queue.current.length);
           return;
         }
-        setEvents((prev) => mergeEvents(prev ?? [], [e]));
+        setEvents((prev) => mergeEvents(prev ?? [], [e], CAP));
       },
-      (s) => {
-        if (dead) return;
-        if (s === "open") {
-          liveRef.current = true;
-          lastEvent.current = Date.now();
-          setStale(false);
-          setConn("live");
-          setAuthNote(null);
-          return;
-        }
-        liveRef.current = false;
-        setConn("disconnected");
-        // A closed stream is usually an expired session, not a bad network.
-        api
-          .authStatus()
-          .then((st) => {
-            if (dead) return;
-            setAuthNote(
-              st.authed || st.auth_mode === "gateway"
-                ? null
-                : "Session expired. Sign in again, then reconnect",
-            );
-          })
-          .catch(() => {
-            if (!dead) setAuthNote("The panel could not reach the engine");
-          });
+      onGap: () => {
+        // Replay was incomplete (a slow consumer, a server restart): reconcile with the persisted recent log.
+        api.eventsRecent(CAP).then((rows) => {
+          if (!dead) setEvents((prev) => mergeEvents(prev ?? [], rows as LiveEvent[], CAP));
+        }).catch(() => { if (!dead) setStale(true); });
       },
-      {
-        onPing: () => { lastEvent.current = Date.now(); setStale(false); },
-        onGap: () => {
-          // Replay was incomplete; reconcile with the persisted recent log.
-          api.eventsRecent(CAP).then((rows) => {
-            if (!dead) setEvents((prev) => mergeEvents(prev ?? [], rows));
-          }).catch(() => { if (!dead) setStale(true); });
-        },
-      },
-    );
+    });
+    signal("reset");
 
     const watchdog = window.setInterval(() => {
       if (dead || !liveRef.current) return;
@@ -191,6 +152,35 @@ export default function TowerView({ onLamp, showLedger = true }: {
     };
   }, [attempt]);
 
+  // A stream the browser is reconnecting on its own is not news yet: it
+  // is news once it has lasted two seconds.
+  useEffect(() => {
+    if (conn.phase !== "retrying") return;
+    const timer = window.setTimeout(() => setGraceOver(true), RECONNECT_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [conn.phase]);
+  if (conn.phase !== "retrying" && graceOver) setGraceOver(false);
+
+  // The one auth probe of an outage (at closed, or the third retry with no
+  // recovery): a closed stream is usually an expired session, and the
+  // banner says which it was.
+  useEffect(() => {
+    if (conn.probe === probed.current) return;
+    probed.current = conn.probe;
+    let dead = false;
+    api
+      .authStatus()
+      .then((st) => {
+        if (!dead) setAuthed(st.authed || st.auth_mode === "gateway");
+      })
+      .catch(() => {
+        if (!dead) setAuthed(null);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [conn.probe]);
+
   useEffect(() => {
     if (!showLedger) return;
     let dead = false;
@@ -200,15 +190,34 @@ export default function TowerView({ onLamp, showLedger = true }: {
       .eventsRecent(CAP)
       .then((rows) => {
         if (dead) return;
-        setEvents((prev) => mergeEvents(prev ?? [], [...rows].reverse()));
+        setEvents((prev) => mergeEvents(prev ?? [], [...rows].reverse() as LiveEvent[], CAP));
       })
       .catch(() => {
         // Keep the live rows if the stream already delivered some.
         if (!dead) setEvents((prev) => prev ?? []);
       });
-
     return () => { dead = true; };
   }, [showLedger, attempt]);
+
+  // An account's name comes from the pool's account list (its label, or
+  // its provider's name); the feed never prints an account's internal id.
+  const loadAccounts = useCallback(
+    () =>
+      api
+        .accounts()
+        .then((r) => setAccounts(r.accounts))
+        .catch(() => {
+          /* the rows fall back to each account's provider name */
+        }),
+    [],
+  );
+  useEffect(() => {
+    if (!showLedger) return;
+    void loadAccounts();
+  }, [showLedger, attempt, loadAccounts]);
+  useOverlayInterval(() => {
+    if (showLedger) void loadAccounts();
+  }, 60_000);
 
   /** Let the held rows in, one commit each. Stops the moment the feed is
    *  held again (Pause, a menu opening): what is left stays in the queue and
@@ -219,7 +228,7 @@ export default function TowerView({ onLamp, showLedger = true }: {
       if (pausedRef.current || menuRef.current || queue.current.length === 0) return;
       const [next, ...rest] = queue.current;
       queue.current = rest;
-      setEvents((prev) => mergeEvents(prev ?? [], [next]));
+      setEvents((prev) => mergeEvents(prev ?? [], [next], CAP));
       if (rest.length > 0) {
         drainTimer.current = window.setTimeout(step, Math.min(DRAIN_STEP_MS, Math.round(DRAIN_MAX_MS / (rest.length + 1))));
       }
@@ -265,9 +274,10 @@ export default function TowerView({ onLamp, showLedger = true }: {
 
   function reconnect() {
     liveRef.current = false;
-    setConn("connecting");
+    setConn(FEED_START);
+    setGraceOver(false);
     setStale(false);
-    setAuthNote(null);
+    setAuthed(null);
     lastEvent.current = Date.now();
     setAttempt((a) => a + 1);
   }
@@ -278,11 +288,26 @@ export default function TowerView({ onLamp, showLedger = true }: {
   useLayoutEffect(() => {
     lamp.current = onLamp;
   });
+  // Within its grace a reconnecting stream is not the lamp's news: the
+  // lamp says "connecting" once the feed says "Reconnecting".
+  const lampConn = conn.phase === "live" || (conn.phase === "retrying" && !graceOver)
+    ? "live"
+    : conn.phase === "closed"
+      ? "disconnected"
+      : "connecting";
   useEffect(() => {
-    lamp.current?.({ conn, paused, buffered, stale });
-  }, [conn, paused, buffered, stale]);
+    lamp.current?.({ conn: lampConn, paused, buffered, stale });
+  }, [lampConn, paused, buffered, stale]);
 
   const merged = showLedger ? events ?? [] : [];
+  const accountById = new Map((accounts ?? []).map((a) => [a.id, a]));
+  /** An account as the feed names it: its label, else its provider's name;
+   *  never its internal id (the ids carry people's names). */
+  const accountLabel = (id: string | undefined, provider?: string): string => {
+    if (!id) return "";
+    const own = accountById.get(id);
+    return displayAccountName(own?.label, own?.provider ?? provider);
+  };
   // Filter after the merge, cap after the filter: an Errors view is never
   // handed a pre-sliced list that happens to contain no failures.
   const filtered = merged.filter(
@@ -290,14 +315,18 @@ export default function TowerView({ onLamp, showLedger = true }: {
       (!providerFilter || e.provider === providerFilter) &&
       (!envFilter || e.key_name === envFilter) &&
       (!modelFilter || e.model === modelFilter) &&
+      (!accountFilter || e.account_id === accountFilter) &&
       (!search ||
         e.model.toLowerCase().includes(search.toLowerCase()) ||
-        (e.key_name ?? "").toLowerCase().includes(search.toLowerCase())),
+        (e.key_name ?? "").toLowerCase().includes(search.toLowerCase()) ||
+        accountLabel(e.account_id, e.provider).toLowerCase().includes(search.toLowerCase())),
   );
   const shown = (errorsOnly ? filtered.filter(isFailureOrCancel) : filtered).slice(0, CAP);
   const providersInFeed = [...new Set(merged.map((e) => e.provider).filter(Boolean))];
   const envsInFeed = [...new Set(merged.map((e) => e.key_name).filter(Boolean))].sort();
   const modelsInFeed = [...new Set(merged.map((e) => e.model).filter(Boolean))].sort();
+  const accountsInFeed = [...new Set(merged.map((e) => e.account_id).filter(Boolean))]
+    .sort((a, b) => accountLabel(a).localeCompare(accountLabel(b)) || a.localeCompare(b));
 
   // The ledger makes room: when a request lands, the rows under it have moved
   // by the time React commits, and this slides each one from where it was to
@@ -372,22 +401,50 @@ export default function TowerView({ onLamp, showLedger = true }: {
     scrollSettled();
   });
 
+  const toggleRow = useCallback((key: string) => {
+    setOpenRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
   // The feed's banner comes and goes in the flow; the status line and the
   // ledger under it follow (useFlowPresence).
-  const banner = conn === "disconnected" ? "bad" : stale ? "warn" : null;
+  const retrying = conn.phase === "retrying" && graceOver;
+  const banner = conn.phase === "closed" ? "bad" : retrying || stale ? "warn" : null;
   const [noticeIn, setNoticeIn] = useState(false);
   // no banner (gone, or on its way out): the next arrival reports again
   if (banner === null && noticeIn) setNoticeIn(false);
   const noticeEntered = useCallback(() => setNoticeIn(true), []);
   const notice = useFlowPresence(showLedger && banner !== null, { onEntered: noticeEntered });
 
-  if (!showLedger) return null;
+  // One polite status for the feed (BOTH-06): the ledger itself is quiet,
+  // and this one line changes only when the connection does.
+  const announce = paused
+    ? `Feed paused${buffered > 0 ? `, ${fmtInt(buffered)} rows held` : ""}.`
+    : conn.phase === "closed"
+      ? authed === false
+        ? "Live feed disconnected. The session expired."
+        : "Live feed disconnected."
+      : retrying
+        ? "Live feed reconnecting."
+        : stale
+          ? "No events for 45 seconds, the feed may be stalled."
+          : conn.phase === "live"
+            ? "Live feed connected."
+            : "Live feed connecting.";
+  const status = <p role="status" className="sr-only" data-feed-status>{announce}</p>;
+
+  if (!showLedger) return status;
 
   return (
     <div className="view">
       <h1 className="sr-only">Live</h1>
+      {status}
       {/* the controls: a 320px search, All | Errors, the pause, then the
-          three filters. One row on a wide desk; on a phone the search has
+          four filters. One row on a wide desk; on a phone the search has
           the first row, All | Errors and the pause the second, the filters
           a chip row of their own (see .live-controls). */}
       <div className="live-controls">
@@ -395,7 +452,7 @@ export default function TowerView({ onLamp, showLedger = true }: {
           value={search}
           onChange={setSearch}
           placeholder="Search"
-          ariaLabel="Search model or environment"
+          ariaLabel="Search model, environment or account"
           className="live-search"
         />
         <Segmented
@@ -417,10 +474,11 @@ export default function TowerView({ onLamp, showLedger = true }: {
           <Glyph name={paused ? "play" : "pause"} />
         </button>
 
-        {/* the three filters after the pause, one anatomy each: a label and
-            a chevron. The label is the noun (Providers, Environments, Models)
-            until that filter is set, then the value on show. The row is one
-            line at every width and fades its right edge when it scrolls. */}
+        {/* the four filters after the pause, one anatomy each: a label and
+            a chevron. The label is the noun (Providers, Environments,
+            Accounts, Models) until that filter is set, then the value on
+            show. The row is one line at every width and fades its right
+            edge when it scrolls. */}
         <div className="live-filters" ref={filtersFade}>
           <MenuButton
             ariaLabel="Provider"
@@ -439,6 +497,17 @@ export default function TowerView({ onLamp, showLedger = true }: {
             ]}
             value={envFilter ?? ""}
             onChange={(v) => setEnvFilter(v === "" ? null : v)}
+          />
+          <MenuButton
+            ariaLabel="Account"
+            faceLabel={accountFilter ? accountLabel(accountFilter) : "Accounts"}
+            width={230}
+            items={[
+              { value: "", label: "All accounts" },
+              ...accountsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: accountLabel(a) })),
+            ]}
+            value={accountFilter ?? ""}
+            onChange={(v) => setAccountFilter(v === "" ? null : v)}
           />
           <MenuButton
             ariaLabel="Model"
@@ -465,13 +534,28 @@ export default function TowerView({ onLamp, showLedger = true }: {
           entered={noticeIn}
           tone={banner ?? "bad"}
           text={
-            conn === "disconnected"
-              ? authNote ?? "The feed disconnected, the stream stopped"
-              : stale
-                ? "No events for 45s, the stream may be stalled"
-                : ""
+            conn.phase === "closed"
+              ? authed === false
+                ? "Session expired. Sign in again, then reconnect"
+                : authed === null
+                  ? "The feed disconnected, and the panel could not reach the engine"
+                  : "The feed disconnected, the stream stopped"
+              : retrying
+                ? "Reconnecting to the live feed"
+                : stale
+                  ? "No events for 45s, the stream may be stalled"
+                  : ""
           }
-          action={<ReconnectButton onClick={reconnect} />}
+          action={
+            <>
+              {conn.phase === "closed" && authed === false && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.location.reload()}>
+                  Sign in
+                </button>
+              )}
+              <ReconnectButton onClick={reconnect} />
+            </>
+          }
         />
       )}
 
@@ -487,7 +571,7 @@ export default function TowerView({ onLamp, showLedger = true }: {
             note={
               errorsOnly
                 ? (() => {
-                    const cancels = merged.filter((e) => e.error_kind === "cancel" || e.status === 499).length;
+                    const cancels = merged.filter((e) => isCancel(e)).length;
                     return cancels > 0
                       ? `No server errors · ${fmtInt(cancels)} client cancels in the log`
                       : "No server errors in the log";
@@ -497,15 +581,17 @@ export default function TowerView({ onLamp, showLedger = true }: {
           />
         </div>
       ) : (
-        <div ref={feedRef} className="card list-cq" aria-live="polite" aria-relevant="additions">
+        <div ref={feedRef} className="card list-cq ledger">
           <div className="feed-grid feed-cols ledger-head" role="row">
             <span role="columnheader">Time</span>
             <span role="columnheader" className="min-w-0 text-left">Model</span>
             <span role="columnheader" className="min-w-0 text-left">Environment</span>
+            <span role="columnheader" className="min-w-0 text-left">Account</span>
             <span role="columnheader" className="feed-num">Tokens</span>
-            <span role="columnheader" className="feed-num">TTFT</span>
-            <span role="columnheader" className="feed-num">Latency</span>
+            <span role="columnheader" className="feed-num">Time to first token</span>
+            <span role="columnheader" className="feed-num">Response time</span>
             <span role="columnheader" className="feed-status">Status</span>
+            <span role="columnheader" className="feed-more-head">Details</span>
           </div>
           {shown.slice(0, rowLimit).map((e, i) => {
             const prev = shown[i - 1];
@@ -523,7 +609,12 @@ export default function TowerView({ onLamp, showLedger = true }: {
                     <span>{sep}</span>
                   </div>
                 )}
-                <TowerRow e={e} />
+                <TowerRow
+                  e={e}
+                  account={accountLabel(e.account_id, e.provider)}
+                  open={openRows.has(eventKey(e))}
+                  onToggle={() => toggleRow(eventKey(e))}
+                />
               </Fragment>
             );
           })}
@@ -540,7 +631,9 @@ export default function TowerView({ onLamp, showLedger = true }: {
 
 /** One line of the feed's state when something is wrong: why, and the way
  *  out. It rises in and, on leaving, is pinned where it stood while it fades
- *  (useFlowPresence in lib/motion.ts); its place is decided by the caller. */
+ *  (useFlowPresence in lib/motion.ts); its place is decided by the caller.
+ *  It is not itself a live region: the view's one status line (above) is
+ *  what a screen reader hears. */
 function FeedBanner({
   setNode,
   tone,
@@ -570,7 +663,7 @@ function FeedBanner({
   const [kind, setKind] = useState(tone);
   if (!leaving && tone !== kind) setKind(tone);
   return (
-    <div ref={setNode} className={`banner banner--${kind} mb-3 mt-3`} role="status" data-leaving={leaving ? "" : undefined}>
+    <div ref={setNode} className={`banner banner--${kind} mb-3 mt-3`} data-leaving={leaving ? "" : undefined}>
       <Glyph name="alert" />
       <span className="flex-1 min-w-0">{words}</span>
       {action}
@@ -578,37 +671,36 @@ function FeedBanner({
   );
 }
 
-/** Failures and client cancels in the last five minutes. Its clock is a
- *  state that moves twice a minute, never a `Date.now()` read in a render:
- *  the line used to be recomputed from the clock on every row (and every
- *  keystroke), so its output depended on the time of day without anything
- *  subscribing to it. Events still reach it the moment they land, since a
- *  new failure is news; only the window's edge waits for the next tick. */
-const RecentLine = memo(function RecentLine({ events }: { events: readonly RequestEvent[] }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      // a menu owns the screen: its beat can wait for the next one
-      if (menuOnScreen()) return;
-      setNow(Date.now());
-    }, RECENT_TICK_MS);
-    return () => window.clearInterval(id);
-  }, []);
+/** Failures and client cancels among the rows the feed has loaded. The
+ *  label says exactly that (LOG-21): the feed keeps 150 rows, which at a
+ *  busy hour is less than five minutes, so "the last 5 min" undercounted.
+ *  Its clock is a state that moves twice a minute, never a `Date.now()` read
+ *  in a render: the line used to be recomputed from the clock on every row
+ *  (and every keystroke), so its output depended on the time of day without
+ *  anything subscribing to it. Events still reach it the moment they land,
+ *  since a new failure is news. */
+const RecentLine = memo(function RecentLine({ events }: { events: readonly LiveEvent[] }) {
+  if (events.length === 0) return null;
   let err = 0;
   let cancels = 0;
-  // newest first: the first row outside the window ends it
   for (const e of events) {
-    if (now - eventMs(e) >= RECENT_MS) break;
     if (isFailure(e)) err++;
     else if (isCancel(e)) cancels++;
   }
+  const loaded = `${fmtInt(events.length)} loaded ${events.length === 1 ? "row" : "rows"}`;
+  const text = err + cancels === 0
+    ? `No errors or cancels in ${loaded}`
+    : [
+        err > 0 ? `${fmtInt(err)} ${err === 1 ? "error" : "errors"}` : "",
+        cancels > 0 ? `${fmtInt(cancels)} ${cancels === 1 ? "cancel" : "cancels"}` : "",
+      ].filter(Boolean).join(" · ") + ` in ${loaded}`;
   return (
     <p
       className="text-footnote tnum mt-2"
-      title="Failures and client cancels in the last five minutes"
+      title="Errors and client cancels among the rows this feed has loaded (it keeps the latest 150)"
       style={{ color: err + cancels > 0 ? "var(--color-warn)" : "var(--color-ink-3)" }}
     >
-      <MotionNumber value={cancels} format={wholeNumber} /> cancels · <MotionNumber value={err} format={wholeNumber} /> {err === 1 ? "error" : "errors"} in the last 5 min
+      {text}
     </p>
   );
 });
@@ -622,32 +714,35 @@ function ReconnectButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-/** The status pill's class of answer: a 2xx is quiet, a 4xx is worth a look,
- *  a 5xx (or any failure that is not a client cancel) is a fault, and a
- *  client cancel is muted: the client walked away, the pool did not fail. */
-function pillTone(e: RequestEvent): "ok" | "warn" | "bad" | "mute" {
-  if (e.status === 499 || e.error_kind === "cancel") return "mute";
-  if (e.status >= 500) return "bad";
-  if (e.status >= 400) return "warn";
-  // a failure without a failing status (a stream that broke on a 200)
-  if (e.error_kind) return "bad";
-  return "ok";
+/** The feed's stamp in the browser's timezone. */
+function rowClock(e: LiveEvent): string {
+  const d = new Date(eventClock(e));
+  return Number.isNaN(d.getTime()) ? "—" : fmtClock(d);
 }
 
-/** One request: a single ledger line when the card is wide, two lines when
+/** One request: a single ledger line when the card is wide, three lines when
  *  it is not. The model is called by its tail code after its provider's dot
- *  (by its whole name on a phone's first line); the key it came in on is
- *  named. A plain answer (a 2xx) is plain text; anything else is a pill. */
-const TowerRow = memo(function TowerRow({ e }: { e: RequestEvent }) {
-  const bad = isFailure(e);
-  const cancelled = e.error_kind === "cancel" || e.status === 499;
-  const tokens = e.total_tokens || e.input_tokens + e.output_tokens;
-  const tokenText = tokens > 0 ? fmtCompact(tokens) : "—";
-  const ttft = e.stream && e.ttft_ms > 0 ? fmtMs(e.ttft_ms) : "—";
+ *  (by its whole name on a phone's first line); the account that served it
+ *  and the key it came in on are named. A plain answer (a 2xx) is plain
+ *  text; anything else is a pill, and a request that did not answer cleanly
+ *  has its details behind a real button. */
+const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
+  e: LiveEvent;
+  /** The account as the feed names it ("" when the request reached none). */
+  account: string;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const detail = isFailureOrCancel(e);
+  const tokens = reportedTokens(e);
+  const ttft = firstTokenMs(e);
+  const retries = retriesOf(e);
   const slow = e.latency_ms > 30_000;
   const provider = providerLabel(e.provider);
-  const kind = e.error_kind || "";
-  const statusText = kind && kind !== "cancel" ? `${e.status} ${kind}` : String(e.status);
+  const statusText = (() => {
+    const word = statusWord(e);
+    return word ? `${e.status} ${word}` : String(e.status);
+  })();
   const tone = pillTone(e);
   const mark = useRef<HTMLDivElement>(null);
   const previous = useRef(statusText);
@@ -665,24 +760,51 @@ const TowerRow = memo(function TowerRow({ e }: { e: RequestEvent }) {
     });
   }, [statusText]);
   // a bordered "200" on every row was noise: only what wants a look is a pill
-  const status =
-    tone === "ok" ? (
-      <span className="ledger-status">{statusText}</span>
-    ) : (
-      <span className={`pill pill--${tone}`}>{statusText}</span>
-    );
+  const status = tone === "ok" ? (
+    <span className="ledger-status">{statusText}</span>
+  ) : (
+    <span className={`pill pill--${tone}`}>{statusText}</span>
+  );
   const dot = <Dot color={providerColor(e.provider)} />;
   const env = displayKeyName(e.key_name);
   const latency = (
     <span style={{ color: slow ? "var(--color-warn)" : undefined }}>{fmtMs(e.latency_ms)}</span>
   );
+  const tokenText = tokens === null ? (e.usage_state === "unknown" ? "Not reported" : "—") : fmtCompact(tokens);
+  const ttftText = ttft === null ? "—" : fmtMs(ttft);
+  const retryTag = retries ? (
+    <span className="ledger-retries">
+      <span aria-hidden="true">×{retries}</span>
+      <span className="sr-only">{retries} attempts</span>
+    </span>
+  ) : null;
+  const panelId = useId();
+  /** The detail's two buttons, one per idiom: only the one on screen can take the focus back. */
+  const wideButton = useRef<HTMLButtonElement>(null);
+  const textButton = useRef<HTMLButtonElement>(null);
+  const moreProps = {
+    "aria-expanded": open,
+    "aria-controls": panelId,
+  };
+  /** Escape in the open details closes them and leaves the focus on the button that opened them. */
+  const closeFromDetail = () => {
+    onToggle();
+    const onScreen = [textButton.current, wideButton.current].find((el) => el && el.getClientRects().length > 0);
+    onScreen?.focus({ preventScroll: true });
+  };
 
   return (
     <div
       ref={mark}
-      className="row ledger-row"
+      className={`row ledger-row${open ? " ledger-row--open" : ""}`}
       data-key={eventKey(e)}
-      title={bad || cancelled ? e.error : undefined}
+      // Escape closes open details from anywhere in the row: its button is
+      // outside the details, and a reader who opened them by Enter is on it
+      onKeyDown={open ? (ev) => {
+        if (ev.key !== "Escape") return;
+        ev.stopPropagation();
+        closeFromDetail();
+      } : undefined}
     >
       {/* wide: the ledger line */}
       <div role="row" className="feed-grid feed-cols w-full text-footnote tnum">
@@ -697,19 +819,39 @@ const TowerRow = memo(function TowerRow({ e }: { e: RequestEvent }) {
           </span>
           <span className="sr-only">{provider}</span>
         </span>
-        {/* a name is never cut: it wraps inside its column (40px rows hold
-            every name the feed carries) */}
+        {/* a name is never cut: it wraps inside its column */}
         <span role="cell" className="feed-env min-w-0 text-ink-2" title={env}>
           {env}
         </span>
+        <span role="cell" className="feed-account min-w-0 text-ink-2" title={account || undefined}>
+          {account}
+        </span>
         <span role="cell" className="feed-num text-ink-2">{tokenText}</span>
-        <span role="cell" className="feed-num text-ink-3">{ttft}</span>
+        <span role="cell" className="feed-num text-ink-3">{ttftText}</span>
         <span role="cell" className="feed-num text-ink-2">{latency}</span>
-        <span role="cell" className="feed-status">{status}</span>
+        <span role="cell" className="feed-status">
+          {status}
+          {retryTag}
+        </span>
+        <span role="cell" className="feed-more">
+          {detail && (
+            <button
+              ref={wideButton}
+              type="button"
+              className="ledger-more ledger-more--icon"
+              aria-label={open ? "Hide failure details" : "Show failure details"}
+              onClick={onToggle}
+              {...moreProps}
+            >
+              <Glyph name="chevron" />
+            </button>
+          )}
+        </span>
       </div>
 
-      {/* narrow: two lines — the time, the dot, the model and its status;
-          then the tail code, the environment and the figures */}
+      {/* narrow: three lines — the time, the dot, the model and its status;
+          then the environment, the account and the tokens; then the two
+          timings, each under its own name */}
       <div className="feed-compact w-full">
         <div className="feed-line">
           <span className="feed-time">{rowClock(e)}</span>
@@ -718,16 +860,143 @@ const TowerRow = memo(function TowerRow({ e }: { e: RequestEvent }) {
             {e.model}
             <span className="sr-only">{provider}</span>
           </span>
-          <span className="feed-status">{status}</span>
+          <span className="feed-status">
+            {status}
+            {retryTag}
+          </span>
         </div>
         <div className="feed-meta">
-          <TailCode>{tailCode(e.model)}</TailCode>
-          <span title={env}>{env}</span>
-          <span>{tokenText} tok</span>
-          <span>TTFT {ttft}</span>
-          <span>{latency}</span>
+          {env && <span title={env}>{env}</span>}
+          {account && <span>{account}</span>}
+          <span>{tokens === null ? tokenText.toLowerCase() : `${tokenText} tok`}</span>
+          <span>time to first token {ttftText}</span>
+          <span>response time {latency}</span>
         </div>
+        {detail && (
+          <button
+            ref={textButton}
+            type="button"
+            className="ledger-more ledger-more--text"
+            aria-label={open ? "Hide failure details" : "Show failure details"}
+            onClick={onToggle}
+            {...moreProps}
+          >
+            <Glyph name="chevron" />
+            {open ? "Hide failure details" : "Show failure details"}
+          </button>
+        )}
       </div>
+
+      {/* the failure's details, under either idiom: the fixed reason, what
+          the request was, and its ID to copy into a journal search */}
+      {detail && open && (
+        <div
+          id={panelId}
+          className="ledger-detail"
+        >
+          <FailureFacts e={e} account={account} env={env} />
+        </div>
+      )}
     </div>
   );
 });
+
+/** Why a request did not answer cleanly, and what it was: fixed words only.
+ *  The upstream's own error text never reaches this block. */
+function FailureFacts({ e, account, env }: { e: LiveEvent; account: string; env: string }) {
+  const reason = failureReason(e) ?? "Failure details unavailable";
+  const tone = isCancel(e) ? "mute" : pillTone(e) === "bad" ? "bad" : "warn";
+  const attempts = attemptsOf(e);
+  const tokens = reportedTokens(e);
+  const requestId = typeof e.request_id === "string" && REQUEST_ID.test(e.request_id) ? e.request_id : null;
+  const stored = eventId(e);
+  const ttft = firstTokenMs(e);
+  return (
+    <div className={`ledger-facts ledger-facts--${tone}`}>
+      <p className="ledger-reason">
+        {!isCancel(e) && <Glyph name="alert" />}
+        <span>{reason}</span>
+      </p>
+      <dl className="ledger-facts-list">
+        <dt>Status</dt>
+        <dd>{failureClass(e)}</dd>
+        {attempts !== null && (
+          <>
+            <dt>Attempts</dt>
+            <dd>{attempts === 0 ? "None, refused before an account ran it" : `${fmtInt(attempts)} ${attempts === 1 ? "attempt" : "attempts"}`}</dd>
+          </>
+        )}
+        {account && (
+          <>
+            <dt>Account</dt>
+            <dd>{account}</dd>
+          </>
+        )}
+        {env && (
+          <>
+            <dt>Environment</dt>
+            <dd>{env}</dd>
+          </>
+        )}
+        <dt>Route</dt>
+        <dd>{e.face || "—"}{e.stream ? ", streamed" : ""}{ttft !== null ? `, first token ${fmtMs(ttft)}` : ""}</dd>
+        {e.usage_state !== "not_applicable" && (
+          <>
+            <dt>Tokens</dt>
+            <dd>{tokens === null ? (e.usage_state === "unknown" ? "Not reported by the provider" : "None recorded") : `${fmtInt(tokens)} tokens`}</dd>
+          </>
+        )}
+        {requestId && (
+          <>
+            <dt>Request ID</dt>
+            <dd><CopyId id={requestId} /></dd>
+          </>
+        )}
+        {stored && (
+          <>
+            <dt>Stored as</dt>
+            <dd><code className="ledger-id-text">{stored}</code></dd>
+          </>
+        )}
+      </dl>
+    </div>
+  );
+}
+
+/** A request ID with the one action it is for: copied, to paste into a
+ *  journal search. Where the page has no clipboard (a plain-http LAN
+ *  address), the ID is selected for the system's own copy instead. */
+function CopyId({ id }: { id: string }) {
+  const [done, setDone] = useState<"copied" | "selected" | null>(null);
+  const code = useRef<HTMLElement>(null);
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const copy = async () => {
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(id);
+      copied = true;
+    } catch {
+      /* selected below */
+    }
+    if (!copied && code.current) {
+      const range = document.createRange();
+      range.selectNodeContents(code.current);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }
+    setDone(copied ? "copied" : "selected");
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setDone(null), 1600);
+  };
+  return (
+    <span className="ledger-id">
+      <code ref={code} className="ledger-id-text">{id}</code>
+      <button type="button" className="ledger-copy" aria-label="Copy request ID" onClick={() => void copy()}>
+        <Glyph name="copy" size={14} />
+        {done === "copied" ? "Copied" : done === "selected" ? "Selected" : "Copy"}
+      </button>
+    </span>
+  );
+}
