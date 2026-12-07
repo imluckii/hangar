@@ -519,7 +519,7 @@ export default function App() {
             }} className={`view-host${shell === "tower" ? "" : " hidden"}`}>
             {authed && (streamEnabled || opened.has("tower")) ? (
               <Suspense fallback={shell === "tower" ? <BootView view="tower" range={range} /> : null}>
-                <TowerView onLamp={setFeed} showLedger={opened.has("tower")} />
+                <TowerView onLamp={setFeed} showLedger={opened.has("tower")} active={shell === "tower"} />
               </Suspense>
             ) : shell === "tower" && <BootView view="tower" range={range} />}
           </div>

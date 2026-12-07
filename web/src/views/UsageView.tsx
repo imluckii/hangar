@@ -1315,7 +1315,7 @@ const Body = memo(function Body({
           series={st}
           value={legendTotals[i]}
           format={metric === "requests" ? wholeNumber : valueFmt}
-          note={groupBy === "model" ? providerLabel(providerForModel(st.key) ?? undefined) === "Other" ? undefined : providerLabel(providerForModel(st.key) ?? undefined) : undefined}
+          note={groupBy === "model" && providerForModel(st.key) !== null ? providerLabel(providerForModel(st.key) ?? undefined) : undefined}
         />
       ))}
     </div>

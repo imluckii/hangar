@@ -59,9 +59,12 @@ const REQUEST_ID = /^req_[0-9a-f]{32}$/;
  * The tower: every request the pool served, live. `onLamp` is handed the
  * feed's state for the top bar's lamp; the stream itself is owned here.
  */
-export default function TowerView({ onLamp, showLedger = true }: {
+export default function TowerView({ onLamp, showLedger = true, active = true }: {
   onLamp?: (lamp: FeedLamp) => void;
   showLedger?: boolean;
+  /** False while another view is shown: the view stays mounted, but its
+   *  status line must not announce the feed under a different page. */
+  active?: boolean;
 }) {
   const [events, setEvents] = useState<LiveEvent[] | null>(null);
   /** The connection, as the stream's signals make it (lib/live-events.ts). */
@@ -435,7 +438,9 @@ export default function TowerView({ onLamp, showLedger = true }: {
           : conn.phase === "live"
             ? "Live feed connected."
             : "Live feed connecting.";
-  const status = <p role="status" className="sr-only" data-feed-status>{announce}</p>;
+  const status = active
+    ? <p role="status" className="sr-only" data-feed-status>{announce}</p>
+    : null;
 
   if (!showLedger) return status;
 
