@@ -87,9 +87,14 @@ func readAuthMeta(path string) authFileMeta {
 // (paused accounts are skipped — T3 filters disabled entries anyway), for
 // all providers with a native account usage endpoint, within the caller's scope.
 func (s *Server) handleManagementAuthFiles(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfg.Current()
 	files := make([]mgmtAuthFile, 0)
 	for _, st := range s.pool.Statuses() {
-		if st.Provider != "codex" && st.Provider != "claude" && st.Provider != "grok" && st.Provider != "opencode-go" && st.Provider != "zai" && st.Provider != "tinygrad" {
+		// Every known identity: the built-ins, the legacy tinygrad id and
+		// configured custom providers. A custom account is a normal row
+		// here; api-call stays whitelist-only, so it cannot reach a custom
+		// upstream.
+		if !cfg.KnownProvider(st.Provider) {
 			continue
 		}
 		if scope := auth.KeyScope(r); len(scope) > 0 && !slices.Contains(scope, st.ID) {
@@ -438,8 +443,7 @@ func (s *Server) handleManagementResetQuota(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if s.pool.ClearCooldown(acct.ID) {
-		s.logger.Info("management reset-quota: cooldown cleared",
-			"key", auth.KeyName(r), "account", acct.ID)
+		s.auditAdminChange(r, auditObjectCooldown, auditActionClear, acct.ID, "cooldown")
 	}
 	writeJSON(w, http.StatusOK, mgmtAPICallResponse{StatusCode: http.StatusOK, Body: "{}"})
 }
