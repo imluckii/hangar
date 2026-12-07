@@ -264,14 +264,14 @@ test("how long ago an instant was, in the smallest honest form", () => {
 });
 
 test("a provider is named, or says it is unknown; an account is its label, else its provider", () => {
-  assert.equal(providerName("zai"), "Zai");
+  assert.equal(providerName("zai"), "Z.ai");
   assert.equal(providerName("some-new-provider"), "some-new-provider");
   assert.equal(providerName(""), "Unknown provider");
   assert.equal(providerName(undefined), "Unknown provider");
   const accounts = [{ id: "a", label: "Coding plan" }, { id: "b", label: "someone@example.com" }, { id: "c" }];
   assert.equal(accountLabel(accounts, "a", "zai"), "Coding plan");
   // an email is a login identity, not a name: the provider stands in
-  assert.equal(accountLabel(accounts, "b", "zai"), "Zai");
+  assert.equal(accountLabel(accounts, "b", "zai"), "Z.ai");
   assert.equal(accountLabel(accounts, "c", "grok"), "Grok");
   // an account the list does not know yet is already readable
   assert.equal(accountLabel(null, "gone", "codex"), "Codex");
@@ -685,7 +685,7 @@ test("with nothing at risk the summary says so, and with no current reading it s
 test("the stall clause carries both counts and the percentage, or is left out", () => {
   const ranked = (rows: StreamRow[]) => rankStreams(streamSeries({ streams: rows }));
   const withStalls = readingSummary(null, ranked([series({ provider: "opencode-go", model: "deepseek-v4.1-flash", stall_requests: 21, stall_rate_pct: 11.23 })]), nameOf, now);
-  assert.deepEqual(withStalls, [{ text: "deepseek-v4.1-flash on OpenCode had the most stalled replies by rate: 21 of 100 (11%).", tone: "warn" }]);
+  assert.deepEqual(withStalls, [{ text: "deepseek-v4.1-flash on OpenCode Go had the most stalled replies by rate: 21 of 100 (11%).", tone: "warn" }]);
   const clean = readingSummary(null, ranked([series({ provider: "zai", model: "glm-5.3-flash" })]), nameOf, now);
   assert.deepEqual(clean, [{ text: "No stalled replies among 100 measured replies.", tone: "ok" }]);
   // nothing measured, or nothing on screen: no clause at all

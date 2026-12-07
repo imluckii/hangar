@@ -437,7 +437,7 @@ async def main():
             async def no_disclosure():
                 text = (await view(page).inner_text()).replace("\n", " ")
                 # the at-risk window: its account, its window, its percent and when it fills
-                check(re.search(r"Coding plan Zai 5-hour window 96%[\s\S]{0,40}?May fill \d\d:\d\d", text),
+                check(re.search(r"Coding plan Z.ai 5-hour window 96%[\s\S]{0,40}?May fill \d\d:\d\d", text),
                       f"the at-risk window is not named on the page: {text[:400]!r}")
                 # the headline stall rate, with both counts
                 check("most stalled replies by rate: 21 of 187 (11%)" in text, "the headline stall rate is not on the page")
@@ -457,7 +457,7 @@ async def main():
                 check(len(findings) == 2, f"expected two findings, got {findings}")
                 check(findings[0].startswith("Grok Heavy: Weekly is full and resets at "), f"the quota finding does not lead: {findings[0]!r}")
                 check(local(datetime.fromisoformat(full["resets_at"])) in findings[0], f"the reset time is not the fixture's: {findings[0]!r}")
-                check(findings[1] == "deepseek-v4.1-flash on OpenCode had the most stalled replies by rate: 21 of 187 (11%).",
+                check(findings[1] == "deepseek-v4.1-flash on OpenCode Go had the most stalled replies by rate: 21 of 187 (11%).",
                       f"the stall finding is wrong: {findings[1]!r}")
             await step("the reading summary leads with the most urgent credible quota issue, then the highest measured stall rate with its counts",
                        summary)
@@ -510,7 +510,7 @@ async def main():
                 check(f"May fill {clock(datetime.fromisoformat(forecast_fixture(panel.now)['forecast'][0]['projected_full_at']))}" in may_flat,
                       f"the fill time is not the projection's, in local time: {may_flat!r}")
                 near = (await quota_row(page, "88%").inner_text()).replace("\n", " ")
-                check("Near limit" in near and "Zai" in near and "zai-gone" not in near, f"the near-limit window: {near!r}")
+                check("Near limit" in near and "Z.ai" in near and "zai-gone" not in near, f"the near-limit window: {near!r}")
                 rolling = (await quota_row(page, "31%").inner_text()).replace("\n", " ")
                 check("Rolling window" in rolling and not re.search(r"Resets \w|May fill|No estimate", rolling), f"a rolling window grew an estimate: {rolling!r}")
                 unknown = (await quota_row(page, "64%").inner_text()).replace("\n", " ")
@@ -655,7 +655,7 @@ async def main():
                 # no bar for a speed or a gap anywhere in the section
                 check(await streams.locator(".gapbar, .rk-track, .pctbar").count() == 0, "a speed or a gap is drawn as a bar")
                 # the same model name on two providers: two rows, each with its provider's name
-                check("tinygrad/zai-org/GLM-5.3-Flash Tinygrad" in texts[4] and "glm-5.3-flash Zai" in texts[5], f"the alias rows: {texts[4:]}")
+                check("tinygrad/zai-org/GLM-5.3-Flash Tinygrad" in texts[4] and "glm-5.3-flash Z.ai" in texts[5], f"the alias rows: {texts[4:]}")
                 # the id is the id, in every layout
                 check(not any(t.startswith(("5.4 ", "4.1 FLASH", "5.3 FLASH")) for t in texts), f"a model id was shortened to its tail: {texts}")
             await step("streaming rows rank by the share of replies that stalled with the counts beside each figure, on one line per "
@@ -1023,7 +1023,7 @@ async def main():
                 plans = sec(page, "Plan limits")
                 await expect(plans.locator("li.ins-qw").first).to_be_visible(timeout=6000)
                 early = await plans.inner_text()
-                check("Grok" in early and "Zai" in early, f"the rows did not render under their provider names: {early[:200]!r}")
+                check("Grok" in early and "Z.ai" in early, f"the rows did not render under their provider names: {early[:200]!r}")
                 check("Coding plan" not in early and "Grok Heavy" not in early, "account labels were awaited")
                 await expect(quota_row(page, "Grok Heavy")).to_be_visible(timeout=9000)
                 panel.remove("GET", ACCOUNTS)

@@ -8,42 +8,21 @@
  * worded without ever touching the upstream's own error text, and how a
  * connection's signals become the states the feed shows.
  *
- * `api/types.ts` owns the shared wire types and belongs to another worker;
- * the Live fields are declared here until that file carries them. Nothing in
- * this file reads the DOM at import time, so the tests load it directly.
+ * `api/types.ts` owns the shared wire types, Live's fields included; this
+ * file names that shape `LiveEvent` and keeps the feed's pure logic. Nothing
+ * in this file reads the DOM at import time, so the tests load it directly.
  */
 import type { RequestEvent, StreamGap } from "../api/types.ts";
 
 /* ---------- wire ---------- */
 
 /** One request as the feed's two wires send it: the SSE `request` event
- *  and `GET /api/admin/events/recent`. */
-export interface LiveEvent extends RequestEvent {
-  /** `req_` plus 32 lowercase hex characters, minted by the engine at
-   *  middleware entry; the same ID the client got and the journal logged. */
-  request_id?: string;
-  /** The row's identity on both wires: `request_id` for new rows,
-   *  `db_<requests.id>` for rows stored before request IDs existed. */
-  event_id?: string;
-  /** How many upstream executions the pool ran for this request, throttle
-   *  re-executions included. Zero when none ran; null on a WebSocket
-   *  connection. The legacy `attempts` field is not this count. */
-  attempt_count?: number | null;
-  /** Middleware entry to the first generated delta that reached the
-   *  client; null when nothing measured it. */
-  first_token_ms?: number | null;
-  /** Between the first and the last such write; null when unmeasured. */
-  generation_ms?: number | null;
-  /** Whether the provider reported tokens: `reported`, `unknown`, or
-   *  `not_applicable` for a request refused before an account ran it. */
-  usage_state?: string;
-  /** `ok`, `error`, `cancelled`, `rejected` (refused by Hangar before an
-   *  account ran it) or `interrupted` (the server drained mid-request). */
-  outcome?: string;
-  /** A fixed code from the logging contract; the panel prints the message
-   *  that goes with it, never the upstream's own text. */
-  error_code?: string;
-}
+ *  and `GET /api/admin/events/recent`. The shared wire type carries the
+ *  tracking contract's fields (`request_id`, `event_id`, `attempt_count`,
+ *  `first_token_ms`, `generation_ms`, `usage_state`, `outcome`,
+ *  `error_code`), each optional: the engine fills them in as its packages
+ *  land, and a row stored before them simply lacks them. */
+export type LiveEvent = RequestEvent;
 
 /** A stream's state as the browser reports it. `retry` is an error while
  *  the browser is still reconnecting on its own (EventSource.CONNECTING);
