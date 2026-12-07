@@ -164,13 +164,22 @@ func TestHiddenModelRejectedBeforePool(t *testing.T) {
 		t.Errorf("error = %+v", anthropicErr)
 	}
 
-	// Nothing reached the upstream and nothing was recorded: hidden
-	// models die before the pool, like scope errors.
+	// Nothing reached the upstream. A refusal is still one recorded event per
+	// request (the telemetry contract), but it names no account and makes no
+	// attempt: hidden models die before the pool, like scope errors.
 	if n := h.fake.attemptsFor("tok-main"); n != 0 {
 		t.Errorf("upstream saw %d attempts for a hidden model", n)
 	}
-	if events := h.sink.Snapshot(); len(events) != 0 {
-		t.Errorf("usage events recorded for rejected requests: %+v", events)
+	if events := h.sink.Snapshot(); len(events) != 3 {
+		t.Errorf("recorded %d events for three rejected requests, want one each: %+v", len(events), events)
+	}
+	for _, e := range h.sink.Snapshot() {
+		if e.Model != "gpt-5.5" {
+			t.Errorf("event for another model recorded during the hidden-model check: %+v", e)
+		}
+		if e.Attempts != 0 || e.AccountID != "" || e.Provider != "" {
+			t.Errorf("rejected request reached the pool: %+v", e)
+		}
 	}
 
 	// Visible models keep today's behavior: the same chat body streams.
