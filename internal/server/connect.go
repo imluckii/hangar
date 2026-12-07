@@ -4,6 +4,7 @@ import (
 	// the bootstrap script ships inside the binary
 	_ "embed"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -206,7 +207,7 @@ func (s *Server) handleConnectEnroll(w http.ResponseWriter, r *http.Request) {
 		if err := s.envs.TouchEnvironment(r.Context(), keyName, body.Version, body.Platform); err != nil {
 			s.logger.Warn("environment re-pair heartbeat failed", "key", keyName, "error", err)
 		}
-		s.logger.Info("environment re-paired", "name", name, "key", keyName)
+		s.auditAdminChangeAs(auditActorEnrollToken, r, auditObjectEnvironment, auditActionEnroll, name)
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"name":     name,
 			"key":      raw, // plaintext; store it now, it is never shown again
@@ -247,7 +248,7 @@ func (s *Server) handleConnectEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.logger.Info("environment enrolled", "name", env.Name, "key", env.KeyName, "platform", env.Platform)
+	s.auditAdminChangeAs(auditActorEnrollToken, r, auditObjectEnvironment, auditActionEnroll, env.Name)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"name":     env.Name,
 		"key":      raw, // plaintext; store it now, it is never shown again
@@ -333,6 +334,7 @@ func (s *Server) handleAdminEnrollTokenCreate(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 		return
 	}
+	s.auditAdminChange(r, auditObjectEnrollToken, auditActionCreate, fmt.Sprintf("%d", tok.ID))
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"id":         tok.ID,
 		"name":       tok.Name,
@@ -371,6 +373,7 @@ func (s *Server) handleAdminEnrollTokenDelete(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 		return
 	}
+	s.auditAdminChange(r, auditObjectEnrollToken, auditActionDelete, fmt.Sprintf("%d", id))
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
@@ -469,6 +472,6 @@ func (s *Server) handleAdminEnvironmentDelete(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 		return
 	}
-	s.logger.Info("environment removed", "name", deleted.Name, "key", env.KeyName, "key_revoked", keyRevoked)
+	s.auditAdminChange(r, auditObjectEnvironment, auditActionDelete, deleted.Name)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted.Name, "key_revoked": keyRevoked})
 }

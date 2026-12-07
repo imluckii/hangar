@@ -128,8 +128,11 @@ func TestWatcherEmitsConfigReloadAudit(t *testing.T) {
 	rec := waitForRecord(t, handler, eventConfigReload, func(rec capturedRecord) bool {
 		return hasString(attrStrings(rec, "changed_sections"), "custom_providers")
 	})
-	if rec.level != slog.LevelInfo {
-		t.Errorf("level = %v, want INFO", rec.level)
+	// This edit adds a custom provider, which is restart-only, so the watcher
+	// escalates the same event to WARN. log_level is not a restart reason any
+	// more: the watcher applies it live.
+	if rec.level != slog.LevelWarn {
+		t.Errorf("level = %v, want WARN", rec.level)
 	}
 	if got := attrStrings(rec, "changed_sections"); !hasString(got, "accounts") || !hasString(got, "log_level") {
 		t.Errorf("changed_sections = %v", got)
@@ -141,8 +144,103 @@ func TestWatcherEmitsConfigReloadAudit(t *testing.T) {
 		t.Errorf("removed_ids = %v", got)
 	}
 	restart := attrStrings(rec, "restart_required")
-	if !hasString(restart, "log_level") || !hasString(restart, "providers") {
-		t.Errorf("restart_required = %v", restart)
+	if !hasString(restart, "providers") {
+		t.Errorf("restart_required = %v, want providers", restart)
+	}
+	if hasString(restart, "log_level") {
+		t.Errorf("restart_required = %v, must not name the hot-applied log level", restart)
+	}
+}
+
+// TestWatcherHotReloadIsInfo: an edit the running process can adopt names
+// the changed sections at INFO and carries no restart reasons.
+func TestWatcherHotReloadIsInfo(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	base := Default()
+	if err := Save(path, base); err != nil {
+		t.Fatal(err)
+	}
+	handler := newCaptureHandler()
+	startWatch(t, path, handler)
+
+	next := base.Clone()
+	next.Routing.Strategy = StrategyRoundRobin
+	if err := Save(path, next); err != nil {
+		t.Fatal(err)
+	}
+	rec := waitForRecord(t, handler, eventConfigReload, func(rec capturedRecord) bool {
+		return hasString(attrStrings(rec, "changed_sections"), "routing")
+	})
+	if rec.level != slog.LevelInfo {
+		t.Errorf("level = %v, want INFO", rec.level)
+	}
+	if got := attrStrings(rec, "restart_required"); len(got) != 0 {
+		t.Errorf("restart_required = %v, want none", got)
+	}
+}
+
+// TestWatcherLogLevelIsHotAndInfo: a log_level-only edit is a hot reload at
+// INFO, names no restart reason, and reaches the registered level control.
+func TestWatcherLogLevelIsHotAndInfo(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	base := Default()
+	base.LogLevel = "info"
+	if err := Save(path, base); err != nil {
+		t.Fatal(err)
+	}
+	handler := newCaptureHandler()
+	mgr := startWatch(t, path, handler)
+	lv := new(slog.LevelVar)
+	mgr.SetLevelVar(lv)
+
+	next := base.Clone()
+	next.LogLevel = "debug"
+	if err := Save(path, next); err != nil {
+		t.Fatal(err)
+	}
+	rec := waitForRecord(t, handler, eventConfigReload, func(rec capturedRecord) bool {
+		return hasString(attrStrings(rec, "changed_sections"), "log_level")
+	})
+	if rec.level != slog.LevelInfo {
+		t.Errorf("level = %v, want INFO", rec.level)
+	}
+	if got := attrStrings(rec, "restart_required"); len(got) != 0 {
+		t.Errorf("restart_required = %v, want none", got)
+	}
+	if lv.Level() != slog.LevelDebug {
+		t.Errorf("live level = %v, want DEBUG", lv.Level())
+	}
+}
+
+// TestWatcherAppliesLogLevelLive: a registered level control follows a
+// log_level edit without a restart.
+func TestWatcherAppliesLogLevelLive(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	base := Default()
+	base.LogLevel = "info"
+	if err := Save(path, base); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewManager(path, newTestLogger(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lv := new(slog.LevelVar)
+	mgr.SetLevelVar(lv)
+	if lv.Level() != slog.LevelInfo {
+		t.Fatalf("SetLevelVar applied %v, want INFO", lv.Level())
+	}
+	next := base.Clone()
+	next.LogLevel = "debug"
+	if err := Save(path, next); err != nil {
+		t.Fatal(err)
+	}
+	mgr.reload()
+	if lv.Level() != slog.LevelDebug {
+		t.Errorf("level after reload = %v, want DEBUG", lv.Level())
 	}
 }
 

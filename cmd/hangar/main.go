@@ -22,12 +22,14 @@ Usage:
         first run on a TTY: prompts to set the admin password, then binds
         as configured; headless runs stay loopback-only and print a
         bootstrap curl one-liner until a password exists.
-  hangar login codex|claude|grok|opencode-go|zai [--config config.yaml] [--label N]
+  hangar login [--config config.yaml] [--label N] [--api-key KEY] <provider>
         add a subscription account (codex: device-code flow you approve
         in a browser; claude: OAuth with a local callback; grok: reuse the
-        Grok CLI login or approve a device code; opencode-go: static API
-        key via --api-key, env or stdin)
-  hangar service install [--config config.yaml] [--force]
+        Grok CLI login or approve a device code; opencode-go/zai: static
+        API key via --api-key, env or stdin; a configured custom provider
+        id: the same key flow against that provider's own catalog).
+        Without --config it edits the installed service's config.yaml.
+  hangar service install [--config PATH] [--exec PATH] [--unit-path PATH] [--force]
         write /etc/systemd/system/hangar.service (WorkingDirectory on the
         config dir, Restart=on-failure) and enable --now it
   hangar service uninstall                                 reverse the above
@@ -36,11 +38,18 @@ Lifecycle:
   hangar update [--force]      download the newest release, swap the binary
                                atomically, restart the service and roll
                                back automatically if /health fails
-  hangar status                service, version, uptime, panel URL,
+  hangar status [--health-url-only] [--config PATH]
+                               service, version, uptime, panel URL,
                                accounts and health on one screen
-  hangar logs [n] [-f]         last n journal lines (default 50), -f follows
+  hangar logs [n] [-f|--follow] [-p|--priority LEVEL] [--since TIME]
+                               last n journal lines (default 50); -f follows,
+                               -p sets the minimum priority, --since a
+                               journalctl time expression
   hangar uninstall [--purge]   stop + remove service and binary; asks
                                before deleting data (default: keep it)
+  hangar notices [--license|--notice|--third-party|--all]
+                               print the shipped licence and third-party
+                               notices (default: THIRD-PARTY.md)
   hangar version               print version, commit and build date
 
 The YAML config file is the truth: accounts, routing, api keys and provider
@@ -69,6 +78,8 @@ func main() {
 		err = cmdLogs(os.Args[2:])
 	case "uninstall":
 		err = cmdUninstall(os.Args[2:])
+	case "notices":
+		err = cmdNotices(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Println("hangar " + displayVersion())
 	case "help", "-h", "--help":
@@ -79,7 +90,15 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "hangar: %v\n", err)
+		// Under systemd stderr is the journal stream, where a bare fmt.Fprintf
+		// line lands at the journal's default priority and duplicates the
+		// service's own error record. Emit one prioritized error event for a
+		// failed serve instead; ordinary CLI commands keep their plain line.
+		if os.Args[1] == "serve" && os.Getenv("JOURNAL_STREAM") != "" {
+			newLogger("").Error("serve failed", "error", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "hangar: %v\n", err)
+		}
 		os.Exit(1)
 	}
 }

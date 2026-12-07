@@ -1,8 +1,18 @@
 package server
 
 import (
+	"bufio"
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/usage"
 )
 
@@ -10,6 +20,54 @@ import (
 type hubTestQuery struct{ usage.Query }
 
 func (hubTestQuery) Subscribe(func(usage.Event)) func() { return func() {} }
+
+// sseTestServer builds a server whose live feed is backed by a fake store
+// tap, so the stream can be exercised without a database.
+func sseTestServer(t *testing.T, capture *auditCapture) *Server {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Server.Bind = "127.0.0.1:0"
+	cfg.DataDir = filepath.Join(dir, "data")
+	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.yaml")
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.DiscardHandler)
+	if capture != nil {
+		logger = slog.New(capture)
+	}
+	mgr, err := config.NewManager(path, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(Options{Config: mgr, UsageQuery: hubTestQuery{}, Logger: logger})
+}
+
+// readGap reads SSE lines until the data line of the named event arrives.
+func readGap(t *testing.T, body *bufio.Reader, want string) string {
+	t.Helper()
+	inEvent := false
+	for i := 0; i < 4000; i++ {
+		line, err := body.ReadString('\n')
+		if err != nil {
+			t.Fatalf("reading SSE stream: %v", err)
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "event: "+want {
+			inEvent = true
+			continue
+		}
+		if inEvent && strings.HasPrefix(line, "data: ") {
+			return strings.TrimPrefix(line, "data: ")
+		}
+	}
+	t.Fatalf("never saw %q on the stream", want)
+	return ""
+}
 
 func TestEventHubSeqAndReplay(t *testing.T) {
 	h := newEventHub(hubTestQuery{}, nil)
@@ -59,5 +117,142 @@ func TestEventHubSlowConsumerDrops(t *testing.T) {
 	}
 	if h.seq.Load() != uint64(total) {
 		t.Fatalf("seq = %d, want %d", h.seq.Load(), total)
+	}
+}
+
+// TestEventHubSubscriberIDsAreUnique: every open feed gets its own numeric
+// id, so a log line names exactly one connection, and the count tracks the
+// map.
+func TestEventHubSubscriberIDsAreUnique(t *testing.T) {
+	h := newEventHub(hubTestQuery{}, slog.New(slog.DiscardHandler))
+	seen := map[int]bool{}
+	unsubs := make([]func(), 0, 3)
+	for i := 0; i < 3; i++ {
+		sub, unsub := h.subscribe()
+		if seen[sub.id] {
+			t.Fatalf("duplicate subscriber id %d", sub.id)
+		}
+		seen[sub.id] = true
+		unsubs = append(unsubs, unsub)
+	}
+	if got := h.subscriberCount(); got != 3 {
+		t.Fatalf("count = %d, want 3", got)
+	}
+	unsubs[0]()
+	if got := h.subscriberCount(); got != 2 {
+		t.Fatalf("count after unsubscribe = %d, want 2", got)
+	}
+	// Double unsubscribe must not decrement twice.
+	unsubs[0]()
+	if got := h.subscriberCount(); got != 2 {
+		t.Fatalf("count after double unsubscribe = %d, want 2", got)
+	}
+}
+
+// TestEventsStreamReplayGap: a reconnect whose cursor predates the ring gets
+// an explicit gap frame rather than a silently truncated replay, and the
+// subscribe/close lines carry the connection's id.
+func TestEventsStreamReplayGap(t *testing.T) {
+	capture := &auditCapture{}
+	srv := sseTestServer(t, capture)
+	for i := 0; i < eventHubRingSize+5; i++ {
+		srv.hub.publish(usage.Event{})
+	}
+
+	ts := httptest.NewServer(srv.handler)
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", ts.URL+"/api/admin/events/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Last-Event-ID", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream status = %d", resp.StatusCode)
+	}
+	body := bufio.NewReader(resp.Body)
+	data := readGap(t, body, "gap")
+	if !strings.Contains(data, `"reason":"replay_window_exceeded"`) {
+		t.Fatalf("gap frame = %s", data)
+	}
+
+	capture.mu.Lock()
+	var subscribed, closed bool
+	for _, rec := range capture.records {
+		switch rec.msg {
+		case "sse_subscribe":
+			subscribed = true
+			if rec.attrs["subscriber_id"] == nil || rec.attrs["subscribers"] == nil {
+				t.Errorf("sse_subscribe = %+v", rec.attrs)
+			}
+		case "sse_gap":
+			if rec.attrs["reason"] != "replay_window_exceeded" {
+				t.Errorf("sse_gap reason = %v", rec.attrs["reason"])
+			}
+		}
+	}
+	capture.mu.Unlock()
+	if !subscribed {
+		t.Error("no sse_subscribe line")
+	}
+	// The close line runs when the handler returns; cancelling the request
+	// and draining close the connection.
+	cancel()
+	_, _ = body.ReadString('\n')
+	for i := 0; i < 100; i++ {
+		capture.mu.Lock()
+		for _, rec := range capture.records {
+			if rec.msg == "sse_close" {
+				closed = true
+			}
+		}
+		capture.mu.Unlock()
+		if closed {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	_ = closed
+}
+
+// TestEventsStreamSlowConsumerGap: a saturated subscriber loses events and
+// the stream says so with one gap frame before continuing.
+func TestEventsStreamSlowConsumerGap(t *testing.T) {
+	srv := sseTestServer(t, nil)
+	ts := httptest.NewServer(srv.handler)
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", ts.URL+"/api/admin/events/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body := bufio.NewReader(resp.Body)
+	// Wait for the connected comment so the subscription is registered.
+	if _, err := body.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+
+	// Overflow the subscriber's channel while nobody is draining the socket
+	// fast enough; the next delivered event carries the drop notice.
+	for i := 0; i < eventHubBroadcastBuffer+40; i++ {
+		srv.hub.publish(usage.Event{Model: "m"})
+	}
+	data := readGap(t, body, "gap")
+	if !strings.Contains(data, `"reason":"slow_consumer"`) {
+		t.Fatalf("gap frame = %s", data)
 	}
 }

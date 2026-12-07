@@ -55,8 +55,12 @@ const eventHubRingSize = 512
 
 // eventSub is one open feed connection's queue.
 type eventSub struct {
+	id      int
 	ch      chan liveEvent
 	dropped atomic.Int64
+	// lastGapLogNS holds the unix-nano time of the last slow-consumer
+	// sse_gap log, so a saturated subscriber cannot flood the journal.
+	lastGapLogNS atomic.Int64
 }
 
 // eventHub owns the single store subscription and fans it out.
@@ -83,29 +87,26 @@ func newEventHub(q usage.Query, logger *slog.Logger) *eventHub {
 	return h
 }
 
-// publish numbers and fans out one event. It runs on the store's broadcast
-// goroutine, so it must never block: subscribers that are full are counted
-// and skipped.
+// publish numbers and fans out one event. Sequence assignment, ring append
+// and the nonblocking subscriber sends all happen under the same lock, so
+// concurrent publishers can never deliver out of sequence order. It runs on
+// the store's broadcast goroutine and must not block: a full subscriber is
+// counted and skipped.
 func (h *eventHub) publish(e usage.Event) {
-	seq := h.seq.Add(1)
 	h.mu.Lock()
+	seq := h.seq.Add(1)
 	h.ring = append(h.ring, liveEvent{Seq: seq, Event: e})
 	if len(h.ring) > eventHubRingSize {
 		h.ring = append(h.ring[:0], h.ring[len(h.ring)-eventHubRingSize:]...)
 	}
-	subs := make([]*eventSub, 0, len(h.subs))
 	for _, sub := range h.subs {
-		subs = append(subs, sub)
-	}
-	h.mu.Unlock()
-
-	for _, sub := range subs {
 		select {
 		case sub.ch <- liveEvent{Seq: seq, Event: e}:
 		default:
 			sub.dropped.Add(1)
 		}
 	}
+	h.mu.Unlock()
 }
 
 // subscribe registers a new feed connection.
@@ -114,6 +115,7 @@ func (h *eventHub) subscribe() (*eventSub, func()) {
 	h.mu.Lock()
 	id := h.nextID
 	h.nextID++
+	sub.id = id
 	h.subs[id] = sub
 	h.mu.Unlock()
 	return sub, func() {
@@ -122,6 +124,16 @@ func (h *eventHub) subscribe() (*eventSub, func()) {
 		h.mu.Unlock()
 	}
 }
+
+// subscriberCount reports open feed connections (for the lifecycle logs).
+func (h *eventHub) subscriberCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.subs)
+}
+
+// currentSeq is the latest sequence number the hub has assigned.
+func (h *eventHub) currentSeq() uint64 { return h.seq.Load() }
 
 // replay returns the buffered events after lastID, ascending, and reports
 // whether the ring could still cover the requested gap.

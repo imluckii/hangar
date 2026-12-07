@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +46,16 @@ type accountDTO struct {
 	// Quota is the latest normalized background report (OpenCode Go, Z.AI,
 	// Grok). Absent for providers that only report through response headers.
 	Quota *quotaReportDTO `json:"quota,omitempty"`
+	// ProviderLabel, ProviderKind and Activation come from the same provider
+	// directory GET /api/admin/providers serves, so an account row can name
+	// its provider and say "restart required" without a second lookup.
+	ProviderLabel string `json:"provider_label,omitempty"`
+	ProviderKind  string `json:"provider_kind,omitempty"`
+	Activation    string `json:"activation,omitempty"`
+	// BaseHost and QuotaMode are custom-provider facts: the upstream host for
+	// the row and whether quota is captured from response headers.
+	BaseHost  string `json:"base_host,omitempty"`
+	QuotaMode string `json:"quota_mode,omitempty"`
 }
 
 // accountMeta reads identity fields the provider keeps in the auth file.
@@ -121,6 +130,21 @@ func (s *Server) accountsWithUsage(ctx context.Context) []accountDTO {
 			Requests24h:   b.req,
 			TokensIn24h:   b.in,
 			TokensOut24h:  b.out,
+		}
+		// Provider directory facts, from the same accessor GET
+		// /api/admin/providers uses: the row can say "restart required" and
+		// name a custom provider's configured label and host.
+		cfg := s.cfg.Current()
+		meta := s.providerMetaFor(cfg, st.Provider)
+		dto.ProviderLabel = meta.Label
+		dto.ProviderKind = meta.Kind
+		dto.Activation = meta.Activation
+		if def, ok := cfg.EffectiveCustomProviders()[st.Provider]; ok {
+			dto.BaseHost = s.customProviderHost(st.Provider, def)
+			dto.QuotaMode = def.Quota
+			if dto.QuotaMode == "" {
+				dto.QuotaMode = config.CustomProviderQuotaNone
+			}
 		}
 		// Copy the shared header snapshot before attaching windows: the
 		// in-memory map pointer must never be mutated from a read path.
@@ -230,6 +254,7 @@ func (s *Server) handleAdminAccountRemove(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown account %q", id), "invalid_request_error")
 		return
 	}
+	s.auditAdminChange(r, auditObjectAccount, auditActionDelete, id)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "auth_file": authFile})
 }
 
@@ -390,6 +415,10 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusConflict, errStaleConfig, "conflict_error")
 			return
 		}
+		if after != nil {
+			diff := config.DiffReloads(before, after)
+			s.auditAdminChange(r, auditObjectSettings, auditActionUpdate, "", diff.ChangedSections...)
+		}
 	}
 	reply := settingsSaveDTO{settingsDTO: s.settingsSnapshot()}
 	if after != nil {
@@ -400,27 +429,26 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 }
 
 // restartReasons lists the sections the running process cannot adopt without
-// a restart: the listener, the data/store paths, the logger and the provider
+// a restart: the listener, the data/store paths, retention and the provider
 // clients are all built once at startup. Everything else (accounts, routing,
-// keys, models, admin auth) is read from the live snapshot per request.
+// keys, models, admin auth, log level) is read from the live snapshot per
+// request or hot-applied by the watcher. This is config.RestartReasons with
+// the hot-applied log level filtered out, so the panel banner and the
+// config_reload log event never disagree; custom-provider definitions count
+// as providers.
 func restartReasons(before, after *config.Config) []string {
-	var reasons []string
-	if before.Server.Bind != after.Server.Bind {
-		reasons = append(reasons, "server.bind")
+	reasons := config.RestartReasons(before, after)
+	out := make([]string, 0, len(reasons))
+	for _, r := range reasons {
+		if r == "log_level" {
+			continue
+		}
+		out = append(out, r)
 	}
-	if before.DataDir != after.DataDir {
-		reasons = append(reasons, "data_dir")
+	if len(out) == 0 {
+		return nil
 	}
-	if before.LogLevel != after.LogLevel {
-		reasons = append(reasons, "log_level")
-	}
-	if before.Usage.Retention.D() != after.Usage.Retention.D() {
-		reasons = append(reasons, "usage.retention")
-	}
-	if !reflect.DeepEqual(before.Providers, after.Providers) {
-		reasons = append(reasons, "providers")
-	}
-	return reasons
+	return out
 }
 
 // handleAdminSettingsAuthPost flips admin.auth_mode and (re)generates the
@@ -513,11 +541,12 @@ func (s *Server) handleAdminSettingsAuthPost(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 		return
 	}
-	if mode == config.AuthModeGateway {
-		s.logger.Info("admin auth mode set to gateway; password login disabled")
-	} else {
-		s.logger.Info("admin auth mode set to password; gateway secret cleared")
-	}
+	s.auditAdminChange(r, auditObjectAdminAuth, auditActionUpdate, "",
+		auditFields(
+			auditPairOf("auth_mode", cur.Admin.AuthMode, mode),
+			auditPair{name: "gateway_secret", changed: rotate || (mode == config.AuthModePassword && cur.Admin.GatewaySecret != "")},
+			auditPair{name: "password", changed: newHash != ""},
+		)...)
 	reply := s.settingsSnapshot()
 	if rotate {
 		// One-time disclosure: this is the only place the new secret is
@@ -574,7 +603,7 @@ func (u *loginUI) Progress(msg string) {
 	u.s.mu.Unlock()
 }
 
-func (s *Server) startLogin(provName, label string) (*loginSession, error) {
+func (s *Server) startLogin(provName, label, actor, requestID string) (*loginSession, error) {
 	prov, ok := s.providers[provName]
 	if !ok {
 		return nil, fmt.Errorf("unknown provider %q", provName)
@@ -611,6 +640,7 @@ func (s *Server) startLogin(provName, label string) (*loginSession, error) {
 			// session reads as complete, so a completed wizard always means
 			// a registered account. A running server picks it up via hot
 			// reload.
+			registered := false
 			if _, cerr := s.cfg.Edit(func(c *config.Config) {
 				if _, exists := c.AccountByID(res.ID); exists {
 					return // re-login refreshes the auth file only
@@ -621,9 +651,13 @@ func (s *Server) startLogin(provName, label string) (*loginSession, error) {
 					Label:    res.Label,
 					AuthFile: res.AuthFile,
 				})
+				registered = true
 			}); cerr != nil {
 				s.logger.Error("login: register account in config", "error", cerr)
 				err = cerr
+			}
+			if registered {
+				s.auditLoginComplete(actor, requestID, res.ID)
 			}
 		}
 		sess.mu.Lock()
@@ -649,7 +683,13 @@ func (s *Server) handleAdminLoginStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "no providers configured", "server_error")
 		return
 	}
-	sess, err := s.startLogin(strings.ToLower(strings.TrimSpace(in.Provider)), strings.TrimSpace(in.Label))
+	provName := strings.ToLower(strings.TrimSpace(in.Provider))
+	if msg := s.providerLoginProblem(provName); msg != "" {
+		writeError(w, http.StatusBadRequest, msg, "invalid_request_error")
+		return
+	}
+	sess, err := s.startLogin(provName, strings.TrimSpace(in.Label),
+		s.auditActor(r), requestIDFromContext(r.Context()))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 		return
@@ -825,6 +865,10 @@ func (s *Server) handleAdminAccountKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "no providers configured", "server_error")
 		return
 	}
+	if msg := s.providerLoginProblem(provName); msg != "" {
+		writeError(w, http.StatusBadRequest, msg, "invalid_request_error")
+		return
+	}
 	prov, ok := s.providers[provName]
 	if !ok {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown provider %q", provName), "invalid_request_error")
@@ -842,6 +886,7 @@ func (s *Server) handleAdminAccountKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error(), "upstream_error")
 		return
 	}
+	added := false
 	if _, cerr := s.cfg.Edit(func(c *config.Config) {
 		// a re-login refreshes the auth file only, same as the wizard
 		if _, exists := c.AccountByID(res.ID); exists {
@@ -853,9 +898,13 @@ func (s *Server) handleAdminAccountKey(w http.ResponseWriter, r *http.Request) {
 			Label:    res.Label,
 			AuthFile: res.AuthFile,
 		})
+		added = true
 	}); cerr != nil {
 		writeError(w, http.StatusInternalServerError, cerr.Error(), "server_error")
 		return
+	}
+	if added {
+		s.auditAdminChange(r, auditObjectAccount, auditActionCreate, res.ID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "complete",

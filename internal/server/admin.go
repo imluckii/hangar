@@ -53,6 +53,8 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /api/admin/routing", wrap(s.handleAdminRoutingPut))
 	mux.Handle("GET /api/admin/models", wrap(s.handleAdminModels))
 	mux.Handle("PUT /api/admin/models/visibility", wrap(s.handleAdminModelsVisibility))
+	mux.Handle("GET /api/admin/providers", wrap(s.handleAdminProviders))
+	mux.Handle("POST /api/admin/providers/custom", wrap(s.handleAdminCustomProviderCreate))
 	mux.Handle("GET /api/admin/keys", wrap(s.handleAdminKeysList))
 	mux.Handle("POST /api/admin/keys", wrap(s.handleAdminKeysCreate))
 	mux.Handle("PATCH /api/admin/keys/{name}", wrap(s.handleAdminKeysPatch))
@@ -277,7 +279,7 @@ func (s *Server) handleAdminPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if bootstrap {
-		s.logger.Info("admin password set; panel and admin API now require it")
+		s.auditAdminChangeAs(auditActorBootstrap, r, auditObjectPassword, auditActionCreate, "", "password")
 		// Mint the session right here: the setup screen walks straight into
 		// the panel instead of bouncing through the login form.
 		if token, err := s.sessions.Create(); err == nil {
@@ -294,6 +296,7 @@ func (s *Server) handleAdminPassword(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.sessions.RevokeAllExcept("")
 	}
+	s.auditAdminChange(r, auditObjectPassword, auditActionRotate, "", "password")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -426,6 +429,11 @@ func (s *Server) handleAccountEnable(w http.ResponseWriter, r *http.Request, ena
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 		return
 	}
+	action := auditActionPause
+	if enabled {
+		action = auditActionResume
+	}
+	s.auditAdminChange(r, auditObjectAccount, action, id, "enabled")
 	for _, st := range s.pool.Statuses() {
 		if st.ID == id {
 			writeJSON(w, http.StatusOK, st)
@@ -462,6 +470,10 @@ func (s *Server) handleAdminAccountPatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var found bool
+	beforeLabel := ""
+	if a, ok := s.cfg.Current().AccountByID(id); ok {
+		beforeLabel = a.Label
+	}
 	_, err := s.cfg.Edit(func(c *config.Config) {
 		for i := range c.Accounts {
 			if c.Accounts[i].ID != id {
@@ -479,6 +491,8 @@ func (s *Server) handleAdminAccountPatch(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown account %q", id), "invalid_request_error")
 		return
 	}
+	s.auditAdminChange(r, auditObjectAccount, auditActionUpdate, id,
+		auditFields(auditPairOf("label", beforeLabel, label))...)
 	for _, st := range s.pool.Statuses() {
 		if st.ID == id {
 			writeJSON(w, http.StatusOK, st)
@@ -590,6 +604,7 @@ func (s *Server) handleAdminRoutingPut(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	// Edit validates before saving: a bad strategy never reaches the file.
+	beforeRouting := s.cfg.Current().Routing
 	cfg, err := s.cfg.Edit(func(c *config.Config) {
 		c.Routing = rt
 	})
@@ -597,6 +612,8 @@ func (s *Server) handleAdminRoutingPut(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 		return
 	}
+	s.auditAdminChange(r, auditObjectRouting, auditActionUpdate, "",
+		routingAuditFields(beforeRouting, cfg.Routing)...)
 	writeJSON(w, http.StatusOK, routingToDTO(cfg.Routing))
 }
 
@@ -730,6 +747,7 @@ func (s *Server) handleAdminKeysCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	dto := keyToDTO(stored)
+	s.auditAdminChange(r, auditObjectKey, auditActionCreate, in.Name, "name", "rpm", "accounts")
 	// The raw key is shown exactly once, on creation.
 	writeJSONWithRawKey(w, http.StatusCreated, dto, raw)
 }
@@ -776,6 +794,13 @@ func (s *Server) handleAdminKeysPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var beforeKey config.APIKey
+	for _, k := range s.cfg.Current().APIKeys {
+		if k.Name == name {
+			beforeKey = k
+			break
+		}
+	}
 	cfg, err := s.cfg.Edit(func(c *config.Config) {
 		for i := range c.APIKeys {
 			if c.APIKeys[i].Name != name {
@@ -800,6 +825,7 @@ func (s *Server) handleAdminKeysPatch(w http.ResponseWriter, r *http.Request) {
 		if k.Name == name {
 			dto := keyToDTO(k)
 			dto.Environment = owners[k.Name]
+			s.auditAdminChange(r, auditObjectKey, auditActionUpdate, name, keyAuditFields(beforeKey, k)...)
 			writeJSON(w, http.StatusOK, dto)
 			return
 		}
@@ -844,6 +870,7 @@ func (s *Server) handleAdminKeysDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown key %q", name), "invalid_request_error")
 		return
 	}
+	s.auditAdminChange(r, auditObjectKey, auditActionDelete, name)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
 }
 
@@ -1168,24 +1195,67 @@ func (s *Server) handleAdminEventsStream(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	requestID := requestIDFromContext(r.Context())
+	lastID := lastEventID(r)
+	started := time.Now()
+	closeReason := "client_closed"
+
 	// Subscribe before replaying so no event can fall between the ring
 	// snapshot and the live tap; the sequence filter drops the overlap.
-	sub, unsubscribe := s.hub.subscribe()
+	// The close log defer is registered first, so it runs after the
+	// unsubscribe defer (LIFO) and reports the count this connection left
+	// behind.
+	var sub *eventSub
+	var unsubscribe func()
+	defer func() {
+		if sub == nil {
+			return
+		}
+		s.logger.Debug("sse_close",
+			"request_id", requestID,
+			"subscriber_id", sub.id,
+			"subscribers", s.hub.subscriberCount(),
+			"last_event_id", lastID,
+			"duration_ms", time.Since(started).Milliseconds(),
+			"reason", closeReason,
+		)
+	}()
+	sub, unsubscribe = s.hub.subscribe()
 	defer unsubscribe()
+	s.logger.Debug("sse_subscribe",
+		"request_id", requestID,
+		"subscriber_id", sub.id,
+		"subscribers", s.hub.subscriberCount(),
+		"last_event_id", lastID,
+	)
 
 	fmt.Fprint(w, ": connected\n\n")
 	flusher.Flush()
 
-	lastID := lastEventID(r)
+	// A cursor past the hub's latest sequence means the client reconnected
+	// to a restarted process: say so with a gap frame, reset the cursor and
+	// continue from the current stream instead of waiting for a sequence
+	// that will never exist again.
+	if lastID > s.hub.currentSeq() {
+		s.logSSEGap(requestID, sub, lastID, -1, "server_restarted")
+		if err := writeSSEGap(w, flusher, "server_restarted", -1, lastID); err != nil {
+			closeReason = "write_error"
+			return
+		}
+		lastID = s.hub.currentSeq()
+	}
 	if lastID > 0 {
 		events, complete := s.hub.replay(lastID)
 		if !complete {
+			s.logSSEGap(requestID, sub, lastID, -1, "replay_window_exceeded")
 			if err := writeSSEGap(w, flusher, "replay_window_exceeded", -1, lastID); err != nil {
+				closeReason = "write_error"
 				return
 			}
 		}
 		for _, ev := range events {
 			if err := writeSSEEvent(w, flusher, ev); err != nil {
+				closeReason = "write_error"
 				return
 			}
 			lastID = ev.Seq
@@ -1200,10 +1270,12 @@ func (s *Server) handleAdminEventsStream(w http.ResponseWriter, r *http.Request)
 		case <-ctx.Done():
 			return
 		case <-s.sseDone:
+			closeReason = "server_shutdown"
 			return
 		case <-ping.C:
 			payload := fmt.Sprintf(`{"t":%q}`, time.Now().UTC().Format(time.RFC3339))
 			if _, err := fmt.Fprintf(w, "event: ping\ndata: %s\n\n", payload); err != nil {
+				closeReason = "write_error"
 				return
 			}
 			flusher.Flush()
@@ -1212,16 +1284,50 @@ func (s *Server) handleAdminEventsStream(w http.ResponseWriter, r *http.Request)
 				continue // already replayed
 			}
 			if dropped := sub.dropped.Swap(0); dropped > 0 {
+				s.logSSEGap(requestID, sub, lastID, dropped, "slow_consumer")
 				if err := writeSSEGap(w, flusher, "slow_consumer", dropped, lastID); err != nil {
+					closeReason = "write_error"
 					return
 				}
 			}
 			if err := writeSSEEvent(w, flusher, ev); err != nil {
+				closeReason = "write_error"
 				return
 			}
 			lastID = ev.Seq
 		}
 	}
+}
+
+// sseGapLogInterval throttles the slow-consumer sse_gap WARN: a saturated
+// browser must not turn every publish into a journal line.
+const sseGapLogInterval = time.Minute
+
+// logSSEGap records one gap. A slow consumer is a WARN at most once per
+// subscriber per minute; restart and replay misses are DEBUG and unthrottled.
+// The wire frame is always sent by the caller, even when the log is dropped.
+func (s *Server) logSSEGap(requestID string, sub *eventSub, lastID uint64, dropped int64, reason string) {
+	attrs := []any{
+		"request_id", requestID,
+		"subscriber_id", sub.id,
+		"subscribers", s.hub.subscriberCount(),
+		"last_event_id", lastID,
+		"dropped", dropped,
+		"reason", reason,
+	}
+	if reason != "slow_consumer" {
+		s.logger.Debug("sse_gap", attrs...)
+		return
+	}
+	now := time.Now()
+	last := sub.lastGapLogNS.Load()
+	if last != 0 && now.Sub(time.Unix(0, last)) < sseGapLogInterval {
+		return
+	}
+	if !sub.lastGapLogNS.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	s.logger.Warn("sse_gap", attrs...)
 }
 
 // lastEventID reads the SSE reconnect cursor: the standard header, with a
