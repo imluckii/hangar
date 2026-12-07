@@ -6,6 +6,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,12 +17,17 @@ import (
 )
 
 // modelVisibilityRow is one catalog row: the owning provider, the model
-// id and whether hangar currently lists and serves it.
+// id and whether hangar currently lists and serves it. The provider
+// metadata mirrors GET /api/admin/providers so the panel shows a custom
+// provider's configured label and its real activation state.
 type modelVisibilityRow struct {
 	modelDetails
-	Provider string `json:"provider"`
-	ID       string `json:"id"`
-	Visible  bool   `json:"visible"`
+	Provider      string `json:"provider"`
+	ProviderLabel string `json:"provider_label,omitempty"`
+	ProviderKind  string `json:"provider_kind"`
+	Activation    string `json:"activation"`
+	ID            string `json:"id"`
+	Visible       bool   `json:"visible"`
 }
 
 // modelsState is the shared GET/PUT reply: every catalog row plus the
@@ -43,21 +49,18 @@ func (s *Server) handleAdminModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.modelsState(rows))
 }
 
-// validateHiddenEntries checks one hidden-entry list (qualified
-// "provider/model" or bare id) before anything is written.
-func validateHiddenEntries(field string, entries []string) string {
+// validateHiddenEntries checks one hidden-entry list before anything is
+// written, using the same selector grammar config validation, routing and
+// the sync use: a known provider qualifies "provider/model", an unknown
+// first segment is part of a bare id, "*/model" names a global id, and an
+// empty model or empty segment after a qualifier is an error.
+func validateHiddenEntries(cfg *config.Config, field string, entries []string) string {
 	for i, entry := range entries {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
+		if strings.TrimSpace(entry) == "" {
 			return fmt.Sprintf("%s[%d]: must not be empty", field, i)
 		}
-		if prov, id, ok := strings.Cut(entry, "/"); ok {
-			if id == "" {
-				return fmt.Sprintf("%s[%d]: missing model id after %q", field, i, prov)
-			}
-			if !config.IsKnownProvider(prov) {
-				return fmt.Sprintf("%s[%d]: unknown provider %q (want codex, claude, grok, opencode-go or zai)", field, i, prov)
-			}
+		if _, err := cfg.ParseModelSelector(entry); err != nil {
+			return fmt.Sprintf("%s[%d]: %v", field, i, err)
 		}
 	}
 	return ""
@@ -68,14 +71,19 @@ func validateHiddenEntries(field string, entries []string) string {
 // Two body shapes are accepted:
 //
 //	{"hidden": [...]}          full-set replace (the checkbox UI's contract)
-//	{"hide": [...], "show": [...}]  merge: un-hide the listed rows, hide the
+//	{"hide": [...], "show": [...]}  merge: un-hide the listed rows, hide the
 //	                           rest, leaving every other entry untouched.
 //
 // The merge shape exists so "hide one model" cannot silently un-hide rows
-// the browser never loaded. The config write happens FIRST (Edit validates
-// and persists atomically); the catalog fetch only feeds the reply, so a
-// provider catalog being down no longer blocks an un-hide, and rows that
-// could not be confirmed come back as unknown_hidden instead of vanishing.
+// the browser never loaded. Both shapes are applied to the latest snapshot
+// inside the manager's write lock, so two concurrent edits both survive, and
+// the models block's context-window pins survive a visibility write: hiding
+// models never erases an operator's pinned windows.
+//
+// The config write happens FIRST (EditChecked validates and persists
+// atomically); the catalog fetch only feeds the reply, so a provider catalog
+// being down no longer blocks an un-hide, and rows that could not be
+// confirmed come back as unknown_hidden instead of vanishing.
 func (s *Server) handleAdminModelsVisibility(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Hidden *[]string `json:"hidden"`
@@ -86,41 +94,34 @@ func (s *Server) handleAdminModelsVisibility(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var applied []string
 	replace := in.Hidden != nil
-	if replace {
-		if msg := validateHiddenEntries("hidden", *in.Hidden); msg != "" {
-			writeError(w, http.StatusBadRequest, msg, "invalid_request_error")
-			return
-		}
-		applied = *in.Hidden
-	} else {
-		if msg := validateHiddenEntries("hide", in.Hide); msg != "" {
-			writeError(w, http.StatusBadRequest, msg, "invalid_request_error")
-			return
-		}
-		if msg := validateHiddenEntries("show", in.Show); msg != "" {
-			writeError(w, http.StatusBadRequest, msg, "invalid_request_error")
-			return
-		}
-		if in.Hide == nil && in.Show == nil {
-			writeError(w, http.StatusBadRequest,
-				`send {"hidden": [...]} for a full replace, or {"hide": [...], "show": [...]} to merge`,
-				"invalid_request_error")
-			return
-		}
-		applied = mergeHidden(s.cfg.Current().HiddenModels(), in.Hide, in.Show)
+	if !replace && in.Hide == nil && in.Show == nil {
+		writeError(w, http.StatusBadRequest,
+			`send {"hidden": [...]} for a full replace, or {"hide": [...], "show": [...]} to merge`,
+			"invalid_request_error")
+		return
 	}
 
-	// Full-set replace: an empty list drops the models block. Edit
-	// normalizes (trim, dedupe, sort) and validates before the atomic
-	// write, so a bad entry never reaches config.yaml.
-	if _, err := s.cfg.Edit(func(c *config.Config) {
-		if len(applied) == 0 {
-			c.Models = nil
-			return
+	if _, err := s.cfg.EditChecked(func(c *config.Config) error {
+		var msg string
+		if replace {
+			msg = validateHiddenEntries(c, "hidden", *in.Hidden)
+		} else {
+			if msg = validateHiddenEntries(c, "hide", in.Hide); msg == "" {
+				msg = validateHiddenEntries(c, "show", in.Show)
+			}
 		}
-		c.Models = &config.Models{Hidden: applied}
+		if msg != "" {
+			return errors.New(msg)
+		}
+		var hidden []string
+		if replace {
+			hidden = *in.Hidden
+		} else {
+			hidden = mergeHidden(c.HiddenModels(), in.Hide, in.Show)
+		}
+		c.Models = withHiddenModels(c.Models, hidden)
+		return nil
 	}); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 		return
@@ -139,6 +140,23 @@ func (s *Server) handleAdminModelsVisibility(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, s.modelsState(rows))
+}
+
+// withHiddenModels replaces the hidden list and keeps every other models
+// field, so a visibility write never erases the context-window pins. An
+// empty result drops the block.
+func withHiddenModels(models *config.Models, hidden []string) *config.Models {
+	out := &config.Models{}
+	if models != nil {
+		out.ContextWindows = models.ContextWindows
+	}
+	if len(hidden) > 0 {
+		out.Hidden = hidden
+	}
+	if out.Hidden == nil && len(out.ContextWindows) == 0 {
+		return nil
+	}
+	return out
 }
 
 // mergeHidden applies a hide/show delta to the current hidden set. A "show"
@@ -186,25 +204,59 @@ func hiddenEntryMatches(entry, target string) bool {
 // rotate, and an id hidden today must still be hidden when the upstream
 // lists it again tomorrow.
 func (s *Server) modelsState(rows []mergedModel) modelsState {
-	vis := s.modelVisibility()
+	cfg := s.cfg.Current()
+	vis := modelVisibilityFromConfig(cfg)
+	meta := make(map[string]providerMeta, len(rows))
 	state := modelsState{Models: make([]modelVisibilityRow, 0, len(rows))}
-	known := make(map[string]bool, len(rows)*2)
 	for _, row := range rows {
+		provider, ok := meta[row.Provider]
+		if !ok {
+			provider = s.providerMetaFor(cfg, row.Provider)
+			meta[row.Provider] = provider
+		}
+		// The panel's context figure follows the same precedence as the
+		// listing (pin, custom pin, learned, native), even where the wire
+		// keeps a built-in provider's native bytes untouched.
+		details := detailsFromCatalog(s.catalogEntry(row), responsesChatPassthru(cfg, row.Provider))
+		if window := s.effectiveContextWindow(row.Provider, row.ID, nativeContextWindow(row.Raw)); window > 0 {
+			details.ContextWindow = window
+		}
 		state.Models = append(state.Models, modelVisibilityRow{
-			// The panel's context figure: the native entry, plus the
-			// operator pin or the learned window when it publishes none.
-			modelDetails: detailsFromCatalog(s.catalogEntry(row)),
-			Provider:     row.Provider,
-			ID:           row.ID,
-			Visible:      !vis.rowHidden(row.Provider, row.ID),
+			modelDetails:  details,
+			Provider:      row.Provider,
+			ProviderLabel: provider.Label,
+			ProviderKind:  provider.Kind,
+			Activation:    provider.Activation,
+			ID:            row.ID,
+			Visible:       !vis.rowHidden(row.Provider, row.ID),
 		})
-		known[row.Provider+"/"+row.ID] = true
-		known[row.ID] = true // bare entries match any provider's row
 	}
-	for _, entry := range s.cfg.Current().HiddenModels() {
-		if !known[entry] {
+	for _, entry := range cfg.HiddenModels() {
+		if !hiddenEntryMatchesCatalog(cfg, entry, rows) {
 			state.UnknownHidden = append(state.UnknownHidden, entry)
 		}
 	}
 	return state
+}
+
+// hiddenEntryMatchesCatalog reports whether a stored hidden entry names a
+// catalog row, read with the shared selector grammar rather than string
+// splitting.
+func hiddenEntryMatchesCatalog(cfg *config.Config, entry string, rows []mergedModel) bool {
+	selector, err := cfg.ParseModelSelector(entry)
+	if err != nil {
+		return false
+	}
+	for _, row := range rows {
+		if selector.Qualified() {
+			if row.Provider == selector.Provider && row.ID == selector.Model {
+				return true
+			}
+			continue
+		}
+		if row.ID == selector.Model {
+			return true
+		}
+	}
+	return false
 }

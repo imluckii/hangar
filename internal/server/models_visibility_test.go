@@ -336,16 +336,30 @@ func TestAdminModelsVisibilityRejectsBadEntries(t *testing.T) {
 	h := gatewayMode(t)
 	base := h.srv.URL
 
+	// The shared selector grammar accepts a slashed bare id whose first
+	// segment is not a provider (CP-11): it is stored and hides that id
+	// globally.
+	if code, body := doAuth(t, base, "PUT", "/api/admin/models/visibility", "", gatewayTestSecret, `{"hidden":["anthropic/claude-4"]}`); code != 200 {
+		t.Fatalf("bare slashed id = %d %s", code, body)
+	}
+	disk, _ := config.Load(h.cfgMgr.Path())
+	if disk.Models == nil || len(disk.Models.Hidden) != 1 || disk.Models.Hidden[0] != "anthropic/claude-4" {
+		t.Fatalf("bare slashed id not persisted: %+v", disk.Models)
+	}
+	if code, body := doAuth(t, base, "PUT", "/api/admin/models/visibility", "", gatewayTestSecret, `{"hidden":[]}`); code != 200 {
+		t.Fatalf("restore = %d %s", code, body)
+	}
+
 	for _, body := range []string{
-		`{"hidden":["anthropic/claude-4"]}`, // unknown provider
-		`{"hidden":["codex/"]}`,             // missing model id
-		`{"hidden":["  "]}`,                 // blank
+		`{"hidden":["codex/"]}`, // known qualifier, missing model id
+		`{"hidden":["*/"]}`,     // global marker, missing model id
+		`{"hidden":["  "]}`,     // blank
 	} {
 		if code, _ := doAuth(t, base, "PUT", "/api/admin/models/visibility", "", gatewayTestSecret, body); code != 400 {
 			t.Errorf("PUT %s = 400, got %d", body, code)
 		}
 	}
-	if got := h.cfgMgr.Current().Models; got != nil {
+	if got := h.cfgMgr.Current().Models; got != nil && len(got.Hidden) != 0 {
 		t.Errorf("refused writes must not change config, got %+v", got)
 	}
 }
@@ -470,8 +484,54 @@ func TestAdminModelsVisibilityMergeKeepsUnnamedEntries(t *testing.T) {
 		t.Errorf("shape-less body = %d %s", code, body)
 	}
 
-	// Unknown provider names are refused (zai is in the accepted set).
-	if code, body := put(`{"hide":["nope/model"]}`); code != 400 || !strings.Contains(body, "zai") {
-		t.Errorf("unknown provider = %d %s", code, body)
+	// A known qualifier with no model id is refused before anything is
+	// written; an unknown first segment is a bare id, not a provider typo.
+	if code, body := put(`{"hide":["codex/"]}`); code != 400 || !strings.Contains(body, "model") {
+		t.Errorf("empty qualified entry = %d %s", code, body)
+	}
+	if code, body := put(`{"hide":["nope/model"]}`); code != 200 {
+		t.Errorf("bare slashed id = %d %s", code, body)
+	}
+}
+
+// TestAdminModelsVisibilityPreservesContextPins pins the write contract: a
+// hide/show delta and a full-set replace both keep models.context_windows.
+// Hiding a model must never erase an operator's pinned window.
+func TestAdminModelsVisibilityPreservesContextPins(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Admin.AuthMode = config.AuthModeGateway
+		c.Admin.GatewaySecret = gatewayTestSecret
+		c.Models = &config.Models{
+			Hidden:         []string{"claude/keep-me-hidden"},
+			ContextWindows: map[string]int64{"codex/gpt-5.5": 524288},
+		}
+	})
+	put := func(body string) (int, string) {
+		return doAuth(t, h.srv.URL, "PUT", "/api/admin/models/visibility", "", gatewayTestSecret, body)
+	}
+
+	// One delta names both a hide and a show; the merge runs on the latest
+	// snapshot and keeps the pin.
+	if code, body := put(`{"hide":["codex/gpt-5.5"],"show":["claude/keep-me-hidden"]}`); code != 200 {
+		t.Fatalf("delta merge = %d %s", code, body)
+	}
+	models := h.cfgMgr.Current().Models
+	if models == nil || models.ContextWindows["codex/gpt-5.5"] != 524288 {
+		t.Fatalf("delta merge erased the context pin: %+v", models)
+	}
+	if models.Hidden == nil || len(models.Hidden) != 1 || models.Hidden[0] != "codex/gpt-5.5" {
+		t.Fatalf("delta merge hidden = %v", models.Hidden)
+	}
+
+	// A full-set replace keeps the pin too and drops the hidden list.
+	if code, body := put(`{"hidden":[]}`); code != 200 {
+		t.Fatalf("replace = %d %s", code, body)
+	}
+	models = h.cfgMgr.Current().Models
+	if models == nil || models.ContextWindows["codex/gpt-5.5"] != 524288 {
+		t.Fatalf("full replace erased the context pin: %+v", models)
+	}
+	if len(models.Hidden) != 0 {
+		t.Fatalf("full replace left hidden entries: %v", models.Hidden)
 	}
 }

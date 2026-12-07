@@ -45,8 +45,8 @@ models:
 	t.Run("blocks, hidden ids, no catalog loaded", func(t *testing.T) {
 		s := t3TestServer(t, base, provs...)
 		got := s.t3ModelPreferences(s.cfg.Current(), nil)["opencode"]
-		if len(got.Blocks) != 3 {
-			t.Fatalf("expected 3 fronted blocks, got %s", mustJSON(got))
+		if len(got.Blocks) != 2 {
+			t.Fatalf("expected 2 fronted blocks, got %s", mustJSON(got))
 		}
 		byPrefix := map[string]t3Block{}
 		for _, b := range got.Blocks {
@@ -58,8 +58,8 @@ models:
 		if goBlock := byPrefix["opencode-go-relay/"]; !jsonEq(goBlock.Hidden, []string{"glm-5.3-flashx", "muse-ember-1.0"}) {
 			t.Fatalf("opencode-go block: %+v", goBlock)
 		}
-		if tiny := byPrefix["tinygrad/"]; !jsonEq(tiny.Hidden, []string{"glm-5.3-flashx"}) {
-			t.Fatalf("tinygrad block: %+v", tiny)
+		if _, fronted := byPrefix["tinygrad/"]; fronted {
+			t.Fatalf("unmapped tinygrad must not be fronted: %s", mustJSON(got))
 		}
 		codex := s.t3ModelPreferences(s.cfg.Current(), nil)["codex"]
 		if len(codex.Blocks) != 1 || codex.Blocks[0].Prefix != "" || !jsonEq(codex.Blocks[0].Hidden, []string{"glm-5.3-flashx", "gpt-6.1-sol"}) {
@@ -76,6 +76,20 @@ models:
 			if b.Prefix == "zai-coding-plan/" && !jsonEq(b.Hidden, []string{"glm-5.3", "glm-5.3-flashx"}) {
 				t.Fatalf("zai block: %+v", b)
 			}
+		}
+	})
+
+	t.Run("legacy tinygrad mapping is explicit", func(t *testing.T) {
+		// The migration writes t3.opencode_blocks.tinygrad: tinygrad. Only that
+		// entry fronts the historical block; the id itself never does.
+		s := t3TestServer(t, base+"\nt3:\n  opencode_blocks:\n    tinygrad: tinygrad\n", provs...)
+		got := s.t3ModelPreferences(s.cfg.Current(), nil)["opencode"]
+		byPrefix := map[string]t3Block{}
+		for _, b := range got.Blocks {
+			byPrefix[b.Prefix] = b
+		}
+		if tiny, ok := byPrefix["tinygrad/"]; !ok || !jsonEq(tiny.Hidden, []string{"glm-5.3-flashx"}) {
+			t.Fatalf("legacy tinygrad block: %s", mustJSON(got))
 		}
 	})
 
@@ -187,6 +201,9 @@ models:
   hidden:
     - codex/gpt-6.1-sol
     - zai/glm-5.3
+providers:
+  tinygrad:
+    base_url: https://llm.tinygrad.win/v1
 t3:
   settings: SETTINGS_PATH
 `

@@ -55,6 +55,95 @@ func TestNativeContextWindow(t *testing.T) {
 	}
 }
 
+// TestContextWindowPrecedence pins the shared order: global qualified pin,
+// global bare (or explicit */) pin, custom per-model pin, learned value,
+// native value.
+func TestContextWindowPrecedence(t *testing.T) {
+	s := t3TestServer(t, `
+models:
+  context_windows:
+    gpt-5.5: 200000
+    codex/gpt-5.5: 100000
+    "*/gpt-5.5": 300000
+custom_providers:
+  acme:
+    base_url: https://acme.test/v1
+    context_windows:
+      acme-1: 333333
+`)
+	cfg := s.cfg.Current()
+
+	if got := pinnedContextWindow(cfg, "codex", "gpt-5.5"); got != 100000 {
+		t.Errorf("qualified pin = %d, want 100000", got)
+	}
+	if got := pinnedContextWindow(cfg, "other", "gpt-5.5"); got != 300000 {
+		t.Errorf("explicit global pin for another provider = %d, want 300000", got)
+	}
+	if got := s.contextWindowFor(cfg, "acme", "acme-1", 0); got != 333333 {
+		t.Errorf("custom per-model pin = %d, want 333333", got)
+	}
+
+	// A custom pin outranks a learned value, which outranks the native one.
+	s.learnedContext.Store("acme/acme-1", int64(444444))
+	if got := s.contextWindowFor(cfg, "acme", "acme-1", 123456); got != 333333 {
+		t.Errorf("custom pin lost to learned: %d", got)
+	}
+	s.learnedContext.Store("acme/plain", int64(444444))
+	if got := s.contextWindowFor(cfg, "acme", "plain", 123456); got != 444444 {
+		t.Errorf("learned lost to native: %d, want 444444", got)
+	}
+	if got := s.contextWindowFor(cfg, "acme", "bare-native", 123456); got != 123456 {
+		t.Errorf("native fallback = %d, want 123456", got)
+	}
+}
+
+func TestWithPinnedContextWindow(t *testing.T) {
+	native := json.RawMessage(`{"id":"m","context_window":200000,"context_length":200000,"owned_by":"acme"}`)
+	got := string(withPinnedContextWindow(native, 100000))
+	for _, want := range []string{`"context_window":100000`, `"context_length":100000`, `"owned_by":"acme"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("pin not written (%s): %s", want, got)
+		}
+	}
+	inserted := string(withPinnedContextWindow(json.RawMessage(`{"id":"m"}`), 4096))
+	if !strings.Contains(inserted, `"context_length":4096`) || !strings.Contains(inserted, `"context_window":4096`) {
+		t.Errorf("pin not inserted: %s", inserted)
+	}
+	raw := json.RawMessage(`{"id":"m"}`)
+	if got := withPinnedContextWindow(raw, 0); string(got) != string(raw) {
+		t.Errorf("zero window rewrote the entry: %s", got)
+	}
+}
+
+// TestCatalogEntryPinsCustomNativeRow pins the custom-row half of the rule:
+// a Hangar override rewrites both context_length and context_window even when
+// the upstream publishes its own figure. A built-in row keeps its native
+// bytes byte-for-byte; only the panel projection shows the pin.
+func TestCatalogEntryPinsCustomNativeRow(t *testing.T) {
+	s := t3TestServer(t, `
+models:
+  context_windows:
+    codex/gpt-5.5: 100000
+custom_providers:
+  acme:
+    base_url: https://acme.test/v1
+    context_windows:
+      acme-1: 333333
+`)
+	custom := mergedModel{Provider: "acme", ID: "acme-1",
+		Raw: json.RawMessage(`{"id":"acme-1","context_window":999,"context_length":999}`)}
+	got := string(s.catalogEntry(custom))
+	if !strings.Contains(got, `"context_length":333333`) || !strings.Contains(got, `"context_window":333333`) {
+		t.Errorf("custom native row not pinned: %s", got)
+	}
+
+	builtin := mergedModel{Provider: "codex", ID: "gpt-5.5",
+		Raw: json.RawMessage(`{"id":"gpt-5.5","context_window":200000}`)}
+	if got := s.catalogEntry(builtin); string(got) != string(builtin.Raw) {
+		t.Errorf("built-in native row rewritten: %s", got)
+	}
+}
+
 func TestWithContextWindow(t *testing.T) {
 	const native = `{"id":"zai-org/GLM-5.3-Flash","object":"model","created":0,"owned_by":"glm-flash-1"}`
 

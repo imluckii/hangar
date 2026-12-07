@@ -108,6 +108,22 @@ class OpencodeConfigTests(unittest.TestCase):
         self.assertEqual(set(models), {"keep", "new"})
         self.assertEqual(models["new"], {k: v for k, v in want["blocks"][0]["models"][0].items() if k != "id"})
 
+    def test_unmapped_native_block_is_untouched(self):
+        # CP-06: the sync edits only the blocks the API maps. A native block
+        # hangar does not own stays byte-for-byte, and the mapped block carries
+        # the context limit the payload supplies.
+        native = self.directory / "native.jsonc"
+        native.write_text('{"provider":{"unmapped":{"models":{"keep":{"name":"Keep"}}},'
+                          '"mapped":{"models":{}}}}')
+        want = {"blocks": [{"prefix": "mapped/", "hidden": [], "models": [
+            {"id": "m", "name": "M", "limit": {"context": 1024}}]}]}
+        updated, changes, missing = sync.edit_opencode_models(native.read_text(), want)
+        self.assertEqual(missing, [])
+        self.assertEqual(changes, [("mapped", ["m"], [])])
+        self.assertIn('"unmapped":{"models":{"keep":{"name":"Keep"}}}', updated)
+        models = sync.Document(updated).value["provider"]["mapped"]["models"]
+        self.assertEqual(models["m"], {"name": "M", "limit": {"context": 1024}})
+
     def test_missing_and_malformed_configs_are_never_written(self):
         malformed = self.directory / "malformed.jsonc"
         malformed.write_text('{"provider": @}')

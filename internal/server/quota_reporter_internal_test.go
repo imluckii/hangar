@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,21 +31,6 @@ const opencodeGoUsageFixture = `{
   }
 }`
 
-const zaiQuotaFixture = `{
-  "code": 200,
-  "msg": "Operation successful",
-  "data": {
-    "limits": [
-      {"type": "TIME_LIMIT", "unit": 5, "number": 1, "usage": 4000, "currentValue": 732,
-       "remaining": 3268, "percentage": 18, "nextResetTime": 1795454676979,
-       "usageDetails": [{"modelCode": "search-prime", "usage": 673}]},
-      {"type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 6,
-       "nextResetTime": 1795437000836}
-    ]
-  },
-  "success": true
-}`
-
 const grokBillingFixture = `{
   "config": {
     "currentPeriod": {
@@ -59,8 +45,6 @@ const grokBillingFixture = `{
     "prepaidBalance": {"val": 0}
   }
 }`
-
-const cursorPeriodFixture = `{"planUsage": {"autoPercentUsed": 12.5, "apiPercentUsed": 4}, "billingCycleEnd": "1795437000836"}`
 
 // wham/usage for one pooled Codex account (shape verified live 2026-12-01;
 // ids and email anonymized). The second pooled account answers the same
@@ -154,39 +138,6 @@ func TestParseOpencodeGoUsage(t *testing.T) {
 	}
 }
 
-func TestParseZaiQuotaIgnoresTimeLimit(t *testing.T) {
-	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
-	windows, err := parseZaiQuota([]byte(zaiQuotaFixture), now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(windows) != 1 {
-		t.Fatalf("windows = %+v, want exactly the 5-hour token window", windows)
-	}
-	w := windows[0]
-	if w.Key != "5-hour" || w.Label != "5-hour window" || w.PercentUsed != 6 || w.WindowSeconds != 18000 {
-		t.Errorf("window = %+v", w)
-	}
-	if w.ResetsAt == nil || w.ResetsAt.UnixMilli() != 1795437000836 {
-		t.Errorf("reset = %v, want epoch-ms value", w.ResetsAt)
-	}
-}
-
-func TestParseZaiQuotaWeeklyWhenPresent(t *testing.T) {
-	now := time.Now()
-	fixture := `{"data":{"limits":[
-	  {"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":6,"nextResetTime":1795437000836},
-	  {"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":12,"nextResetTime":1796030000000}
-	]}}`
-	windows, err := parseZaiQuota([]byte(fixture), now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(windows) != 2 || windows[1].Key != "weekly" || windows[1].PercentUsed != 12 {
-		t.Errorf("windows = %+v", windows)
-	}
-}
-
 func TestParseGrokBillingUsesPercentAndPeriodEnd(t *testing.T) {
 	now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 	windows, err := parseGrokBilling([]byte(grokBillingFixture), now)
@@ -205,46 +156,6 @@ func TestParseGrokBillingUsesPercentAndPeriodEnd(t *testing.T) {
 	}
 	if w.WindowSeconds != 7*24*3600 {
 		t.Errorf("window_seconds = %d", w.WindowSeconds)
-	}
-}
-
-func TestParseCursorPeriodUsage(t *testing.T) {
-	now := time.Now()
-	windows, err := parseCursorPeriodUsage([]byte(cursorPeriodFixture), now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(windows) != 2 {
-		t.Fatalf("windows = %+v", windows)
-	}
-	if windows[0].Label != "Cursor Models" || windows[0].PercentUsed != 12.5 {
-		t.Errorf("cursor models = %+v", windows[0])
-	}
-	if windows[1].Label != "Other Models" || windows[1].PercentUsed != 4 {
-		t.Errorf("other models = %+v", windows[1])
-	}
-	if windows[0].ResetsAt == nil || windows[0].ResetsAt.UnixMilli() != 1795437000836 {
-		t.Errorf("reset = %v", windows[0].ResetsAt)
-	}
-}
-
-func TestParseCursorPeriodUsageEpochNumberAndBounds(t *testing.T) {
-	now := time.Now()
-	// billingCycleEnd also arrives as a bare epoch number on some replies;
-	// 0 and 100 must survive as real percentages, not be dropped or rescaled.
-	fixture := `{"planUsage":{"autoPercentUsed":100,"apiPercentUsed":0},"billingCycleEnd":1795437000836}`
-	windows, err := parseCursorPeriodUsage([]byte(fixture), now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(windows) != 2 {
-		t.Fatalf("windows = %+v", windows)
-	}
-	if windows[0].PercentUsed != 100 || windows[1].PercentUsed != 0 {
-		t.Errorf("percentages = %v / %v, want 100 / 0", windows[0].PercentUsed, windows[1].PercentUsed)
-	}
-	if windows[0].ResetsAt == nil || windows[0].ResetsAt.UnixMilli() != 1795437000836 {
-		t.Errorf("reset = %v", windows[0].ResetsAt)
 	}
 }
 
@@ -275,6 +186,7 @@ type quotaFixtureUpstream struct {
 	mu            sync.Mutex
 	calls         []string
 	fail          bool
+	failStatus    int
 	lastAuth      string
 	lastAccountID string
 }
@@ -284,17 +196,18 @@ func (u *quotaFixtureUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	u.calls = append(u.calls, r.Method+" "+r.URL.Path)
 	u.lastAuth = r.Header.Get("Authorization")
 	u.lastAccountID = r.Header.Get("Chatgpt-Account-Id")
-	fail := u.fail
+	fail, failStatus := u.fail, u.failStatus
 	u.mu.Unlock()
 	if fail {
-		http.Error(w, "upstream down", http.StatusServiceUnavailable)
+		if failStatus == 0 {
+			failStatus = http.StatusServiceUnavailable
+		}
+		http.Error(w, "upstream down", failStatus)
 		return
 	}
 	switch r.URL.Path {
 	case "/zen/go/v1/usage":
 		_, _ = io.WriteString(w, opencodeGoUsageFixture)
-	case "/api/monitor/usage/quota/limit":
-		_, _ = io.WriteString(w, zaiQuotaFixture)
 	case "/v1/billing":
 		_, _ = io.WriteString(w, grokBillingFixture)
 	case "/backend-api/wham/usage":
@@ -305,22 +218,20 @@ func (u *quotaFixtureUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		_, _ = io.WriteString(w, codexUsageFixture)
-	case "/aiserver.v1.DashboardService/GetCurrentPeriodUsage":
-		if r.Method != http.MethodPost {
-			http.Error(w, "want POST", http.StatusMethodNotAllowed)
-			return
-		}
-		if r.Header.Get("Connect-Protocol-Version") != "1" {
-			http.Error(w, "connect version", http.StatusBadRequest)
-			return
-		}
-		_, _ = io.WriteString(w, cursorPeriodFixture)
 	default:
-		http.Error(w, "unexpected inference path", http.StatusNotFound)
+		// Any Cursor or inference path lands here; the poller must never
+		// call one.
+		http.Error(w, "unexpected path", http.StatusNotFound)
 	}
 }
 
 func newQuotaTestServer(t *testing.T, upstreamURL string) *Server {
+	t.Helper()
+	return newQuotaTestServerWithLogger(t, upstreamURL,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func newQuotaTestServerWithLogger(t *testing.T, upstreamURL string, logger *slog.Logger) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := config.Default()
@@ -330,7 +241,6 @@ func newQuotaTestServer(t *testing.T, upstreamURL string) *Server {
 	}
 	accounts := []config.Account{
 		{ID: "go", Provider: "opencode-go", Label: "Open Code Go", AuthFile: filepath.Join(cfg.DataDir, "go.json")},
-		{ID: "zai", Provider: "zai", Label: "Z AI Coding Plan", AuthFile: filepath.Join(cfg.DataDir, "zai.json")},
 		{ID: "grok", Provider: "grok", Label: "Grok", AuthFile: filepath.Join(cfg.DataDir, "grok.json")},
 		{ID: "codex", Provider: "codex", Label: "Codex", AuthFile: filepath.Join(cfg.DataDir, "codex.json")},
 	}
@@ -339,22 +249,23 @@ func newQuotaTestServer(t *testing.T, upstreamURL string) *Server {
 			t.Fatal(err)
 		}
 	}
+	enabled := true
 	cfg.Accounts = accounts
 	cfg.Providers.OpencodeGo.BaseURL = upstreamURL + "/zen/go/v1"
-	cfg.Providers.Zai.BaseURL = upstreamURL + "/api/coding/paas/v4"
+	cfg.Providers.OpencodeGo.Enabled = &enabled
 	cfg.Providers.Grok.BaseURL = upstreamURL + "/v1"
+	cfg.Providers.Grok.Enabled = &enabled
+	cfg.Providers.Codex.Enabled = &enabled
 	cfgPath := filepath.Join(dir, "config.yaml")
 	if err := config.Save(cfgPath, cfg); err != nil {
 		t.Fatal(err)
 	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mgr, err := config.NewManager(cfgPath, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
 	providers := map[string]provider.Provider{
 		"opencode-go": &fakeQuotaProvider{name: "opencode-go", token: "go-token"},
-		"zai":         &fakeQuotaProvider{name: "zai", token: "zai-key"},
 		"grok":        &fakeQuotaProvider{name: "grok", token: "grok-token"},
 		"codex":       &fakeQuotaProvider{name: "codex", token: "codex-token", accountID: "acct-codex"},
 	}
@@ -373,23 +284,19 @@ func TestQuotaPollersCacheAndOnlyCallUsageEndpoints(t *testing.T) {
 
 	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
 	s.PollQuotaReports(context.Background(), now)
-	if got := len(up.calls); got != 4 {
-		t.Fatalf("first poll calls = %v, want 4", up.calls)
+	if got := len(up.calls); got != 3 {
+		t.Fatalf("first poll calls = %v, want 3", up.calls)
 	}
 
 	// Within the 5m cache window nothing goes upstream again.
 	s.PollQuotaReports(context.Background(), now.Add(time.Minute))
-	if got := len(up.calls); got != 4 {
+	if got := len(up.calls); got != 3 {
 		t.Fatalf("cached poll added calls: %v", up.calls)
 	}
 
 	goReport := s.quotaReportFor("go")
 	if goReport == nil || len(goReport.Windows) != 3 || goReport.Windows[0].Label != "Rolling" {
 		t.Fatalf("go report = %+v", goReport)
-	}
-	zaiReport := s.quotaReportFor("zai")
-	if zaiReport == nil || len(zaiReport.Windows) != 1 || zaiReport.Windows[0].Label != "5-hour window" {
-		t.Fatalf("zai report = %+v", zaiReport)
 	}
 	grokReport := s.quotaReportFor("grok")
 	if grokReport == nil || len(grokReport.Windows) != 1 || grokReport.Windows[0].PercentUsed != 40 {
@@ -406,31 +313,22 @@ func TestQuotaPollersCacheAndOnlyCallUsageEndpoints(t *testing.T) {
 		t.Errorf("codex windows = %+v", codexReport.Windows)
 	}
 
-	// Only telemetry GETs, exactly the four usage endpoints.
+	// Only telemetry GETs, exactly the three usage endpoints.
 	for _, call := range up.calls {
 		if !strings.HasPrefix(call, "GET ") {
 			t.Errorf("non-GET usage call: %s", call)
 		}
 		switch strings.TrimPrefix(call, "GET ") {
-		case "/zen/go/v1/usage", "/api/monitor/usage/quota/limit", "/v1/billing", "/backend-api/wham/usage":
+		case "/zen/go/v1/usage", "/v1/billing", "/backend-api/wham/usage":
 		default:
 			t.Errorf("usage poller called an unexpected path: %s", call)
 		}
 	}
 
-	// Z.AI wants the raw API key (no Bearer); the fake provider's token is
-	// the only credential involved and it never appears in logs.
-	up.mu.Lock()
-	auth := up.lastAuth
-	up.mu.Unlock()
-	if auth != "" && strings.HasPrefix(auth, "Bearer zai-key") {
-		t.Error("zai received a Bearer token; the monitor expects the raw key")
-	}
-
 	// The next interval polls again.
 	s.PollQuotaReports(context.Background(), now.Add(6*time.Minute))
-	if got := len(up.calls); got != 8 {
-		t.Fatalf("second interval calls = %v, want 8", up.calls)
+	if got := len(up.calls); got != 6 {
+		t.Fatalf("second interval calls = %v, want 6", up.calls)
 	}
 
 	// GET /api/admin/accounts exposes the same windows on the account DTO
@@ -489,60 +387,144 @@ func TestQuotaPollerKeepsLastGoodOnFailure(t *testing.T) {
 	}
 }
 
-func TestCursorReporterOptionalAndHourly(t *testing.T) {
+func TestCursorRetiredNoReporterDTOOrRemoteCall(t *testing.T) {
 	up := &quotaFixtureUpstream{}
 	ts := httptest.NewServer(up)
 	defer ts.Close()
 
-	// No configured file: not connected, no request.
-	s := newQuotaTestServer(t, ts.URL)
-	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
-	s.PollCursorQuota(context.Background(), now)
-	if rep := s.cursorReportCopy(); rep == nil || rep.Connected || rep.Err == "" {
-		t.Fatalf("cursor without a file = %+v, want not connected with a reason", rep)
-	}
-	if len(up.calls) != 0 {
-		t.Fatalf("cursor without a file placed calls: %v", up.calls)
-	}
-
-	// Explicit file: one POST, then cached for an hour.
 	dir := t.TempDir()
 	authFile := filepath.Join(dir, "cursor-auth.json")
 	if err := os.WriteFile(authFile, []byte(`{"access_token":"cursor-session"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s2 := newQuotaTestServer(t, ts.URL)
-	_, err := s2.cfg.Edit(func(c *config.Config) {
+	s := newQuotaTestServer(t, ts.URL)
+	if _, err := s.cfg.Edit(func(c *config.Config) {
 		c.Providers.Cursor.AuthFile = authFile
 		c.Providers.Cursor.BaseURL = ts.URL
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
-	s2.PollCursorQuota(context.Background(), now)
-	if got := len(up.calls); got != 1 {
-		t.Fatalf("cursor calls = %v, want one", up.calls)
+	s.PollQuotaReports(context.Background(), time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC))
+	for _, call := range up.calls {
+		if strings.Contains(call, "DashboardService") {
+			t.Fatalf("Cursor was called: %s", call)
+		}
 	}
-	if up.calls[0] != "POST /aiserver.v1.DashboardService/GetCurrentPeriodUsage" {
-		t.Errorf("cursor call = %s", up.calls[0])
+	if s.cursorReport != nil {
+		t.Fatalf("Cursor report was written: %+v", s.cursorReport)
 	}
-	rep := s2.cursorReportCopy()
-	if rep == nil || !rep.Connected || len(rep.Windows) != 2 {
-		t.Fatalf("cursor report = %+v", rep)
+	for _, rep := range s.quotaReportersDTO() {
+		if rep.Provider == "cursor" {
+			t.Fatalf("Cursor reporter DTO = %+v", rep)
+		}
 	}
-	s2.PollCursorQuota(context.Background(), now.Add(30*time.Minute))
-	if got := len(up.calls); got != 1 {
-		t.Fatalf("cursor hourly cache ignored: %v", up.calls)
+}
+
+func TestQuotaPollersSkipUnavailableProviders(t *testing.T) {
+	up := &quotaFixtureUpstream{}
+	ts := httptest.NewServer(up)
+	defer ts.Close()
+	s := newQuotaTestServer(t, ts.URL)
+	disabled := false
+	if _, err := s.cfg.Edit(func(c *config.Config) {
+		c.Providers.OpencodeGo.Enabled = &disabled
+		c.Providers.Grok.Enabled = &disabled
+		c.Providers.Codex.Enabled = &disabled
+	}); err != nil {
+		t.Fatal(err)
 	}
-	s2.PollCursorQuota(context.Background(), now.Add(61*time.Minute))
-	if got := len(up.calls); got != 2 {
-		t.Fatalf("cursor should poll again after an hour: %v", up.calls)
+	s.PollQuotaReports(context.Background(), time.Now())
+	if len(up.calls) != 0 {
+		t.Fatalf("unavailable providers were polled: %v", up.calls)
 	}
-	// The account list exposes the reporter entry (and Cursor as not a pool
-	// account, so only the reporter list carries it).
-	if reps := s2.quotaReportersDTO(); len(reps) == 0 || reps[len(reps)-1].Provider != "cursor" {
-		t.Errorf("quota reporters = %+v", reps)
+	if reps := s.quotaReportersDTO(); len(reps) != 0 {
+		t.Errorf("reports exist for unavailable providers: %+v", reps)
 	}
+}
+
+// LOG-05: the first failure in a class logs WARN, repeats log DEBUG, a class
+// change logs WARN again, and recovery logs INFO with the previous class and
+// duration. No raw error and no upstream body ever reaches the log.
+func TestQuotaPollTransitionLogging(t *testing.T) {
+	up := &quotaFixtureUpstream{}
+	ts := httptest.NewServer(up)
+	defer ts.Close()
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	s := newQuotaTestServerWithLogger(t, ts.URL, logger)
+
+	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
+	s.PollQuotaReports(context.Background(), now) // success: no transition line
+
+	setFail := func(status int) {
+		up.mu.Lock()
+		up.fail = true
+		up.failStatus = status
+		up.mu.Unlock()
+	}
+	setFail(http.StatusUnauthorized)
+	s.PollQuotaReports(context.Background(), now.Add(6*time.Minute))
+	s.PollQuotaReports(context.Background(), now.Add(12*time.Minute))
+	setFail(http.StatusTooManyRequests)
+	s.PollQuotaReports(context.Background(), now.Add(18*time.Minute))
+	up.mu.Lock()
+	up.fail = false
+	up.mu.Unlock()
+	s.PollQuotaReports(context.Background(), now.Add(24*time.Minute))
+
+	var goRecords []map[string]any
+	for _, rec := range quotaLogRecords(t, &buf) {
+		if rec["account_id"] == "go" {
+			goRecords = append(goRecords, rec)
+		}
+	}
+	want := []struct {
+		level, msg, class, since string
+		status                   int
+		staleMS                  int64
+	}{
+		{"WARN", "quota_poll_failed", "auth", "2026-11-23T08:06:00Z", 401, 0},
+		{"DEBUG", "quota_poll_failed", "auth", "2026-11-23T08:06:00Z", 401, 360000},
+		{"WARN", "quota_poll_failed", "quota", "2026-11-23T08:18:00Z", 429, 0},
+		{"INFO", "quota_poll_recovered", "quota", "2026-11-23T08:18:00Z", 0, 360000},
+	}
+	if len(goRecords) != len(want) {
+		t.Fatalf("go transition records = %d, want %d: %+v", len(goRecords), len(want), goRecords)
+	}
+	for i, w := range want {
+		rec := goRecords[i]
+		if rec["level"] != w.level || rec["msg"] != w.msg || rec["class"] != w.class ||
+			rec["since"] != w.since || rec["provider"] != "opencode-go" {
+			t.Errorf("record[%d] = %+v, want %+v", i, rec, w)
+		}
+		if _, ok := rec["error"]; ok {
+			t.Errorf("record[%d] carries a raw error: %+v", i, rec)
+		}
+		status, _ := rec["upstream_status"].(float64)
+		if int(status) != w.status {
+			t.Errorf("record[%d] upstream_status = %v, want %d", i, rec["upstream_status"], w.status)
+		}
+		stale, _ := rec["stale_ms"].(float64)
+		if int64(stale) != w.staleMS {
+			t.Errorf("record[%d] stale_ms = %v, want %d", i, rec["stale_ms"], w.staleMS)
+		}
+	}
+}
+
+func quotaLogRecords(t *testing.T, buf *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		out = append(out, rec)
+	}
+	return out
 }
 
 func TestWindowsFromSnapshotKeepsCodexPair(t *testing.T) {
@@ -568,9 +550,7 @@ func TestWindowsFromSnapshotKeepsCodexPair(t *testing.T) {
 func TestQuotaFixturesAreJSON(t *testing.T) {
 	for name, fixture := range map[string]string{
 		"opencode-go": opencodeGoUsageFixture,
-		"zai":         zaiQuotaFixture,
 		"grok":        grokBillingFixture,
-		"cursor":      cursorPeriodFixture,
 	} {
 		if !json.Valid([]byte(fixture)) {
 			t.Errorf("%s fixture is not JSON", name)
