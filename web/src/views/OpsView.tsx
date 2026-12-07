@@ -1,12 +1,33 @@
-import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { afterPaint } from "../lib/frame";
 import { ApiError, api } from "../api/client";
 import { displayAccountName, displayAccountScope, displayEnvironmentName, displayKeyName } from "../lib/identity";
-import type { Account, ApiKey, Environment, ModelInfo, ModelsReply, Routing, Settings, UsageWindow } from "../api/types";
-import { fmtCompact, fmtInt, fmtStamp, resetSpan, shortDuration } from "../lib/format";
-import { providerColor, providerLabel } from "../lib/palette";
+import type {
+  Account,
+  ApiKey,
+  CustomProviderCreated,
+  Environment,
+  ModelInfo,
+  ModelsReply,
+  ProviderLogin,
+  Routing,
+  Settings,
+  UsageWindow,
+} from "../api/types";
+import { fmtCompact, fmtDay, fmtDayTime, fmtInt, localDayKey, resetSpan, shortDuration } from "../lib/format";
+import {
+  BUILTIN_PROVIDERS,
+  isCustomProvider,
+  providerColor,
+  providerDirectory,
+  providerLabel,
+  providerLoginKind,
+  subscribeProviders,
+  type ProviderMeta,
+} from "../lib/palette";
 import { ConfirmSheet, Dot, Empty, Glyph, MenuButton, QuotaWindowRow, SearchField, Sheet, Skeleton, Switch, statusColor } from "../components/ui";
 import { useToast } from "../components/Toast";
+import { CustomProviderStep, CustomProviderSubmit, type CustomProviderSent } from "./CustomProviderSheet";
 
 /**
  * Settings — accounts, API keys, models, routing, access and environments in
@@ -24,6 +45,9 @@ const OpsView = memo(function OpsView() {
   const routing = useResource(useCallback(() => api.routing(), []));
   const settings = useResource(useCallback(() => api.settings(), []));
   const status = useResource(useCallback(() => api.authStatus(), []));
+  // The provider directory's own load state, so the picker can say when the
+  // engine did not list its providers and it is showing the built-ins.
+  const directoryLoad = useResource(useCallback(() => api.providers().then(() => providerDirectory()), []));
 
   // The loaders are stable (useCallback inside useResource); pulling them out
   // keeps the poll interval and the mount kick-off dependency-free.
@@ -34,6 +58,11 @@ const OpsView = memo(function OpsView() {
   const loadRouting = routing.load;
   const loadSettings = settings.load;
   const loadStatus = status.load;
+  const loadDirectory = directoryLoad.load;
+
+  // The directory itself, as any read last refreshed it: a section that
+  // prints a provider's name re-renders when the engine's name arrives.
+  const directory = useSyncExternalStore(subscribeProviders, providerDirectory, providerDirectory);
 
   // The 30s refresh holds while a sheet is open: rows that change under a
   // composited overlay (the backdrop, the veil of a sheet under another) can
@@ -69,6 +98,7 @@ const OpsView = memo(function OpsView() {
     void loadRouting();
     void loadSettings();
     void loadStatus();
+    void loadDirectory();
     api
       .summary()
       .then((s) => {
@@ -81,7 +111,7 @@ const OpsView = memo(function OpsView() {
       });
     const timer = setInterval(poll, 30_000);
     return () => clearInterval(timer);
-  }, [loadAccounts, loadKeys, loadEnvs, loadModels, loadRouting, loadSettings, loadStatus, poll]);
+  }, [loadAccounts, loadKeys, loadEnvs, loadModels, loadRouting, loadSettings, loadStatus, loadDirectory, poll]);
 
   const signOut = async () => {
     setSigningOut(true);
@@ -98,16 +128,23 @@ const OpsView = memo(function OpsView() {
     <div className="view">
       <h1 className="sr-only">Settings</h1>
       <section>
-        <MemoAccountsSection res={accounts} reload={loadAccounts} />
+        <MemoAccountsSection
+          res={accounts}
+          reload={loadAccounts}
+          directory={directory}
+          directoryError={directoryLoad.error}
+          directoryBusy={directoryLoad.busy}
+          reloadDirectory={() => void loadDirectory()}
+        />
       </section>
       <section className="sec">
         <MemoKeysSection res={keys} reload={loadKeys} accounts={accounts} />
       </section>
       <section className="sec">
-        <MemoModelsSection res={models} />
+        <MemoModelsSection res={models} directory={directory} />
       </section>
       <section className="sec">
-        <MemoRoutingSection res={routing} accounts={accounts} reloadAccounts={loadAccounts} />
+        <MemoRoutingSection res={routing} accounts={accounts} reloadAccounts={loadAccounts} directory={directory} />
       </section>
       <section className="sec">
         <MemoAccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
@@ -250,12 +287,115 @@ function SectionHead({ title, action, sub }: { title: string; action?: ReactNode
 
 /* ---------- accounts ---------- */
 
+/** An account's state as one word and one lamp. A provider that is recorded
+ *  but not serving yet reads "Restart required" whatever the pool says about
+ *  it: before a restart the pool only knows that it is not registered. */
+function accountState(a: Account): { word: string; color: string; reason?: string } {
+  if (a.activation === "restart_required") return { word: "Restart required", color: "var(--color-warn)" };
+  const word = a.state === "cooldown" ? "Cooling down" : stateWord(a.state);
+  return { word, color: statusColor(a.state), reason: a.state === "error" ? a.reason : undefined };
+}
+
+/** A custom provider's account: the engine says so on the row, or the
+ *  directory does for its provider. */
+function isCustomAccount(a: Account): boolean {
+  return a.provider_kind === "custom" || isCustomProvider(a.provider);
+}
+
+/** What a custom account says about quota. Null once there is a meter to
+ *  show instead: none is reported, or headers are being captured and the
+ *  first has not arrived yet. */
+function quotaNote(a: Account): string | null {
+  if (!isCustomAccount(a)) return null;
+  if (a.quota_mode === "openai-headers") return accountWindows(a).length > 0 ? null : "Waiting for quota headers";
+  return "No quota reported";
+}
+
+/** The line under an account's name: its provider's one name, then what kind
+ *  of account it is. The provider's name is left out when it is the account's
+ *  own name, so nothing is said twice. */
+function accountLine(a: Account): string {
+  const name = displayAccountName(a.label, a.provider);
+  const provider = providerLabel(a.provider);
+  const parts: string[] = [];
+  if (provider !== name) parts.push(provider);
+  if (isCustomAccount(a)) {
+    parts.push("Custom");
+    if (a.base_host) parts.push(a.base_host);
+  } else if (a.plan) {
+    parts.push(a.plan);
+  }
+  if (a.activation === "restart_required") parts.push("Restart required");
+  return parts.join(" · ");
+}
+
+/** The account's last day. The period is named, so it is never read as a
+ *  lifetime figure. */
+function activityLine(a: Account): string {
+  const requests = a.requests_24h ?? 0;
+  const use =
+    requests > 0
+      ? `Last 24 hours: ${count(requests, "request")} · ${fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0))} tokens`
+      : "No requests in the last 24 hours";
+  const note = quotaNote(a);
+  return note ? `${use} · ${note}` : use;
+}
+
+/** A recorded provider serves nothing until the engine restarts: said once,
+ *  with both ways to do it (a service, or a process started by hand). */
+function RestartNote({ names }: { names: string[] }) {
+  const listed = names.length > 2 ? `${names.length} providers (${names.join(", ")})` : names.join(" and ");
+  const what = names.length === 1 ? `${names[0]} is` : `${listed} are`;
+  return (
+    <div className="banner banner--warn items-start">
+      <Glyph name="alert" />
+      <span className="flex-1 min-w-0">
+        <span className="block">Restart required</span>
+        <span className="block text-ink-2">
+          {what} saved and {names.length === 1 ? "takes" : "take"} no requests until hangar restarts.
+        </span>
+        <code className="mono block break-words mt-1 text-ink">sudo systemctl restart hangar</code>
+        <span className="block text-ink-2">If you started hangar by hand, stop it and start it again.</span>
+      </span>
+    </div>
+  );
+}
+
+/** The row the list holds for a provider that was just added, until the
+ *  engine's own account row arrives with the reload. It carries no key. */
+function provisionalAccount(reply: CustomProviderCreated, sent: CustomProviderSent): Account {
+  return {
+    id: reply.account_id || sent.id,
+    provider: reply.id || sent.id,
+    label: sent.label,
+    state: "active",
+    provider_label: sent.label,
+    provider_kind: "custom",
+    activation: reply.activation,
+    base_host: sent.host,
+    quota_mode: "none",
+    requests_24h: 0,
+    tokens_in_24h: 0,
+    tokens_out_24h: 0,
+  };
+}
+
 function AccountsSection({
   res,
   reload,
+  directory,
+  directoryError,
+  directoryBusy,
+  reloadDirectory,
 }: {
   res: Resource<Account[]>;
   reload: () => void;
+  /** Every provider the engine lists, with its login kind. */
+  directory: ProviderMeta[];
+  /** The engine did not list its providers: the picker is showing the built-ins. */
+  directoryError: string | null;
+  directoryBusy: boolean;
+  reloadDirectory: () => void;
 }) {
   const toast = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -316,132 +456,94 @@ function AccountsSection({
     }
   };
 
+  /** A custom provider was saved: its row is on screen at once, so the
+   *  restart it needs is said in the same moment, and the reload brings the
+   *  engine's own row. */
+  const added = (reply: CustomProviderCreated, sent: CustomProviderSent) => {
+    res.set([...(res.data ?? []), provisionalAccount(reply, sent)]);
+    reload();
+    // the directory is read again now, not a minute from now: the new
+    // provider belongs in the picker and in the name table at once
+    void api.providers({ fresh: true }).catch(() => undefined);
+    toast("ok", reply.activation === "restart_required" ? `${sent.label} added. Restart required` : `${sent.label} added`);
+  };
+
+  const list = res.data ?? [];
+  const pending = list.filter((a) => a.activation === "restart_required").map((a) => displayAccountName(a.label, a.provider));
+
   return (
     <>
-      <SectionHead title="Accounts" action={<AddAccount onDone={reload} />} />
+      <SectionHead
+        title="Accounts"
+        action={
+          <AddAccount
+            onDone={reload}
+            onAdded={added}
+            directory={directory}
+            directoryError={directoryError}
+            directoryBusy={directoryBusy}
+            reloadDirectory={reloadDirectory}
+          />
+        }
+      />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
         !res.error && <Skeleton h={160} />
-      ) : res.data.length === 0 ? (
+      ) : list.length === 0 ? (
         <div className="card">
           <Empty note="No accounts yet" />
         </div>
       ) : (
-        <div className="card">
-          {res.data.map((a) => {
-            const tok24 = fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0));
-            const name = displayAccountName(a.label, a.provider);
-            return (
-              <button
-                key={a.id}
-                type="button"
-                className="row row-btn"
-                onClick={() => setDetail(a)}
-                aria-label={`Account ${name}`}
-              >
-                <span className="w-4 flex-none flex">
-                  <i className="dot" style={{ background: statusColor(a.state) }} title={a.state} />
-                </span>
-                <span className="row-main">
-                  <span className="row-title">{name}</span>
-                  <span className="row-sub tnum">
-                    {providerLabel(a.provider)}
-                    {a.plan ? ` · ${a.plan}` : ""} · {fmtInt(a.requests_24h ?? 0)} req · {tok24} tok
+        <>
+          {pending.length > 0 && (
+            <div className="mb-2">
+              <RestartNote names={pending} />
+            </div>
+          )}
+          <div className="card">
+            {list.map((a) => {
+              const name = displayAccountName(a.label, a.provider);
+              const state = accountState(a);
+              const line = accountLine(a);
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  className="row row-btn"
+                  onClick={() => setDetail(a)}
+                  aria-label={`Account ${name}`}
+                >
+                  <span className="w-4 flex-none flex">
+                    <i className="dot" style={{ background: state.color }} title={state.word} />
                   </span>
-                </span>
-                <span className="chev flex flex-none" aria-hidden>
-                  <Glyph name="chevron" />
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                  <span className="row-main">
+                    <span className="row-title">{name}</span>
+                    {line && <span className="row-sub">{line}</span>}
+                    <span className="row-sub tnum">{activityLine(a)}</span>
+                  </span>
+                  <span className="chev flex flex-none" aria-hidden>
+                    <Glyph name="chevron" />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </>
       )}
 
       {detail && (
-        <Sheet
-          title={displayAccountName(detail.label, detail.provider)}
-          sub={stateWord(detail.state)}
-          onClose={() => setDetail(null)}
-          label={`Account ${displayAccountName(detail.label, detail.provider)}`}
-          footer={
-            <>
-              <button
-                type="button"
-                className="btn btn-secondary btn-full"
-                disabled={busyId !== null}
-                onClick={() =>
-                  act(detail.id, detail.state === "paused" ? "Resumed" : "Paused", () =>
-                    detail.state === "paused" ? api.resumeAccount(detail.id) : api.pauseAccount(detail.id),
-                  )
-                }
-              >
-                {detail.state === "paused" ? "Resume" : "Pause"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-quiet-danger btn-full"
-                disabled={busyId !== null}
-                onClick={() => setConfirm(detail)}
-              >
-                Remove
-              </button>
-            </>
+        <AccountSheet
+          account={detail}
+          busy={busyId !== null}
+          onRename={openRename}
+          onPause={() =>
+            act(detail.id, detail.state === "paused" ? "Resumed" : "Paused", () =>
+              detail.state === "paused" ? api.resumeAccount(detail.id) : api.pauseAccount(detail.id),
+            )
           }
-        >
-          <div className="list">
-            <button
-              type="button"
-              className="row row-btn"
-              disabled={busyId !== null}
-              onClick={openRename}
-              aria-label={`Rename ${displayAccountName(detail.label, detail.provider)}`}
-            >
-              <span className="row-sub flex-1">Name</span>
-              <span className="text-footnote text-ink min-w-0 text-right">
-                {displayAccountName(detail.label, detail.provider)}
-              </span>
-              <span className="chev flex flex-none" aria-hidden>
-                <Glyph name="chevron" />
-              </span>
-            </button>
-            <div className="row">
-              <span className="row-sub flex-1">Provider</span>
-              <span className="text-footnote text-ink">{providerLabel(detail.provider)}</span>
-            </div>
-            {detail.plan && (
-              <div className="row">
-                <span className="row-sub flex-1">Plan</span>
-                <span className="text-footnote text-ink">{detail.plan}</span>
-              </div>
-            )}
-            <div className="row">
-              <span className="row-sub flex-1">Requests, 24h</span>
-              <span className="text-footnote text-ink tnum">{fmtInt(detail.requests_24h ?? 0)}</span>
-            </div>
-            <div className="row">
-              <span className="row-sub flex-1">Tokens, 24h</span>
-              <span className="text-footnote text-ink tnum">{fmtCompact((detail.tokens_in_24h ?? 0) + (detail.tokens_out_24h ?? 0))}</span>
-            </div>
-            {accountWindows(detail).length > 0 && (
-              <div className="row row--top">
-                <span className="row-main">
-                  <span className="row-sub">Quota</span>
-                  {/* the meters take the sheet's whole width: a label column
-                      beside them would squeeze the bar on a phone */}
-                  <span className="block mt-1">
-                    {accountWindows(detail).map((w) => (
-                      <QuotaWindowRow key={w.key} label={w.label} pct={w.percent_used} reset={windowReset(w)} />
-                    ))}
-                  </span>
-                  {detail.quota?.stale && (
-                    <span className="block text-caption text-warn mt-1">Stale: {detail.quota.error || "the last usage check failed"}</span>
-                  )}
-                </span>
-              </div>
-            )}
-          </div>
-        </Sheet>
+          onRemove={() => setConfirm(detail)}
+          onClose={() => setDetail(null)}
+        />
       )}
 
       {renaming && detail && (
@@ -502,9 +604,159 @@ function AccountsSection({
   );
 }
 
+/** One account: its name (editable), its provider's name and stable ID, its
+ *  activity over a named period, and its quota or why there is none. */
+function AccountSheet({
+  account,
+  busy,
+  onRename,
+  onPause,
+  onRemove,
+  onClose,
+}: {
+  account: Account;
+  busy: boolean;
+  onRename: () => void;
+  onPause: () => void;
+  onRemove: () => void;
+  onClose: () => void;
+}) {
+  const name = displayAccountName(account.label, account.provider);
+  const state = accountState(account);
+  const custom = isCustomAccount(account);
+  const windows = accountWindows(account);
+  const note = quotaNote(account);
+
+  return (
+    <Sheet
+      title={name}
+      sub={state.word}
+      onClose={onClose}
+      label={`Account ${name}`}
+      footer={
+        <>
+          <button
+            type="button"
+            className="btn btn-secondary btn-full"
+            disabled={busy}
+            onClick={onPause}
+          >
+            {account.state === "paused" ? "Resume" : "Pause"}
+          </button>
+          <button type="button" className="btn btn-quiet-danger btn-full" disabled={busy} onClick={onRemove}>
+            Remove
+          </button>
+        </>
+      }
+    >
+      {account.activation === "restart_required" && (
+        <div className="mb-3">
+          <RestartNote names={[name]} />
+        </div>
+      )}
+      <div className="list">
+        <button
+          type="button"
+          className="row row-btn"
+          disabled={busy}
+          onClick={onRename}
+          aria-label={`Rename ${name}`}
+        >
+          <span className="row-sub flex-1">Name</span>
+          <span className="text-footnote text-ink min-w-0 text-right">
+            {name}
+          </span>
+          <span className="chev flex flex-none" aria-hidden>
+            <Glyph name="chevron" />
+          </span>
+        </button>
+        <div className="row">
+          <span className="row-sub flex-1">Provider</span>
+          <span className="text-footnote text-ink text-right min-w-0">{providerLabel(account.provider)}</span>
+        </div>
+        <div className="row">
+          <span className="row-sub flex-1">Provider ID</span>
+          <span className="mono text-footnote text-ink text-right min-w-0 break-all">{account.provider}</span>
+        </div>
+        {custom && (
+          <div className="row">
+            <span className="row-sub flex-1">Kind</span>
+            <span className="text-footnote text-ink">Custom</span>
+          </div>
+        )}
+        {custom && account.base_host && (
+          <div className="row">
+            <span className="row-sub flex-1">Address</span>
+            <span className="mono text-footnote text-ink text-right min-w-0 break-all">{account.base_host}</span>
+          </div>
+        )}
+        {!custom && account.plan && (
+          <div className="row">
+            <span className="row-sub flex-1">Plan</span>
+            <span className="text-footnote text-ink">{account.plan}</span>
+          </div>
+        )}
+        <div className="row">
+          <span className="row-sub flex-1">Last request</span>
+          <span className="text-footnote text-ink">
+            <Stamp iso={account.last_seen} fallback="No requests yet" />
+          </span>
+        </div>
+        <div className="row">
+          <span className="row-sub flex-1">Requests, last 24 hours</span>
+          <span className="text-footnote text-ink tnum">{fmtInt(account.requests_24h ?? 0)}</span>
+        </div>
+        <div className="row">
+          <span className="row-sub flex-1">Tokens, last 24 hours</span>
+          <span className="text-footnote text-ink tnum">{fmtCompact((account.tokens_in_24h ?? 0) + (account.tokens_out_24h ?? 0))}</span>
+        </div>
+        {windows.length > 0 ? (
+          <div className="row row--top">
+            <span className="row-main">
+              <span className="row-sub">Quota</span>
+              {/* the meters take the sheet's whole width: a label column
+                  beside them would squeeze the bar on a phone */}
+              <span className="block mt-1">
+                {windows.map((w) => (
+                  <QuotaWindowRow key={w.key} label={w.label} pct={w.percent_used} reset={windowReset(w)} />
+                ))}
+              </span>
+              {account.quota?.stale && (
+                <span className="block text-caption text-warn mt-1">Stale: {account.quota.error || "the last usage check failed"}</span>
+              )}
+            </span>
+          </div>
+        ) : note ? (
+          <div className="row">
+            <span className="row-sub flex-1">Quota</span>
+            <span className="text-footnote text-ink">{note}</span>
+          </div>
+        ) : null}
+      </div>
+      {state.reason && <p className="text-footnote text-ink-2 mt-2 break-words">{state.reason}</p>}
+    </Sheet>
+  );
+}
+
 /** An account's state as a word beside its name. */
 function stateWord(state: string): string {
   return state.charAt(0).toUpperCase() + state.slice(1);
+}
+
+/** A past instant as a person reads it: "Today 09:18", "Yesterday 23:52",
+ *  "Dec 1 09:18", "Dec 1 2025, 16:40". Null when there is none or it does
+ *  not parse. */
+function humanDate(iso: string | undefined, now: Date = new Date()): string | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return null;
+  const d = new Date(t);
+  const clock = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const day = localDayKey(d);
+  if (day === localDayKey(now)) return `Today ${clock}`;
+  if (day === localDayKey(new Date(now.getTime() - 86_400_000))) return `Yesterday ${clock}`;
+  if (d.getFullYear() === now.getFullYear()) return `${fmtDayTime(d)}`;
+  return `${fmtDay(d)} ${d.getFullYear()}, ${clock}`;
 }
 
 /** Every quota window an account reports, in the normalized shape: the
@@ -545,21 +797,23 @@ function windowReset(w: UsageWindow): string {
   return "";
 }
 
-/** How an account is added, per provider. Codex and Grok walk the browser
- *  device flow: the engine starts it, the panel shows the code and polls.
- *  The rest take a pasted API key, validated by the engine's
- *  POST /api/admin/accounts/key (it re-probes before persisting). Names
- *  come from the one provider vocabulary the rest of the panel reads. */
-const LOGIN_PROVIDERS: { value: string; mode: "device" | "key" }[] = [
-  { value: "codex", mode: "device" },
-  { value: "grok", mode: "device" },
-  { value: "zai", mode: "key" },
-  { value: "opencode-go", mode: "key" },
-  { value: "tinygrad", mode: "key" },
-];
+/** The Add account sheet's steps. A provider's own id names its step;
+ *  `custom` is a word the engine reserves, so it can name the one step that
+ *  is not a provider: the custom-provider form. */
+const CUSTOM_STEP = "custom";
 
-function loginMode(provider: string): "device" | "key" {
-  return LOGIN_PROVIDERS.find((p) => p.value === provider)?.mode ?? "key";
+type StepMode = ProviderLogin | "custom";
+
+/** How a provider's sign-in reads under its name in the picker: the login
+ *  kind the engine reports, never a list of the panel's own. */
+function loginLine(p: ProviderMeta): string {
+  // the engine's own words for a login it refuses: "Provider unavailable in
+  // this configuration"
+  const kind = p.login === "device" ? "Browser sign-in" : p.login === "key" ? "API key" : "Unavailable in this configuration";
+  const parts = [kind];
+  if (p.kind === "custom") parts.push("Custom");
+  if (p.activation === "restart_required") parts.push("Restart required");
+  return parts.join(" · ");
 }
 
 /** Milliseconds until an ISO timestamp; 0 when it is absent or unparsable. */
@@ -567,7 +821,23 @@ function msUntil(iso: string | undefined): number {
   return iso ? Date.parse(iso) - Date.now() : 0;
 }
 
-function AddAccount({ onDone }: { onDone: () => void }) {
+function AddAccount({
+  onDone,
+  onAdded,
+  directory,
+  directoryError,
+  directoryBusy,
+  reloadDirectory,
+}: {
+  /** A step finished or the sheet closed: the list behind it is read again. */
+  onDone: () => void;
+  /** A custom provider was saved. */
+  onAdded: (reply: CustomProviderCreated, sent: CustomProviderSent) => void;
+  directory: ProviderMeta[];
+  directoryError: string | null;
+  directoryBusy: boolean;
+  reloadDirectory: () => void;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -576,24 +846,43 @@ function AddAccount({ onDone }: { onDone: () => void }) {
       </button>
       {open && (
         <AddAccountSheet
-          onClose={() => setOpen(false)}
-          onDone={() => {
+          onClose={() => {
             setOpen(false);
             onDone();
           }}
+          onAdded={onAdded}
+          directory={directory}
+          directoryError={directoryError}
+          directoryBusy={directoryBusy}
+          reloadDirectory={reloadDirectory}
         />
       )}
     </>
   );
 }
 
-/** The add-account sheet in two steps: the providers the pool runs, then the
- *  chosen provider's sign-in. A browser sign-in starts the moment its
- *  provider is picked and shows its code, large, with copy beside it; a key
- *  provider opens on the field. Leaving the step or the sheet at any point
- *  aborts a sign-in that is still running, one the engine is still starting
- *  included. */
-function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+/** The add-account sheet in steps: the providers the engine lists, then the
+ *  chosen one's sign-in, then (for a custom provider) its form. A browser
+ *  sign-in starts the moment its provider is picked and shows its code,
+ *  large, with copy beside it; a key provider opens on the field. Leaving
+ *  the step or the sheet at any point aborts a sign-in that is still
+ *  running, one the engine is still starting included, and drops a key that
+ *  was typed. */
+function AddAccountSheet({
+  onClose,
+  onAdded,
+  directory,
+  directoryError,
+  directoryBusy,
+  reloadDirectory,
+}: {
+  onClose: () => void;
+  onAdded: (reply: CustomProviderCreated, sent: CustomProviderSent) => void;
+  directory: ProviderMeta[];
+  directoryError: string | null;
+  directoryBusy: boolean;
+  reloadDirectory: () => void;
+}) {
   const toast = useToast();
   const [provider, setProvider] = useState<string | null>(null);
   const [phase, setPhase] = useState<"idle" | "starting" | "waiting">("idle");
@@ -603,6 +892,10 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
   const [progress, setProgress] = useState("");
   const [failure, setFailure] = useState("");
   const [copied, setCopied] = useState(false);
+  /** The custom-provider form is saving: the sheet stays put. */
+  const [customBusy, setCustomBusy] = useState(false);
+  /** Bumped when a step finished, so the sheet leaves through its own exit. */
+  const [done, setDone] = useState(0);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const codeRef = useRef<string | null>(null);
@@ -680,7 +973,7 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
         setFailure("");
         setPhase("idle");
         toast("ok", p.message || "Account added");
-        onDone();
+        setDone((n) => n + 1);
         return;
       }
       if (p.status === "expired") {
@@ -706,7 +999,7 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
       const d = await api.deviceLoginStart(which);
       if (runRef.current !== run) {
         // left while the engine was still starting it: the login exists on
-        // the engine's side, so it is cancelled rather than left to time out
+        // engine's side, so it is cancelled rather than left to time out
         void api.deviceLoginCancel(d.device_code).catch(() => undefined);
         return;
       }
@@ -732,11 +1025,12 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
     setFailure("");
     setKey("");
     setProvider(which);
-    if (loginMode(which) === "device") void start(which);
+    if (which !== CUSTOM_STEP && modeOf(which, directory) === "device") void start(which);
   };
 
   const back = async () => {
     await cancel();
+    setCustomBusy(false);
     setProvider(null);
     setKey("");
   };
@@ -752,7 +1046,7 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
       const p = await api.accountKey(provider ?? "", "", trimmed);
       toast("ok", p.message || "Account added");
       setKey("");
-      onDone();
+      setDone((n) => n + 1);
     } catch (e) {
       setFailure(errText(e, "The provider rejected that key"));
     } finally {
@@ -772,7 +1066,7 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
     }
   };
 
-  const mode = provider ? loginMode(provider) : null;
+  const mode: StepMode | null = provider ? (provider === CUSTOM_STEP ? "custom" : modeOf(provider, directory)) : null;
   const host = prompt?.url ? prompt.url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "";
 
   // The focus follows the step. A step swap unmounts whatever had the focus
@@ -798,7 +1092,9 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
   // placeholder until the engine has said where to open, so the sheet does
   // not jump when the code arrives.
   let footer: ReactNode = null;
-  if (mode === "key") {
+  if (mode === "custom") {
+    footer = <CustomProviderSubmit busy={customBusy} />;
+  } else if (mode === "key") {
     footer = (
       <button type="button" className="btn btn-primary btn-full" onClick={() => void connectKey()} disabled={!key.trim() || keyBusy}>
         {keyBusy ? "Connecting…" : "Connect"}
@@ -826,14 +1122,36 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
     );
   }
 
+  // The picker lists what the engine lists, in its order. Before the
+  // directory has arrived (or when the engine is older and has none) the
+  // built-ins stand in, each with the login kind the panel knows for it.
+  const listed = directory.length > 0 ? directory : BUILTIN_PROVIDERS;
+
   return (
     <Sheet
-      title="Add account"
+      title={provider === CUSTOM_STEP ? "Custom provider" : "Add account"}
       onClose={onClose}
-      action={provider ? { label: "Change", onClick: () => void back() } : undefined}
+      closeRequest={done}
+      dismissible={!customBusy && !keyBusy}
+      action={
+        provider
+          ? { label: provider === CUSTOM_STEP ? "Back" : "Change", onClick: () => void back(), disabled: customBusy || keyBusy }
+          : undefined
+      }
       footer={footer}
     >
-      {provider ? (
+      {provider === CUSTOM_STEP ? (
+        <div key={CUSTOM_STEP} className="step-in">
+          <CustomProviderStep
+            takenIds={directory.map((p) => p.id)}
+            onAdded={(reply, sent) => {
+              onAdded(reply, sent);
+              setDone((n) => n + 1);
+            }}
+            onBusy={setCustomBusy}
+          />
+        </div>
+      ) : provider ? (
         <div key={provider} ref={stepRef} tabIndex={-1} className="flex flex-col gap-4">
           <div className="row">
             <span className="w-4 flex-none flex">
@@ -911,23 +1229,81 @@ function AddAccountSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
         </div>
       ) : (
         <div key="pick" ref={stepRef} tabIndex={-1} className="step-in">
-          {LOGIN_PROVIDERS.map((p) => (
-            <button key={p.value} type="button" className="row row-btn" onClick={() => pick(p.value)}>
-              <span className="w-4 flex-none flex">
-                <Dot color={providerColor(p.value)} />
-              </span>
-              <span className="row-main">
-                <span className="row-title">{providerLabel(p.value)}</span>
-              </span>
-              <span className="chev flex flex-none" aria-hidden>
-                <Glyph name="chevron" />
-              </span>
-            </button>
-          ))}
+          {listed.map((p) => {
+            // a provider that is off in this configuration is listed (its
+            // history stays) but has no way to start a login. It stays in
+            // the focus order on purpose, so its state is heard, not skipped
+            const off = p.login === "disabled";
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className={`row row-btn${off ? " cursor-not-allowed" : ""}`}
+                aria-disabled={off || undefined}
+                onClick={() => {
+                  if (!off) pick(p.id);
+                }}
+              >
+                <span className="w-4 flex-none flex">
+                  <Dot color={providerColor(p.id)} />
+                </span>
+                <span className="row-main">
+                  <span className="row-title">{p.label}</span>
+                  <span className="row-sub">{loginLine(p)}</span>
+                </span>
+                {off ? (
+                  <span className="w-4 flex-none" aria-hidden />
+                ) : (
+                  <span className="chev flex flex-none" aria-hidden>
+                    <Glyph name="chevron" />
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          <button type="button" className="row row-btn" onClick={() => pick(CUSTOM_STEP)}>
+            <span className="w-4 flex-none flex">
+              <Glyph name="plus" size={16} />
+            </span>
+            <span className="row-main">
+              <span className="row-title">Custom provider…</span>
+              <span className="row-sub">Any other OpenAI-compatible API, with its own key</span>
+            </span>
+            <span className="chev flex flex-none" aria-hidden>
+              <Glyph name="chevron" />
+            </span>
+          </button>
+          {directory.length === 0 &&
+            (directoryBusy ? (
+              <div aria-busy="true" aria-label="Reading the provider list">
+                <Skeleton h={20} />
+              </div>
+            ) : (
+              directoryError && (
+                <div className="row row--top">
+                  <span className="row-main">
+                    <span className="row-sub block whitespace-normal">
+                      hangar did not list its providers, so these are the built-ins. A provider it added by hand may be missing
+                    </span>
+                    <button type="button" className="btn btn-secondary btn-sm mt-2" onClick={reloadDirectory}>
+                      Try again
+                    </button>
+                  </span>
+                </div>
+              )
+            ))}
         </div>
       )}
     </Sheet>
   );
+}
+
+/** How a picked provider's account is added: the directory's answer, or the
+ *  panel's own for a built-in when the directory has not arrived. A provider
+ *  with no login cannot be picked; should one be, the engine refuses it. */
+function modeOf(id: string, directory: ProviderMeta[]): StepMode {
+  const login = directory.find((p) => p.id === id)?.login ?? providerLoginKind(id);
+  return login === "disabled" ? "key" : login;
 }
 
 /* ---------- api keys ---------- */
@@ -1107,8 +1483,8 @@ function KeysSection(
                     <span className="row-title">{displayKeyName(k.name)}</span>
                     <span className="row-sub">
                       {k.disabled ? "Disabled" : "Enabled"}
-                      {" · used "}
-                      {k.last_used ? fmtStamp(new Date(k.last_used)) : "never"}
+                      {" · last used "}
+                      {k.last_used ? <Stamp iso={k.last_used} fallback="never" /> : "never"}
                     </span>
                     {k.name.startsWith("env-") && (
                       <span className="row-sub text-warn">No environment owns this key</span>
@@ -1171,17 +1547,21 @@ function KeysSection(
                 </span>
               </div>
               <div className="row">
-                <span className="row-sub flex-1">Requests, 7d</span>
+                <span className="row-sub flex-1">Requests, last 7 days</span>
                 <span className="text-footnote text-ink tnum">{fmtInt(reqCounts.get(detail.name) ?? 0)}</span>
               </div>
               <div className="row">
                 <span className="row-sub flex-1">Last used</span>
-                <span className="text-footnote text-ink tnum">{detail.last_used ? fmtStamp(new Date(detail.last_used)) : "Never"}</span>
+                <span className="text-footnote text-ink">
+                  <Stamp iso={detail.last_used} fallback="Never" />
+                </span>
               </div>
               {detail.created && (
                 <div className="row">
                   <span className="row-sub flex-1">Created</span>
-                  <span className="text-footnote text-ink tnum">{fmtStamp(new Date(detail.created))}</span>
+                  <span className="text-footnote text-ink">
+                    <Stamp iso={detail.created} fallback="" />
+                  </span>
                 </div>
               )}
             </div>
@@ -1345,9 +1725,10 @@ function EnvironmentsSection({
               </span>
               <span className="row-main">
                 <span className="row-title">{displayEnvironmentName(e.name)}</span>
-                <span className="row-sub tnum">
-                  {e.platform} · {versionText(e.client_version)} · {fmtInt(e.requests)} req · {displayKeyName(e.key_name)}
-                </span>
+                <span className="row-sub">{e.platform} · {versionText(e.client_version)}</span>
+                {/* a machine's total is every request it ever made, not a
+                    day's: the period is its own */}
+                <span className="row-sub tnum">{count(e.requests, "request")} in total</span>
               </span>
               <span className="chev flex flex-none" aria-hidden>
                 <Glyph name="chevron" />
@@ -1360,7 +1741,7 @@ function EnvironmentsSection({
       {detail && (
         <Sheet
           title={displayEnvironmentName(detail.name)}
-          sub={detail.key_disabled ? "Key disabled" : "Reporting"}
+          sub={detail.key_disabled ? "Key disabled" : "Enrolled"}
           onClose={() => setDetail(null)}
           closeLabel="Done"
           label={`Environment ${displayEnvironmentName(detail.name)}`}
@@ -1385,12 +1766,20 @@ function EnvironmentsSection({
               <span className="text-footnote text-ink">{detail.platform} · {versionText(detail.client_version)}</span>
             </div>
             <div className="row">
-              <span className="row-sub flex-1">Requests</span>
+              <span className="row-sub flex-1">Requests, all time</span>
               <span className="text-footnote text-ink tnum">{fmtInt(detail.requests)}</span>
             </div>
             <div className="row">
-              <span className="row-sub flex-1">Last seen</span>
-              <span className="text-footnote text-ink tnum">{detail.last_seen_at ? fmtStamp(new Date(detail.last_seen_at)) : "Never"}</span>
+              <span className="row-sub flex-1">Last request</span>
+              <span className="text-footnote text-ink">
+                <Stamp iso={detail.last_request_at} fallback="No requests yet" />
+              </span>
+            </div>
+            <div className="row">
+              <span className="row-sub flex-1">Enrolled</span>
+              <span className="text-footnote text-ink">
+                <Stamp iso={detail.created_at} fallback="" />
+              </span>
             </div>
             <div className="setting">
               <div className="setting-head">
@@ -1436,7 +1825,7 @@ function EnvironmentsSection({
       {confirm && (
         <ConfirmSheet
           title={`Remove ${displayEnvironmentName(confirm.name)}?`}
-          message="Its consumer key is revoked and the machine stops reporting."
+          message="Its consumer key is revoked and the machine can no longer connect."
           confirmLabel="Remove"
           busyLabel="Removing…"
           busy={busyId === confirm.id}
@@ -1626,7 +2015,8 @@ function ConnectMachineSheet({
 const NO_MODELS: ModelInfo[] = [];
 const NO_IDS: string[] = [];
 
-function ModelsSection({ res }: { res: Resource<ModelsReply> }) {
+function ModelsSection({ res, directory }: { res: Resource<ModelsReply>; /** Read only to re-render when the engine renames a provider. */ directory: ProviderMeta[] }) {
+  void directory;
   const toast = useToast();
   const [drawer, setDrawer] = useState(false);
   const [draft, setDraft] = useState<Map<string, boolean>>(new Map());
@@ -1892,12 +2282,16 @@ function RoutingSection({
   res,
   accounts,
   reloadAccounts,
+  directory,
 }: {
   res: Resource<Routing>;
   /** The pool's accounts, for the fill order sheet. */
   accounts: Resource<Account[]>;
   reloadAccounts: () => void;
+  /** Read only to re-render when the engine renames a provider. */
+  directory: ProviderMeta[];
 }) {
+  void directory;
   const toast = useToast();
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -2441,7 +2835,9 @@ function AccessSection({
       ) : (
         <div className="card">
           {[
-            ["Gateway trust", settings.auth.auth_mode === "gateway" ? "Gateway trust" : "Password"],
+            // gateway mode can put any sign-in in front, so the row says the
+            // mode and not a product's name
+            ["Sign-in", settings.auth.auth_mode === "gateway" ? "Gateway" : "Password"],
             ["Address", `${settings.bind.host}:${settings.bind.port}`],
             ...(version !== "" ? [["Version", version] as [string, string]] : []),
             ...(uptime !== null ? [["Uptime", fmtUptime(uptime)] as [string, string]] : []),
@@ -2470,15 +2866,6 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; restart: boolean } | null>(null);
-  // The config document is masked by default: a shoulder-surfer sees blurred
-  // text, and copy/selection is off. The mask lifts on its own while the
-  // pointer is over the editor or the caret is in it; the eye button pins it
-  // open, or lets it mask again wherever the pointer is.
-  const [pinned, setPinned] = useState(false);
-  const [hovering, setHovering] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const editorRef = useRef<HTMLTextAreaElement>(null);
-  const revealed = pinned || hovering || focused;
 
   const loaded = res.data?.config_yaml ?? "";
   // A save writes the normalized reply back into draft; until then the
@@ -2538,52 +2925,28 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
         !res.error && <Skeleton h={160} />
       ) : (
         <>
-          <div
-            className={`card config-card${revealed ? "" : " config-card--masked"}`}
-            onMouseEnter={() => setHovering(true)}
-            onMouseLeave={() => setHovering(false)}
-          >
-            <textarea
-              ref={editorRef}
-              aria-label="config.yaml"
-              spellCheck={false}
-              value={text}
-              onFocus={() => {
-                setFocused(true);
-                // the moment editing begins: take the live file, unless a
-                // draft is already in progress (its rev must stay its own)
-                if (draft === null) void res.load();
-              }}
-              onBlur={() => setFocused(false)}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                setNotice(null);
-              }}
-              className="field w-full mono"
-              style={{ minHeight: 320, resize: "vertical", fontSize: 13, lineHeight: 1.6, whiteSpace: "pre", overflowX: "auto" }}
-            />
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm btn-icon config-eye"
-              aria-label={pinned ? "Mask the config file" : "Keep the config file shown"}
-              aria-pressed={pinned}
-              title={pinned ? "Mask" : "Keep shown"}
-              onClick={() => {
-                // Unpinning masks at once, even under the pointer: the next
-                // entry lifts it again like any other
-                if (pinned) {
-                  setHovering(false);
-                  editorRef.current?.blur();
-                }
-                setPinned((v) => !v);
-              }}
-            >
-              <Glyph name={pinned ? "eyeOff" : "eye"} />
-            </button>
-          </div>
+          {/* The engine sends this file with its credentials already replaced
+              by masks, so it is readable the moment it arrives: there is
+              nothing to reveal and no reveal control. */}
+          <textarea
+            aria-label="config.yaml"
+            spellCheck={false}
+            value={text}
+            onFocus={() => {
+              // the moment editing begins: take the live file, unless a
+              // draft is already in progress (its rev must stay its own)
+              if (draft === null) void res.load();
+            }}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setNotice(null);
+            }}
+            className="field w-full mono"
+            style={{ minHeight: 320, resize: "vertical", fontSize: 13, lineHeight: 1.6, whiteSpace: "pre", overflowX: "auto" }}
+          />
           <p className="text-caption text-ink-3 mt-3">
-            Everything the panel does not expose lives here. The gateway secret and key hashes stay masked; saving keeps the stored
-            values
+            Credentials stay hidden when you edit this file. The password hash, the gateway secret and the key hashes are already
+            masks, and saving keeps the stored values
           </p>
           {error && (
             <p className="notice text-bad-ink mt-2" role="alert">
@@ -2600,6 +2963,18 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
         </>
       )}
     </>
+  );
+}
+
+/** A past instant in a person's words, as a <time> that also carries the
+ *  exact value. The fallback stands in when there is none. */
+function Stamp({ iso, fallback }: { iso?: string; fallback: string }) {
+  const text = humanDate(iso);
+  if (!text || !iso) return <span>{fallback}</span>;
+  return (
+    <time dateTime={iso} title={new Date(iso).toLocaleString()}>
+      {text}
+    </time>
   );
 }
 
