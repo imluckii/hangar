@@ -29,6 +29,9 @@ type Manager struct {
 	subs    map[int]func(*Config)
 	nextSub int
 	logger  *slog.Logger
+	// levelVar, when set, is the running process logger's live level
+	// control. A log_level edit applies through it without a restart.
+	levelVar *slog.LevelVar
 }
 
 // NewManager loads path (falling back to defaults when missing) and returns a
@@ -52,6 +55,102 @@ func NewManager(path string, logger *slog.Logger) (*Manager, error) {
 
 // Path returns the watched file path.
 func (m *Manager) Path() string { return m.path }
+
+// SetLevelVar registers the process logger's slog.LevelVar so a log_level
+// edit applies live instead of waiting for a restart. It applies the current
+// snapshot immediately.
+func (m *Manager) SetLevelVar(lv *slog.LevelVar) {
+	m.mu.Lock()
+	m.levelVar = lv
+	current := m.current
+	m.mu.Unlock()
+	if lv != nil && current != nil {
+		lv.Set(slogLevel(current.LogLevel))
+	}
+}
+
+// slogLevel maps a configured level to the logger level. Unknown values keep
+// today's fallback to info (the watcher warns once per edit).
+func slogLevel(level string) slog.Level {
+	switch level {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+// applyLogLevel pushes a configured level into the registered level control,
+// if any. A nil level control leaves the boot logger fixed.
+func (m *Manager) applyLogLevel(level string) {
+	m.mu.RLock()
+	lv := m.levelVar
+	m.mu.RUnlock()
+	if lv != nil {
+		lv.Set(slogLevel(level))
+	}
+}
+
+// logWatcherReload emits the release's config_reload event with the severity
+// the watcher needs: a hot-applied change is INFO and names the sections and
+// stable ids that changed, a change that needs a restart is WARN and carries
+// the same restart_required list the panel shows, and a metadata-only reload
+// (key last-used churn) stays DEBUG. No config values are ever included.
+func (m *Manager) logWatcherReload(before, after *Config, changed bool) {
+	diff := DiffReloads(before, after)
+	// log_level no longer belongs to the restart set: the watcher applies it
+	// through the registered level control, so naming it would tell the
+	// operator to restart for nothing. The shared config.RestartReasons keeps
+	// it until E1 drops it there; both the panel banner and this event filter
+	// it in their own owned code.
+	restart := filterHotRestartReasons(diff.RestartRequired)
+	level := slog.LevelDebug
+	if changed && diff.Meaningful {
+		level = slog.LevelInfo
+		if len(restart) > 0 {
+			level = slog.LevelWarn
+		}
+	}
+	m.logger.Log(context.Background(), level, eventConfigReload,
+		"changed_sections", diff.ChangedSections,
+		"added_ids", diff.AddedIDs,
+		"removed_ids", diff.RemovedIDs,
+		"restart_required", restart,
+	)
+	if before != nil && before.LogLevel != after.LogLevel {
+		if _, ok := NormalizeLogLevel(after.LogLevel); !ok {
+			// Do not echo the configured value; say what the fallback is.
+			m.logger.Warn("unrecognized log_level; using info until it is fixed")
+		}
+		// A level edit is hot-applied through the registered level control.
+		m.applyLogLevel(after.LogLevel)
+	}
+}
+
+// filterHotRestartReasons removes reasons the running process no longer
+// needs a restart for. Only log_level qualifies today: the watcher owns its
+// live application. Everything else is passed through unchanged and in
+// order.
+func filterHotRestartReasons(reasons []string) []string {
+	if len(reasons) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(reasons))
+	for _, r := range reasons {
+		if r == "log_level" {
+			continue
+		}
+		out = append(out, r)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
 // Current returns the latest valid snapshot. The returned config must be
 // treated as read-only.
@@ -207,11 +306,11 @@ func (m *Manager) reload() {
 	}
 	old := m.Current()
 	if cfgEquals(old, cfg) {
-		m.logReload(old, cfg, false)
+		m.logWatcherReload(old, cfg, false)
 		return
 	}
 	m.Update(cfg)
-	m.logReload(old, cfg, true)
+	m.logWatcherReload(old, cfg, true)
 }
 
 func cfgEquals(a, b *Config) bool {
