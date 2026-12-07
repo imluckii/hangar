@@ -367,7 +367,8 @@ func TestAuthCoolingResponseEndToEnd(t *testing.T) {
 func TestModelVisibilitySelectorGrammar(t *testing.T) {
 	cfg := config.Default()
 	cfg.CustomProviders = map[string]config.CustomProvider{"acme": {BaseURL: "https://acme.example"}}
-	v := newModelVisibility([]string{"*/shared", "acme/owned", "codex/gpt-5.5", "bare"}, cfg)
+	cfg.Models = &config.Models{Hidden: []string{"*/shared", "acme/owned", "codex/gpt-5.5", "bare"}}
+	v := modelVisibilityFromConfig(cfg)
 
 	cases := []struct {
 		provider, id string

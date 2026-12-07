@@ -833,56 +833,12 @@ type modelVisibility struct {
 	qualified map[string]bool // "provider/id"
 }
 
-// newModelVisibility indexes one hidden-entries list. The optional config
-// selects the shared selector grammar (recognized provider qualifiers and the
-// explicit */model global form); without one the legacy prefix split is kept
-// for callers that only hold raw entries.
-func newModelVisibility(entries []string, cfgs ...*config.Config) modelVisibility {
-	v := modelVisibility{
-		bare:      make(map[string]bool, len(entries)),
-		qualified: make(map[string]bool, len(entries)),
-	}
-	var cfg *config.Config
-	if len(cfgs) > 0 {
-		cfg = cfgs[0]
-	}
-	for _, entry := range entries {
-		if cfg != nil {
-			sel, err := cfg.ParseModelSelector(entry)
-			if err == nil {
-				if sel.Qualified() {
-					v.qualified[sel.Provider+"/"+sel.Model] = true
-				} else {
-					v.bare[sel.Model] = true
-				}
-				continue
-			}
-			// A malformed selector hides nothing it cannot name; keep the
-			// literal text as a bare id so a typo cannot silently redirect.
-			v.bare[strings.TrimSpace(entry)] = true
-			continue
-		}
-		if strings.HasPrefix(entry, "*/") {
-			v.bare[strings.TrimPrefix(entry, "*/")] = true
-		} else if prov, id, ok := strings.Cut(entry, "/"); ok && prov != "" && id != "" {
-			v.qualified[prov+"/"+id] = true
-		} else {
-			v.bare[entry] = true
-		}
-	}
-	return v
-}
-
-// modelVisibility reads the hidden set from the current config snapshot.
-// The zero value hides nothing, so the common no-block config costs no
-// allocations.
+// modelVisibility reads the hidden set from the current config snapshot
+// through the one selector grammar every surface shares (admin, sync and
+// routing cannot disagree). The zero value hides nothing, so the common
+// no-block config costs no allocations.
 func (s *Server) modelVisibility() modelVisibility {
-	cfg := s.cfg.Current()
-	entries := cfg.HiddenModels()
-	if len(entries) == 0 {
-		return modelVisibility{}
-	}
-	return newModelVisibility(entries, cfg)
+	return modelVisibilityFromConfig(s.cfg.Current())
 }
 
 // rowHidden reports whether one catalog row (provider, id) is hidden.
