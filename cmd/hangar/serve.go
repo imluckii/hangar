@@ -41,13 +41,16 @@ func cmdServe(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	logger := newLogger(peek.LogLevel)
+	logger, levelVar := newLogger(peek.LogLevel)
 	slog.SetDefault(logger)
 
 	cfgMgr, err := config.NewManager(*configPath, logger)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	// A log_level edit applies live through this level control instead of
+	// waiting for a restart.
+	cfgMgr.SetLevelVar(levelVar)
 
 	// --bind overrides the listen address for THIS run only: validate it
 	// early (typos die before the watcher starts) but never write it into
@@ -280,17 +283,20 @@ func refreshLoop(ctx context.Context, cfgMgr *config.Manager, providers map[stri
 	}
 }
 
-func newLogger(level string) *slog.Logger {
-	var lvl slog.Level
+// newLogger builds the process logger. The returned LevelVar is the live
+// level control: register it with the config manager (SetLevelVar) so a
+// log_level edit applies without a restart.
+func newLogger(level string) (*slog.Logger, *slog.LevelVar) {
+	lv := new(slog.LevelVar)
 	switch level {
 	case "debug":
-		lvl = slog.LevelDebug
+		lv.Set(slog.LevelDebug)
 	case "warn":
-		lvl = slog.LevelWarn
+		lv.Set(slog.LevelWarn)
 	case "error":
-		lvl = slog.LevelError
+		lv.Set(slog.LevelError)
 	default:
-		lvl = slog.LevelInfo
+		lv.Set(slog.LevelInfo)
 	}
 	// Under systemd the journal records every line at the same default
 	// priority, so `journalctl -p` is useless. When stderr is a journal
@@ -298,10 +304,10 @@ func newLogger(level string) *slog.Logger {
 	// warning=4, error=3); a plain terminal keeps plain text.
 	if _, journaled := os.LookupEnv("JOURNAL_STREAM"); journaled {
 		w := &priorityWriter{w: os.Stderr, mu: &sync.Mutex{}, startOfLine: true}
-		base := slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl})
-		return slog.New(&journalHandler{inner: base, w: w})
+		base := slog.NewTextHandler(w, &slog.HandlerOptions{Level: lv})
+		return slog.New(&journalHandler{inner: base, w: w}), lv
 	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lv})), lv
 }
 
 // priorityWriter prefixes each line with the syslog priority of the record

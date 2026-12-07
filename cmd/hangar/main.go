@@ -95,7 +95,8 @@ func main() {
 		// service's own error record. Emit one prioritized error event for a
 		// failed serve instead; ordinary CLI commands keep their plain line.
 		if os.Args[1] == "serve" && os.Getenv("JOURNAL_STREAM") != "" {
-			newLogger("").Error("serve failed", "error", err)
+			logger, _ := newLogger("")
+			logger.Error("serve failed", "error", err)
 		} else {
 			fmt.Fprintf(os.Stderr, "hangar: %v\n", err)
 		}

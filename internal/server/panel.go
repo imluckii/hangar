@@ -432,23 +432,11 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 // a restart: the listener, the data/store paths, retention and the provider
 // clients are all built once at startup. Everything else (accounts, routing,
 // keys, models, admin auth, log level) is read from the live snapshot per
-// request or hot-applied by the watcher. This is config.RestartReasons with
-// the hot-applied log level filtered out, so the panel banner and the
-// config_reload log event never disagree; custom-provider definitions count
-// as providers.
+// request or hot-applied by the watcher. It is config.RestartReasons, so the
+// panel banner and the config_reload log event never disagree; custom-provider
+// definitions count as providers.
 func restartReasons(before, after *config.Config) []string {
-	reasons := config.RestartReasons(before, after)
-	out := make([]string, 0, len(reasons))
-	for _, r := range reasons {
-		if r == "log_level" {
-			continue
-		}
-		out = append(out, r)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return config.RestartReasons(before, after)
 }
 
 // handleAdminSettingsAuthPost flips admin.auth_mode and (re)generates the

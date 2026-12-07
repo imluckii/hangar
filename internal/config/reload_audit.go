@@ -32,10 +32,11 @@ type ReloadDiff struct {
 }
 
 // RestartReasons lists the sections the running process cannot adopt without
-// a restart: the listener, data path, logger, retention sweep and provider
-// clients. It is the shared predicate behind the panel's restart banner and
-// the config_reload log event. Custom-provider definitions count as
-// providers.
+// a restart: the listener, data path, retention sweep and provider clients.
+// The log level is not one of them: the watcher applies it through the
+// registered level control. It is the shared predicate behind the panel's
+// restart banner and the config_reload log event. Custom-provider definitions
+// count as providers.
 func RestartReasons(before, after *Config) []string {
 	if before == nil || after == nil {
 		return nil
@@ -46,9 +47,6 @@ func RestartReasons(before, after *Config) []string {
 	}
 	if before.DataDir != after.DataDir {
 		reasons = append(reasons, "data_dir")
-	}
-	if before.LogLevel != after.LogLevel {
-		reasons = append(reasons, "log_level")
 	}
 	if before.Usage.Retention.D() != after.Usage.Retention.D() {
 		reasons = append(reasons, "usage.retention")

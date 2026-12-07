@@ -19,12 +19,12 @@ Facts that apply to every key below:
 - **Secrets**: provider tokens live in auth files under `data_dir`, never in
   `config.yaml`. Consumer keys are stored as SHA-256 hashes; the raw key is
   shown exactly once when minted.
-- **Restart-only fields**: `server.bind`, `data_dir`, `log_level`,
-  `usage.retention` and the whole `providers` block (endpoint overrides,
-  eligibility flags and custom provider definitions) are read at boot.
-  Everything else hot-reloads, including the admin password, gateway secret
-  and consumer keys. The panel and the reload audit report which fields need a
-  restart.
+- **Restart-only fields**: `server.bind`, `data_dir`, `usage.retention` and
+  the whole `providers` block (endpoint overrides, eligibility flags and
+  custom provider definitions) are read at boot. Everything else hot-reloads,
+  including `log_level` (applied live through the running logger), the admin
+  password, gateway secret and consumer keys. The panel and the reload audit
+  report which fields need a restart.
 
 ## Top level
 
@@ -33,7 +33,7 @@ Facts that apply to every key below:
 | `server` | object | — | HTTP listener settings |
 | `admin` | object | — | single-admin credentials |
 | `data_dir` | string | `data` | directory for auth files, `usage.db` and backups |
-| `log_level` | string | `info` | `debug` \| `info` \| `warn` \| `error` (stderr, slog text; restart-only) |
+| `log_level` | string | `info` | `debug` \| `info` \| `warn` \| `error` (stderr, slog text; applies live on reload) |
 | `accounts` | list | `[]` | logged-in provider accounts (managed by `hangar login` / panel) |
 | `routing` | object | — | how the pool picks an account per request |
 | `api_keys` | list | `[]` | consumer keys for the `/v1` faces (empty = open, lab mode) |

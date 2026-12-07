@@ -126,6 +126,7 @@ func (s *Server) handleAdminModelsVisibility(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 		return
 	}
+	s.auditAdminChange(r, auditObjectModelVisibility, auditActionUpdate, "", "hidden")
 
 	// Best-effort catalog for the reply: the persisted write stands even
 	// when a provider is unreachable; the state then reports the confirmed

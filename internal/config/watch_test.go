@@ -381,10 +381,13 @@ func TestRestartReasonsCustomProviderChange(t *testing.T) {
 		"alpha": {BaseURL: "https://alpha.example.com/v1"},
 	}
 	reasons := RestartReasons(before, after)
-	for _, want := range []string{"log_level", "providers"} {
-		if !hasString(reasons, want) {
-			t.Errorf("RestartReasons = %v, missing %q", reasons, want)
-		}
+	if !hasString(reasons, "providers") {
+		t.Errorf("RestartReasons = %v, missing %q", reasons, "providers")
+	}
+	// The log level is hot-applied through the registered level control, so
+	// it is never a restart reason.
+	if hasString(reasons, "log_level") {
+		t.Errorf("RestartReasons = %v, log_level must not need a restart", reasons)
 	}
 	if _, ok := NormalizeLogLevel("trace"); ok {
 		t.Errorf("NormalizeLogLevel accepted trace")

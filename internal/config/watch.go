@@ -102,12 +102,10 @@ func (m *Manager) applyLogLevel(level string) {
 // (key last-used churn) stays DEBUG. No config values are ever included.
 func (m *Manager) logWatcherReload(before, after *Config, changed bool) {
 	diff := DiffReloads(before, after)
-	// log_level no longer belongs to the restart set: the watcher applies it
-	// through the registered level control, so naming it would tell the
-	// operator to restart for nothing. The shared config.RestartReasons keeps
-	// it until E1 drops it there; both the panel banner and this event filter
-	// it in their own owned code.
-	restart := filterHotRestartReasons(diff.RestartRequired)
+	// log_level is not in the restart set: the watcher applies it through
+	// the registered level control below, so the event never tells the
+	// operator to restart for nothing.
+	restart := diff.RestartRequired
 	level := slog.LevelDebug
 	if changed && diff.Meaningful {
 		level = slog.LevelInfo
@@ -131,26 +129,9 @@ func (m *Manager) logWatcherReload(before, after *Config, changed bool) {
 	}
 }
 
-// filterHotRestartReasons removes reasons the running process no longer
-// needs a restart for. Only log_level qualifies today: the watcher owns its
-// live application. Everything else is passed through unchanged and in
-// order.
-func filterHotRestartReasons(reasons []string) []string {
-	if len(reasons) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(reasons))
-	for _, r := range reasons {
-		if r == "log_level" {
-			continue
-		}
-		out = append(out, r)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
+// filterHotRestartReasons was removed when log_level left the restart set:
+// the watcher applies a level edit through the registered level control, so
+// RestartReasons no longer names it.
 
 // Current returns the latest valid snapshot. The returned config must be
 // treated as read-only.
