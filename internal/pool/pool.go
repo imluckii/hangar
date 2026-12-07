@@ -150,12 +150,15 @@ type registry struct {
 // auth file against the data dir and recording problems. Result is cached
 // per snapshot (pointer compare) so per-request routing does not stat.
 func (p *Pool) registry(cfg *config.Config) *registry {
+	// The whole resolve-and-store runs under regMu: a check-then-build-then-
+	// store outside the lock let two requests race (both built, last store
+	// won) and made the cached pointer's ownership ambiguous. Building is
+	// cheap and once per snapshot, so serializing it is the simple fix.
 	p.regMu.Lock()
+	defer p.regMu.Unlock()
 	if p.reg != nil && p.reg.cfg == cfg {
-		p.regMu.Unlock()
 		return p.reg
 	}
-	p.regMu.Unlock()
 
 	entries := make([]registryEntry, 0, len(cfg.Accounts))
 	for _, a := range cfg.Accounts {
@@ -209,9 +212,7 @@ func (p *Pool) registry(cfg *config.Config) *registry {
 	})
 
 	reg := &registry{cfg: cfg, entries: entries}
-	p.regMu.Lock()
 	p.reg = reg
-	p.regMu.Unlock()
 	return reg
 }
 

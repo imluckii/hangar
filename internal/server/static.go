@@ -27,7 +27,9 @@ var distFS = func() fs.FS {
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	if p == "/api" || strings.HasPrefix(p, "/api/") ||
-		p == "/v1" || strings.HasPrefix(p, "/v1/") || p == "/health" {
+		p == "/v1" || strings.HasPrefix(p, "/v1/") ||
+		p == "/v0" || strings.HasPrefix(p, "/v0/") ||
+		p == "/health" {
 		writeError(w, http.StatusNotFound, "not found", "invalid_request_error")
 		return
 	}

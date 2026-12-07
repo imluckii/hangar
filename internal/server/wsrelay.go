@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -96,6 +97,7 @@ func (s *Server) maybeResponsesWebsocket(w http.ResponseWriter, r *http.Request)
 	}
 
 	dialCtx, cancel := context.WithTimeout(r.Context(), wsDialTimeout)
+	dialStart := time.Now()
 	up, handshake, err := dialer.DialResponsesWebsocket(dialCtx, pick.Account, r.Header)
 	cancel()
 	if err != nil {
@@ -103,8 +105,11 @@ func (s *Server) maybeResponsesWebsocket(w http.ResponseWriter, r *http.Request)
 		// been written to the client yet, so the request can still be
 		// served over plain HTTP. Error handling/cooldown stays with the
 		// pool's normal per-request flow on that path.
-		s.logger.Info("ws dial failed; falling back to HTTP",
-			"account", pick.Account.ID, "error", err)
+		s.logger.Debug("ws_dial_fallback",
+			"request_id", requestIDFromContext(r.Context()),
+			"account_id", pick.Account.ID,
+			"provider", pick.Provider.Name(),
+			"duration_ms", time.Since(dialStart).Milliseconds())
 		return false
 	}
 
@@ -121,7 +126,7 @@ func (s *Server) maybeResponsesWebsocket(w http.ResponseWriter, r *http.Request)
 			head.Del(name)
 		}
 	}
-	provider.CopyHeaders(w.Header(), head)
+	copyUpstreamHeaders(w.Header(), head, requestIDFromContext(r.Context()))
 	client, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		// The codex CLI dials without an Origin; no cross-origin check.
 		OriginPatterns: []string{"*"},
@@ -130,8 +135,14 @@ func (s *Server) maybeResponsesWebsocket(w http.ResponseWriter, r *http.Request)
 		// The client asked for an upgrade but the handshake broke on our
 		// side; the connection is unusable either way.
 		_ = up.Close(websocket.StatusInternalError, "accept failed")
-		s.logger.Warn("ws accept failed", "error", err)
+		s.logger.Warn("ws_accept_failed",
+			"request_id", requestIDFromContext(r.Context()),
+			"account_id", pick.Account.ID,
+			"provider", pick.Provider.Name())
 		return true
+	}
+	if t := telemetryFrom(r.Context()); t != nil {
+		t.markWebsocket(auth.KeyName(r))
 	}
 
 	s.relayWebsocket(r, client, up, pick)
@@ -144,6 +155,7 @@ type wsResult struct {
 	closeCode websocket.StatusCode
 	reason    string
 	err       error
+	messages  int // data messages successfully relayed
 }
 
 // relayWebsocket pipes frames verbatim in both directions until either side
@@ -165,6 +177,13 @@ func (s *Server) relayWebsocket(r *http.Request, client, up *websocket.Conn, pic
 	// blocked read unblocks; then collect its result for the close code.
 	first := <-done
 	code, reason := wsCloseOf(first)
+	shutdown := false
+	if cause := shutdownCause(r.Context()); cause != nil && errors.Is(cause, errServerShutdown) {
+		// A server drain owns the close: tell the peer to go away and say
+		// so in the logs instead of forwarding a transport error.
+		shutdown = true
+		code, reason = websocket.StatusGoingAway, "server shutdown"
+	}
 	_ = up.Close(code, reason)
 	_ = client.Close(code, reason)
 	second := <-done
@@ -184,15 +203,47 @@ func (s *Server) relayWebsocket(r *http.Request, client, up *websocket.Conn, pic
 	status, cerr := wsEventStatus(first, second)
 	ev.Status = status
 	switch {
+	case shutdown:
+		ev.Status, ev.ErrorKind = http.StatusServiceUnavailable, "shutdown"
+		if t := telemetryFrom(r.Context()); t != nil {
+			t.markShutdown()
+		}
 	case cerr == nil:
 	case isClientCancel(r, cerr) || r.Context().Err() != nil:
 		ev.Status, ev.Error, ev.ErrorKind = statusClientClosed, "client canceled", "cancel"
+		if t := telemetryFrom(r.Context()); t != nil {
+			t.markCancelled()
+		}
 	default:
 		ev.Error = cerr.Error()
 		ev.ErrorKind = "transient"
 	}
 	ev.LatencyMS = time.Since(started).Milliseconds()
-	s.usage.Record(ev)
+	s.recordEvent(r, ev, false)
+
+	// One close event per connection: normal/go-away is INFO, everything
+	// else is WARN. The peer's raw close text is never logged.
+	logReason := wsCloseReason(code)
+	if shutdown {
+		logReason = "server_shutdown"
+	} else if cerr != nil && isClientCancel(r, cerr) {
+		logReason = "client_closed"
+	} else if cerr != nil && errors.Is(cerr, context.DeadlineExceeded) {
+		logReason = "timeout"
+	}
+	level := slog.LevelInfo
+	if logReason != "normal" && logReason != "going_away" && logReason != "client_closed" {
+		level = slog.LevelWarn
+	}
+	s.logger.Log(context.Background(), level, "ws_close",
+		"request_id", requestIDFromContext(r.Context()),
+		"account_id", pick.Account.ID,
+		"provider", pick.Provider.Name(),
+		"duration_ms", time.Since(started).Milliseconds(),
+		"close_code", int(code),
+		"reason", logReason,
+		"messages_up", first.messages,
+		"messages_down", second.messages)
 }
 
 // wsCloseOf picks the close code/reason to forward to the surviving side:
@@ -236,24 +287,30 @@ func wsEventStatus(a, b wsResult) (int, error) {
 // because a read is always active; the idle timeout keeps a dead
 // connection from parking forever. Any frame resets the clock.
 func pumpWebsocket(ctx context.Context, src, dst *websocket.Conn, check func([]byte) error) wsResult {
+	messages := 0
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, wsIdleTimeout)
 		typ, data, err := src.Read(readCtx)
 		cancel()
 		if err != nil {
-			return classifyWsErr(err)
+			res := classifyWsErr(err)
+			res.messages = messages
+			return res
 		}
 		if check != nil {
 			if err := check(data); err != nil {
-				return wsResult{closeCode: websocket.StatusPolicyViolation, reason: err.Error(), err: err}
+				return wsResult{closeCode: websocket.StatusPolicyViolation, reason: err.Error(), err: err, messages: messages}
 			}
 		}
 		writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		err = dst.Write(writeCtx, typ, data)
 		cancel()
 		if err != nil {
-			return classifyWsErr(err)
+			res := classifyWsErr(err)
+			res.messages = messages
+			return res
 		}
+		messages++
 	}
 }
 
@@ -314,6 +371,28 @@ func (c *wsCapture) modelName() string {
 
 // effortValue is the normalized effort captured from the first frame.
 func (c *wsCapture) effortValue() string { return c.effort }
+
+// wsCloseReason maps a close code to the bounded logging enum. Raw peer
+// close text never reaches the log.
+func wsCloseReason(code websocket.StatusCode) string {
+	switch code {
+	case websocket.StatusNormalClosure:
+		return "normal"
+	case websocket.StatusGoingAway:
+		return "going_away"
+	case websocket.StatusPolicyViolation:
+		return "policy"
+	case websocket.StatusServiceRestart:
+		return "server_shutdown"
+	case websocket.StatusNoStatusRcvd, websocket.StatusAbnormalClosure,
+		websocket.StatusInternalError, websocket.StatusProtocolError,
+		websocket.StatusUnsupportedData, websocket.StatusInvalidFramePayloadData,
+		websocket.StatusMessageTooBig, websocket.StatusMandatoryExtension:
+		return "transport"
+	default:
+		return "transport"
+	}
+}
 
 // classifyWsErr normalizes a websocket error into a close code + reason.
 func classifyWsErr(err error) wsResult {

@@ -448,3 +448,106 @@ func TestConsumerKeyAuthMiddleware(t *testing.T) {
 		})
 	}
 }
+
+// TestConsumerKeyAuthObservedRejections: the observer sees each refusal code
+// before the response is written, and successful requests report nothing.
+func TestConsumerKeyAuthObservedRejections(t *testing.T) {
+	cfg := config.Default()
+	cfg.APIKeys = []config.APIKey{{Name: "fleet", KeyHash: HashKey("good-key"), RPM: 1}}
+	ks := NewKeyStore(newMgr(t, cfg), slog.New(slog.NewTextHandler(os.Stderr, nil)))
+
+	var seen []string
+	handler := ConsumerKeyAuthObserved(ks, func(_ *http.Request, code string) {
+		seen = append(seen, code)
+	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	call := func(token string) int {
+		req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if code := call("wrong-key"); code != http.StatusUnauthorized {
+		t.Fatalf("invalid key = %d, want 401", code)
+	}
+	if len(seen) != 1 || seen[0] != RejectInvalidKey {
+		t.Fatalf("observer saw %v, want [%s]", seen, RejectInvalidKey)
+	}
+	if code := call("good-key"); code != http.StatusOK {
+		t.Fatalf("valid key = %d, want 200", code)
+	}
+	if len(seen) != 1 {
+		t.Fatalf("successful request reported a rejection: %v", seen)
+	}
+	if code := call("good-key"); code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited key = %d, want 429", code)
+	}
+	if len(seen) != 2 || seen[1] != RejectKeyRateLimited {
+		t.Fatalf("observer saw %v, want the rate-limit code", seen)
+	}
+}
+
+// TestConsumerKeyAuthNilObserver: the plain middleware keeps working with no
+// observer configured.
+func TestConsumerKeyAuthNilObserver(t *testing.T) {
+	cfg := config.Default()
+	cfg.APIKeys = []config.APIKey{{Name: "fleet", KeyHash: HashKey("good-key")}}
+	ks := NewKeyStore(newMgr(t, cfg), nil)
+	handler := ConsumerKeyAuth(ks)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	req.Header.Set("Authorization", "Bearer good-key")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("code = %d, want 204", rec.Code)
+	}
+}
+
+// TestConsumerKeyAuthObservedReportsRejections pins the telemetry seam: each
+// refused key is reported once with its fixed code, and accepted traffic is
+// not reported.
+func TestConsumerKeyAuthObservedReportsRejections(t *testing.T) {
+	cfg := config.Default()
+	cfg.APIKeys = []config.APIKey{{Name: "fleet", KeyHash: HashKey("good-key")}}
+	mgr := newMgr(t, cfg)
+
+	var codes []string
+	guard := ConsumerKeyAuthObserved(NewKeyStore(mgr, nil), func(_ *http.Request, code string) {
+		codes = append(codes, code)
+	})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	cases := []struct {
+		name  string
+		token string
+		want  int
+	}{
+		{"missing", "", http.StatusUnauthorized},
+		{"wrong", "nope", http.StatusUnauthorized},
+		{"accepted", "good-key", http.StatusOK},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest("GET", "/v1/models", nil)
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		rec := httptest.NewRecorder()
+		guard.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s code = %d, want %d", tc.name, rec.Code, tc.want)
+		}
+	}
+	want := []string{RejectInvalidKey, RejectInvalidKey}
+	if len(codes) != len(want) || codes[0] != want[0] || codes[1] != want[1] {
+		t.Fatalf("observer codes = %v, want %v", codes, want)
+	}
+}

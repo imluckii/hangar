@@ -114,6 +114,20 @@ func AdminAuth(cfg *config.Manager, sessions *SessionStore) func(http.Handler) h
 // mode) — the panel's first-run wizard is expected to create keys. Rate
 // limits (requests per minute) are enforced per key.
 func ConsumerKeyAuth(keys *KeyStore) func(http.Handler) http.Handler {
+	return ConsumerKeyAuthObserved(keys, nil)
+}
+
+// Rejection codes a consumer-key guard can report to its observer.
+const (
+	RejectInvalidKey     = "invalid_key"
+	RejectKeyRateLimited = "key_rate_limited"
+)
+
+// ConsumerKeyAuthObserved is ConsumerKeyAuth with a rejection observer. The
+// observer runs on every refused request before the error is written, so the
+// request telemetry middleware can record one completion event per refusal.
+// A nil observer is exactly ConsumerKeyAuth.
+func ConsumerKeyAuthObserved(keys *KeyStore, observe func(r *http.Request, code string)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			current := keys.Config()
@@ -123,10 +137,16 @@ func ConsumerKeyAuth(keys *KeyStore) func(http.Handler) http.Handler {
 			}
 			key, ok := keys.Authenticate(bearerToken(r))
 			if !ok {
+				if observe != nil {
+					observe(r, RejectInvalidKey)
+				}
 				writeJSONError(w, http.StatusUnauthorized, "invalid or missing API key")
 				return
 			}
 			if !keys.Allow(key) {
+				if observe != nil {
+					observe(r, RejectKeyRateLimited)
+				}
 				w.Header().Set("Retry-After", "60")
 				writeJSONError(w, http.StatusTooManyRequests, "API key rate limit exceeded")
 				return

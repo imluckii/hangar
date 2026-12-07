@@ -43,6 +43,7 @@ type fakeGoGateway struct {
 	srv      *httptest.Server
 	mu       sync.Mutex
 	attempts int
+	catalogs int
 	auth     string
 	session  string
 	seenBody string
@@ -53,6 +54,9 @@ func newFakeGoGateway(t *testing.T) *fakeGoGateway {
 	f := &fakeGoGateway{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /models", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.catalogs++
+		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(goCatalog))
 	})
@@ -111,14 +115,20 @@ func newRoutingHarness(t *testing.T, mutate func(*config.Config)) *routingHarnes
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := codex.SaveToken(cfg.Accounts[0].AuthFile, &codex.Token{
-		AccessToken:  "tok-a",
-		RefreshToken: "refresh-a",
-		AccountID:    "acct_a",
-		Email:        "a@hangar.dev",
-		ExpiresAt:    time.Now().Add(time.Hour),
-	}); err != nil {
-		t.Fatal(err)
+	for i := range cfg.Accounts {
+		acct := cfg.Accounts[i]
+		if acct.Provider != "codex" {
+			continue
+		}
+		if err := codex.SaveToken(acct.AuthFile, &codex.Token{
+			AccessToken:  "tok-" + acct.ID,
+			RefreshToken: "refresh-" + acct.ID,
+			AccountID:    "acct_" + acct.ID,
+			Email:        acct.ID + "@hangar.dev",
+			ExpiresAt:    time.Now().Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := opencodego.SaveAuth(cfg.Accounts[1].AuthFile, &opencodego.Auth{
 		Type: "opencode-go", APIKey: "oc_sk_test", Label: "z-go", Created: time.Now().UTC().Format(time.RFC3339),
@@ -256,23 +266,68 @@ func TestUnknownModelKeepsUnscopedBehavior(t *testing.T) {
 	}
 }
 
-func TestOwnedModelWithoutAccountAnswers503(t *testing.T) {
-	// Gateway-only model but the opencode-go account is disabled: a
-	// clear 503 beats a codex 404 detour.
+func TestDisabledGatewayAccountIsNotProbed(t *testing.T) {
+	// With no eligible opencode-go account the gateway must not be asked
+	// for its catalog, so its listing cannot claim the model. The id stays
+	// unclaimed and the built-in unscoped fallback takes it.
 	h := newRoutingHarness(t, func(c *config.Config) {
 		off := false
 		c.Accounts[1].Enabled = &off
 	})
-	code, body, _ := h.post(t, "/v1/chat/completions",
+	code, body, upstream := h.post(t, "/v1/chat/completions",
 		`{"model":"glm-5.3","stream":true,"messages":[{"role":"user","content":"hola"}]}`)
-	if code != http.StatusServiceUnavailable {
-		t.Fatalf("code=%d body=%s, want 503", code, body)
+	if code != 200 {
+		t.Fatalf("code=%d body=%s, want the unscoped fallback", code, body)
 	}
-	if !strings.Contains(body, "opencode-go") || !strings.Contains(body, "glm-5.3") {
-		t.Errorf("503 body lacks context: %s", body)
+	if upstream != "codex" {
+		t.Fatalf("recorded provider = %q, want codex", upstream)
+	}
+	h.goAPI.mu.Lock()
+	catalogs, attempts := h.goAPI.catalogs, h.goAPI.attempts
+	h.goAPI.mu.Unlock()
+	if catalogs != 0 || attempts != 0 {
+		t.Fatalf("gateway catalogs=%d attempts=%d, want 0/0", catalogs, attempts)
+	}
+	if got := h.codex.attemptsFor("tok-a"); got != 1 {
+		t.Fatalf("codex attempts = %d, want 1", got)
+	}
+}
+
+// TestScopedDuplicateBuiltinsExecuteOnTheScopedAccount: two built-in
+// accounts of one provider are duplicate claims. A consumer key scoped to
+// the second must execute there and never touch the first.
+func TestScopedDuplicateBuiltinsExecuteOnTheScopedAccount(t *testing.T) {
+	h := newRoutingHarness(t, func(c *config.Config) {
+		c.Accounts = append(c.Accounts, config.Account{
+			ID:       "b",
+			Provider: "codex",
+			Label:    "a-codex-2",
+			AuthFile: filepath.Join(c.DataDir, "codex-b.json"),
+		})
+		c.APIKeys = []config.APIKey{{
+			Name:     "b-only",
+			KeyHash:  auth.HashKey("hk-b"),
+			Accounts: []string{"b"},
+		}}
+	})
+	req, _ := http.NewRequest("POST", h.srv.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"gpt-5.5","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Authorization", "Bearer hk-b")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	buf, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("scoped chat = %d %s", resp.StatusCode, buf)
+	}
+	if got := h.codex.attemptsFor("tok-b"); got != 1 {
+		t.Fatalf("scoped account attempts = %d, want 1", got)
 	}
 	if got := h.codex.attemptsFor("tok-a"); got != 0 {
-		t.Errorf("codex attempts = %d, want 0", got)
+		t.Fatalf("sibling account attempts = %d, want 0", got)
 	}
 }
 

@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/imluckii/hangar/internal/auth"
@@ -53,19 +55,30 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxProxyBody+1))
 	if err != nil {
+		s.rejectRequest(r, usage.CodeInvalidRequest)
 		writeMessagesError(w, http.StatusBadRequest, "invalid_request_error", "failed to read request body")
 		return
 	}
 	if len(body) > maxProxyBody {
+		s.rejectRequest(r, usage.CodeInvalidRequest)
 		writeMessagesError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", fmt.Sprintf("request body exceeds %d MB limit", maxProxyBody>>20))
 		return
 	}
 	if len(body) == 0 {
+		s.rejectRequest(r, usage.CodeInvalidRequest)
 		writeMessagesError(w, http.StatusBadRequest, "invalid_request_error", "empty request body")
 		return
 	}
 	probe := probeBody(body)
 	model, stream := probe.Model, probe.Stream
+	if t := telemetryFrom(r.Context()); t != nil {
+		t.prepare(model, stream, auth.KeyName(r))
+	}
+	if !stream {
+		ctx, cancel := context.WithTimeout(r.Context(), nonStreamDeadline)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 
 	req := &provider.Request{
 		Face:   provider.FaceMessages,
@@ -78,6 +91,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	sessionKey := messagesSessionKey(r, probe)
 	scope, scopeErr := s.messagesScope(r, model)
 	if scopeErr != "" {
+		s.rejectRequest(r, usage.CodeNoAccounts)
 		writeMessagesError(w, http.StatusServiceUnavailable, "overloaded_error", scopeErr)
 		return
 	}
@@ -86,6 +100,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	var hidden bool
 	scope, hidden = s.visibleScope(model, scope)
 	if hidden {
+		s.rejectRequest(r, usage.CodeModelHidden)
 		writeMessagesError(w, http.StatusNotFound, anthropicErrorType(http.StatusNotFound),
 			fmt.Sprintf("model '%s' is hidden", model))
 		return
@@ -110,23 +125,23 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		BytesIn:   int64(len(body)),
 		Session:   sessionKey,
 		UserAgent: r.UserAgent(),
-		Attempts:  len(res.Attempts),
+		Attempts:  res.AttemptCount,
 		Effort:    probe.requestEffort(),
 	}
-	if ev.Attempts < 1 {
-		ev.Attempts = 1
+	if t := telemetryFrom(r.Context()); t != nil {
+		t.setAttempts(res.AttemptCount)
 	}
 	ev.LatencyMS = time.Since(started).Milliseconds()
 	if err != nil {
 		if isClientCancel(r, err) {
 			ev.Status, ev.Error, ev.ErrorKind = statusClientClosed, "client canceled", "cancel"
-			s.usage.Record(ev)
+			s.recordEvent(r, ev, false)
 			return
 		}
 		ev.Status = errorStatus(err)
 		ev.ErrorKind = provider.Classify(err).String()
 		ev.Error = err.Error()
-		s.usage.Record(ev)
+		s.recordEvent(r, ev, false)
 		s.writeMessagesUpstreamError(w, r, err)
 		return
 	}
@@ -144,48 +159,57 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case stats.cancelled:
 		ev.Status, ev.Error, ev.ErrorKind = statusClientClosed, "client canceled", "cancel"
+		if t := telemetryFrom(r.Context()); t != nil {
+			if cause := shutdownCause(r.Context()); cause != nil && errors.Is(cause, errServerShutdown) {
+				t.markShutdown()
+			} else {
+				t.markCancelled()
+			}
+		}
 	case stats.err != nil:
 		ev.Error, ev.ErrorKind = stats.err.Error(), "stream"
 		s.pool.Report(res.Account.ID, stats.err)
 	}
-	s.usage.Record(ev)
+	s.recordEvent(r, ev, stats.usageSeen)
 }
 
 // messagesScope resolves which account ids may serve this anthropic
 // request: claude accounts are preferred (native execution, prompt caching
 // and thinking blocks survive verbatim); with none available the request
-// falls through to the pool's normal scope so other providers can serve it
-// through translation. The consumer key's account scope always applies.
+// falls through to the pool's normal scope so other capable providers can
+// serve it through translation. Custom providers cannot serve Messages, so
+// they never enter the scope. The consumer key's account scope always
+// applies.
 func (s *Server) messagesScope(r *http.Request, model string) ([]string, string) {
+	keyScope := auth.KeyScope(r)
 	// Native Messages is also served by Grok and OpenCode. Choose an owner
 	// inside the key's scope before falling back to cross-dialect execution.
 	if model != "" {
-		listings := s.fetchProviderModels(r.Context(), auth.KeyScope(r))
-		for _, name := range []string{"claude", "grok", "opencode-go", "codex"} {
+		listings := s.fetchProviderModels(r.Context(), keyScope)
+		for _, name := range completionPreference(provider.FaceMessages) {
 			for _, listing := range listings {
-				if listing.provider != name || listing.err != nil {
+				if listing.provider != name || listing.err != nil || !s.faceCapable(name, provider.FaceMessages) {
 					continue
 				}
 				for _, m := range listing.models {
 					if m.ID == model && !s.modelVisibility().rowHidden(name, model) {
-						return s.providerScope(name, auth.KeyScope(r), "no account available")
+						return s.providerScope(name, keyScope, "no account available")
 					}
 				}
 			}
 		}
 	}
 
-	keyScope := auth.KeyScope(r)
 	cfg := s.cfg.Current()
 
 	var claudeIDs []string
 	for _, a := range cfg.EnabledAccounts() {
-		if a.Provider == "claude" {
+		if a.Provider == "claude" && providerRoutable(cfg, "claude") {
 			claudeIDs = append(claudeIDs, a.ID)
 		}
 	}
 	if len(claudeIDs) == 0 {
-		return keyScope, "" // cross-translation: any provider may serve
+		return s.capableScope(provider.FaceMessages, keyScope)
 	}
 	if len(keyScope) == 0 {
 		return claudeIDs, ""
@@ -203,6 +227,28 @@ func (s *Server) messagesScope(r *http.Request, model string) ([]string, string)
 		return nil, "no claude account is inside this API key's account scope"
 	}
 	return both, ""
+}
+
+// capableScope returns every enabled registered account that may serve face,
+// intersected with the key's account scope. It is the last-resort scope for
+// a face no preferred provider can serve, and it never widens past
+// capability: an unsupported custom account is excluded.
+func (s *Server) capableScope(face provider.Face, keyScope []string) ([]string, string) {
+	cfg := s.cfg.Current()
+	var ids []string
+	for _, a := range cfg.EnabledAccounts() {
+		if len(keyScope) > 0 && !slices.Contains(keyScope, a.ID) {
+			continue
+		}
+		if !providerRoutable(cfg, a.Provider) || !s.faceCapable(a.Provider, face) {
+			continue
+		}
+		ids = append(ids, a.ID)
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Sprintf("no eligible account can serve the %s API; add or resume an account in the panel (hangar login --help)", face)
+	}
+	return ids, ""
 }
 
 // messagesSessionKey extracts the affinity key for anthropic traffic:
@@ -229,7 +275,14 @@ func (s *Server) writeMessagesUpstreamError(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if errors.Is(err, pool.ErrNoAccounts) {
-		writeMessagesError(w, http.StatusServiceUnavailable, "overloaded_error", "no accounts available; add or resume an account in the panel")
+		writeMessagesError(w, http.StatusServiceUnavailable, "overloaded_error", noAccountsMessage)
+		return
+	}
+	if status, retry, ok := coolingResponse(err); ok {
+		if retry > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
+		}
+		writeMessagesError(w, status, anthropicErrorType(status), coolingMessage(status, retry))
 		return
 	}
 	writeMessagesError(w, http.StatusBadGateway, "api_error", err.Error())
