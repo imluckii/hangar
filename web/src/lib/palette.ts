@@ -221,11 +221,11 @@ export function quotaLamp(percentUsed: number): Lamp {
   return "ok";
 }
 
-/** A meter's fill by level: the one blue while there is nothing to watch,
- *  yellow and red when there is. Named by token, so the meters follow the
- *  theme. */
+/** A meter's fill by level: the quiet ink while there is nothing to watch
+ *  (a healthy meter carries no hue), yellow and red when there is. Named
+ *  by token, so the meters follow the theme. */
 export const lampBar: Record<Lamp, string> = {
-  ok: "var(--color-accent)",
+  ok: "var(--color-ink-2)",
   warn: "var(--color-warn)",
   bad: "var(--color-bad)",
 };

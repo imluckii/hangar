@@ -53,6 +53,7 @@ test("iso monday is a monday", () => {
 
 test("a rate keeps only the decimals that carry information", () => {
   assert.equal(fmtRate(128.4), "128");
+  assert.equal(fmtRate(36301), "36,301"); // grouped like every other figure
   assert.equal(fmtRate(41.739), "41.7");
   assert.equal(fmtRate(3.216), "3.22");
   assert.equal(fmtRate(12), "12");

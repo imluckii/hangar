@@ -1,9 +1,9 @@
 import { providerColor } from "../../lib/palette";
 import { providerName } from "../../lib/insights";
-import { Dot } from "../../components/ui";
+import { Mark } from "../../components/ui";
 
 /**
- * A model's identity line: the provider's dot and the model id exactly as
+ * A model's identity line: the provider's mark and the model id exactly as
  * the engine reports it. The id is an identifier, so it is never reworded
  * or shortened: it carries its family in every layout
  * ("deepseek-v4.1-flash", never "4.1 FLASH") and wraps rather than being
@@ -13,7 +13,7 @@ import { Dot } from "../../components/ui";
 export function ModelTitle({ model, provider }: { model: string; provider: string }) {
   return (
     <span className="ins-model">
-      <Dot color={providerColor(provider)} />
+      <Mark color={providerColor(provider)} />
       <span className="ins-model-id">{model}</span>
     </span>
   );

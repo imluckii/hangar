@@ -72,11 +72,12 @@ export const METRIC_LABELS: Readonly<Record<SpeedMetric, string>> = {
 
 /** How a measurement is taken, in one plain sentence with its samples.
  *  `estimated` marks a count the engine did not send and the panel
- *  inferred, which the sentence says. */
+ *  inferred, which the sentence says. That client cancels are left out is
+ *  said once, by the Requests figure's caption on the same page. */
 export function metricDefinition(metric: SpeedMetric, m: Measures, estimated = false): string {
   if (metric === "latency") {
     return m.requests > 0
-      ? `Average time per request, over ${fmtInt(m.requests)} ${plural(m.requests, "request")}. Client cancels are not counted.`
+      ? `Average time per request, over ${fmtInt(m.requests)} ${plural(m.requests, "request")}.`
       : "Average time per request. No requests in this range.";
   }
   if (metric === "ttft") {

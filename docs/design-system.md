@@ -1,10 +1,14 @@
 # Hangar design system (M21 revamp)
 
-> Shipped 2026-12-06: the panel runs the Cloudflare-analytics
-> language (true near-black, one blue accent, Inter, a KPI strip). That
-> direction is written at the top of `web/src/index.css` and in
-> `web/README.md`. The document below is the earlier M21 system, kept as
-> the record of the rules that preceded it.
+> Superseded twice. Since 2026-12-08 the panel runs the "night ops"
+> language (an ink shell with no hue, provider marks on the leading edge,
+> stacked bars on a ruler, Funnel Sans, a rail and a dock); that direction
+> is written at the top of `web/src/index.css` and in `web/README.md`. Before
+> it, shipped 2026-12-06, came the Cloudflare-analytics language (true
+> near-black, one blue accent, Inter, a KPI strip). The document below is
+> the earlier M21 system, kept as the record of the rules and review notes
+> that preceded both. The provider hues and status roles it fixes
+> (`lib/palette.ts`, the ok / warn / err lamps) still hold.
 
 Design lead: GLM 5.3 Flash (design sub-agent), 2026-11-14. The owner chose the
 color *roles* and the references; every hex, type rule, motion spec and

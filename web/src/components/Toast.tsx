@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Glyph } from "./ui";
-import { EASE_IN, SNAPPY, canAnimate, cancelScripts, currentPose, currentTranslateY, reducedMotion } from "../lib/motion";
+import { EASE_IN, EASE_OUT, BASE_MS, DATA_MS, canAnimate, cancelScripts, currentPose, currentTranslateY, reducedMotion } from "../lib/motion";
 
 interface Toast {
   id: number;
@@ -17,7 +17,7 @@ export const useToast = () => useContext(ToastCtx);
 /** How long a toast stays before it leaves on its own. */
 const TOAST_MS = 3600;
 /** How long its exit takes. */
-const EXIT_MS = 170;
+const EXIT_MS = 140;
 
 /**
  * A toast: a floating card that drops in at the top of the screen, says its
@@ -86,7 +86,7 @@ export function ToastHost({ children }: { children: ReactNode }) {
       if (prev === undefined || prev === top || el.dataset.leaving != null || reducedMotion() || !canAnimate(el)) continue;
       const from = prev - top + currentTranslateY(el);
       cancelScripts(el);
-      el.animate([{ transform: `translateY(${from}px)` }, { transform: "none" }], { duration: 300, easing: SNAPPY });
+      el.animate([{ transform: `translateY(${from}px)` }, { transform: "none" }], { duration: DATA_MS, easing: EASE_OUT });
     }
     places.current = next;
   });
@@ -122,7 +122,7 @@ function ToastItem({
     const el = ref.current;
     if (!canAnimate(el) || reducedMotion()) return;
     el.animate([{ opacity: 0, transform: "translateY(8px) scale(.98)" }, { opacity: 1, transform: "none" }], {
-      duration: 260, easing: SNAPPY,
+      duration: BASE_MS, easing: EASE_OUT,
     });
   }, []);
 
@@ -184,7 +184,7 @@ function ToastItem({
         aria-label={`Dismiss notification: ${toast.text}`}
         onClick={() => onDismiss(toast.id)}
       >
-        <Glyph name="close" size={14} />
+        <Glyph name="close" />
       </button>
     </div>
   );

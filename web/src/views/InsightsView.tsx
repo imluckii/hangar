@@ -415,7 +415,7 @@ export default function InsightsView({
   return (
     <div className="view insights" aria-busy={anyLoading && !anyTraffic ? "true" : undefined}>
       <header className="ins-head">
-        <h1 className="ins-title">Insights</h1>
+        <h1 className="sr-only">Insights</h1>
         <p className="ins-window" data-insights-range={sourceKey ?? undefined}>
           <span className="ins-window-label">{shownLabel}</span>
           {bounds && <span className="ins-window-bounds">{bounds}</span>}
@@ -491,10 +491,8 @@ export default function InsightsView({
       <section className="ins-sec" aria-labelledby={streamId}>
         {head(streamId, "Streaming quality", trafficState(sS))}
         {outage ? null : (
-          <p className="ins-gloss">
-            Rows are ranked by the share of replies that stalled. A stall is a pause over 2 seconds. The longest pause is
-            the 95th percentile: at most 1 reply in 20 paused longer. Output speed is tokens generated per second.
-          </p>
+          /* the two terms a newcomer needs defined, in one line; the ranking is the order of the rows, and the speed carries its unit */
+          <p className="ins-gloss">A stall is a pause over 2 seconds. Longest pause is the 95th percentile.</p>
         )}
         {outage ? null : sS.data && ranking ? (
           <>
@@ -514,9 +512,7 @@ export default function InsightsView({
       <section className="ins-sec" aria-labelledby={toolsId}>
         {head(toolsId, "Tool usage", trafficState(tS))}
         {outage ? null : (
-          <p className="ins-gloss">
-            Calls count every use of a tool. Requests count the replies that used the tool at least once.
-          </p>
+          <p className="ins-gloss">Every call counts; a request counts once.</p>
         )}
         {outage ? null : tS.data && board ? (
           <>

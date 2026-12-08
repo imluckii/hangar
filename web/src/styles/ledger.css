@@ -1,0 +1,428 @@
+/* --------------------------------------------------------------------------
+   The strip board (Live): every request the pool served, one strip each.
+   A strip's leading edge is its provider's mark; its state is a lamp.
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  .live-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .live-search {
+    flex: 1 1 260px;
+    min-width: 0;
+  }
+  /* the filters: one anatomy each, a label and a chevron (the noun until
+     the filter is set, then the value), opening its own list. A name is
+     never cut inside its button: a row too narrow for all of them scrolls,
+     with its right edge fading (useScrollFade). */
+  .live-filters {
+    display: flex;
+    flex: 1 1 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .live-filters::-webkit-scrollbar {
+    display: none;
+  }
+  .live-filters > div {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .live-filters .menu-btn {
+    max-width: 100%;
+    padding: 0 8px 0 12px;
+    gap: 4px;
+    white-space: nowrap;
+    text-align: left;
+    font-weight: 400;
+    color: var(--color-ink-2);
+  }
+  .live-filters .menu-btn > .mi-caret {
+    margin-left: auto;
+  }
+  @media (min-width: 1024px) {
+    .live-controls {
+      flex-wrap: nowrap;
+    }
+    .live-search {
+      flex: 0 0 280px;
+    }
+    .live-filters {
+      flex: 1 1 auto;
+      flex-wrap: nowrap;
+      min-width: 0;
+      justify-content: flex-end;
+    }
+    .live-filters .menu-btn {
+      flex: none;
+    }
+  }
+  @media (max-width: 767px) {
+    .live-search {
+      flex: 1 1 100%;
+    }
+    .live-filters {
+      flex-wrap: nowrap;
+      /* the chip row runs out to the page's edges; past them it scrolls */
+      margin-inline: -16px;
+      padding-inline: 16px;
+    }
+    .live-filters .menu-btn {
+      flex: none;
+      max-width: calc(100vw - 32px);
+    }
+  }
+
+  /* the board */
+  .ledger {
+    overflow: visible; /* its column head sticks out under the bar */
+  }
+  .feed-grid {
+    display: none;
+  }
+  /* the compact strip: its lines stacked in the row (the time, the model
+     and the status; the environment, the account and the tokens; the two
+     timings under their names; its details button when it has one) */
+  .feed-compact {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 0;
+  }
+  /* the strip line has nine columns (time, model, environment, account,
+     tokens, two timings, status, details): it needs this much panel. Below
+     it the panel shows the compact strip, which carries the same facts. */
+  @container (width >= 920px) {
+    .feed-grid {
+      display: grid;
+    }
+    .feed-compact {
+      display: none;
+    }
+  }
+  .feed-cols {
+    grid-template-columns: 56px minmax(0, 2.1fr) minmax(0, 1fr) minmax(0, 1.1fr) 80px 104px 84px minmax(108px, auto) 36px;
+    gap: 12px;
+    align-items: center;
+  }
+  /* the column head stays under the pinned bar while the board scrolls */
+  .ledger-head {
+    position: sticky;
+    top: var(--chrome-h);
+    z-index: 2;
+    min-height: 36px;
+    padding: 8px var(--pad);
+    background: var(--color-card);
+    border-bottom: 1px solid var(--color-line);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+  /* a head sits over its column's figures: the left-aligned ones say so
+     themselves (text-left), the rest line up with their numbers */
+  .ledger-head > span:not(:first-child) {
+    text-align: right;
+  }
+  /* the strip is one line, and under it, while it is open, the failure's
+     details: one per line, so neither squeezes the other. Its leading edge
+     is the provider's mark. */
+  .row.ledger-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    min-height: 40px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+    --edge: var(--color-ink-3);
+  }
+  .ledger-row::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 1px;
+    bottom: 0;
+    width: 2px;
+    background: var(--edge);
+  }
+  .ledger-row[data-fresh] {
+    animation: live-tint 1200ms var(--ease-out) forwards;
+  }
+  /* a time separator is a label, not a strip: tight, quiet */
+  .ledger-sep {
+    justify-content: flex-start;
+    min-height: 28px;
+    padding-top: 8px;
+    padding-bottom: 4px;
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  /* a plain answer (2xx) is plain text: a tag on every strip was noise */
+  .ledger-status {
+    color: var(--color-ink-2);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  /* how many upstream executions the request took, after its status ("×2"):
+     shown only for a verified count above one */
+  .ledger-retries {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    white-space: nowrap;
+  }
+
+  /* a compact strip is three lines: the time, the model's name once (its id
+     carries its family) and the status; the environment, the account that
+     served it and the tokens; the two timings under their own names */
+  .feed-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .feed-time {
+    flex: none;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .feed-model {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--color-ink);
+    font-weight: 500;
+    /* a name wraps inside the room it has, at its own break points (a
+       hyphen, a space); it is broken mid-word only when a single word
+       cannot fit a line by itself */
+    overflow-wrap: break-word;
+  }
+  .feed-status {
+    flex: none;
+    margin-left: auto;
+    /* the status, then how many attempts it took */
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .feed-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 8px;
+    margin-top: 2px;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .feed-meta > * {
+    flex: none;
+    min-width: 0;
+  }
+  .row.ledger-row .feed-compact {
+    padding: 8px 0;
+  }
+  /* the wide board's figures sit over their heads, on the right */
+  .feed-cols > .feed-num,
+  .ledger-head > .feed-num {
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .feed-cols > .feed-status {
+    justify-self: end;
+  }
+  .feed-cols > .feed-more,
+  .ledger-head > .feed-more-head {
+    justify-self: end;
+    text-align: right;
+  }
+  .feed-cols > .feed-env,
+  .feed-cols > .feed-model,
+  .feed-cols > .feed-account {
+    overflow-wrap: anywhere;
+  }
+  /* the wide board's one name for a model is its id, in the bright ink */
+  .feed-cols > .feed-model > .text-ink {
+    font-weight: 500;
+  }
+
+  /* A request that did not answer cleanly has its details behind a real
+     button: the fixed reason, what the request was, and its request ID to
+     copy into a journal search. On a wide panel the button is the chevron
+     in the last column; on the compact strip it is a text button under the
+     lines. */
+  .ledger-more {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 8px;
+    min-height: 32px;
+    margin: 0 0 0 -8px;
+    padding: 0 8px 0 4px;
+    border-radius: var(--radius-ctrl);
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink-2);
+    white-space: nowrap;
+    transition: color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .ledger-more:hover {
+      color: var(--color-ink);
+      background: var(--color-fill);
+    }
+  }
+  .ledger-more > svg {
+    color: var(--color-ink-3);
+    transition: transform var(--motion-fast) var(--ease-out);
+  }
+  .ledger-more[aria-expanded="true"] > svg {
+    transform: rotate(180deg);
+  }
+  /* the wide panel's chevron: one 32px control in the details column */
+  .ledger-more--icon {
+    display: none;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    margin: 0;
+    padding: 0;
+  }
+  @container (width >= 920px) {
+    .ledger-more--text {
+      display: none;
+    }
+    .ledger-more--icon {
+      display: inline-flex;
+    }
+  }
+  /* the details, under either idiom: a sunken block inside the strip */
+  .ledger-detail {
+    flex: 0 0 100%;
+    width: 100%;
+    min-width: 0;
+    margin: 2px 0 8px;
+    padding: 12px 16px;
+    border-radius: var(--radius-ctrl);
+    background: var(--color-well);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .ledger-facts {
+    min-width: 0;
+  }
+  /* the reason, in the engine's fixed words, with its tone on the glyph
+     only (the words stay in the bright ink) */
+  .ledger-reason {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 0 0 8px;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    overflow-wrap: anywhere;
+  }
+  .ledger-reason > svg {
+    flex: none;
+    margin-top: 2px;
+  }
+  .ledger-facts--warn .ledger-reason > svg {
+    color: var(--color-warn);
+  }
+  .ledger-facts--bad .ledger-reason > svg {
+    color: var(--color-bad-ink);
+  }
+  /* a cancel is not a fault: its reason steps back to the second ink */
+  .ledger-facts--mute .ledger-reason {
+    color: var(--color-ink-2);
+  }
+  /* what the request was: a label column and its facts, one line each */
+  .ledger-facts-list {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 16px;
+    row-gap: 4px;
+    margin: 0;
+    font-size: 12px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ledger-facts-list > dt {
+    color: var(--color-ink-3);
+  }
+  .ledger-facts-list > dd {
+    margin: 0;
+    min-width: 0;
+    color: var(--color-ink-2);
+    overflow-wrap: anywhere;
+  }
+  /* a wide panel sets two label-and-fact pairs on a line */
+  @container (width >= 920px) {
+    .ledger-facts-list {
+      grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+      column-gap: 16px;
+    }
+  }
+  /* the request ID: a literal identifier, in the mono face, with the one
+     action it is for beside it */
+  .ledger-id {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+  }
+  .ledger-id-text {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink);
+    overflow-wrap: anywhere;
+    /* the whole ID in one long-press or double-click */
+    user-select: all;
+  }
+  .ledger-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 28px;
+    padding: 0 8px;
+    border-radius: var(--radius-ctrl);
+    background: var(--color-raised);
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    color: var(--color-ink);
+    white-space: nowrap;
+    transition: box-shadow var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .ledger-copy:hover {
+      box-shadow: inset 0 0 0 1px var(--color-ink-3);
+    }
+  }
+
+  /* a row that scrolls sideways: its right edge fades while more of it is
+     out of view (the useScrollFade hook sets the mark), and nothing fades
+     at the end of the row */
+  [data-more-right] {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+  }
+}

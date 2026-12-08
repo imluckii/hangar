@@ -1,0 +1,228 @@
+/* --------------------------------------------------------------------------
+   Motion. Entrances decelerate (things settle exactly into place), exits
+   accelerate (things leave before you can follow them), and nothing ever
+   disappears without leaving.
+   -------------------------------------------------------------------------- */
+
+/* One reveal per page load, and it is the page's own: the figures settle in
+   and their bars rise, left to right; the chart under them rises the same
+   way. Nothing else on a page moves uninvited — a section scrolled into
+   view is already in place, a row does not slide up under the reader. */
+@layer components {
+  .view-host[data-entrance="boot"] {
+    --entrance-speed: 1;
+  }
+  .view-host[data-entrance="fast"] {
+    --entrance-speed: 0.6;
+  }
+  /* the band: each cell settles in with the bars it holds, a step apart */
+  .view-host[data-entrance] .kpi-grid > .kpi:not(.sk) {
+    animation: kpi-in calc(var(--motion-slow) * var(--entrance-speed)) var(--ease-out)
+      calc(var(--order, 0) * 40ms * var(--entrance-speed)) backwards;
+  }
+  .kpi-grid > :nth-child(2) {
+    --order: 1;
+  }
+  .kpi-grid > :nth-child(3) {
+    --order: 2;
+  }
+  .kpi-grid > :nth-child(4) {
+    --order: 3;
+  }
+  .kpi-grid > :nth-child(5) {
+    --order: 4;
+  }
+  /* The chart panel itself does not fade in: its skeleton is on the page
+     from the first paint, and what reveals is the bars rising out of it. */
+  /* the board's first rows arrive together, the first six a step apart (its
+     one entrance; App.tsx retires it after the first showing) */
+  .view-host[data-entrance] .ledger-row:nth-child(-n+13):not([data-fresh]) {
+    animation: list-in calc(var(--motion-data) * var(--entrance-speed)) var(--ease-out) backwards;
+    animation-delay: calc(min(sibling-index(), 6) * 40ms * var(--entrance-speed));
+  }
+  .view-host[data-entrance] .ins-rows > li {
+    animation: list-in calc(var(--motion-data) * var(--entrance-speed)) var(--ease-out) backwards;
+    animation-delay: calc(min(sibling-index(), 6) * 40ms * var(--entrance-speed));
+  }
+
+  /* the lamp on the live feed breathes while the feed is connected */
+  .live-lamp[data-live] .dot {
+    animation: live-breathe 2.6s ease-in-out infinite;
+  }
+
+  /* a scrub: the bucket under the pointer stays at full strength and the
+     others step back */
+  [data-scrubbing] [data-dim] {
+    opacity: 0.4;
+  }
+  [data-scrubbing] [data-scrub-bucket]:not([data-scrub-current]) {
+    opacity: 0.38;
+    transition: opacity var(--motion-fast) var(--ease-out);
+  }
+  [data-scrub-bucket] {
+    transition: opacity var(--motion-fast) var(--ease-out);
+  }
+  .chart-cursor {
+    transition: transform var(--motion-fast) var(--ease-out);
+  }
+  .chart-tip {
+    left: 0;
+    transition: transform var(--motion-base) var(--ease-out);
+  }
+  .chart-cursor-dot {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: cursor-dot var(--motion-fast) var(--ease-out) backwards;
+  }
+}
+
+/* the page's reveal, on the chart: every bar rises out of the baseline, a
+   step apart from its neighbour */
+.chart-draw {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: bar-rise calc(var(--motion-slow) * var(--entrance-speed, 0.6)) var(--ease-out)
+    calc(var(--i, 0) * 9ms * var(--entrance-speed, 0.6)) backwards;
+}
+.plot-grid--draw {
+  animation: chart-fade var(--motion-data) var(--ease-out) backwards;
+}
+.plot-labels--draw {
+  /* in place while the bars are still finishing their last tenth */
+  animation: chart-fade var(--motion-base) var(--ease-out)
+    calc((var(--motion-slow) - var(--motion-base)) * var(--entrance-speed, 0.6)) backwards;
+}
+/* One chart layer (a line, a bar group) arriving into a chart that is
+   already on screen: a Provider → Model toggle swaps the set of layers,
+   and the new ones rise into place. Like the entrances above it plays once
+   per element and App.tsx retires it. */
+.chart-layer {
+  animation: layer-in var(--motion-data) var(--ease-out) backwards;
+}
+
+@keyframes chrome-line {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes kpi-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes spark-draw {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+@keyframes layer-in {
+  from {
+    /* never from 0: Provider -> Model shares no layer keys, so the whole set
+       is replaced at once, and a fade from nothing left the plot blank for
+       the first frames. The new layers rise out of a half-visible state. */
+    opacity: 0.5;
+  }
+}
+@keyframes bar-rise {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes chart-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes list-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes live-tint {
+  from {
+    background-color: var(--color-raised);
+  }
+}
+@keyframes live-breathe {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes cursor-dot {
+  from {
+    scale: 0.35;
+  }
+}
+@keyframes range-progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(335%);
+  }
+}
+@keyframes sk-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+@keyframes step-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+  .chart-draw,
+  .chart-layer,
+  .step-in,
+  .toast,
+  .plot-grid--draw,
+  .plot-labels--draw,
+  .skeleton,
+  .live-lamp[data-live] .dot,
+  .chart-cursor-dot {
+    animation: none !important;
+    transform: none !important;
+  }
+  .auth-brand .brand-door {
+    animation: none !important;
+    stroke-dasharray: none;
+    stroke-dashoffset: 0;
+  }
+  .expandable,
+  .fold-fade,
+  .pctbar > i,
+  .rk-track > i,
+  .seg-thumb,
+  .sheet-panel,
+  .sheet-panel::after {
+    transition: none !important;
+  }
+}
+
+/* no scroll-behavior: smooth — nothing on the panel navigates by anchors,
+   and the glide made control taps drift the page mid-measurement */

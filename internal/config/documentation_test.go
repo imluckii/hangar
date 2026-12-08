@@ -191,8 +191,8 @@ func TestDocumentationNotices(t *testing.T) {
 		"### react-dom ",
 		"### react-router ",
 		"### set-cookie-parser ",
-		"### Inter ",
-		"### IBM Plex Mono ",
+		"### Funnel Sans ",
+		"### Spline Sans Mono ",
 	} {
 		if !strings.Contains(thirdParty, want) {
 			t.Errorf("THIRD-PARTY.md is missing %q", want)

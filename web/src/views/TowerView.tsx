@@ -1,14 +1,14 @@
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { MotionNumber, wholeNumber } from "../components/MotionNumber";
 import { api } from "../api/client";
 import type { Account } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
-import { providerColor, providerLabel, tailCode } from "../lib/palette";
-import { Dot, Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton, TailCode } from "../components/ui";
+import { providerColor, providerLabel } from "../lib/palette";
+import { Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton } from "../components/ui";
 import { displayAccountName, displayKeyName } from "../lib/identity";
 import { useScrollFade } from "../useScrollFade";
 import { useOverlayInterval } from "../charts/overlay";
-import { SNAPPY, canAnimate, currentTranslateY, reducedMotion, scrollAtLastPaint, scrollSettled, useFlowPresence } from "../lib/motion";
+import { EASE_OUT, BASE_MS, DATA_MS, canAnimate, currentTranslateY, reducedMotion, scrollAtLastPaint, scrollSettled, useFlowPresence } from "../lib/motion";
 import type { FeedLamp } from "../App";
 import {
   FEED_START,
@@ -375,7 +375,7 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
       const row = rows[0];
       if (row && row.classList.contains("ledger-row") && row.getBoundingClientRect().bottom > 0) {
         row.animate([{ opacity: 0, transform: "translateY(-10px)" }, { opacity: 1, transform: "none" }], {
-          duration: 320, easing: SNAPPY,
+          duration: DATA_MS, easing: EASE_OUT,
         });
         row.dataset.fresh = "";
         window.setTimeout(() => { delete row.dataset.fresh; }, 1200);
@@ -395,8 +395,8 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
       if (Math.abs(moved) < 1) continue; // it did not move on screen (anchoring kept it still)
       running?.cancel();
       const a = row.animate([{ transform: `translateY(${moved + residual}px)` }, { transform: "none" }], {
-        duration: 320,
-        easing: SNAPPY,
+        duration: DATA_MS,
+        easing: EASE_OUT,
       });
       slides.current.set(row, a);
     }
@@ -726,9 +726,9 @@ function rowClock(e: LiveEvent): string {
 }
 
 /** One request: a single ledger line when the card is wide, three lines when
- *  it is not. The model is called by its tail code after its provider's dot
- *  (by its whole name on a phone's first line); the account that served it
- *  and the key it came in on are named. A plain answer (a 2xx) is plain
+ *  it is not. The model is its id, once, in either layout (an id carries
+ *  its own family); the account that served it and the key it came in on
+ *  are named. A plain answer (a 2xx) is plain
  *  text; anything else is a pill, and a request that did not answer cleanly
  *  has its details behind a real button. */
 const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
@@ -760,7 +760,7 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
       const from = getComputedStyle(el).transform;
       el.getAnimations().forEach((animation) => animation.cancel());
       el.animate([{ transform: from }, { transform: "scale(1.08)", offset: 0.38 }, { transform: "none" }], {
-        duration: 220, easing: SNAPPY,
+        duration: BASE_MS, easing: EASE_OUT,
       });
     });
   }, [statusText]);
@@ -770,7 +770,6 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
   ) : (
     <span className={`pill pill--${tone}`}>{statusText}</span>
   );
-  const dot = <Dot color={providerColor(e.provider)} />;
   const env = displayKeyName(e.key_name);
   const latency = (
     <span style={{ color: slow ? "var(--color-warn)" : undefined }}>{fmtMs(e.latency_ms)}</span>
@@ -803,6 +802,8 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
       ref={mark}
       className={`row ledger-row${open ? " ledger-row--open" : ""}`}
       data-key={eventKey(e)}
+      // the strip's leading edge is its provider's mark
+      style={{ "--edge": providerColor(e.provider) } as CSSProperties}
       // Escape closes open details from anywhere in the row: its button is
       // outside the details, and a reader who opened them by Enter is on it
       onKeyDown={open ? (ev) => {
@@ -814,14 +815,9 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
       {/* wide: the ledger line */}
       <div role="row" className="feed-grid feed-cols w-full text-footnote tnum">
         <span role="cell" className="feed-time">{rowClock(e)}</span>
-        <span role="cell" className="feed-model min-w-0 flex items-center gap-2">
-          {dot}
-          <TailCode>
-            <span className="text-ink">{tailCode(e.model)}</span>
-          </TailCode>
-          <span className="text-ink-2 min-w-0" title={e.model}>
-            {e.model}
-          </span>
+        {/* the id once: a second name for it (the tail code) only repeated what the id says */}
+        <span role="cell" className="feed-model min-w-0 flex items-center">
+          <span className="text-ink min-w-0">{e.model}</span>
           <span className="sr-only">{provider}</span>
         </span>
         {/* a name is never cut: it wraps inside its column */}
@@ -860,7 +856,6 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
       <div className="feed-compact w-full">
         <div className="feed-line">
           <span className="feed-time">{rowClock(e)}</span>
-          {dot}
           <span className="feed-model" title={e.model}>
             {e.model}
             <span className="sr-only">{provider}</span>
@@ -948,7 +943,7 @@ function FailureFacts({ e, account, env }: { e: LiveEvent; account: string; env:
         {e.usage_state !== "not_applicable" && (
           <>
             <dt>Tokens</dt>
-            <dd>{tokens === null ? (e.usage_state === "unknown" ? "Not reported by the provider" : "None recorded") : `${fmtInt(tokens)} tokens`}</dd>
+            <dd>{tokens === null ? (e.usage_state === "unknown" ? "Not reported by the provider" : "None recorded") : fmtInt(tokens)}</dd>
           </>
         )}
         {requestId && (
@@ -999,7 +994,7 @@ function CopyId({ id }: { id: string }) {
     <span className="ledger-id">
       <code ref={code} className="ledger-id-text">{id}</code>
       <button type="button" className="ledger-copy" aria-label="Copy request ID" onClick={() => void copy()}>
-        <Glyph name="copy" size={14} />
+        <Glyph name="copy" />
         {done === "copied" ? "Copied" : done === "selected" ? "Selected" : "Copy"}
       </button>
     </span>

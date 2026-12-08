@@ -2,7 +2,7 @@ import { useId, useMemo, useRef } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax } from "./scale";
 import { areaPath, runPath, type Point } from "./smooth";
-import { axisLabel, CHART_MARGIN, durationTicks, seriesColor, SCRUB_COLOR, DOT_RING, axisLeft, MORPH_MS, gidSlug } from "./theme";
+import { axisLabel, CHART_MARGIN, durationTicks, seriesColor, DOT_RING, axisLeft, MORPH_MS, gidSlug } from "./theme";
 import { GRID_LINES } from "./theme";
 import { useMeasure } from "./useMeasure";
 import { useChartScrub, useOwnedTouch } from "./scrub";
@@ -39,11 +39,12 @@ const hasValue = (v: number | null | undefined): v is number =>
   typeof v === "number" && Number.isFinite(v);
 
 /**
- * Multi-line chart: one 1.5px line per series, in its provider's color. One
- * series alone gets the soft wash under it; several are lines only, so they
- * stay legible where they cross. The plot takes the whole width — names live
- * in the legend row the caller renders above it (same key as the stacked
- * chart), never in a column that eats the plot.
+ * Multi-line chart: one 1.5px line per series, in its provider's color, a
+ * dot on every bucket. One series alone gets the soft wash under it;
+ * several are lines only, so they stay legible where they cross. The plot
+ * takes the whole width — names live in the legend row the caller renders
+ * above it (same key as the bar chart), never in a column that eats the
+ * plot.
  */
 export function LineChart({ groups, lines, height = 200, measuredWidth, valueFmt, ariaLabel, partial = 0, duration = false }: Props) {
   const [wrapRef, observedWidth] = useMeasure<HTMLDivElement>(measuredWidth === undefined);
@@ -55,7 +56,7 @@ export function LineChart({ groups, lines, height = 200, measuredWidth, valueFmt
   const single = lines.length === 1;
 
   const yMax = useMemo(
-    () => axisMax(lines.flatMap((l) => l.values.filter((v): v is number => v != null))),
+    () => axisMax(lines.flatMap((l) => l.values.filter((v): v is number => v != null)), GRID_LINES),
     [lines],
   );
 
@@ -163,11 +164,11 @@ export function LineChart({ groups, lines, height = 200, measuredWidth, valueFmt
       onBlur={cancel}
     >
       {width > 0 && (
-        <svg width={width} height={height} aria-hidden="true" focusable="false">
+        <svg width={width} height={height} aria-hidden="true" focusable="false" style={{ overflow: "visible" }}>
           {single && (
             <defs>
               <linearGradient id={grad} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0" stopColor={series[0].color} stopOpacity="0.12" />
+                <stop offset="0" stopColor={series[0].color} stopOpacity="0.16" />
                 <stop offset="1" stopColor={series[0].color} stopOpacity="0" />
               </linearGradient>
             </defs>
@@ -178,7 +179,7 @@ export function LineChart({ groups, lines, height = 200, measuredWidth, valueFmt
             <g key={l.key} className="chart-layer">
               {single &&
                 l.runs.map((run, ri) => (
-                  <path key={`a${ri}`} d={areaPath(run, floor(run))} fill={`url(#${grad})`} style={{ transition: `d ${MORPH_MS}ms var(--ease-out)` }} />
+                  <path key={`a${ri}`} d={areaPath(run, floor(run))} fill={`url(#${grad})`} style={{ transition: `d ${MORPH_MS}ms var(--ease-out)` }} className="chart-area" />
                 ))}
               {l.runs.map((run, ri) => (
                 <path
@@ -193,6 +194,28 @@ export function LineChart({ groups, lines, height = 200, measuredWidth, valueFmt
                   style={{ transition: `d ${MORPH_MS}ms var(--ease-out), opacity var(--motion-fast) var(--ease-out)` }}
                 />
               ))}
+              {/* a dot on every bucket while there is the band for one: a day's
+                  reading is a value, and the line between two of them is an
+                  inference */}
+              {band >= 18 &&
+                l.runs.map((run, ri) =>
+                  run.map((p, pi) => {
+                    const last = ri === l.runs.length - 1 && pi === run.length - 1 && l.rest.length === 0;
+                    return (
+                      <circle
+                        key={`p${ri}-${pi}`}
+                        cx={p.x}
+                        cy={p.y}
+                        r={last ? 3.5 : 2.5}
+                        fill={l.color}
+                        stroke={DOT_RING}
+                        strokeWidth={1.5}
+                        data-dim="line"
+                        className={last ? "chart-last" : undefined}
+                      />
+                    );
+                  }),
+                )}
               {l.rest.map((run, ri) => (
                 <path
                   key={`r${ri}`}
@@ -211,11 +234,11 @@ export function LineChart({ groups, lines, height = 200, measuredWidth, valueFmt
           ))}
 
           <g ref={cursor} className="chart-cursor" display="none">
-            <line x1={0} x2={0} y1={m.top} y2={m.top + plotH} stroke={SCRUB_COLOR} strokeWidth={1.5} />
+            <line x1={0} x2={0} y1={m.top} y2={m.top + plotH} stroke="rgb(255 255 255 / 0.32)" strokeWidth={1} />
             <g ref={dots} />
           </g>
 
-          <XLabels groups={groups} band={band} left={m.left} y={height - 8} width={width - m.right} />
+          <XLabels groups={groups} band={band} left={m.left} y={height - 8} axisY={m.top + plotH} width={width - m.right} />
 
           <rect
             ref={hitRef}

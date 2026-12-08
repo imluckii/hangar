@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 import { Sparkline } from "../charts/Sparkline";
 import { useNarrow } from "../useNarrow";
-import { EASE_IN, EASE_OUT, SNAPPY, batchLayout, canAnimate, cancelScripts, currentPose, currentTranslateY, openPopover, reducedMotion, staggerItems, useFlipPosition, useSelectionThumb } from "../lib/motion";
+import { EASE_IN, EASE_OUT, FAST_MS, BASE_MS, DATA_MS, batchLayout, canAnimate, cancelScripts, currentPose, currentTranslateY, openPopover, reducedMotion, staggerItems, useFlipPosition, useSelectionThumb } from "../lib/motion";
 
 /*
    One glyph vocabulary on a 24 grid, rounded caps, inherited color. Every
@@ -48,6 +48,12 @@ const ICONS = {
   arrowDownRight: "M6 6l12 12 M18 9v9H9",
   // three dots: drawn with a heavy stroke they read solid (a "..." button)
   more: "M5.5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M18.5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0",
+  /* the four destinations. Usage: bars on a baseline. Insights: a radar
+     sweep. Settings: sliders. Live: a pulse. */
+  bars: "M4 20h16 M7.5 20v-6 M12 20V5.5 M16.5 20v-9",
+  radar: "M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M12 12l6.2-4.6 M12 12m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0",
+  sliders: "M4 7h8 M18 7h2 M4 17h5 M15 17h5 M15 7m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M12 17m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0",
+  pulse: "M3 12h4l3-7 4 14 3-7h4",
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -63,21 +69,23 @@ export function Glyph({ name, size = 16, strokeWidth = 1.5 }: { name: IconName; 
 
 /**
  * The product's own mark, redrawn from the favicon: a hangar with its door
- * slats, the lower one in the accent. Flat, two inks, no tile.
+ * slats, the lower one lit. Flat, two inks, no tile. The door light is the
+ * one brand hue the shell ever wears.
  */
-export function BrandMark({ size = 22 }: { size?: number }) {
+export function BrandMark({ size = 24 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}
       strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
       <path d="M3 10.2 12 4l9 6.2V20H3Z" />
-      <path d="M7 13h10" />
-      <path d="M7 16.5h10" stroke="var(--color-accent)" />
+      <path d="M7 13h10" opacity={0.55} />
+      {/* the door light: its length is normalized, so a style can draw it in */}
+      <path d="M7 16.5h10" stroke="var(--color-brand)" pathLength={1} className="brand-door" />
     </svg>
   );
 }
 
 /** The lockup: the mark and the wordmark. */
-export function Brand({ size = 22 }: { size?: number }) {
+export function Brand({ size = 24 }: { size?: number }) {
   return (
     <span className="brand">
       <BrandMark size={size} />
@@ -86,27 +94,28 @@ export function Brand({ size = 22 }: { size?: number }) {
   );
 }
 
-/* ---------- provider dots ---------- */
+/* ---------- marks and lamps ---------- */
 
 /**
- * A provider as its dot. One table (lib/palette.ts) colors every chart
- * series, legend, badge and row mark, so a provider is the same hue wherever
- * it appears; the shape carries nothing the color does not.
+ * A provider as its mark: a short vertical bar in its own hue. One table
+ * (lib/palette.ts) colors every chart series, legend, badge and row, so a
+ * provider is the same hue wherever it appears. The bar is the rule: a
+ * provider is a bar at the leading edge of what belongs to it, never a blob
+ * (a round dot is a lamp, and says a state).
+ */
+export function Mark({ color, className = "" }: { color: string; className?: string }) {
+  return <i className={`mark ${className}`} style={{ "--mark": color } as CSSProperties} aria-hidden="true" />;
+}
+
+/**
+ * A lamp: a round dot that says a state — on, worth a look, off. Never a
+ * provider (that is a `Mark`).
  */
 export function Dot({ color, className = "" }: { color: string; className?: string }) {
   return <i className={`dot ${className}`} style={{ background: color }} aria-hidden="true" />;
 }
 
 /* ---------- type helpers ---------- */
-
-/**
- * A model's tail code, the id compressed to its distinctive part
- * (gpt-6.1-sol -> 6.1 SOL). It is what a chart series or a ledger row calls
- * a model by when the full id does not fit; a plain label, never a pill.
- */
-export function TailCode({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <code className={`tail ${className}`}>{children}</code>;
-}
 
 /* ---------- grouped list primitives ---------- */
 
@@ -185,13 +194,14 @@ export function RankRow({
         <i
           style={{
             transform: `scaleX(${Math.max(0, Math.min(share, 1))})`,
-            background: barColor ?? color ?? "var(--color-accent)",
+            background: barColor ?? color ?? "var(--color-ink-2)",
           }}
         />
       </span>
     );
+  // a provider's mark leads its row, in its series color
   const mark =
-    icon || color ? <Dot color={icon ? providerColor(icon) : (color as string)} className="self-center" /> : null;
+    icon || color ? <Mark color={icon ? providerColor(icon) : (color as string)} /> : null;
   const pctText =
     pct != null ? (
       <span className="rk-pct tnum">{pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%</span>
@@ -317,7 +327,7 @@ export function Fold({
       entrance.current = fold.animate([
         { clipPath: current ?? `inset(0 0 ${Math.max(0, after - before)}px 0)` },
         { clipPath: "inset(0)" },
-      ], { duration: 280, easing: SNAPPY });
+      ], { duration: BASE_MS, easing: EASE_OUT });
     };
   }), [open, fullH, peekH]);
 
@@ -410,13 +420,14 @@ export function Skeleton({ h, rows = 0, className = "" }: { h?: number; rows?: n
 
 /**
  * A section whose data did not arrive. Its card keeps the place the content
- * would have taken, says so in one quiet line, and offers the retry; every
- * other section on the page keeps what it has. A failed read never blanks a
- * view.
+ * would have taken, says so in one quiet line under a red leading edge, and
+ * offers the retry; every other section on the page keeps what it has. A
+ * failed read never blanks a view.
  */
 export function Failed({ note, onRetry, className = "" }: { note: ReactNode; onRetry?: () => void; className?: string }) {
   return (
     <div className={`card fail ${className}`} data-failed role="status">
+      <i className="edge" aria-hidden="true" />
       <Glyph name="alert" />
       <span className="min-w-0">{note}</span>
       {onRetry && (
@@ -536,10 +547,10 @@ export function KpiCard({
 }: {
   label: string;
   figure: ReactNode;
-  /** The change against the previous equal window: the share on show, what
-   *  it compares against as the tooltip. Absent when there is nothing real
-   *  to compare with. */
-  delta?: { pct: number; text: string } | null;
+  /** The change against the previous equal window: the share on show with
+   *  the few words that say what it compares against (`vs`), the whole of
+   *  it as the tooltip. Absent when there is nothing real to compare with. */
+  delta?: { pct: number; text: string; vs?: string } | null;
   /** Quiet facts under the figure, in the muted ink. */
   caption?: ReactNode;
   /** The metric's own series over the range; a card without it has no
@@ -604,7 +615,7 @@ function KpiReady({
 }: {
   label: string;
   figure: ReactNode;
-  delta?: { pct: number; text: string } | null;
+  delta?: { pct: number; text: string; vs?: string } | null;
   caption?: ReactNode;
   series?: (number | null)[];
   partial: number;
@@ -623,11 +634,14 @@ function KpiReady({
           {delta && (
             <span className="kpi-delta" title={delta.text}>
               {delta.pct > 0 ? (
-                <Glyph name="arrowUpRight" size={14} strokeWidth={2} />
+                <Glyph name="arrowUpRight" />
               ) : delta.pct < 0 ? (
-                <Glyph name="arrowDownRight" size={14} strokeWidth={2} />
+                <Glyph name="arrowDownRight" />
               ) : null}
               {Math.abs(delta.pct)}%
+              {/* said on show wherever the cell has the room (a desk's, a
+                  tablet's); a phone keeps it in the tooltip */}
+              {delta.vs && <span className="kpi-delta-vs"> vs {delta.vs}</span>}
             </span>
           )}
         </div>
@@ -885,7 +899,7 @@ export function MenuButton({
     const { transform: pose } = currentPose(card);
     cancelScripts(card);
     const anim = card.animate([{ transform: pose }, { transform: "translateY(5px) scale(.96)" }], {
-      duration: 140,
+      duration: FAST_MS,
       easing: EASE_IN,
       fill: "forwards",
     });
@@ -918,7 +932,7 @@ export function MenuButton({
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([{ transform: pose }, { transform: "none" }], { duration: 260, easing: SNAPPY });
+      card.animate([{ transform: pose }, { transform: "none" }], { duration: BASE_MS, easing: EASE_OUT });
     }
     // turned around from the keyboard (Escape, then Enter at once): the
     // focus goes back in with the card, where a fresh opening puts it
@@ -1181,7 +1195,7 @@ export function KebabMenu({ label, children }: { label: string; children: ReactN
     const { transform: pose } = currentPose(card);
     cancelScripts(card);
     const anim = card.animate([{ transform: pose }, { transform: "translateY(5px) scale(.96)" }], {
-      duration: 140,
+      duration: FAST_MS,
       easing: EASE_IN,
       fill: "forwards",
     });
@@ -1209,7 +1223,7 @@ export function KebabMenu({ label, children }: { label: string; children: ReactN
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([{ transform: pose }, { transform: "none" }], { duration: 260, easing: SNAPPY });
+      card.animate([{ transform: pose }, { transform: "none" }], { duration: BASE_MS, easing: EASE_OUT });
     }
   };
 
@@ -1429,7 +1443,7 @@ function followHeight(panel: HTMLElement): () => void {
     if (reducedMotion() || !canAnimate(panel) || !next) return;
     startScale = from / next;
     flight = panel.animate([{ transform: `scaleY(${startScale})` }, { transform: "scaleY(1)" }], {
-      duration: 280, easing: SNAPPY, composite: "add",
+      duration: BASE_MS, easing: EASE_OUT, composite: "add",
     });
   });
   observer.observe(panel);
@@ -1718,7 +1732,7 @@ export function Sheet({
       if (backdrop) backdrop.style.opacity = "";
       return;
     }
-    const back = panel.animate([{ transform: `translateY(${d.dy}px)` }, { transform: "none" }], { duration: 320, easing: SNAPPY });
+    const back = panel.animate([{ transform: `translateY(${d.dy}px)` }, { transform: "none" }], { duration: DATA_MS, easing: EASE_OUT });
     returning.current = back;
     back.onfinish = () => {
       panel.style.transform = "";
@@ -1726,7 +1740,7 @@ export function Sheet({
     };
     if (backdrop) {
       const from = getComputedStyle(backdrop).opacity;
-      const b = backdrop.animate([{ opacity: from }, { opacity: 1 }], { duration: 320, easing: SNAPPY });
+      const b = backdrop.animate([{ opacity: from }, { opacity: 1 }], { duration: DATA_MS, easing: EASE_OUT });
       b.onfinish = () => {
         backdrop.style.opacity = "";
       };
@@ -1749,14 +1763,14 @@ export function Sheet({
     const anim = desktop
       ? panel.animate(
           [{ transform: "translateY(8px) scale(.96)" }, { transform: "none" }],
-          { duration: 260, easing: SNAPPY },
+          { duration: BASE_MS, easing: EASE_OUT },
         )
       : panel.animate(
           [{ transform: "translateY(100%)" }, { transform: "none" }],
-          { duration: 300, easing: SNAPPY },
+          { duration: DATA_MS, easing: EASE_OUT },
         );
     staggerItems(panel, ".range-option, .row-btn, .sheet-body > .field");
-    const fade = canAnimate(backdrop) ? backdrop.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: EASE }) : null;
+    const fade = canAnimate(backdrop) ? backdrop.animate([{ opacity: 0 }, { opacity: 1 }], { duration: BASE_MS, easing: EASE }) : null;
     const fail = setTimeout(() => {
       anim.cancel();
       fade?.cancel();
@@ -1938,7 +1952,7 @@ export function SearchField({
       />
       {value !== "" && (
         <button type="button" aria-label="Clear search" onClick={() => onChange("")} className="search-clear">
-          <Glyph name="close" size={12} strokeWidth={2} />
+          <Glyph name="close" />
         </button>
       )}
     </div>

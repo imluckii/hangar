@@ -1,31 +1,35 @@
 /** Plot margins — shared so StackChart and LineChart share one axis frame. */
-export const CHART_MARGIN = { left: 48, right: 8, top: 16, bottom: 28 } as const;
+export const CHART_MARGIN = { left: 44, right: 8, top: 12, bottom: 28 } as const;
 
 /** Axis text: the interface face at 12px, muted ink, tabular. */
 export const AXIS_FONT_SIZE = 12;
-/** Inter's advance at 12px for the widest kind of tick label (a day stamp
- *  like "Nov 22"), for sizing gutters and label spacing. */
-export const AXIS_CHAR_W = 7.6;
+/** Funnel Sans's advance at 12px for the widest kind of tick label (a day
+ * stamp like "Nov 22", a unit like "ms"), for sizing gutters and label
+ * spacing. Its digits are 6.6px; the wider letters are covered by the
+ * constant floor in axisLeft. */
+export const AXIS_CHAR_W = 7.2;
 export const AXIS_FONT = "var(--font-sans)";
 
-/** Three dashed hairlines above the baseline; no vertical grid. */
-export const GRID_LINES = 3;
+/** Four levels above the baseline (quarters read cleaner than thirds, and
+ *  leave less empty air over the tallest bar); no vertical grid. */
+export const GRID_LINES = 4;
 
 export { DATA_MORPH_MS as MORPH_MS } from "../lib/motion";
 
-/** The scrub crosshair: white, faint, still past the 3:1 graphics floor. */
-export const SCRUB_COLOR = "rgb(255 255 255 / 0.45)";
+/** The scrub's mark on the baseline: white, still past the 3:1 graphics floor. */
+export const SCRUB_COLOR = "rgb(255 255 255 / 0.7)";
 
-/** Dots sit on the card surface; their ring matches it. */
+/** Dots sit on the panel surface; their ring matches it. */
 export const DOT_RING = "var(--color-card)";
 
-/** The grid is the card's own hairline, dashed; the baseline is the one
- *  solid line, a step brighter (3.1:1 on the card). */
-export const GRID_STROKE = "var(--color-line)";
-export const GRID_DASH = "2 4";
-export const BASELINE_STROKE = "rgb(255 255 255 / 0.34)";
-/** The short solid dash beside each y label. */
-export const TICK_STROKE = "var(--color-line-2)";
+/** The ruler: the grid is a whisper across the plot, the baseline and the
+ * vertical rule the one solid lines, a step brighter. */
+export const GRID_STROKE = "rgb(255 255 255 / 0.05)";
+export const BASELINE_STROKE = "rgb(255 255 255 / 0.18)";
+/** the vertical rule the y labels hang off */
+export const RULE_STROKE = "rgb(255 255 255 / 0.14)";
+/** the short solid dash beside each y label, and under each x label */
+export const TICK_STROKE = "rgb(255 255 255 / 0.28)";
 
 /** A previous-period series as passed by UsageView (#3c5262 = 2.24:1 on the
  *  card) reads as a ghost next to the current series. Lifted to the palette's

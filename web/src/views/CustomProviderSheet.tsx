@@ -184,17 +184,17 @@ function FormField({
   children: ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-1">
-      <label htmlFor={id} className="text-footnote text-ink-2">
+    <div className="form-field">
+      <label htmlFor={id} className="form-label">
         {label}
       </label>
       {children}
       {error ? (
-        <p id={`${id}-error`} className="text-footnote text-bad-ink" role="alert">
+        <p id={`${id}-error`} className="form-error" role="alert">
           {error}
         </p>
       ) : hint ? (
-        <p className="text-caption text-ink-3">{hint}</p>
+        <p className="form-hint">{hint}</p>
       ) : null}
     </div>
   );
@@ -356,7 +356,7 @@ export function CustomProviderStep({
         id={fieldId("id")}
         label="Provider ID"
         error={errors.id}
-        hint={idEdited || !suggested ? "Lowercase letters, numbers and dashes" : "Suggested from the name. You can change it"}
+        hint={idEdited || !suggested ? "Lowercase letters, numbers and dashes" : "Suggested from the name"}
       >
         <input
           ref={setField("id")}
@@ -379,7 +379,7 @@ export function CustomProviderStep({
         />
       </FormField>
 
-      <FormField id={fieldId("url")} label="Base URL" error={errors.base_url} hint="The full API path, up to and including its version part">
+      <FormField id={fieldId("url")} label="Base URL" error={errors.base_url} hint="Include the version part">
         <input
           ref={setField("base_url")}
           id={fieldId("url")}
@@ -398,7 +398,7 @@ export function CustomProviderStep({
         />
       </FormField>
 
-      <FormField id={fieldId("key")} label="API key" error={errors.api_key} hint="Stored once. It is never shown again">
+      <FormField id={fieldId("key")} label="API key" error={errors.api_key} hint="Never shown again">
         <input
           ref={setField("api_key")}
           id={fieldId("key")}
@@ -429,7 +429,7 @@ export function CustomProviderStep({
       {advanced && (
         <div id={fieldId("advanced")} className="flex flex-col gap-4">
           <div className="flex flex-col gap-1">
-            <span className="text-footnote text-ink-2">Authentication</span>
+            <span className="form-label">Authentication</span>
             {/* the full width of the form, the two options even. (The
                 segment's own height is the house control's: web/src/index.css
                 .seg under a coarse pointer.) */}
@@ -448,7 +448,7 @@ export function CustomProviderStep({
           <FormField
             id={fieldId("models")}
             label="Model IDs"
-            hint="One per line. Leave empty to use every model the provider lists"
+            hint="One per line; empty means every model the provider lists"
           >
             <textarea
               id={fieldId("models")}
@@ -468,7 +468,7 @@ export function CustomProviderStep({
       )}
 
       {formError && (
-        <p ref={formErrorRef} tabIndex={-1} role="alert" className="notice text-bad-ink">
+        <p ref={formErrorRef} tabIndex={-1} role="alert" className="notice form-error">
           <Glyph name="alert" />
           {formError}
         </p>

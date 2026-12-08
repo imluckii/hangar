@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { EASE_IN, SNAPPY, canAnimate, cancelScripts, currentPose, openPopover, reducedMotion } from "../lib/motion";
+import { EASE_IN, EASE_OUT, FAST_MS, BASE_MS, canAnimate, cancelScripts, currentPose, openPopover, reducedMotion } from "../lib/motion";
 import { RETAINED_DAYS, daysAgo, spanDays } from "../lib/calendar";
 import {
   RANGES,
-  isAll,
   presetRange,
   rangeLabel,
   resolveWindow,
@@ -20,8 +19,8 @@ import { RangeCalendar } from "./RangeCalendar";
 import { Glyph, Sheet } from "./ui";
 
 /** Under this width the picker is one bottom sheet, not a card under the
- * trigger (the trigger is a 44px glyph at the strip's right edge there). */
-const SHEET_BELOW = "(max-width: 639px)";
+ * trigger (a phone, wherever the shell shows its dock). */
+const SHEET_BELOW = "(max-width: 767px)";
 
 /**
  * The time filter: a view's presets and a custom day span.
@@ -72,7 +71,8 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
   const win = resolveWindow(range, now);
   const applied = presentation?.applied ?? range;
   const days = windowDays(presentation?.window ?? resolveWindow(applied, now), " → ");
-  const summary = isAll(applied) ? `${days} · kept 30 days` : days;
+  // for All time the row's own note says how long the store keeps
+  const summary = days;
   // the calendar opens on the live window, whatever kind of range that is
   const seed =
     range.kind === "custom"
@@ -106,7 +106,7 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
     const { transform: pose } = currentPose(card);
     cancelScripts(card);
     const anim = card.animate([{ transform: pose }, { transform: "translateY(5px) scale(.96)" }], {
-      duration: 140,
+      duration: FAST_MS,
       easing: EASE_IN,
       fill: "forwards",
     });
@@ -134,7 +134,7 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([{ transform: pose }, { transform: "none" }], { duration: 260, easing: SNAPPY });
+      card.animate([{ transform: pose }, { transform: "none" }], { duration: BASE_MS, easing: EASE_OUT });
     }
   };
 
@@ -300,8 +300,7 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
           <span className="range-glyph" aria-hidden>
             <Glyph name="calendar" />
           </span>
-          {/* on a phone the label gives way to the glyph: the range reads
-              as a caption under the main chart's title instead */}
+          {/* the label stays on a phone: the bar has the room for it */}
           <span className="range-label min-w-0">{rangeLabel(range)}</span>
         </button>
       </div>
@@ -354,7 +353,7 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
                   <span className="range-title">Custom range</span>
                   <button type="button" className="range-back" onClick={showPresets}>
                     <span className="rcal-caret rcal-caret--prev">
-                      <Glyph name="chevron" size={13} />
+                      <Glyph name="chevron" />
                     </span>
                     Back
                   </button>
@@ -410,11 +409,11 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
                       <Glyph name="check" />
                     </span>
                     <span className="range-name min-w-0 flex-1 truncate">Custom range</span>
-                    <span className="mi-note shrink-0">
-                      {range.kind === "custom" ? `${spanDays(range.from, range.to)} days` : "pick dates"}
-                    </span>
+                    {range.kind === "custom" && (
+                      <span className="mi-note shrink-0">{spanDays(range.from, range.to)} days</span>
+                    )}
                     <span className="range-go" aria-hidden>
-                      <Glyph name="chevron" size={14} />
+                      <Glyph name="chevron" />
                     </span>
                   </button>
                 </div>

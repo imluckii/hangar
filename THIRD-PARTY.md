@@ -2868,35 +2868,36 @@ SOFTWARE.
 
 ## Fonts shipped with the panel
 
-### Inter (latin subset, variable 400–600)
+### Funnel Sans (latin subset, variable 300–800)
 
-Files: `web/public/assets/fonts/inter-latin-400-600-normal.woff2`
-Revision: Inter v20 from Google Fonts, subset to latin (see the file header
-below). Source: https://github.com/rsms/inter  
+Files: `web/public/assets/fonts/funnel-sans-latin-wght-normal.woff2`
+Revision: Funnel Sans v1.000 from Google Fonts, latin subset (see the file
+header below). Source: https://github.com/Dicotype/Funnel  
 Licence: SIL Open Font License 1.1  
-Copyright (c) 2016 The Inter Project Authors.
+Copyright 2023 The Funnel Project Authors.
 
-### IBM Plex Mono (latin 400 and 500)
+### Spline Sans Mono (latin subset, variable 300–700)
 
-Files: `web/public/assets/fonts/ibm-plex-mono-latin-400-normal.woff2`,
-`web/public/assets/fonts/ibm-plex-mono-latin-500-normal.woff2`
-Source: https://github.com/IBM/plex  
+Files: `web/public/assets/fonts/spline-sans-mono-latin-wght-normal.woff2`
+Revision: Spline Sans Mono v1.004 from Google Fonts, latin subset (see the
+file header below). Source: https://github.com/SorkinType/SplineSansMono  
 Licence: SIL Open Font License 1.1  
-Copyright 2017 IBM Corp. All rights reserved.
+Copyright 2022 The Spline Sans Mono Project Authors.
 
-### Inter OFL text (as shipped in the repository)
+### Funnel Sans OFL text (as shipped in the repository)
 
 ```text
-Inter (latin subset, variable wght 400-600)
-Source: the Google Fonts CSS API (family=Inter:wght@400..600, a Chrome User-Agent), Inter v20
-File: inter-latin-400-600-normal.woff2 (sha256 3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62)
-Upstream: https://github.com/rsms/inter
+Funnel Sans (latin subset, variable wght 300-800)
+Source: the Google Fonts CSS API (family=Funnel+Sans:wght@300..800, a Chrome User-Agent), Funnel Sans v1.000
+File: funnel-sans-latin-wght-normal.woff2 (sha256 478c99dc8be6e8df5baeb9c509140bc7817cb479d617d773038028da168ef3fd)
+Upstream: https://github.com/Dicotype/Funnel
 
-Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+Copyright 2024 The Funnel Project Authors (https://github.com/Dicotype/Funnel)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
-http://scripts.sil.org/OFL
+https://openfontlicense.org
+
 
 -----------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
@@ -2911,7 +2912,7 @@ with others.
 
 The OFL allows the licensed fonts to be used, studied, modified and
 redistributed freely as long as they are not sold by themselves. The
-fonts, including any derivative works, can be bundled, embedded,
+fonts, including any derivative works, can be bundled, embedded, 
 redistributed and/or sold with any software provided that any reserved
 names are not used by derivative works. The fonts and derivatives,
 however, cannot be released under any other type of license. The
@@ -2980,19 +2981,25 @@ EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
 MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
 OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
 COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-### IBM Plex Mono OFL text (as shipped in the repository)
+### Spline Sans Mono OFL text (as shipped in the repository)
 
 ```text
-Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-ThinItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-ExtraLight.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-ExtraLightItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Light.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-LightItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Regular.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Italic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Medium.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-MediumItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-SemiBold.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-SemiBoldItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Bold.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-BoldItalic.ttf: Copyright 2017 IBM Corp. All rights reserved.
+Spline Sans Mono (latin subset, variable wght 300-700)
+Source: the Google Fonts CSS API (family=Spline+Sans+Mono:wght@300..700, a Chrome User-Agent), Spline Sans Mono v1.004
+File: spline-sans-mono-latin-wght-normal.woff2 (sha256 46b7dcafe3e51dbe87be1bafaac3fed7646db1fe0a146647a6ffce3699f2752d)
+Upstream: https://github.com/SorkinType/SplineSansMono
+
+Copyright 2022 The Spline Sans Mono Project Authors (https://github.com/SorkinType/SplineSansMono)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
-http://scripts.sil.org/OFL
+https://scripts.sil.org/OFL
 
 
 -----------------------------------------------------------
@@ -3008,7 +3015,7 @@ with others.
 
 The OFL allows the licensed fonts to be used, studied, modified and
 redistributed freely as long as they are not sold by themselves. The
-fonts, including any derivative works, can be bundled, embedded,
+fonts, including any derivative works, can be bundled, embedded, 
 redistributed and/or sold with any software provided that any reserved
 names are not used by derivative works. The fonts and derivatives,
 however, cannot be released under any other type of license. The

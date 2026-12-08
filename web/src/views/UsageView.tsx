@@ -1,8 +1,8 @@
-import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ApiError, api } from "../api/client";
 import { BOARD_FOLD_TOKENS, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
-import { isAll, parseDay, periodName, previousWindow, rangeKey, rangeLabel, resolveWindow, sumRows, windowDays, type Range, type RangePresentation, type Window } from "../lib/ranges";
+import { isAll, parseDay, periodName, periodShort, previousWindow, rangeKey, rangeLabel, resolveWindow, sumRows, windowDays, type Range, type RangePresentation, type Window } from "../lib/ranges";
 import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
 import type { Stack } from "../charts/StackChart";
 import type { Line } from "../charts/LineChart";
@@ -11,9 +11,10 @@ import { useBox } from "../charts/useMeasure";
 import { useOverlayInterval } from "../charts/overlay";
 import { providerColor, providerLabel, providerOrder, SERIES } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
-import { Dot, Empty, Failed, Fold, Glyph, KpiCard, MenuButton, Notice, QuotaWindowRow, RankRow, Segmented, Skeleton, Switch } from "../components/ui";
-import { DATA_MORPH_MS, SNAPPY, batchLayout, reducedMotion, useFlipPosition } from "../lib/motion";
+import { Empty, Failed, Fold, Glyph, KpiCard, Mark, MenuButton, Notice, QuotaWindowRow, RankRow, Segmented, Skeleton, Switch } from "../components/ui";
+import { EASE_OUT, DATA_MS, DATA_MORPH_MS, batchLayout, reducedMotion, useFlipPosition } from "../lib/motion";
 import { MotionNumber, wholeNumber } from "../components/MotionNumber";
+import { ChartSkeleton, SkLine, SkLines } from "../components/Boot";
 import { useNarrow } from "../useNarrow";
 import { useScrollFade } from "../useScrollFade";
 import { FALLBACK_RANGE, failureNote, isMonth, isTimeout } from "../resilience";
@@ -139,6 +140,8 @@ interface Prev {
   latencySum: number;
   speed: number | null;
   period: string;
+  /** The same period in the words that fit on show (`periodShort`). */
+  vs: string;
 }
 
 /** Quota window label in people words. */
@@ -194,15 +197,17 @@ function legacyWindow(l: LimitWindow, key: string): UsageWindow {
 }
 
 /** One honest period delta: the rounded change against the previous equal
- *  window, and the caption that says what it compares with ("+12% from last
- *  7 days"). Neutral for everything — no celebration either way; the green
- *  and red stay reserved for health. Null unless the numbers are real: no
- *  window to compare with, or nothing in it. */
-function delta(cur: number, before: number | null | undefined, period: string): { pct: number; text: string } | null {
+ *  window, the caption that says what it compares with ("+12% from the
+ *  previous 7 days"), and the few words of it that stay on show beside the
+ *  share ("last week"), so the change never has to be hovered to be
+ *  understood. Neutral for everything — no celebration either way; the
+ *  green and red stay reserved for health. Null unless the numbers are
+ *  real: no window to compare with, or nothing in it. */
+function delta(cur: number, before: number | null | undefined, period: string, vs: string): { pct: number; text: string; vs: string } | null {
   if (before == null || !Number.isFinite(before) || before <= 0 || !period || !Number.isFinite(cur)) return null;
   const pct = Math.round(((cur - before) / before) * 100);
-  if (pct === 0) return { pct: 0, text: `Flat from ${period}` };
-  return { pct, text: `${pct > 0 ? "+" : "−"}${Math.abs(pct)}% from ${period}` };
+  if (pct === 0) return { pct: 0, text: `Flat from ${period}`, vs: "" };
+  return { pct, text: `${pct > 0 ? "+" : "−"}${Math.abs(pct)}% from ${period}`, vs };
 }
 
 /**
@@ -521,6 +526,7 @@ const UsageView = memo(function UsageView({
           latencySum: t.latencySum,
           speed: t.latencySum > 0 ? t.out / (t.latencySum / 1000) : null,
           period: periodName(visibleRange, visibleWindow.to),
+          vs: periodShort(visibleRange, visibleWindow.to),
           from: visibleWindow.from.getTime(),
           range: rangeKey(visibleRange),
         };
@@ -716,7 +722,7 @@ const Body = memo(function Body({
       return () => {
         for (const { bar, from, ongoing } of moves) {
           ongoing?.cancel();
-          bar.animate([{ transform: from }, { transform: bar.style.transform }], { duration: 300, easing: SNAPPY });
+          bar.animate([{ transform: from }, { transform: bar.style.transform }], { duration: DATA_MS, easing: EASE_OUT });
         }
       };
     });
@@ -872,7 +878,8 @@ const Body = memo(function Body({
       <RankRow
         key={r.group || "unknown"}
         icon={prov ?? undefined}
-        color={prov ? undefined : providerColor(undefined)}
+        // the model's bar is its provider's hue too: a model belongs to a fleet
+        barColor={providerColor(prov ?? undefined)}
         title={<span title={r.group || "Unknown"}>{r.group || "Unknown"}</span>}
         meta={`${fmtInt(r.requests)} req`}
         value={fmtCompact(tok(r))}
@@ -1030,6 +1037,7 @@ const Body = memo(function Body({
   }
   const modelsSeries = modelsSeen.map((s) => s.size);
   const period = prev?.period ?? "";
+  const vs = prev?.vs ?? "";
 
   /* --- per-model chart gating: models under 1M tokens in the selected
         range stay out of the Usage chart. The Models board and the latency
@@ -1136,9 +1144,9 @@ const Body = memo(function Body({
   for (const line of speedLines) marksNamed.set(line.label, (marksNamed.get(line.label) ?? 0) + 1);
   const speedLabel = (line: { key: string; label: string }): string => (marksNamed.get(line.label) === 1 ? line.label : line.key);
 
-  /** The Reliability chart's title: the metric's one name, and what it is
-   *  drawn per (BOTH-05). */
-  const speedTitle = `${METRIC_LABELS[speedMetric]} by model`;
+  /** The Reliability chart's title says what is drawn per; the metric's
+   *  one name (BOTH-05) is the pressed option beside it, said once. */
+  const speedTitle = "By model";
   const today = summary?.today;
   /** What the model rows measured over the range: the samples the chart's
    *  definition line counts. */
@@ -1169,8 +1177,8 @@ const Body = memo(function Body({
     ? rangeLabel(range)
     : `${rangeLabel(range)} · ${windowDays(win)}`;
 
-  /* --- quota: one card per account, one line per real usage window. The
-        depth (forecast, cycles, change history) lives in Insights. --- */
+  /* --- quota: one panel per account, one line per real usage window. The
+     depth (forecast, cycles, change history) lives in Insights. --- */
   const quota = (
     <>
       {quotaReported.length === 0 && !cursorDisconnected ? (
@@ -1178,15 +1186,15 @@ const Body = memo(function Body({
           <p className="row text-footnote text-ink-2">No quota reported</p>
         </div>
       ) : (
-        <div className="quota-grid quota-grid--pair">
+        <div className="quota-grid quota-grid--fill">
           {quotaReported.map((q) => (
             <QuotaCard key={q.id} account={q} />
           ))}
           {cursorDisconnected && (
             <div className="card quota-card">
+              <i className="edge" style={{ "--edge": providerColor("other") } as CSSProperties} aria-hidden="true" />
               <div className="quota-card-head">
                 <span className="quota-card-title">
-                  <Dot color={providerColor("other")} />
                   <span className="quota-card-name">Cursor</span>
                 </span>
               </div>
@@ -1301,7 +1309,7 @@ const Body = memo(function Body({
           </button>
         )}
         {showRevokedKeys && revokedKeys.map((r) => <KeyRow key={r.group || "unknown"} row={r} top={keyTop} revoked />)}
-        <p className="list-foot list-foot--line">Revoke and enable live in Settings. This list reads traffic only</p>
+        <p className="list-foot list-foot--line">Read-only. Revoke and enable live in Settings</p>
       </div>
     );
   }
@@ -1357,7 +1365,7 @@ const Body = memo(function Body({
             label="Tokens"
             figure={<MotionNumber value={tokenTotal} format={fmtCompact} />}
             state={state("provider")}
-            delta={delta(tokenTotal, prev?.tokens, period)}
+            delta={delta(tokenTotal, prev?.tokens, period, vs)}
             caption={
               <>
                 {totals.cached > 0 && (
@@ -1384,7 +1392,7 @@ const Body = memo(function Body({
             label="Requests"
             figure={<MotionNumber value={totals.requests} format={wholeNumber} />}
             state={state("provider")}
-            delta={delta(totals.requests, prev?.requests, period)}
+            delta={delta(totals.requests, prev?.requests, period, vs)}
             caption={
               <>
                 {/* every usage total leaves client cancels out, said once here */}
@@ -1407,7 +1415,7 @@ const Body = memo(function Body({
             about={responseNote}
             figure={meanLatency == null ? "—" : <MotionNumber value={meanLatency} format={fmtMs} />}
             state={state("provider")}
-            delta={meanLatency == null ? null : delta(meanLatency, prev && prev.requests > 0 ? prev.latencySum / prev.requests : null, period)}
+            delta={meanLatency == null ? null : delta(meanLatency, prev && prev.requests > 0 ? prev.latencySum / prev.requests : null, period, vs)}
             caption={
               <>
                 <span title={ttftNote}>
@@ -1436,7 +1444,7 @@ const Body = memo(function Body({
             label="Failures"
             figure={<MotionNumber value={totals.errors} format={wholeNumber} />}
             state={state("provider")}
-            delta={delta(totals.errors, prev?.errors, period)}
+            delta={delta(totals.errors, prev?.errors, period, vs)}
             caption={
               <>
                 <span>{fmtPct(totals.errors, totals.requests, 1)} of requests</span>
@@ -1458,7 +1466,7 @@ const Body = memo(function Body({
           the metric on the first line, Group by and the key as one row that
           scrolls, then the range and the Cumulative switch (the strip's
           "..." card has no room there). */}
-      <div className="card chart-card mt-3" data-main-chart="">
+      <div className="card chart-card chart-panel mt-4" data-main-chart="">
         <div className="chart-head">
           <div className="chart-head-row">
             <div className="card-title">
@@ -1518,23 +1526,30 @@ const Body = memo(function Body({
         )}
       </div>
 
-      {/* 3 + 4 · reliability beside quota: one column ratio for every pair
-          on the page, both columns ending on one line. */}
+      {/* 3 · reliability: what was slow (the four models the range used
+          most), and beside it what failed — or, on a good day, that nothing
+          did. The column is always there: nothing below moves when the
+          answer arrives. */}
       <div className="duo">
         <section className="sec span-7">
           <div className="sec-head">
             <h2 className="sec-title">Reliability</h2>
           </div>
           {(!detailReady || modelPart.kind === "loading") ? (
-            <Skeleton rows={2} className="sk--tall" />
+            <ChartSkeleton note />
           ) : modelPart.kind === "failed" ? (
             <Failed note={<>Model timings didn’t load{why(modelPart)}</>} />
+          ) : speedLines.length === 0 ? (
+            // nothing streamed in the window: nothing to time, said where
+            // the chart would have stood
+            <div className="card">
+              <Empty note="No replies to time in this window" />
+            </div>
           ) : (
-            speedLines.length > 0 && (
-              <div className="card chart-card">
-                <div className="chart-head">
-                  <div className="chart-head-row">
-                    <div className="card-title">{speedTitle}</div>
+            <div className="card chart-card">
+              <div className="chart-head">
+                <div className="chart-head-row">
+                  <div className="card-title">{speedTitle}</div>
                     <div className="card-tools">
                       {/* the three measurements under their one name each
                           (BOTH-05); where the card is too narrow for them on
@@ -1565,7 +1580,7 @@ const Body = memo(function Body({
                           style={measured ? undefined : { color: "var(--color-ink-3)" }}
                           title={measured ? undefined : `${line.label}: no data in this range`}
                         >
-                          <Dot color={line.color} />
+                          <Mark color={line.color} />
                           <span className="legend-name">{speedLabel(line)}</span>
                           {line.provider && <span className="legend-prov">{providerLabel(line.provider)}</span>}
                           {measured && line.avg != null && <span className="legend-value tnum">{speedFmt(line.avg)}</span>}
@@ -1587,72 +1602,84 @@ const Body = memo(function Body({
                   />
                 </div>
               </div>
-            )
           )}
-          {/* failures by kind — headed, period-scoped, totals up front; zero
-              and duplicate rows never appear. Whole rows, then "Show more". */}
-          {(!detailReady || errorPart.kind === "loading") ? (
-            <Skeleton rows={3} />
-          ) : errorPart.kind === "failed" ? (
-            <Failed note={<>Failures by kind didn’t load{why(errorPart)}</>} onRetry={outage ? undefined : () => retry(["errorKind"])} />
-          ) : (state("provider") === "ready" ? totals.errors > 0 : kindRows.length > 0) ? (
-            <ErrorsCard
-              kindRows={kindRows.filter((r) => r.errors > 0)}
-              total={totals.errors}
-              requests={totals.requests}
-              // the total is the provider read's figure: with that read failed
-              // the kinds still count, and the head must not print a zero
-              known={state("provider") === "ready"}
-              narrow={narrow}
-            />
-          ) : null}
         </section>
 
         <section className="sec span-5">
           <div className="sec-head">
-            <h2 className="sec-title">Quota</h2>
-            {accountsError && (
-              <span role="status" className="sec-note text-warn flex items-center gap-1">
-                <Glyph name="alert" />
-                Stale reading
+            <h2 className="sec-title">Errors by kind</h2>
+            {errorPart.kind === "ready" && totals.errors > 0 && state("provider") === "ready" && (
+              <span className="sec-note tnum">
+                <span className="text-bad-ink">{fmtInt(totals.errors)}</span> · {fmtPct(totals.errors, totals.requests, 1)} of requests
               </span>
             )}
+            {errorPart.kind === "ready" && kindRows.length > 0 && state("provider") !== "ready" && (
+              <span className="sec-note" title="The failures total comes from the provider read, which didn’t load">Total unavailable</span>
+            )}
           </div>
-          {!detailReady || accounts === null && !accountsError ? (
-            <div className="quota-grid quota-grid--pair">
-              <Skeleton rows={2} />
-              <Skeleton rows={3} />
+          {(!detailReady || errorPart.kind === "loading") ? (
+            <Skeleton rows={4} />
+          ) : errorPart.kind === "failed" ? (
+            <Failed note={<>Failures by kind didn’t load{why(errorPart)}</>} onRetry={outage ? undefined : () => retry(["errorKind"])} />
+          ) : kindRows.length === 0 ? (
+            <div className="card">
+              <Empty note="No failed requests in this window" />
             </div>
           ) : (
-            quota
+            <ErrorsCard kindRows={kindRows.filter((r) => r.errors > 0)} narrow={narrow} />
           )}
         </section>
       </div>
+
+      {/* 4 · quota: every account that reports a window, one panel each,
+          its provider's mark on the leading edge. The depth (forecast,
+          cycles, change history) lives in Insights. */}
+      <section className="sec">
+        <div className="sec-head">
+          <h2 className="sec-title">Quota</h2>
+          {accountsError && (
+            <span role="status" className="sec-note text-warn flex items-center gap-1">
+              <Glyph name="alert" />
+              Stale reading
+            </span>
+          )}
+        </div>
+        {!detailReady || (accounts === null && !accountsError) ? (
+          <div className="quota-grid quota-grid--fill">
+            <Skeleton rows={2} />
+            <Skeleton rows={3} />
+            <Skeleton rows={2} />
+            <Skeleton rows={1} />
+          </div>
+        ) : (
+          quota
+        )}
+      </section>
 
       <div>
       {boardsReady ? (
         <>
           {/* 5 · models + providers — one row, one row component. */}
           <div className="duo">
-            <section className="sec span-7">
+            <section className="sec span-6">
               {board("model", "Top models", "No traffic in this window", modelFold.shown.map(modelRow), modelFold.hidden.map(modelRow), modelsOpen, () => setModelsOpen((v) => !v), showMore(modelFold.hidden.length, "model"))}
             </section>
-            <section className="sec span-5">
+            <section className="sec span-6">
               {board("provider", "Top providers", "No traffic in this window", providerFold.shown.map(providerRow), providerFold.hidden.map(providerRow), providersOpen, () => setProvidersOpen((v) => !v), showMore(providerFold.hidden.length, "provider"))}
             </section>
           </div>
 
           {/* 6 + 7 · accounts, and the keys that traffic came in on. */}
           <div className="duo">
-            <section className="sec span-7">
+            <section className="sec span-6">
               {board("account", "Top accounts", "No traffic in this window", accountFold.shown.map(accountRow), accountFold.hidden.map(accountRow), accountsOpen, () => setAccountsOpen((v) => !v), showMore(accountFold.hidden.length, "account"))}
             </section>
-            <section className="sec span-5">
+            <section className="sec span-6">
               {keysCard()}
             </section>
           </div>
         </>
-      ) : <Skeleton rows={4} className="mt-3" />}
+      ) : <Skeleton rows={4} className="mt-4" />}
       </div>
     </div>
   );
@@ -1669,7 +1696,7 @@ function LegendChip({ series, value, format, note }: {
   const ref = useFlipPosition<HTMLSpanElement>();
   return (
     <span ref={ref}>
-      <Dot color={series.color} />
+      <Mark color={series.color} />
       <span className="legend-name">{series.label}</span>
       {note && <span className="legend-prov">{note}</span>}
       <span className="legend-value tnum"><MotionNumber value={value} format={format} /></span>
@@ -1684,22 +1711,6 @@ function LegendChip({ series, value, format, note }: {
 function Plot({ children }: { children: (height: number, width: number) => ReactNode }) {
   const { ref, height, width } = useBox<HTMLDivElement>();
   return <div ref={ref} className="chart-fill">{width > 0 && <Suspense fallback={<SkLines />}>{children(Math.max(140, height), width)}</Suspense>}</div>;
-}
-
-/** Lines where a chart is still arriving: a text line and a bar, and the
- *  room the plot will take. */
-function SkLines({ tall = false }: { tall?: boolean }) {
-  return (
-    <div className={`sk sk--flush${tall ? " chart-fill" : ""}`} aria-hidden="true">
-      <span className="skeleton sk-text" />
-      <span className="skeleton sk-bar" />
-    </div>
-  );
-}
-
-/** One line where a legend or a title is still arriving. */
-function SkLine({ wide = false }: { wide?: boolean }) {
-  return <span className={`skeleton sk-text sk-text--loose${wide ? " sk-text--wide" : ""}`} aria-hidden="true" />;
 }
 
 function UsageChart({
@@ -1724,7 +1735,6 @@ function UsageChart({
           height={height}
           measuredWidth={width}
           valueFmt={valueFmt}
-          mode="stack"
           ariaLabel={ariaLabel}
           partial={partial}
           draw
@@ -1800,21 +1810,12 @@ function KeyRow({ row, top, revoked }: { row: { group: string; lastUsed: string;
 const ERROR_ROWS_PHONE = 3;
 const ERROR_ROWS_DESK = 4;
 
-/** The failures ledger as a bar list: every kind on one line, its count, and
- *  a track proportional to the worst kind — whole rows, then "Show more",
- *  expanding in place. A ledger that fits shows no toggle. */
-function ErrorsCard({
-  kindRows,
-  total,
-  requests,
-  known,
-  narrow,
-}: {
+/** The failures as a bar list: every kind on one line, its count, and a
+ *  track proportional to the worst kind — whole rows, then "Show more",
+ *  expanding in place. A list that fits shows no toggle. Its figures (the
+ *  total, its share of requests) sit in the section's head. */
+function ErrorsCard({ kindRows, narrow }: {
   kindRows: { key: string; raw: string; label: string; errors: number }[];
-  total: number;
-  requests: number;
-  /** The provider read (where the total comes from) is on screen. */
-  known: boolean;
   narrow: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -1823,19 +1824,6 @@ function ErrorsCard({
 
   return (
     <div className="card barlist list-cq">
-      <div className="list-head">
-        <span>Errors by kind</span>
-        <span className="list-head-meta tnum">
-          {known ? (
-            <>
-              <span className="text-bad">{fmtInt(total)}</span>
-              <span>{fmtPct(total, requests, 1)} of requests</span>
-            </>
-          ) : (
-            <span title="The failures total comes from the provider read, which didn’t load">Total unavailable</span>
-          )}
-        </span>
-      </div>
       <Fold
         open={open || kindRows.length <= shown}
         peekRows={shown}
@@ -1852,6 +1840,7 @@ function ErrorsCard({
             value={fmtInt(r.errors)}
             share={r.errors / most}
             bar
+            barColor="var(--color-bad)"
           />
         ))}
       </Fold>
@@ -1876,18 +1865,19 @@ function ttftCountOf(r: Row): number {
 
 /* ---------- quota cards ---------- */
 
-/** One account's quota as its own card: a title row, then one line per real
+/** One account's quota as its own panel: a title row, then one line per real
  *  usage window — label, bar, percent, and when it resets. The reset column
- *  is captioned once per card instead of repeating "resets in" on every
+ *  is captioned once per panel instead of repeating "resets in" on every
  *  row, which is what made the old shared strip read as a ledger. The
- *  provider's dot heads the card; the forecast lines live in Insights. */
+ *  provider's mark is the panel's leading edge; the forecast lines live in
+ *  Insights. */
 function QuotaCard({ account }: { account: QuotaAccountView }) {
   const hasReset = account.windows.some((w) => w.reset);
   return (
     <div className="card quota-card">
+      <i className="edge" style={{ "--edge": providerColor(account.provider === "cursor" ? "other" : account.provider) } as CSSProperties} aria-hidden="true" />
       <div className="quota-card-head">
         <span className="quota-card-title">
-          <Dot color={providerColor(account.provider === "cursor" ? "other" : account.provider)} />
           <span className="quota-card-name" title={account.name}>{account.name}</span>
         </span>
         {account.stale ? (

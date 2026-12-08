@@ -10,15 +10,25 @@ import { batchLayout } from "./frame";
 
 export { batchLayout } from "./frame";
 
-/** Arrivals: a long, even deceleration with no overshoot. */
+/** Arrivals: a long, even deceleration with no overshoot. It is the one
+ *  curve on the panel: nothing springs, nothing overshoots, in the scripts
+ *  here or in the stylesheet (`--ease-out`). */
 export const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
 /** Departures: the mirror of EASE_OUT. */
 export const EASE_IN = "cubic-bezier(0.5, 0, 0.75, 0.6)";
 
-/** Data surfaces start on the same React commit and share this clock. Quick:
- *  the owner reads a change that keeps moving past half a second as slow. */
-export const DATA_TWEEN_MS = 300;
-export const DATA_MORPH_MS = 300;
+/** The four durations the stylesheet names too. Feedback is short (a hover,
+ *  a chevron, a press), what opens a little longer (a menu, a popover, a
+ *  tooltip, a travelling thumb), a change longer still (a number, a bar, a
+ *  fold, a sheet: the owner reads a change that keeps moving past half a
+ *  second as slow), and an entrance longest of all. */
+export const FAST_MS = 140;
+export const BASE_MS = 200;
+export const DATA_MS = 300;
+export const SLOW_MS = 420;
+/** Data surfaces start on the same React commit and share this clock. */
+export const DATA_TWEEN_MS = DATA_MS;
+export const DATA_MORPH_MS = DATA_MS;
 
 /** Evaluate the CSS ease-out at time t for numeric text on the same clock. */
 export function easeOutProgress(t: number): number {
@@ -34,23 +44,6 @@ export function easeOutProgress(t: number): number {
   }
   return cubic((left + right) / 2, 1, 1);
 }
-
-/** Sample a unit-mass spring into a compositor easing. Both springs use the
- * same 500ms clock before scaling to the duration of a particular surface. */
-function springEase(stiffness: number, damping: number) {
-  const decay = damping / 2;
-  const frequency = Math.sqrt(stiffness - decay * decay);
-  const steps = Array.from({ length: 25 }, (_, i) => {
-    const time = i / 48;
-    const phase = time * frequency;
-    const displacement = Math.cos(phase) + (decay / frequency) * Math.sin(phase);
-    return i === 24 ? 1 : Math.min(1.04, 1 - Math.exp(-decay * time) * displacement).toFixed(4);
-  });
-  return `linear(${steps.join(", ")})`;
-}
-
-export const SNAPPY = springEase(380, 30);
-export const SOFT = springEase(260, 28);
 
 let reducedQuery: MediaQueryList | undefined;
 export const reducedMotion = () =>
@@ -183,7 +176,7 @@ export function useSelectionThumb(selection: string) {
       Object.assign(node.style, { width: `${w}px`, height: `${h}px`, left: `${x}px`, top: `${y}px`, visibility: "visible" });
       if (!animate || !before || reducedMotion()) return;
       const transform = `translate(${before.x + pose.m41 - x}px, ${before.y + pose.m42 - y}px) scale(${before.w * pose.a / w}, ${before.h * pose.d / h})`;
-      slide.current = node.animate([{ transform }, { transform: "none" }], { duration: 280, easing: SNAPPY });
+      slide.current = node.animate([{ transform }, { transform: "none" }], { duration: BASE_MS, easing: EASE_OUT });
     };
   }), []);
   const groupRef = useCallback((node: HTMLElement | null) => {
@@ -221,53 +214,13 @@ export function useFlipPosition<T extends HTMLElement>() {
       flight.current?.cancel();
       flight.current = row.animate(
         [{ transform: `translate(${before.x - after.x + m.m41}px, ${before.y - after.y + m.m42}px)` }, { transform: "none" }],
-        { duration: 320, easing: SNAPPY },
+        { duration: DATA_MS, easing: EASE_OUT },
       );
     };
   }));
   return ref;
 }
 
-/** Only sections whose top started below the visible fold get a reveal. */
-export function observeBelowFold(host: HTMLElement, seen: WeakSet<Element>): () => void {
-  if (reducedMotion()) return () => {};
-  const below = new WeakSet<Element>();
-  const observer = new IntersectionObserver((entries) => {
-    for (const entry of entries) {
-      const el = entry.target;
-      if (!entry.isIntersecting && entry.boundingClientRect.top >= window.innerHeight) {
-        below.add(el);
-        continue;
-      }
-      if (!entry.isIntersecting && !entry.boundingClientRect.width) continue;
-      observer.unobserve(el);
-      seen.add(el);
-      if (!entry.isIntersecting || !below.has(el) || reducedMotion()) continue;
-      el.animate([{ transform: "translateY(16px)", opacity: 0 }, { transform: "none", opacity: 1 }], {
-        duration: 400, easing: EASE_OUT,
-      });
-    }
-  }, { threshold: 0.03 });
-  const selector = "section.sec, .duo:not(:has(> section)), .plan-grid";
-  const track = (el: Element) => {
-    if (!seen.has(el)) observer.observe(el);
-  };
-  host.querySelectorAll(selector).forEach(track);
-  const added = new MutationObserver((records) => {
-    for (const record of records) {
-      for (const node of record.addedNodes) {
-        if (!(node instanceof Element)) continue;
-        if (node.matches(selector)) track(node);
-        else node.querySelectorAll(selector).forEach(track);
-      }
-    }
-  });
-  added.observe(host, { childList: true, subtree: true });
-  return () => {
-    observer.disconnect();
-    added.disconnect();
-  };
-}
 
 /** Portalled controls use the same entrance and settle as the dashboard. */
 export function openPopover(card: HTMLElement, items: string): void {
@@ -275,7 +228,7 @@ export function openPopover(card: HTMLElement, items: string): void {
   card.animate([
     { transform: "translateY(8px) scale(.96)" },
     { transform: "none" },
-  ], { duration: 260, easing: SNAPPY });
+  ], { duration: BASE_MS, easing: EASE_OUT });
   staggerItems(card, items);
 }
 
@@ -283,7 +236,7 @@ export function staggerItems(container: HTMLElement, selector: string): void {
   if (reducedMotion()) return;
   [...container.querySelectorAll(selector)].slice(0, 10).forEach((item, index) => {
     item.animate([{ transform: "translateY(5px)" }, { transform: "none" }], {
-      duration: 180, delay: index * 15, easing: SOFT, fill: "backwards",
+      duration: BASE_MS, delay: index * 16, easing: EASE_OUT, fill: "backwards",
     });
   });
 }
@@ -483,7 +436,7 @@ export function useFlowPresence(present: boolean, options: FlowOptions = {}): Fl
       entered.current?.();
       return;
     }
-    const back = el.animate([from, { opacity: 1, transform: "none" }], { duration: 180, easing: EASE_OUT });
+    const back = el.animate([from, { opacity: 1, transform: "none" }], { duration: BASE_MS, easing: EASE_OUT });
     back.finished.then(
       () => entered.current?.(),
       () => {},

@@ -299,9 +299,9 @@ test("output speed is output tokens per second of request time", () => {
 test("each measurement says how it is taken and over how many samples", () => {
   assert.equal(
     metricDefinition("latency", measures),
-    "Average time per request, over 10 requests. Client cancels are not counted.",
+    "Average time per request, over 10 requests.",
   );
-  assert.equal(metricDefinition("latency", { ...measures, requests: 1 }), "Average time per request, over 1 request. Client cancels are not counted.");
+  assert.equal(metricDefinition("latency", { ...measures, requests: 1 }), "Average time per request, over 1 request.");
   assert.equal(metricDefinition("latency", { ...measures, requests: 0 }), "Average time per request. No requests in this range.");
   assert.equal(
     metricDefinition("ttft", measures),

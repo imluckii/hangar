@@ -1,0 +1,281 @@
+/* --------------------------------------------------------------------------
+   A screen held in one hand. Two things change: under a coarse pointer every
+   control is a real 44px target (a phone, and a tablet in any orientation);
+   under 768px the page edge comes in, the dock takes the foot of the
+   screen, and the figures are a step smaller.
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  @media (pointer: coarse) {
+    .row {
+      min-height: 44px;
+    }
+    /* a time separator is a label, not a control: it stays tight */
+    .row.ledger-sep {
+      min-height: 28px;
+    }
+    .link-btn {
+      min-height: 44px;
+    }
+    .btn,
+    .btn.btn-sm {
+      min-height: 44px;
+    }
+    .btn.btn-icon,
+    .btn.btn-icon.btn-sm,
+    .menu-btn.strip-btn--icon {
+      width: 44px;
+      height: 44px;
+    }
+    /* the segmented control: each option's own box is the full 44px. The
+       2px that was the track's is a transparent border on the option and on
+       the thumb, so the raised surface is drawn where it always was. */
+    .seg {
+      height: 44px;
+      padding-block: 0;
+    }
+    .seg--wrap {
+      height: auto;
+      min-height: 44px;
+    }
+    .seg > button {
+      min-height: 44px;
+      min-width: 44px;
+      border-block: 2px solid transparent;
+      background-clip: padding-box;
+    }
+    .seg-thumb {
+      border-block: 2px solid transparent;
+      background-clip: padding-box;
+    }
+    .menu-btn {
+      height: 44px;
+      min-width: 44px;
+    }
+    .card-tools .menu-btn,
+    .live-filters .menu-btn {
+      height: 44px;
+      min-height: 44px;
+    }
+    .menu-item {
+      min-height: 44px;
+    }
+    .chip {
+      height: 44px;
+      padding: 0 16px;
+    }
+    .field {
+      height: 44px;
+    }
+    textarea.field {
+      height: auto;
+    }
+    .search-clear {
+      top: 0;
+      right: 0;
+      width: 44px;
+      height: 44px;
+    }
+    .switch {
+      height: 44px;
+      width: 44px;
+    }
+    .disclosure {
+      min-height: 44px;
+    }
+    .sheet-x,
+    .sheet-act {
+      height: 44px;
+      min-width: 44px;
+    }
+    .sheet-head {
+      min-height: 60px;
+    }
+    .auth .field,
+    .auth .btn {
+      height: 44px;
+    }
+    .sk-ctrl,
+    .sk-ctrl--sm,
+    .sk-ctrl--btn {
+      height: 44px;
+    }
+    /* the smaller standing controls: a retry, a notice's action, a calendar's
+       arrows, a toast's dismiss */
+    .fail-retry,
+    .notice-act,
+    .ins-action,
+    .range-back,
+    .rcal-nav,
+    .toast-dismiss,
+    .strip-retry,
+    .ledger-copy {
+      min-height: 44px;
+      min-width: 44px;
+    }
+    .toast-dismiss {
+      width: 44px;
+      height: 44px;
+      margin: -8px -8px -8px 0;
+    }
+    .rcal-nav {
+      justify-content: center;
+    }
+    .rcal-day,
+    .rcal-pad {
+      height: 44px;
+    }
+    .range-option {
+      min-height: 44px;
+    }
+    .cum-toggle {
+      min-height: 44px;
+    }
+    /* a section head's action: the one height every control has here */
+    .sec-head > .btn,
+    .sec-head > .btn.btn-sm {
+      height: 44px;
+      min-height: 44px;
+    }
+    .sec-head > .btn.btn-icon,
+    .sec-head > .btn.btn-icon.btn-sm {
+      width: 44px;
+    }
+    /* a failure's details button and the request ID's Copy: the row grows to
+       hold them, so two of them in neighbouring rows never overlap */
+    .ledger-more {
+      min-height: 44px;
+      margin-top: 0;
+    }
+    .ledger-more--icon {
+      width: 44px;
+      height: 44px;
+    }
+    .setting-ctrl .menu-btn {
+      min-height: 44px;
+    }
+  }
+  /* A board row is not a control (nothing to tap): under a coarse pointer
+     too it keeps the desk's 40px. (Last in the layer, so it wins over the
+     `.row` rule above.) */
+  @media (pointer: coarse) {
+    .row.ledger-row {
+      min-height: 40px;
+    }
+  }
+
+  /* ---------- under 768: the phone and the narrow tablet ---------- */
+  @media (max-width: 767px) {
+    html {
+      --bar-h: 52px;
+    }
+    /* the dock is 64px and the safe area; the page ends 16 above it */
+    .view {
+      padding: 12px 16px calc(80px + env(safe-area-inset-bottom, 0px));
+    }
+    .card {
+      --pad: 16px;
+    }
+    .topbar-row {
+      gap: 8px;
+      padding-inline: 16px;
+    }
+    .topbar-brand {
+      display: flex;
+    }
+    .topbar .view-title {
+      display: block;
+    }
+    .sheet-body {
+      padding-inline: 16px;
+    }
+    .sheet-sticky {
+      margin-inline: -16px;
+      padding-inline: 16px;
+    }
+    /* the footer's buttons sit on the body's text edge, as its rows do */
+    .sheet-foot {
+      padding-inline: 16px;
+    }
+    .sec-title {
+      font-size: 15px;
+    }
+    .duo {
+      gap: 12px;
+      margin-top: 24px;
+    }
+    .sec {
+      margin-top: 24px;
+    }
+    /* figure cells: a hero row, then a 2x2 (see the band) */
+    .kpi {
+      --kpi-x: 16px;
+      padding: 12px 16px 16px;
+    }
+    .kpi-figure {
+      font-size: 28px;
+      line-height: 32px;
+    }
+    .kpi--lead .kpi-figure {
+      font-size: 36px;
+      line-height: 40px;
+    }
+    .kpi-line {
+      margin-top: 2px;
+    }
+    .kpi-cap {
+      margin-top: 2px;
+    }
+    .kpi-spark {
+      height: 24px;
+    }
+    .kpi--lead {
+      min-height: 92px;
+    }
+    .kpi.kpi--failed {
+      min-height: 128px;
+    }
+    .kpi.sk,
+    .kpi-grid > .sk {
+      min-height: 144px;
+    }
+    .kpi.sk.kpi--lead,
+    .kpi-grid > .sk.kpi--lead {
+      min-height: 120px;
+    }
+    /* the narrowest phones: the grid gaps 1px stay, the caption's items sit
+       6px apart so two figures hold one line */
+    @media (max-width: 379px) {
+      .kpi-cap {
+        gap: 0 8px;
+      }
+    }
+    .chart-card {
+      padding-bottom: 8px;
+    }
+    .chart-phone .chart-fill {
+      height: 224px;
+    }
+    /* quota rows: the label column holds "5-hour window" on one line, the
+       row is a finger's height, and the percent and the reset time sit in
+       fixed right-aligned columns so every panel lines up */
+    .quota-row {
+      grid-template-columns: 108px minmax(40px, 1fr) 48px 64px;
+      column-gap: 8px;
+      min-height: 40px;
+    }
+    .quota-card {
+      padding-left: 16px;
+    }
+    .edge {
+      width: 2px;
+    }
+    /* the narrowest phones (under 360): the label column gives, so every
+       meter still starts and ends on the same x inside its panel */
+    @media (max-width: 359px) {
+      .quota-row {
+        grid-template-columns: minmax(84px, 100px) minmax(28px, 1fr) 44px 56px;
+      }
+    }
+  }
+}

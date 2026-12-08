@@ -1,18 +1,17 @@
-import { lazy, Suspense, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
 import { afterPaint } from "./lib/frame";
 import { ToastHost } from "./components/Toast";
-import { Brand, Glyph, KebabMenu, KpiCard, Skeleton, Switch } from "./components/ui";
-import { useNarrow } from "./useNarrow";
+import { Brand, BrandMark, Glyph, KebabMenu, Switch, type IconName } from "./components/ui";
 import { RangePicker } from "./components/RangePicker";
+import { InsightsSkeleton, LiveSkeleton, SettingsSkeleton, UsageSkeleton } from "./components/Boot";
+import { useNarrow } from "./useNarrow";
 import { fmtInt } from "./lib/format";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
-import { EASE_OUT, SNAPPY, SOFT, guardCssAnimations, observeBelowFold, reducedMotion, scrollAtLastPaint, useFlowPresence, useSelectionThumb } from "./lib/motion";
-import { DEFAULT_RANGE, INSIGHTS_DEFAULT_RANGE, INSIGHTS_RANGES, RANGES, rangeKey, rangeLabel, type Range, type RangeId, type RangePresentation } from "./lib/ranges";
+import { EASE_OUT, FAST_MS, guardCssAnimations, reducedMotion, scrollAtLastPaint, useFlowPresence, useSelectionThumb } from "./lib/motion";
+import { DEFAULT_RANGE, INSIGHTS_DEFAULT_RANGE, INSIGHTS_RANGES, RANGES, rangeKey, type Range, type RangePresentation } from "./lib/ranges";
 guardCssAnimations();
-document.documentElement.style.setProperty("--spring-snappy", SNAPPY);
-document.documentElement.style.setProperty("--spring-soft", SOFT);
 
 const LoginView = lazy(() => import("./views/Login"));
 const UsageView = lazy(() => import("./views/UsageView"));
@@ -29,14 +28,25 @@ type Gate = "loading" | "ok" | "gateway" | "firstrun" | "password" | "offline";
 
 type Shell = "usage" | "insights" | "ops" | "tower";
 
-/** The four views, each named in one plain word. Insights is Usage's deeper
- *  read, so it sits beside it; Live keeps last place as the passive feed. */
-const NAV_MAIN: [Shell, string][] = [
-  ["usage", "Usage"],
-  ["insights", "Insights"],
-  ["ops", "Settings"],
-  ["tower", "Live"],
+/** The four views, each named in one plain word, each with its glyph.
+ *  Insights is Usage's deeper read, so it sits beside it; Live keeps last
+ *  place as the passive feed. */
+const NAV: [Shell, string, IconName][] = [
+  ["usage", "Usage", "bars"],
+  ["insights", "Insights", "radar"],
+  ["ops", "Settings", "sliders"],
+  ["tower", "Live", "pulse"],
 ];
+
+/** The rail shows from here up; under it the destinations sit in the dock
+ *  and the bar carries the wordmark. One breakpoint, written once. */
+const RAIL_AT = "(min-width: 768px)";
+const railShown = () => window.matchMedia(RAIL_AT).matches;
+const subscribeRail = (onChange: () => void) => {
+  const mq = window.matchMedia(RAIL_AT);
+  mq.addEventListener("change", onChange);
+  return () => mq.removeEventListener("change", onChange);
+};
 
 /** What the top bar's lamp shows of the live feed (TowerView owns the
  *  stream and reports; the lamp only reads). */
@@ -152,7 +162,6 @@ export default function App() {
   const leaving = useRef<{ node: HTMLElement; animation: Animation } | null>(null);
   const nextLeave = useRef<HTMLElement | null>(null);
   const entered = useRef(new Set<Shell>());
-  const seenSections = useRef(new WeakSet<Element>());
   // The first range change ends every view's entrance: from then on a data
   // reply morphs the content that is already on screen.
   const firstRange = useRef(true);
@@ -163,10 +172,6 @@ export default function App() {
     }
     for (const host of Object.values(hosts.current)) host?.removeAttribute("data-entrance");
   }, [requested]);
-  useEffect(() => {
-    const host = hosts.current[shell];
-    if (host) return observeBelowFold(host, seenSections.current);
-  }, [shell, gate]);
 
   const releaseLeaving = useCallback(() => {
     const flight = leaving.current;
@@ -217,7 +222,7 @@ export default function App() {
         const fade = out.animate([
           { clipPath: "inset(0)" },
           { transform: "translateY(-4px)", clipPath: "inset(0 100% 0 0)" },
-        ], { duration: 120, easing: EASE_OUT, fill: "forwards" });
+        ], { duration: FAST_MS, easing: EASE_OUT, fill: "forwards" });
         leaving.current = { node: out, animation: fade };
         fade.onfinish = releaseLeaving;
       } else {
@@ -430,20 +435,23 @@ export default function App() {
   // the page under it follows (useFlowPresence in lib/motion.ts)
   const strip = useFlowPresence(stale);
 
+  // the shell's two widths, read live (both before any gate returns: a hook
+  // cannot sit below one)
+  const rail = useSyncExternalStore(subscribeRail, railShown, () => true);
+  // a phone keeps the chart's Cumulative switch inside the chart card, so
+  // the bar carries no "..." card there
+  const narrow = useNarrow();
+
   if (gate === "offline") {
     return <Splash note="Can’t reach the engine. Check the service, then retry" retry={retry} />;
   }
   if (gate === "firstrun") {
     return (
-      <Suspense fallback={null}><LoginView
-        mode="set"
-        onSuccess={onAuthed}
-        note="First run: set the admin password to finish setup"
-      /></Suspense>
+      <Suspense fallback={null}><LoginView mode="set" onSuccess={onAuthed} /></Suspense>
     );
   }
   if (gate === "password") {
-    return <Suspense fallback={null}><LoginView onSuccess={onAuthed} note="This instance uses password auth. Sign in to continue" /></Suspense>;
+    return <Suspense fallback={null}><LoginView onSuccess={onAuthed} /></Suspense>;
   }
   if (gate === "gateway") {
     return (
@@ -456,101 +464,101 @@ export default function App() {
 
   const authed = gate === "ok";
   const analytics = shell === "usage" || shell === "insights";
+  const tools: ReactNode = analytics ? (
+    <>
+      <RangePicker
+        range={selection}
+        presentation={activeRange}
+        onChange={onInsights ? setInsightsSelection : setRange}
+        presets={onInsights ? INSIGHTS_RANGES : RANGES}
+      />
+      {shell === "usage" && !narrow && (
+        <KebabMenu label="Chart options">
+          <div className="kebab-row">
+            <span>Cumulative</span>
+            <Switch checked={cumulative} onChange={setCumulative} label="Cumulative graph" />
+          </div>
+        </KebabMenu>
+      )}
+    </>
+  ) : null;
+
   return (
     <ToastHost>
-      <div className="min-h-dvh flex flex-col">
-        <TopBar feed={feed} />
-        <TabStrip
-          view={shell}
-          navigate={navigate}
-          showRange={analytics}
-          showChartOptions={shell === "usage"}
-          range={selection}
-          presentation={activeRange}
-          rangePending={analytics && rangePending}
-          setRange={onInsights ? setInsightsSelection : setRange}
-          presets={onInsights ? INSIGHTS_RANGES : RANGES}
-          cumulative={cumulative}
-          setCumulative={setCumulative}
-        />
-        {strip.mounted && <StaleStrip setNode={strip.setNode} onRetry={retry} />}
-        {/* all four views stay mounted — a tab switch back never refetches
-            or re-skeletons what is already on the client. Insights reads its
-            sections the first time it is shown, and aborts them whenever it
-            is hidden. The top bar and the tab strip are this column's first
-            children, not a wrapper of their own: a sticky element sticks
-            only inside its parent. */}
-        <main ref={holdSkeletons} className="relative flex-1 min-h-0">
-          <div ref={(el) => {
-              hosts.current.usage = el;
-            }} className={`view-host${shell === "usage" ? "" : " hidden"}`}>
-            {opened.has("usage") && (authed ? (
-              <Suspense fallback={<BootView view="usage" range={range} />}>
-                <UsageView range={range} cumulative={cumulative} setCumulative={setCumulative} onRangeApplied={setUsageRange} />
-              </Suspense>
-            ) : <BootView view="usage" range={range} />)}
-            {!opened.has("usage") && shell === "usage" && <BootView view="usage" range={range} />}
-          </div>
-          <div ref={(el) => {
-              hosts.current.insights = el;
-            }} className={`view-host${shell === "insights" ? "" : " hidden"}`}>
-            {opened.has("insights") && (authed ? (
-              <Suspense fallback={<BootView view="insights" range={range} />}>
-                <InsightsView
-                  active={shell === "insights"}
-                  range={insightsSelection}
-                  onRangeChange={setInsightsSelection}
-                  onRangeApplied={setInsightsRange}
-                />
-              </Suspense>
-            ) : <BootView view="insights" range={range} />)}
-            {!opened.has("insights") && shell === "insights" && <BootView view="insights" range={range} />}
-          </div>
-          <div ref={(el) => {
-              hosts.current.ops = el;
-            }} className={`view-host${shell === "ops" ? "" : " hidden"}`}>
-            {opened.has("ops") && (authed ? (
-              <Suspense fallback={<BootView view="ops" range={range} />}><OpsView /></Suspense>
-            ) : <BootView view="ops" range={range} />)}
-            {!opened.has("ops") && shell === "ops" && <BootView view="ops" range={range} />}
-          </div>
-          <div ref={(el) => {
-              hosts.current.tower = el;
-            }} className={`view-host${shell === "tower" ? "" : " hidden"}`}>
-            {authed && (streamEnabled || opened.has("tower")) ? (
-              <Suspense fallback={shell === "tower" ? <BootView view="tower" range={range} /> : null}>
-                <TowerView onLamp={setFeed} showLedger={opened.has("tower")} active={shell === "tower"} />
-              </Suspense>
-            ) : shell === "tower" && <BootView view="tower" range={range} />}
-          </div>
-        </main>
+      <div className="app">
+        <Rail view={shell} navigate={navigate} feed={rail ? feed : undefined} />
+        <div className="main">
+          <TopBar view={shell} navigate={navigate} tools={tools} feed={rail ? undefined : feed} pending={analytics && rangePending} />
+          {strip.mounted && <StaleStrip setNode={strip.setNode} onRetry={retry} />}
+          {/* all four views stay mounted — a tab switch back never refetches
+              or re-skeletons what is already on the client. Insights reads its
+              sections the first time it is shown, and aborts them whenever it
+              is hidden. The bar is this column's first child, not a wrapper
+              of its own: a sticky element sticks only inside its parent. */}
+          <main ref={holdSkeletons} className="relative flex-1 min-h-0">
+            <div ref={(el) => {
+                hosts.current.usage = el;
+              }} className={`view-host${shell === "usage" ? "" : " hidden"}`}>
+              {opened.has("usage") && (authed ? (
+                <Suspense fallback={<BootView view="usage" range={range} />}>
+                  <UsageView range={range} cumulative={cumulative} setCumulative={setCumulative} onRangeApplied={setUsageRange} />
+                </Suspense>
+              ) : <BootView view="usage" range={range} />)}
+              {!opened.has("usage") && shell === "usage" && <BootView view="usage" range={range} />}
+            </div>
+            <div ref={(el) => {
+                hosts.current.insights = el;
+              }} className={`view-host${shell === "insights" ? "" : " hidden"}`}>
+              {opened.has("insights") && (authed ? (
+                <Suspense fallback={<BootView view="insights" range={range} />}>
+                  <InsightsView
+                    active={shell === "insights"}
+                    range={insightsSelection}
+                    onRangeChange={setInsightsSelection}
+                    onRangeApplied={setInsightsRange}
+                  />
+                </Suspense>
+              ) : <BootView view="insights" range={range} />)}
+              {!opened.has("insights") && shell === "insights" && <BootView view="insights" range={range} />}
+            </div>
+            <div ref={(el) => {
+                hosts.current.ops = el;
+              }} className={`view-host${shell === "ops" ? "" : " hidden"}`}>
+              {opened.has("ops") && (authed ? (
+                <Suspense fallback={<BootView view="ops" range={range} />}><OpsView /></Suspense>
+              ) : <BootView view="ops" range={range} />)}
+              {!opened.has("ops") && shell === "ops" && <BootView view="ops" range={range} />}
+            </div>
+            <div ref={(el) => {
+                hosts.current.tower = el;
+              }} className={`view-host${shell === "tower" ? "" : " hidden"}`}>
+              {authed && (streamEnabled || opened.has("tower")) ? (
+                <Suspense fallback={shell === "tower" ? <BootView view="tower" range={range} /> : null}>
+                  <TowerView onLamp={setFeed} showLedger={opened.has("tower")} active={shell === "tower"} />
+                </Suspense>
+              ) : shell === "tower" && <BootView view="tower" range={range} />}
+            </div>
+          </main>
+        </div>
+        <Dock view={shell} navigate={navigate} />
       </div>
     </ToastHost>
   );
 }
 
-const BOOT_KPIS = ["Tokens", "Requests", "Response time", "Models", "Failures"];
-
-function BootView({ view, range }: { view: Shell; range: Range }) {
-  if (view !== "usage") {
-    return <div className="view" aria-busy="true"><Skeleton rows={5} /></div>;
+/** The page before its first read answers: the shape of what is coming
+ *  (components/Boot.tsx), so the view that replaces it moves nothing. */
+function BootView({ view }: { view: Shell; range: Range }) {
+  if (view === "tower") return <LiveSkeleton />;
+  if (view === "usage") {
+    return (
+      <div className="view boot" aria-busy="true">
+        <UsageSkeleton />
+      </div>
+    );
   }
-  return (
-    <div className="view boot-usage" aria-busy="true">
-      <div className="sec-head"><h2 className="sec-title">Overview</h2></div>
-      <div className="kpi-grid">
-        {BOOT_KPIS.map((label, index) => <KpiCard key={label} label={label} lead={index === 0} figure={null} state="loading" />)}
-      </div>
-      <div className="card chart-card mt-3" data-main-chart="">
-        <div className="chart-head">
-          <div className="chart-head-row"><div className="card-title">Tokens over time</div></div>
-          <div className="chart-head-row"><span className="skeleton sk-text sk-text--wide" /></div>
-          <div className="chart-head-row chart-head-row--sub boot-range"><span className="range-cap tnum">{rangeLabel(range)}</span></div>
-        </div>
-        <div className="chart-phone"><div className="chart-fill sk sk--flush"><span className="skeleton sk-text" /><span className="skeleton sk-bar" /></div></div>
-      </div>
-    </div>
-  );
+  if (view === "insights") return <InsightsSkeleton />;
+  return <SettingsSkeleton />;
 }
 
 /** The strip over the panel while the engine cannot be reached: what is on
@@ -560,19 +568,95 @@ function StaleStrip({ setNode, onRetry }: { setNode: (node: HTMLElement | null) 
     <div ref={setNode} role="status" className="strip">
       <Glyph name="alert" />
       <span>Can’t reach the engine, showing the last known state</span>
-      <button
-        onClick={onRetry}
-        className="ml-auto flex-none font-medium text-ink underline underline-offset-4 decoration-line-2 hover:decoration-ink-3"
-      >
+      <button onClick={onRetry} className="strip-retry">
         Retry
       </button>
     </div>
   );
 }
 
-/** The top bar: the lockup (with the pill that says this is the preview) and,
- * on the right, the live feed's lamp and nothing else. */
-function TopBar({ feed }: { feed: FeedLamp }) {
+/** The rail (a desk): the mark, the four destinations, the live feed's lamp
+ *  at its foot. The selection is one surface that travels between the tiles,
+ *  with a tick on the rail's own edge saying where you are. */
+function Rail({ view, navigate, feed }: { view: Shell; navigate: (v: Shell) => void; feed?: FeedLamp }) {
+  const { groupRef, thumb } = useSelectionThumb(view);
+  return (
+    <nav className="rail" aria-label="Views">
+      <button type="button" className="rail-brand" aria-label="Hangar" title="Hangar" onClick={() => navigate("usage")}>
+        <BrandMark size={24} />
+      </button>
+      <div ref={groupRef} className="rail-group">
+        <span ref={thumb} className="rail-thumb" aria-hidden />
+        {NAV.map(([id, label, icon]) => {
+          const on = view === id;
+          return (
+            <button key={id} type="button" className="rail-item" aria-pressed={on} aria-current={on ? "page" : undefined} onClick={() => navigate(id)}>
+              <Glyph name={icon} size={18} />
+              <span className="rail-label">{label}</span>
+            </button>
+          );
+        })}
+      </div>
+      {feed && (
+        <div className="rail-foot">
+          <LiveLamp feed={feed} rail />
+        </div>
+      )}
+    </nav>
+  );
+}
+
+/** The dock (a phone): the same four destinations under the thumb. */
+function Dock({ view, navigate }: { view: Shell; navigate: (v: Shell) => void }) {
+  const { groupRef, thumb } = useSelectionThumb(view);
+  return (
+    <nav className="dock" aria-label="Views">
+      <div ref={groupRef} className="dock-group">
+        <span ref={thumb} className="dock-thumb" aria-hidden />
+        {NAV.map(([id, label, icon]) => {
+          const on = view === id;
+          return (
+            <button key={id} type="button" className="dock-item" aria-pressed={on} aria-current={on ? "page" : undefined} onClick={() => navigate(id)}>
+              <Glyph name={icon} size={18} />
+              <span className="dock-label">{label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+
+/** The bar: the view's name at the left (the wordmark on a phone, where the
+ *  rail is not there to say it), and at the right whatever shapes the view
+ *  on screen — the range on the two analytics views, each with its own
+ *  presets and its own selection, and the chart's "..." on Usage. On a phone
+ *  it carries the live lamp too, the rail's foot being out of reach. */
+function TopBar({ view, navigate, tools, feed, pending }: {
+  view: Shell;
+  navigate: (v: Shell) => void;
+  tools: ReactNode;
+  feed?: FeedLamp;
+  pending: boolean;
+}) {
+  const title = NAV.find(([id]) => id === view)?.[1] ?? "";
+  return (
+    <header className="topbar">
+      <div className="topbar-row">
+        <button type="button" className="topbar-brand" aria-label="Hangar" title="Hangar" onClick={() => navigate("usage")}>
+          <BrandMark size={24} />
+        </button>
+        <div className="view-title" aria-hidden="true">{title}</div>
+        {feed && <LiveLamp feed={feed} />}
+        {tools && <div className="topbar-tools">{tools}</div>}
+        {pending && <div className="range-progress" role="progressbar" aria-label="Updating time range"><span /></div>}
+      </div>
+    </header>
+  );
+}
+
+/** The live feed's lamp: a dot in its state's color and a word. */
+function LiveLamp({ feed, rail = false }: { feed: FeedLamp; rail?: boolean }) {
   // paused or stalled is worth a look (yellow); a closed stream is a fault
   const tone =
     feed.paused || feed.stale
@@ -592,98 +676,40 @@ function TopBar({ feed }: { feed: FeedLamp }) {
         : feed.conn === "disconnected"
           ? "disconnected"
           : "connecting";
+  // the rail is 64px wide: its lamp says the same state in a word that fits,
+  // and the whole of it in its tooltip
+  const short = feed.paused
+    ? feed.buffered > 0
+      ? `${fmtInt(feed.buffered)} held`
+      : "paused"
+    : feed.conn === "live"
+      ? "live"
+      : feed.conn === "disconnected"
+        ? "offline"
+        : "connecting";
   return (
-    <header className="topbar">
-      <div className="shell-row">
-        <Brand />
-        <span key={word} className="live-lamp" data-live={feed.conn === "live" && !feed.paused && !feed.stale ? "" : undefined} role="status" title="The live feed (the Live view)">
-          <i className="dot" style={{ background: tone }} />
-          {word}
-        </span>
-      </div>
-    </header>
-  );
-}
-
-/** The tab strip: the four views as one bordered group, the active tab the
- *  raised surface (the raised tab is the state; it carries no lamp), and on
- *  the right whatever shapes the view on screen: the range on the two
- *  analytics views (each with its own presets and its own selection), the
- *  chart's "..." card on Usage. Narrower than both together, the controls
- *  take a second row; the tab group itself scrolls sideways before it ever
- *  clips. */
-function TabStrip({
-  view,
-  navigate,
-  showRange,
-  showChartOptions,
-  range,
-  presentation,
-  rangePending,
-  setRange,
-  presets,
-  cumulative,
-  setCumulative,
-}: {
-  view: Shell;
-  navigate: (v: Shell) => void;
-  showRange: boolean;
-  showChartOptions: boolean;
-  range: Range;
-  presentation?: RangePresentation;
-  rangePending: boolean;
-  setRange: (r: Range) => void;
-  /** The presets the range control offers for the view on screen. */
-  presets: readonly { id: RangeId; label: string; note: string }[];
-  cumulative: boolean;
-  setCumulative: (v: boolean) => void;
-}) {
-  // a phone keeps one 44px row: the range control is a bare calendar glyph
-  // and the chart's "..." card gives way to a switch in the chart card's head
-  const narrow = useNarrow();
-  const { groupRef, thumb } = useSelectionThumb(view);
-  return (
-    <nav className="tabstrip" aria-label="Views">
-      <div className="shell-row tabstrip-row">
-        <div ref={groupRef} className="tab-group">
-          <span ref={thumb} className="tab-thumb" aria-hidden />
-          {NAV_MAIN.map(([id, label], index) => {
-            const on = view === id;
-            return (
-              <button key={id} type="button" className={`tab${on ? " on" : ""}`} aria-pressed={on} style={{ "--order": index } as CSSProperties} onClick={() => navigate(id)}>
-                {label}
-              </button>
-            );
-          })}
-        </div>
-        {(showRange || showChartOptions) && (
-          <div className="tab-tools">
-            {showRange && <RangePicker range={range} presentation={presentation} onChange={setRange} presets={presets} />}
-            {showChartOptions && !narrow && (
-              <KebabMenu label="Chart options">
-                <div className="kebab-row">
-                  <span>Cumulative</span>
-                  <Switch checked={cumulative} onChange={setCumulative} label="Cumulative graph" />
-                </div>
-              </KebabMenu>
-            )}
-          </div>
-        )}
-      </div>
-      {rangePending && <div className="range-progress" role="progressbar" aria-label="Updating time range"><span /></div>}
-    </nav>
+    <span
+      key={word}
+      className={`live-lamp${rail ? " live-lamp--rail" : ""}`}
+      data-live={feed.conn === "live" && !feed.paused && !feed.stale ? "" : undefined}
+      role="status"
+      title={rail ? `${word} (the Live view)` : "The live feed (the Live view)"}
+    >
+      <i className="dot" style={{ background: tone }} />
+      {rail ? short : word}
+    </span>
   );
 }
 
 /** The gates before the panel: connecting, offline, or outside the gateway. */
 function Splash({ note, retry }: { note: string; retry?: () => void }) {
   return (
-    <div className="min-h-dvh flex items-center justify-center px-6 py-10">
-      <div className="flex flex-col items-center text-center gap-4">
-        <Brand size={24} />
-        <p className="text-footnote text-ink-2 leading-5 max-w-[320px]">{note}</p>
+    <div className="splash">
+      <div className="splash-body">
+        <Brand size={28} />
+        <p className="splash-note">{note}</p>
         {retry && (
-          <button onClick={retry} className="btn btn-secondary btn-sm mt-2">
+          <button onClick={retry} className="btn btn-secondary">
             <Glyph name="retry" />
             Retry
           </button>

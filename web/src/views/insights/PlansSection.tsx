@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import type { Account } from "../../api/types";
 import type { PlanEvent, QuotaCycle } from "../../lib/insightsClient";
 import { lampBar, lampInk, providerColor, quotaLamp } from "../../lib/palette";
@@ -19,7 +19,7 @@ import {
   type QuotaRow,
 } from "../../lib/insights";
 import { fmtCompact, fmtDayTime, fmtInt, fmtRate, fmtSpan } from "../../lib/format";
-import { Dot, Empty, Glyph } from "../../components/ui";
+import { Empty, Glyph } from "../../components/ui";
 
 /** Cycles on the first view of an opened window, then this many more per press. */
 const CYCLES_SHOWN = 6;
@@ -173,8 +173,9 @@ export function PlansSection({
   );
 }
 
-/** One window as it stands. The whole row is the control that opens its
- *  evidence, so the target is as wide as the row on a phone. */
+/** One window as it stands. The row's leading edge is its provider's mark.
+ *  The whole row is the control that opens its evidence, so the target is
+ *  as wide as the row on a phone. */
 function QuotaItem({
   row,
   name,
@@ -287,12 +288,12 @@ function QuotaItem({
       <button
         type="button"
         className="ins-qw-row"
+        style={{ "--mark": providerColor(row.provider) } as CSSProperties}
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen((v) => !v)}
       >
         <span className="ins-qw-who">
-          <Dot color={providerColor(row.provider)} />
           <span className="ins-qw-account">{name}</span>
           {showProvider && <span className="ins-qw-provider">{prov}</span>}
         </span>

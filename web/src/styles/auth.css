@@ -1,0 +1,77 @@
+/* --------------------------------------------------------------------------
+   The gate: sign in, or set the admin password on a first run. One column,
+   the mark above a panel, and the one action.
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  .auth {
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+  }
+  .auth-body {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    width: 100%;
+    max-width: 360px;
+  }
+  .auth-brand {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: var(--color-ink);
+  }
+  .auth-brand .brand-name {
+    font-size: 20px;
+    line-height: 24px;
+  }
+  /* the gate's one moment: the door light comes on */
+  .auth-brand .brand-door {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: door-light var(--motion-slow) var(--ease-out) var(--motion-base) forwards;
+  }
+  @keyframes door-light {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  .auth-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 24px 24px 20px;
+  }
+  .auth-title {
+    font-size: 18px;
+    line-height: 24px;
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+  .auth-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .auth .field {
+    height: 40px;
+  }
+  .auth .btn {
+    height: 40px;
+    margin-top: 4px;
+  }
+  .auth-hint {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+  .auth-hint--warn {
+    color: var(--color-warn);
+  }
+  .auth-hint--bad {
+    color: var(--color-bad-ink);
+  }
+}

@@ -1,48 +1,34 @@
-import { useId, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { useBox } from "./useMeasure";
 import { DATA_TWEEN_MS, EASE_OUT, batchLayout, reducedMotion } from "../lib/motion";
-import { gidSlug } from "./theme";
 
 /** A measured bucket value; anything else is "no data". */
 const has = (v: number | null | undefined): v is number => typeof v === "number" && Number.isFinite(v);
 
-/** The area under a run of points, closed on the baseline. */
-function area(points: { x: number; y: number }[], floor: number): string {
-  if (points.length === 0) return "";
-  const top = points.map((p, i) => `${i ? "L" : "M"}${p.x},${p.y}`).join(" ");
-  return `${top} L${points[points.length - 1].x},${floor} L${points[0].x},${floor} Z`;
-}
-
-/** The line through a run of points. A lone point becomes a dot-wide segment
- *  so a round cap still paints it. */
-function line(points: { x: number; y: number }[]): string {
-  if (points.length === 0) return "";
-  if (points.length === 1) {
-    const p = points[0];
-    return `M${p.x - 0.6},${p.y} L${p.x + 0.6},${p.y}`;
-  }
-  return points.map((p, i) => `${i ? "L" : "M"}${p.x},${p.y}`).join(" ");
-}
+/** The widest a micro-bar gets however few the buckets. */
+const MAX_BAR = 10;
+/** The share of a step a bar takes once there are many. */
+const BAR_SHARE = 0.64;
+/** A measured zero still stands as a tick on the baseline. */
+const ZERO_STUB = 2;
 
 /**
- * A KPI's own series as one line: the accent stroke, a vertical wash of the
- * accent under it, no axes and no dots. The trailing bucket that is still
- * filling in (`partial`) continues as a dash, like the main chart's.
+ * A figure's own series as micro-bars: one bar per bucket, in the quiet
+ * ink, no axes and no dots. The trailing bucket that is still filling in
+ * (`partial`) is an outline, like the main chart's.
  *
- * The scale is the series' own, lowest to highest bucket, so a line that
+ * The scale is the series' own, lowest to highest bucket, so a series that
  * hovers shows its shape instead of running flat along a zero baseline; the
  * range is never narrower than 8% of the top, so one that is nearly flat
  * stays nearly flat rather than turning into a mountain range.
  *
- * Drawn in real pixels off a measured box, never scaled through a viewBox:
- * a stretched viewBox would stretch the 1.5px stroke with it. The box is
- * whatever CSS gives `.kpi-spark` (36px under a card, 24px on a phone, the
- * whole height of a hero card's right half).
+ * Drawn in real pixels off a measured box, never scaled through a viewBox.
+ * The box is whatever CSS gives `.kpi-spark`.
  */
 export function Sparkline({
   values,
   partial = 0,
-  color = "var(--color-accent)",
+  color = "rgb(255 255 255 / 0.6)",
 }: {
   values: (number | null)[];
   /** How many of the trailing buckets are still filling in (0 or 1). */
@@ -50,7 +36,6 @@ export function Sparkline({
   color?: string;
 }) {
   const { ref, width, height } = useBox<HTMLDivElement>();
-  const uid = useId();
   const n = values.length;
   const h = Math.max(12, height);
 
@@ -76,8 +61,8 @@ export function Sparkline({
 
   if (width <= 0 || n < 2) return <div ref={ref} className="kpi-spark" />;
 
-  const step = width / (n - 1);
-  const x = (i: number) => i * step;
+  const step = width / n;
+  const barW = Math.max(1, Math.min(step * BAR_SHARE, MAX_BAR));
   let lo = Infinity;
   let hi = -Infinity;
   for (const v of values) {
@@ -91,63 +76,37 @@ export function Sparkline({
   }
   const span = Math.max(hi - lo, Math.abs(hi) * 0.08, 1e-9);
   const bottom = hi - span;
-  // 2px of air under the line and above its tallest point
-  const y = (v: number) => h - 2 - ((v - bottom) / span) * (h - 5);
-  // the solid part ends at the last complete bucket; the dash runs on from there
-  const cut = partial > 0 ? n - 1 : n;
-
-  /** Contiguous measured runs inside [from, to). */
-  const runs = (from: number, to: number) => {
-    const out: { x: number; y: number }[][] = [];
-    let run: { x: number; y: number }[] = [];
-    for (let i = from; i < to; i++) {
-      const v = values[i];
-      if (!has(v)) {
-        if (run.length) {
-          out.push(run);
-          run = [];
-        }
-        continue;
-      }
-      run.push({ x: x(i), y: y(v) });
+  // 2px of air above the tallest bar; the bars stand on the box's floor
+  const y = (v: number) => h - 1 - ((v - bottom) / span) * (h - 3);
+  // the solid bars end at the last complete bucket; the open one is outlined
+  const open = partial > 0 ? n - 1 : -1;
+  const bars: ReactNode[] = [];
+  // a series that never moved is not a picket fence: nothing at all is one
+  // flat rule on the baseline, a constant is a row of half-height bars
+  const flat = hi - lo < 1e-12;
+  if (flat && hi <= 0) {
+    bars.push(<rect key="zero" x={0} y={h - 2} width={width} height={2} rx={1} fill={color} opacity={0.55} />);
+  }
+  for (let i = 0; i < n; i++) {
+    const v = values[i];
+    if (!has(v) || (flat && hi <= 0)) continue;
+    const top = flat ? Math.round((h - 3) * 0.45) : y(v);
+    const barH = Math.max(ZERO_STUB, h - 1 - top);
+    const x = Math.round(i * step + (step - barW) / 2);
+    if (i === open) {
+      bars.push(
+        <rect key={i} x={x + 0.5} y={Math.round(top) + 0.5} width={Math.max(1, barW - 1)} height={Math.max(1, barH - 1)}
+          fill="none" stroke={color} strokeWidth={1} strokeDasharray="2 2" />,
+      );
+      continue;
     }
-    if (run.length) out.push(run);
-    return out;
-  };
-  const solid = runs(0, cut);
-  const rest = cut < n ? runs(cut - 1, n) : [];
-  const grad = gidSlug("spark", uid);
+    bars.push(<rect key={i} x={x} y={top} width={barW} height={barH} rx={Math.min(1, barW / 2)} fill={color} />);
+  }
 
   return (
     <div ref={ref} className="kpi-spark">
       <svg ref={svg} width={width} height={h} aria-hidden="true" focusable="false">
-        <defs>
-          <linearGradient id={grad} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor={color} stopOpacity="0.12" />
-            <stop offset="1" stopColor={color} stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        {solid.map((run, i) => (
-          <path key={`sa${i}`} d={area(run, h)} fill={`url(#${grad})`} />
-        ))}
-        {solid.map((run, i) => (
-          <path key={`sl${i}`} d={line(run)} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
-        ))}
-        {rest.map((run, i) => (
-          <path key={`da${i}`} d={area(run, h)} fill={`url(#${grad})`} opacity={0.5} />
-        ))}
-        {rest.map((run, i) => (
-          <path
-            key={`dl${i}`}
-            d={line(run)}
-            fill="none"
-            stroke={color}
-            strokeWidth={1.5}
-            strokeLinejoin="round"
-            strokeLinecap="round"
-            strokeDasharray="3 3"
-          />
-        ))}
+        {bars}
       </svg>
     </div>
   );
