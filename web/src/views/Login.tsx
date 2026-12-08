@@ -14,11 +14,9 @@ const MIN_PASSWORD = 8;
  */
 export default function LoginView({
   onSuccess,
-  note,
   mode = "signin",
 }: {
   onSuccess: () => void;
-  note?: string;
   mode?: "signin" | "set";
 }) {
   const [password, setPassword] = useState("");
@@ -59,8 +57,8 @@ export default function LoginView({
           <Brand size={28} />
         </div>
         <div className="card auth-panel">
+          {/* the title and the fields say what this is; nothing is added under them */}
           <h1 className="auth-title">{setting ? "Set the admin password" : "Sign in"}</h1>
-          {note && <p className="auth-note">{note}</p>}
           <div className="auth-fields">
             <input
               type="password"

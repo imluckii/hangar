@@ -277,17 +277,6 @@
   /* --------------------------------------------------------------------------
      type helpers
      -------------------------------------------------------------------------- */
-  /* A model's tail code is a label (it names a series, a legend entry, a
-     ledger row), so it is set in the interface face. */
-  .tail {
-    font-size: 13px;
-    line-height: 20px;
-    font-weight: 500;
-    color: var(--color-ink);
-    white-space: nowrap;
-    flex: none;
-    font-variant-numeric: tabular-nums;
-  }
   .mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;

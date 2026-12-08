@@ -356,7 +356,7 @@ export function CustomProviderStep({
         id={fieldId("id")}
         label="Provider ID"
         error={errors.id}
-        hint={idEdited || !suggested ? "Lowercase letters, numbers and dashes" : "Suggested from the name. You can change it"}
+        hint={idEdited || !suggested ? "Lowercase letters, numbers and dashes" : "Suggested from the name"}
       >
         <input
           ref={setField("id")}
@@ -379,7 +379,7 @@ export function CustomProviderStep({
         />
       </FormField>
 
-      <FormField id={fieldId("url")} label="Base URL" error={errors.base_url} hint="The full API path, up to and including its version part">
+      <FormField id={fieldId("url")} label="Base URL" error={errors.base_url} hint="Include the version part">
         <input
           ref={setField("base_url")}
           id={fieldId("url")}
@@ -398,7 +398,7 @@ export function CustomProviderStep({
         />
       </FormField>
 
-      <FormField id={fieldId("key")} label="API key" error={errors.api_key} hint="Stored once. It is never shown again">
+      <FormField id={fieldId("key")} label="API key" error={errors.api_key} hint="Never shown again">
         <input
           ref={setField("api_key")}
           id={fieldId("key")}
@@ -448,7 +448,7 @@ export function CustomProviderStep({
           <FormField
             id={fieldId("models")}
             label="Model IDs"
-            hint="One per line. Leave empty to use every model the provider lists"
+            hint="One per line; empty means every model the provider lists"
           >
             <textarea
               id={fieldId("models")}

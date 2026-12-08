@@ -1274,7 +1274,7 @@ function AddAccountSheet({
             </span>
             <span className="row-main">
               <span className="row-title">Custom provider…</span>
-              <span className="row-sub">Any other OpenAI-compatible API, with its own key</span>
+              <span className="row-sub">Any OpenAI-compatible API</span>
             </span>
             <span className="chev flex flex-none" aria-hidden>
               <Glyph name="chevron" />
@@ -1800,7 +1800,6 @@ function EnvironmentsSection({
                   />
                 </div>
               </div>
-              <p className="setting-desc">Off stops this machine's requests until it is on again</p>
             </div>
             <button
               type="button"
@@ -1815,7 +1814,7 @@ function EnvironmentsSection({
             >
               <span className="row-main">
                 <span className="row-title">Re-pair</span>
-                <span className="row-sub">Mint a new key for this machine</span>
+                <span className="row-sub">New key for this machine</span>
               </span>
               <span className="chev flex flex-none" aria-hidden>
                 <Glyph name="chevron" />
@@ -2003,7 +2002,7 @@ function ConnectMachineSheet({
               className={`field w-full${error ? " field--bad" : ""}`}
             />
             <p className="text-footnote text-ink-3">
-              {wantsSlugNote ? `Enrolls as ${slug}. ` : ""}Lowercase letters a-z, numbers 0-9 and dashes
+              {wantsSlugNote ? `Enrolls as ${slug}. ` : ""}Lowercase letters, digits and dashes
             </p>
           </>
         )}
@@ -2174,8 +2173,8 @@ function ModelsSection({ res, directory }: { res: Resource<ModelsReply>; /** Rea
           <div className="row row--top">
             <span className="row-main">
               <span className="row-sub block whitespace-normal">
-                {fmtInt(catalog.length - visibleCount)} models hidden. Hidden models return errors if requested
-                {unknownHidden.length > 0 && `. ${fmtInt(unknownHidden.length)} enabled ids are not in any catalog`}
+                {fmtInt(catalog.length - visibleCount)} models hidden; they error if requested
+                {unknownHidden.length > 0 && `. ${fmtInt(unknownHidden.length)} enabled ids not in any catalog`}
               </span>
               {unknownHidden.length > 0 && (
                 <span className="block mt-3">
@@ -2381,9 +2380,9 @@ function RoutingSection({
             {saveError}
           </p>
         )}
+        {/* each strategy names what it does in its own option */}
         <Setting
           title="Strategy"
-          sub="Fill-first drains one account before using the next. Round-robin spreads every request"
           control={
             <>
               <MenuButton
@@ -2414,7 +2413,6 @@ function RoutingSection({
         />
         <Setting
           title="Keep sessions on one account"
-          sub="The same session stays on one account, so a conversation never jumps mid-thread"
           control={
             <Switch
               label="Keep sessions on one account"
@@ -2425,7 +2423,7 @@ function RoutingSection({
         />
         <Setting
           title="Failover attempts"
-          sub="How many tries one request gets before its error is returned"
+          sub="Per request, before its error is returned"
           control={
             <NumField
               value={routing.failover.max_attempts}
@@ -2436,7 +2434,7 @@ function RoutingSection({
         />
         <Setting
           title="Wait out short rate limits"
-          sub="When a provider says too many requests for this minute, hold the request and retry instead of failing your turn"
+          sub="On a 429, retry instead of failing your turn"
           control={
             <Switch
               label="Wait out short rate limits"
@@ -2458,7 +2456,7 @@ function RoutingSection({
           htmlFor="fo-cooldown"
           sub={
             isDuration(cooldown)
-              ? "How long a quota- or auth-failed account is skipped before it is tried again"
+              ? "How long a quota- or auth-failed account sits out"
               : "Use a duration like 5m, 90s or 1h"
           }
           control={
@@ -2591,7 +2589,7 @@ function FillOrderSheet({
   return (
     <Sheet title="Fill order" onClose={onClose} closeLabel="Done" label="Fill order">
       <div className="stack">
-        <p className="text-footnote text-ink-3">Drag to set which account fills first. Each move saves</p>
+        <p className="text-footnote text-ink-3">Drag to reorder; each move saves</p>
         {groups.map((g) => {
           if (g.accounts.length === 1) {
             // nothing to order here: one provider, one line, no caption
@@ -2741,7 +2739,8 @@ function Setting({
   control,
 }: {
   title: string;
-  sub: string;
+  /** Only where the name alone leaves a reading open, and then as short as it can be. */
+  sub?: string;
   /** The id of the setting's own input, so its name is that input's label. */
   htmlFor?: string;
   control: ReactNode;
@@ -2758,7 +2757,7 @@ function Setting({
         )}
         <div className="setting-ctrl">{control}</div>
       </div>
-      <p className="setting-desc">{sub}</p>
+      {sub && <p className="setting-desc">{sub}</p>}
     </div>
   );
 }
@@ -2952,8 +2951,7 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
             style={{ minHeight: 320, resize: "vertical", whiteSpace: "pre", overflowX: "auto" }}
           />
           <p className="text-caption text-ink-3 mt-3">
-            Credentials stay hidden when you edit this file. The password hash, the gateway secret and the key hashes are already
-            masks, and saving keeps the stored values
+            Credentials stay hidden when you edit this file: saving keeps the masked values
           </p>
           {error && (
             <p className="notice text-bad-ink mt-2" role="alert">

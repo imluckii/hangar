@@ -51,12 +51,6 @@
     font-weight: 500;
     color: var(--color-ink);
   }
-  .auth-note {
-    font-size: 13px;
-    line-height: 20px;
-    color: var(--color-ink-2);
-    margin-top: -8px;
-  }
   .auth-fields {
     display: flex;
     flex-direction: column;

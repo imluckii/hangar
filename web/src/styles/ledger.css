@@ -255,13 +255,9 @@
   .feed-cols > .feed-account {
     overflow-wrap: anywhere;
   }
-  .feed-cols > .feed-model .tail {
-    color: var(--color-ink);
-  }
-  /* the wide board's second name is the full id, after the tail code */
-  .feed-cols > .feed-model > span[title] {
-    color: var(--color-ink-2);
-    font-size: 12px;
+  /* the wide board's one name for a model is its id, in the bright ink */
+  .feed-cols > .feed-model > .text-ink {
+    font-weight: 500;
   }
 
   /* A request that did not answer cleanly has its details behind a real

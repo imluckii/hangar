@@ -5,7 +5,6 @@ import { EASE_IN, EASE_OUT, FAST_MS, BASE_MS, canAnimate, cancelScripts, current
 import { RETAINED_DAYS, daysAgo, spanDays } from "../lib/calendar";
 import {
   RANGES,
-  isAll,
   presetRange,
   rangeLabel,
   resolveWindow,
@@ -72,7 +71,8 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
   const win = resolveWindow(range, now);
   const applied = presentation?.applied ?? range;
   const days = windowDays(presentation?.window ?? resolveWindow(applied, now), " → ");
-  const summary = isAll(applied) ? `${days} · kept 30 days` : days;
+  // for All time the row's own note says how long the store keeps
+  const summary = days;
   // the calendar opens on the live window, whatever kind of range that is
   const seed =
     range.kind === "custom"
@@ -409,9 +409,9 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
                       <Glyph name="check" />
                     </span>
                     <span className="range-name min-w-0 flex-1 truncate">Custom range</span>
-                    <span className="mi-note shrink-0">
-                      {range.kind === "custom" ? `${spanDays(range.from, range.to)} days` : "pick dates"}
-                    </span>
+                    {range.kind === "custom" && (
+                      <span className="mi-note shrink-0">{spanDays(range.from, range.to)} days</span>
+                    )}
                     <span className="range-go" aria-hidden>
                       <Glyph name="chevron" />
                     </span>

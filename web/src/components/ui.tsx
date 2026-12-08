@@ -117,15 +117,6 @@ export function Dot({ color, className = "" }: { color: string; className?: stri
 
 /* ---------- type helpers ---------- */
 
-/**
- * A model's tail code, the id compressed to its distinctive part
- * (gpt-6.1-sol -> 6.1 SOL). It is what a chart series or a ledger row calls
- * a model by when the full id does not fit; a plain label, never a pill.
- */
-export function TailCode({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <code className={`tail ${className}`}>{children}</code>;
-}
-
 /* ---------- grouped list primitives ---------- */
 
 /** One figure: a quiet label, the number, and a line saying what it compares to. */

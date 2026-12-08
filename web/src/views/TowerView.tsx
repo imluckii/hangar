@@ -3,8 +3,8 @@ import { MotionNumber, wholeNumber } from "../components/MotionNumber";
 import { api } from "../api/client";
 import type { Account } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
-import { providerColor, providerLabel, tailCode } from "../lib/palette";
-import { Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton, TailCode } from "../components/ui";
+import { providerColor, providerLabel } from "../lib/palette";
+import { Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton } from "../components/ui";
 import { displayAccountName, displayKeyName } from "../lib/identity";
 import { useScrollFade } from "../useScrollFade";
 import { useOverlayInterval } from "../charts/overlay";
@@ -726,9 +726,9 @@ function rowClock(e: LiveEvent): string {
 }
 
 /** One request: a single ledger line when the card is wide, three lines when
- *  it is not. The model is called by its tail code after its provider's dot
- *  (by its whole name on a phone's first line); the account that served it
- *  and the key it came in on are named. A plain answer (a 2xx) is plain
+ *  it is not. The model is its id, once, in either layout (an id carries
+ *  its own family); the account that served it and the key it came in on
+ *  are named. A plain answer (a 2xx) is plain
  *  text; anything else is a pill, and a request that did not answer cleanly
  *  has its details behind a real button. */
 const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
@@ -815,13 +815,9 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
       {/* wide: the ledger line */}
       <div role="row" className="feed-grid feed-cols w-full text-footnote tnum">
         <span role="cell" className="feed-time">{rowClock(e)}</span>
-        <span role="cell" className="feed-model min-w-0 flex items-center gap-2">
-          <TailCode>
-            <span className="text-ink">{tailCode(e.model)}</span>
-          </TailCode>
-          <span className="text-ink-2 min-w-0" title={e.model}>
-            {e.model}
-          </span>
+        {/* the id once: a second name for it (the tail code) only repeated what the id says */}
+        <span role="cell" className="feed-model min-w-0 flex items-center">
+          <span className="text-ink min-w-0">{e.model}</span>
           <span className="sr-only">{provider}</span>
         </span>
         {/* a name is never cut: it wraps inside its column */}
@@ -947,7 +943,7 @@ function FailureFacts({ e, account, env }: { e: LiveEvent; account: string; env:
         {e.usage_state !== "not_applicable" && (
           <>
             <dt>Tokens</dt>
-            <dd>{tokens === null ? (e.usage_state === "unknown" ? "Not reported by the provider" : "None recorded") : `${fmtInt(tokens)} tokens`}</dd>
+            <dd>{tokens === null ? (e.usage_state === "unknown" ? "Not reported by the provider" : "None recorded") : fmtInt(tokens)}</dd>
           </>
         )}
         {requestId && (

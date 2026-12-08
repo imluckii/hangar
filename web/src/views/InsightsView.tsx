@@ -489,10 +489,8 @@ export default function InsightsView({
       <section className="ins-sec" aria-labelledby={streamId}>
         {head(streamId, "Streaming quality", trafficState(sS))}
         {outage ? null : (
-          <p className="ins-gloss">
-            Rows are ranked by the share of replies that stalled. A stall is a pause over 2 seconds. The longest pause is
-            the 95th percentile: at most 1 reply in 20 paused longer. Output speed is tokens generated per second.
-          </p>
+          /* the two terms a newcomer needs defined, in one line; the ranking is the order of the rows, and the speed carries its unit */
+          <p className="ins-gloss">A stall is a pause over 2 seconds. Longest pause is the 95th percentile.</p>
         )}
         {outage ? null : sS.data && ranking ? (
           <>
@@ -512,9 +510,7 @@ export default function InsightsView({
       <section className="ins-sec" aria-labelledby={toolsId}>
         {head(toolsId, "Tool usage", trafficState(tS))}
         {outage ? null : (
-          <p className="ins-gloss">
-            Calls count every use of a tool. Requests count the replies that used the tool at least once.
-          </p>
+          <p className="ins-gloss">Every call counts; a request counts once.</p>
         )}
         {outage ? null : tS.data && board ? (
           <>

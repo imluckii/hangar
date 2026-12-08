@@ -447,15 +447,11 @@ export default function App() {
   }
   if (gate === "firstrun") {
     return (
-      <Suspense fallback={null}><LoginView
-        mode="set"
-        onSuccess={onAuthed}
-        note="First run: set the admin password to finish setup"
-      /></Suspense>
+      <Suspense fallback={null}><LoginView mode="set" onSuccess={onAuthed} /></Suspense>
     );
   }
   if (gate === "password") {
-    return <Suspense fallback={null}><LoginView onSuccess={onAuthed} note="This instance uses password auth. Sign in to continue" /></Suspense>;
+    return <Suspense fallback={null}><LoginView onSuccess={onAuthed} /></Suspense>;
   }
   if (gate === "gateway") {
     return (

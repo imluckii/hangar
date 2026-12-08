@@ -1144,9 +1144,9 @@ const Body = memo(function Body({
   for (const line of speedLines) marksNamed.set(line.label, (marksNamed.get(line.label) ?? 0) + 1);
   const speedLabel = (line: { key: string; label: string }): string => (marksNamed.get(line.label) === 1 ? line.label : line.key);
 
-  /** The Reliability chart's title: the metric's one name, and what it is
-   *  drawn per (BOTH-05). */
-  const speedTitle = `${METRIC_LABELS[speedMetric]} by model`;
+  /** The Reliability chart's title says what is drawn per; the metric's
+   *  one name (BOTH-05) is the pressed option beside it, said once. */
+  const speedTitle = "By model";
   const today = summary?.today;
   /** What the model rows measured over the range: the samples the chart's
    *  definition line counts. */
@@ -1309,7 +1309,7 @@ const Body = memo(function Body({
           </button>
         )}
         {showRevokedKeys && revokedKeys.map((r) => <KeyRow key={r.group || "unknown"} row={r} top={keyTop} revoked />)}
-        <p className="list-foot list-foot--line">Revoke and enable live in Settings. This list reads traffic only</p>
+        <p className="list-foot list-foot--line">Read-only. Revoke and enable live in Settings</p>
       </div>
     );
   }
