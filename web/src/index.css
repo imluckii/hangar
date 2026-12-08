@@ -32,8 +32,10 @@
      it (a bar, never a blob); a state is a round lamp. Bar = provider,
      dot = state, everywhere.
    - Type: Funnel Sans, drawn for dashboards, with tabular numerals on
-     every figure; Spline Sans Mono only for machine strings (ids, hashes,
-     the config file, a command).
+     every figure; Spline Sans Mono for the small figures a chart or a
+     ledger sets (an axis tick, a legend's value, a percent, a status code)
+     and for machine strings (ids, hashes, the config file, a command).
+     The large figures stay in Funnel Sans.
    - Bars are the unit: micro-bars under a figure, stacked bars in a chart,
      horizontal bars in a board, a meter for a quota. One shape grammar.
    */
@@ -102,21 +104,24 @@
   --color-series-teal: #3fbfb2;
   --color-series-slate: #7d94a6;
 
-  /* the type scale */
+  /* the type scale: nine steps, and nothing set between them. Tracking is
+     0 at every one of them (tight tracking is for display text from 40px) */
   --text-tick: 0.6875rem; /* 11: the rail's labels, nothing that is read */
-  --text-tick--line-height: 0.875rem; /* 14 */
+  --text-tick--line-height: 0.75rem; /* 12 */
   --text-caption: 0.75rem; /* 12: labels, captions, legends, axis */
   --text-caption--line-height: 1rem; /* 16 */
-  --text-footnote: 0.8125rem; /* 13 */
-  --text-footnote--line-height: 1.25rem; /* 20 */
   --text-body: 0.8125rem; /* 13: body, rows, buttons, card titles */
   --text-body--line-height: 1.25rem; /* 20 */
-  --text-lead: 0.9375rem; /* 15: a section's title, a sheet's title */
+  --text-footnote: 0.8125rem; /* the same 13px step under its first name: the release suite reads a status line by this class */
+  --text-footnote--line-height: 1.25rem; /* 20 */
+  --text-lead: 0.9375rem; /* 15: a section's title, a sheet's title, a reading's findings */
   --text-lead--line-height: 1.25rem; /* 20 */
-  --text-title: 1rem; /* 16 */
-  --text-title--line-height: 1.5rem; /* 24 */
   --text-display: 1.125rem; /* 18: a view's title */
   --text-display--line-height: 1.5rem; /* 24 */
+  --text-figure: 1.25rem; /* 20: a figure inside a section */
+  --text-figure--line-height: 1.5rem; /* 24 */
+  --text-code: 1.5rem; /* 24: the sign-in code, in the mono face */
+  --text-code--line-height: 2rem; /* 32 */
   --text-kpi: 1.75rem; /* 28: a figure */
   --text-kpi--line-height: 2rem; /* 32 */
   --text-hero: 2.25rem; /* 36: the lead figure */
@@ -129,10 +134,12 @@
   --radius-tag: 3px;
   --radius-pill: 999px;
 
-  /* one curve for everything */
+  /* one curve for everything (lib/motion.ts scripts with the same one), and
+     four durations: feedback, what opens, what changes, an entrance */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --motion-fast: 140ms;
   --motion-base: 200ms;
+  --motion-data: 300ms;
   --motion-slow: 420ms;
 }
 

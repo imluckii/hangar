@@ -56,7 +56,7 @@ export default function LoginView({
     <div className="auth">
       <form onSubmit={submit} className="auth-body" noValidate>
         <div className="auth-brand">
-          <Brand size={30} />
+          <Brand size={28} />
         </div>
         <div className="card auth-panel">
           <h1 className="auth-title">{setting ? "Set the admin password" : "Sign in"}</h1>

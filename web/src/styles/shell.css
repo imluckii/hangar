@@ -42,7 +42,8 @@
       align-items: center;
       gap: 2px;
       height: 100dvh;
-      padding: 10px 0 calc(12px + env(safe-area-inset-bottom, 0px));
+      /* 6 is what centers the 44px brand on the 56px bar beside it */
+      padding: 6px 0 calc(12px + env(safe-area-inset-bottom, 0px));
       z-index: 41;
     }
   }
@@ -51,7 +52,7 @@
     place-items: center;
     width: 44px;
     height: 44px;
-    margin-bottom: 6px;
+    margin-bottom: 8px;
     border-radius: var(--radius-ctrl);
     color: var(--color-ink);
     flex: none;
@@ -68,7 +69,6 @@
     font-size: 15px;
     line-height: 20px;
     font-weight: 600;
-    letter-spacing: -0.01em;
     color: var(--color-ink);
   }
   .rail-group {
@@ -135,7 +135,7 @@
     top: 50%;
     translate: 0 -50%;
     width: 2px;
-    height: 18px;
+    height: 20px;
     border-radius: 1px;
     background: var(--color-ink);
   }
@@ -154,24 +154,24 @@
     display: inline-flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 6px;
+    gap: 8px;
     min-width: 0;
     font-size: 12px;
     line-height: 16px;
     color: var(--color-ink-3);
     white-space: nowrap;
   }
+  /* one lamp, one size: the 8px dot every state wears */
   .live-lamp .dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 3px;
+    width: 8px;
+    height: 8px;
   }
   .live-lamp--rail {
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
     max-width: 60px;
     font-size: 11px;
-    line-height: 13px;
+    line-height: 12px;
     font-weight: 500;
     text-align: center;
     white-space: normal;
@@ -219,7 +219,6 @@
     font-size: 15px;
     line-height: 20px;
     font-weight: 500;
-    letter-spacing: -0.005em;
     color: var(--color-ink);
     white-space: nowrap;
   }
@@ -257,7 +256,7 @@
     right: 0;
     bottom: 0;
     z-index: 40;
-    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px));
     background: var(--color-page);
     box-shadow: inset 0 1px 0 var(--color-line-2);
   }
@@ -279,9 +278,9 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
+    gap: 4px;
     min-width: 0;
-    height: 50px;
+    height: 48px;
     border-radius: 8px;
     color: var(--color-ink-3);
     transition: color var(--motion-fast) var(--ease-out);
@@ -317,11 +316,11 @@
   .strip {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     min-height: 40px;
     padding: 8px 16px;
     background: rgb(240 185 75 / 0.06);
-    box-shadow: inset 0 -1px 0 rgb(240 185 75 / 0.16);
+    box-shadow: inset 0 -1px 0 var(--color-line-2);
     font-size: 13px;
     line-height: 20px;
     color: var(--color-ink-2);
@@ -338,7 +337,7 @@
     flex: none;
     margin-left: auto;
     min-height: 28px;
-    padding: 0 10px;
+    padding: 0 12px;
     border-radius: var(--radius-ctrl);
     font-size: 13px;
     line-height: 20px;

@@ -15,9 +15,10 @@
   .view-host[data-entrance="fast"] {
     --entrance-speed: 0.6;
   }
+  /* the band: each cell settles in with the bars it holds, a step apart */
   .view-host[data-entrance] .kpi-grid > .kpi:not(.sk) {
-    animation: kpi-in calc(380ms * var(--entrance-speed)) var(--ease-out)
-      calc(var(--order, 0) * 30ms * var(--entrance-speed)) backwards;
+    animation: kpi-in calc(var(--motion-slow) * var(--entrance-speed)) var(--ease-out)
+      calc(var(--order, 0) * 40ms * var(--entrance-speed)) backwards;
   }
   .kpi-grid > :nth-child(2) {
     --order: 1;
@@ -31,21 +32,17 @@
   .kpi-grid > :nth-child(5) {
     --order: 4;
   }
-  .view-host[data-entrance] .kpi-spark > svg {
-    animation: spark-draw calc(560ms * var(--entrance-speed)) var(--ease-out)
-      calc(var(--order, 0) * 36ms * var(--entrance-speed)) backwards;
-  }
   /* The chart panel itself does not fade in: its skeleton is on the page
      from the first paint, and what reveals is the bars rising out of it. */
-  /* the board's first strips arrive together, a step apart (its one
-     entrance; App.tsx retires it after the first showing) */
+  /* the board's first rows arrive together, the first six a step apart (its
+     one entrance; App.tsx retires it after the first showing) */
   .view-host[data-entrance] .ledger-row:nth-child(-n+13):not([data-fresh]) {
-    animation: list-in calc(280ms * var(--entrance-speed)) var(--ease-out) backwards;
-    animation-delay: calc((sibling-index() - 2) * 16ms * var(--entrance-speed));
+    animation: list-in calc(var(--motion-data) * var(--entrance-speed)) var(--ease-out) backwards;
+    animation-delay: calc(min(sibling-index(), 6) * 40ms * var(--entrance-speed));
   }
   .view-host[data-entrance] .ins-rows > li {
-    animation: list-in calc(280ms * var(--entrance-speed)) var(--ease-out) backwards;
-    animation-delay: calc(sibling-index() * 16ms * var(--entrance-speed));
+    animation: list-in calc(var(--motion-data) * var(--entrance-speed)) var(--ease-out) backwards;
+    animation-delay: calc(min(sibling-index(), 6) * 40ms * var(--entrance-speed));
   }
 
   /* the lamp on the live feed breathes while the feed is connected */
@@ -66,16 +63,16 @@
     transition: opacity var(--motion-fast) var(--ease-out);
   }
   .chart-cursor {
-    transition: transform 120ms var(--spring-soft, var(--ease-out));
+    transition: transform var(--motion-fast) var(--ease-out);
   }
   .chart-tip {
     left: 0;
-    transition: transform 180ms var(--spring-soft, var(--ease-out));
+    transition: transform var(--motion-base) var(--ease-out);
   }
   .chart-cursor-dot {
     transform-box: fill-box;
     transform-origin: center;
-    animation: cursor-dot 140ms var(--spring-snappy, var(--ease-out)) backwards;
+    animation: cursor-dot var(--motion-fast) var(--ease-out) backwards;
   }
 }
 
@@ -84,22 +81,23 @@
 .chart-draw {
   transform-box: fill-box;
   transform-origin: 50% 100%;
-  animation: bar-rise calc(620ms * var(--entrance-speed, 0.6)) var(--ease-out)
+  animation: bar-rise calc(var(--motion-slow) * var(--entrance-speed, 0.6)) var(--ease-out)
     calc(var(--i, 0) * 9ms * var(--entrance-speed, 0.6)) backwards;
 }
 .plot-grid--draw {
-  animation: chart-fade 300ms var(--ease-out) backwards;
+  animation: chart-fade var(--motion-data) var(--ease-out) backwards;
 }
 .plot-labels--draw {
   /* in place while the bars are still finishing their last tenth */
-  animation: chart-fade 200ms var(--ease-out) calc(360ms * var(--entrance-speed, 0.6)) backwards;
+  animation: chart-fade var(--motion-base) var(--ease-out)
+    calc((var(--motion-slow) - var(--motion-base)) * var(--entrance-speed, 0.6)) backwards;
 }
 /* One chart layer (a line, a bar group) arriving into a chart that is
    already on screen: a Provider → Model toggle swaps the set of layers,
    and the new ones rise into place. Like the entrances above it plays once
    per element and App.tsx retires it. */
 .chart-layer {
-  animation: layer-in 260ms var(--ease-out) backwards;
+  animation: layer-in var(--motion-data) var(--ease-out) backwards;
 }
 
 @keyframes chrome-line {

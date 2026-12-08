@@ -25,7 +25,7 @@
     overflow-x: auto;
     scrollbar-width: none;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     min-width: 0;
   }
   .live-filters::-webkit-scrollbar {
@@ -37,7 +37,7 @@
   }
   .live-filters .menu-btn {
     max-width: 100%;
-    padding: 0 8px 0 10px;
+    padding: 0 8px 0 12px;
     gap: 4px;
     white-space: nowrap;
     text-align: left;
@@ -118,7 +118,7 @@
     top: var(--chrome-h);
     z-index: 2;
     min-height: 36px;
-    padding: 10px var(--pad) 8px;
+    padding: 8px var(--pad);
     background: var(--color-card);
     border-bottom: 1px solid var(--color-line);
     font-size: 12px;
@@ -157,7 +157,7 @@
   .ledger-sep {
     justify-content: flex-start;
     min-height: 28px;
-    padding-top: 6px;
+    padding-top: 8px;
     padding-bottom: 4px;
     font-size: 12px;
     line-height: 16px;
@@ -214,13 +214,13 @@
     /* the status, then how many attempts it took */
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
   }
   .feed-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0 10px;
+    gap: 0 8px;
     margin-top: 2px;
     min-width: 0;
     font-size: 12px;
@@ -233,15 +233,7 @@
     min-width: 0;
   }
   .row.ledger-row .feed-compact {
-    padding: 6px 0;
-  }
-  @media (max-width: 399px) {
-    .row.ledger-row {
-      padding-inline: 12px 12px 12px 14px;
-    }
-    .feed-meta {
-      gap: 0 8px;
-    }
+    padding: 8px 0;
   }
   /* the wide board's figures sit over their heads, on the right */
   .feed-cols > .feed-num,
@@ -281,10 +273,10 @@
     display: inline-flex;
     align-items: center;
     align-self: flex-start;
-    gap: 6px;
+    gap: 8px;
     min-height: 32px;
     margin: 0 0 0 -8px;
-    padding: 0 8px 0 6px;
+    padding: 0 8px 0 4px;
     border-radius: var(--radius-ctrl);
     font-size: 13px;
     line-height: 20px;
@@ -329,7 +321,7 @@
     width: 100%;
     min-width: 0;
     margin: 2px 0 8px;
-    padding: 12px 14px;
+    padding: 12px 16px;
     border-radius: var(--radius-ctrl);
     background: var(--color-well);
     box-shadow: inset 0 0 0 1px var(--color-line);
@@ -352,7 +344,7 @@
   }
   .ledger-reason > svg {
     flex: none;
-    margin-top: 3px;
+    margin-top: 2px;
   }
   .ledger-facts--warn .ledger-reason > svg {
     color: var(--color-warn);
@@ -368,11 +360,11 @@
   .ledger-facts-list {
     display: grid;
     grid-template-columns: max-content minmax(0, 1fr);
-    column-gap: 14px;
-    row-gap: 2px;
+    column-gap: 16px;
+    row-gap: 4px;
     margin: 0;
     font-size: 12px;
-    line-height: 18px;
+    line-height: 16px;
     font-variant-numeric: tabular-nums;
   }
   .ledger-facts-list > dt {
@@ -388,7 +380,7 @@
   @container (width >= 920px) {
     .ledger-facts-list {
       grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
-      column-gap: 14px;
+      column-gap: 16px;
     }
   }
   /* the request ID: a literal identifier, in the mono face, with the one
@@ -402,7 +394,7 @@
   .ledger-id-text {
     font-family: var(--font-mono);
     font-size: 12px;
-    line-height: 18px;
+    line-height: 16px;
     color: var(--color-ink);
     overflow-wrap: anywhere;
     /* the whole ID in one long-press or double-click */
@@ -412,7 +404,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    min-height: 26px;
+    min-height: 28px;
     padding: 0 8px;
     border-radius: var(--radius-ctrl);
     background: var(--color-raised);

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 import { Sparkline } from "../charts/Sparkline";
 import { useNarrow } from "../useNarrow";
-import { EASE_IN, EASE_OUT, SNAPPY, batchLayout, canAnimate, cancelScripts, currentPose, currentTranslateY, openPopover, reducedMotion, staggerItems, useFlipPosition, useSelectionThumb } from "../lib/motion";
+import { EASE_IN, EASE_OUT, FAST_MS, BASE_MS, DATA_MS, batchLayout, canAnimate, cancelScripts, currentPose, currentTranslateY, openPopover, reducedMotion, staggerItems, useFlipPosition, useSelectionThumb } from "../lib/motion";
 
 /*
    One glyph vocabulary on a 24 grid, rounded caps, inherited color. Every
@@ -72,7 +72,7 @@ export function Glyph({ name, size = 16, strokeWidth = 1.5 }: { name: IconName; 
  * slats, the lower one lit. Flat, two inks, no tile. The door light is the
  * one brand hue the shell ever wears.
  */
-export function BrandMark({ size = 22 }: { size?: number }) {
+export function BrandMark({ size = 24 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}
       strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
@@ -85,7 +85,7 @@ export function BrandMark({ size = 22 }: { size?: number }) {
 }
 
 /** The lockup: the mark and the wordmark. */
-export function Brand({ size = 22 }: { size?: number }) {
+export function Brand({ size = 24 }: { size?: number }) {
   return (
     <span className="brand">
       <BrandMark size={size} />
@@ -336,7 +336,7 @@ export function Fold({
       entrance.current = fold.animate([
         { clipPath: current ?? `inset(0 0 ${Math.max(0, after - before)}px 0)` },
         { clipPath: "inset(0)" },
-      ], { duration: 280, easing: SNAPPY });
+      ], { duration: BASE_MS, easing: EASE_OUT });
     };
   }), [open, fullH, peekH]);
 
@@ -556,10 +556,10 @@ export function KpiCard({
 }: {
   label: string;
   figure: ReactNode;
-  /** The change against the previous equal window: the share on show, what
-   *  it compares against as the tooltip. Absent when there is nothing real
-   *  to compare with. */
-  delta?: { pct: number; text: string } | null;
+  /** The change against the previous equal window: the share on show with
+   *  the few words that say what it compares against (`vs`), the whole of
+   *  it as the tooltip. Absent when there is nothing real to compare with. */
+  delta?: { pct: number; text: string; vs?: string } | null;
   /** Quiet facts under the figure, in the muted ink. */
   caption?: ReactNode;
   /** The metric's own series over the range; a card without it has no
@@ -624,7 +624,7 @@ function KpiReady({
 }: {
   label: string;
   figure: ReactNode;
-  delta?: { pct: number; text: string } | null;
+  delta?: { pct: number; text: string; vs?: string } | null;
   caption?: ReactNode;
   series?: (number | null)[];
   partial: number;
@@ -643,11 +643,14 @@ function KpiReady({
           {delta && (
             <span className="kpi-delta" title={delta.text}>
               {delta.pct > 0 ? (
-                <Glyph name="arrowUpRight" size={14} strokeWidth={2} />
+                <Glyph name="arrowUpRight" />
               ) : delta.pct < 0 ? (
-                <Glyph name="arrowDownRight" size={14} strokeWidth={2} />
+                <Glyph name="arrowDownRight" />
               ) : null}
               {Math.abs(delta.pct)}%
+              {/* said on show wherever the cell has the room (a desk's, a
+                  tablet's); a phone keeps it in the tooltip */}
+              {delta.vs && <span className="kpi-delta-vs"> vs {delta.vs}</span>}
             </span>
           )}
         </div>
@@ -905,7 +908,7 @@ export function MenuButton({
     const { transform: pose } = currentPose(card);
     cancelScripts(card);
     const anim = card.animate([{ transform: pose }, { transform: "translateY(5px) scale(.96)" }], {
-      duration: 140,
+      duration: FAST_MS,
       easing: EASE_IN,
       fill: "forwards",
     });
@@ -938,7 +941,7 @@ export function MenuButton({
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([{ transform: pose }, { transform: "none" }], { duration: 260, easing: SNAPPY });
+      card.animate([{ transform: pose }, { transform: "none" }], { duration: BASE_MS, easing: EASE_OUT });
     }
     // turned around from the keyboard (Escape, then Enter at once): the
     // focus goes back in with the card, where a fresh opening puts it
@@ -1201,7 +1204,7 @@ export function KebabMenu({ label, children }: { label: string; children: ReactN
     const { transform: pose } = currentPose(card);
     cancelScripts(card);
     const anim = card.animate([{ transform: pose }, { transform: "translateY(5px) scale(.96)" }], {
-      duration: 140,
+      duration: FAST_MS,
       easing: EASE_IN,
       fill: "forwards",
     });
@@ -1229,7 +1232,7 @@ export function KebabMenu({ label, children }: { label: string; children: ReactN
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([{ transform: pose }, { transform: "none" }], { duration: 260, easing: SNAPPY });
+      card.animate([{ transform: pose }, { transform: "none" }], { duration: BASE_MS, easing: EASE_OUT });
     }
   };
 
@@ -1449,7 +1452,7 @@ function followHeight(panel: HTMLElement): () => void {
     if (reducedMotion() || !canAnimate(panel) || !next) return;
     startScale = from / next;
     flight = panel.animate([{ transform: `scaleY(${startScale})` }, { transform: "scaleY(1)" }], {
-      duration: 280, easing: SNAPPY, composite: "add",
+      duration: BASE_MS, easing: EASE_OUT, composite: "add",
     });
   });
   observer.observe(panel);
@@ -1738,7 +1741,7 @@ export function Sheet({
       if (backdrop) backdrop.style.opacity = "";
       return;
     }
-    const back = panel.animate([{ transform: `translateY(${d.dy}px)` }, { transform: "none" }], { duration: 320, easing: SNAPPY });
+    const back = panel.animate([{ transform: `translateY(${d.dy}px)` }, { transform: "none" }], { duration: DATA_MS, easing: EASE_OUT });
     returning.current = back;
     back.onfinish = () => {
       panel.style.transform = "";
@@ -1746,7 +1749,7 @@ export function Sheet({
     };
     if (backdrop) {
       const from = getComputedStyle(backdrop).opacity;
-      const b = backdrop.animate([{ opacity: from }, { opacity: 1 }], { duration: 320, easing: SNAPPY });
+      const b = backdrop.animate([{ opacity: from }, { opacity: 1 }], { duration: DATA_MS, easing: EASE_OUT });
       b.onfinish = () => {
         backdrop.style.opacity = "";
       };
@@ -1769,14 +1772,14 @@ export function Sheet({
     const anim = desktop
       ? panel.animate(
           [{ transform: "translateY(8px) scale(.96)" }, { transform: "none" }],
-          { duration: 260, easing: SNAPPY },
+          { duration: BASE_MS, easing: EASE_OUT },
         )
       : panel.animate(
           [{ transform: "translateY(100%)" }, { transform: "none" }],
-          { duration: 300, easing: SNAPPY },
+          { duration: DATA_MS, easing: EASE_OUT },
         );
     staggerItems(panel, ".range-option, .row-btn, .sheet-body > .field");
-    const fade = canAnimate(backdrop) ? backdrop.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: EASE }) : null;
+    const fade = canAnimate(backdrop) ? backdrop.animate([{ opacity: 0 }, { opacity: 1 }], { duration: BASE_MS, easing: EASE }) : null;
     const fail = setTimeout(() => {
       anim.cancel();
       fade?.cancel();
@@ -1958,7 +1961,7 @@ export function SearchField({
       />
       {value !== "" && (
         <button type="button" aria-label="Clear search" onClick={() => onChange("")} className="search-clear">
-          <Glyph name="close" size={12} strokeWidth={2} />
+          <Glyph name="close" />
         </button>
       )}
     </div>

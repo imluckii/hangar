@@ -107,7 +107,19 @@ external requests.
 
 The direction is written at the top of `src/index.css`: night ops. A
 control room after dark: a graphite shell, white type, and light only where
-it means something.
+it means something. In the five lines a redlines pass reads:
+
+- Product: the control panel for a pool of AI provider accounts, for the one
+  person who runs it: where the tokens went, how each account's quota stands,
+  and every request as it lands.
+- Character: night-shift, exact, unflappable.
+- World: a control room after dark, with its instruments and lamps, its strip
+  board, and a hangar with its door light on.
+- Moments: the main chart (a span of tokens as stacked provider columns, the
+  bucket still filling drawn as an outline) and the figure band (each figure
+  with its own series as micro-bars); on Live, the board itself.
+- Signature: the mark, a short vertical bar in a provider's hue on the leading
+  edge of everything that is its provider's; a round lamp for a state.
 
 - Four surface steps, each deliberate: `page`, `card` (a panel: one step up,
   a lit top edge, no outline), `float` (what covers the page: menus, sheets,
@@ -126,9 +138,11 @@ it means something.
   come from one table (`src/lib/palette.ts`) shared by charts, marks, rows
   and legends.
 - Type: Funnel Sans (drawn for dashboards; tabular numerals on every
-  figure) for everything that is read; Spline Sans Mono only for machine
-  strings (ids, hashes, the config file, a command). Sentence case
-  throughout, no caps, no mono labels.
+  figure) for everything that is read; Spline Sans Mono for the small figures
+  a chart or a ledger sets (an axis tick, a legend's value, a percent, a
+  status code) and for machine strings (ids, hashes, the config file, a
+  command). Sentence case throughout, no caps, no mono labels. Nine steps
+  and nothing set between them (`--text-tick` to `--text-hero`), tracking 0.
 - Bars are the unit: micro-bars under a figure, stacked bars in the main
   chart, horizontal bars in a board, a meter for a quota. The chart's axes
   are a ruler (a vertical rule, ticks, a whisper of a line per level); the
@@ -147,8 +161,8 @@ Loading states are the shape of what arrives at the height it will have
 (`src/components/Boot.tsx` and the skeleton rules): a figure cell shows a
 label and a figure block, a list its rows, a chart a ghost of its plot, so
 nothing moves when the read lands. One reveal per page load, and it is the
-page's own: the figures settle in, their bars rise, the chart's bars rise
-out of the baseline. Nothing else moves uninvited (no scroll reveals, no
+page's own: the figure cells settle in with the bars they hold, and the
+chart's bars rise out of the baseline. Nothing else moves uninvited (no scroll reveals, no
 hover lifts). What does move answers a change: figures count, bars morph,
 legend chips and list rows FLIP, a fold opens in place, a banner rises and
 the content under it follows, a sheet or a menu opens from its trigger and
@@ -156,12 +170,23 @@ closes the same way.
 
 Layouts read the width they have, not the viewport: each view is a CSS
 container. The shell switches at 768px; the twelve-column rows (`duo`,
-`span-3` to `span-12`) at a view 880px wide; the figure band at 984px (five
-in a row) and 636px (a hero row over four); Insights' aligned columns at
-760px. Under a coarse pointer every control is a 44px target; a sheet is a
+`span-3` to `span-12`) at a view 880px wide; the figure band at 1164px
+(five in a row) and 760px (a hero row over four), so a cell is never narrower
+than its caption says in two lines; Insights' aligned columns at 760px. Under a coarse pointer every control is a 44px target; a sheet is a
 bottom sheet on a phone and a dialog on a desk. Error states offer a retry;
 closed live feeds offer reconnect. Numeric fields keep typed text until blur
 or Enter.
+
+Craft rules the last pass left behind, which `scripts/design-audit.py` and
+the suites hold: every padding, gap and fixed size on a 4px grid (a 2px step
+only inside a small control, and the odd value that exactly centers one
+thing); one icon size (16, and 18 in the rail and the dock) at one stroke
+(1.5), except the two glyphs that are dots; one easing curve and four
+durations (`--motion-fast`, `--motion-base`, `--motion-data`, `--motion-slow`,
+the same four in `src/lib/motion.ts`: nothing springs or overshoots); a tone
+lives on a leading edge and its glyph, never on a ring; a control that
+inverts its label and its surface (the primary button, an end of a range)
+flips and never cross-fades, which passes through grey on grey.
 
 Lineage: the panel before this one ran the Cloudflare-analytics language
 (true near-black, one blue accent, Inter, five KPI cards); its design lead's

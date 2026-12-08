@@ -144,6 +144,19 @@ export function periodName(range: Range, now: Date): string {
   return `the previous ${Math.max(1, Math.round(span / 86400_000))} days`;
 }
 
+/** The period a delta's share compares against, in the words that fit
+ *  beside a figure ("last week"). The tooltip keeps `periodName`'s whole
+ *  sentence; this is what stays on show. */
+export function periodShort(range: Range, now: Date): string {
+  if (range.kind === "preset") {
+    if (range.id === "today") return "yesterday";
+    if (range.id === "week") return "last week";
+    if (range.id === "month") return "last month";
+    return "";
+  }
+  return periodName(range, now).replace(/^the /, "");
+}
+
 export interface Window {
   from: Date;
   to: Date;

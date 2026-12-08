@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { EASE_IN, SNAPPY, canAnimate, cancelScripts, currentPose, openPopover, reducedMotion } from "../lib/motion";
+import { EASE_IN, EASE_OUT, FAST_MS, BASE_MS, canAnimate, cancelScripts, currentPose, openPopover, reducedMotion } from "../lib/motion";
 import { RETAINED_DAYS, daysAgo, spanDays } from "../lib/calendar";
 import {
   RANGES,
@@ -106,7 +106,7 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
     const { transform: pose } = currentPose(card);
     cancelScripts(card);
     const anim = card.animate([{ transform: pose }, { transform: "translateY(5px) scale(.96)" }], {
-      duration: 140,
+      duration: FAST_MS,
       easing: EASE_IN,
       fill: "forwards",
     });
@@ -134,7 +134,7 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
     card.inert = false;
     card.removeAttribute("aria-hidden");
     if (canAnimate(card)) {
-      card.animate([{ transform: pose }, { transform: "none" }], { duration: 260, easing: SNAPPY });
+      card.animate([{ transform: pose }, { transform: "none" }], { duration: BASE_MS, easing: EASE_OUT });
     }
   };
 
@@ -353,7 +353,7 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
                   <span className="range-title">Custom range</span>
                   <button type="button" className="range-back" onClick={showPresets}>
                     <span className="rcal-caret rcal-caret--prev">
-                      <Glyph name="chevron" size={13} />
+                      <Glyph name="chevron" />
                     </span>
                     Back
                   </button>
@@ -413,7 +413,7 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
                       {range.kind === "custom" ? `${spanDays(range.from, range.to)} days` : "pick dates"}
                     </span>
                     <span className="range-go" aria-hidden>
-                      <Glyph name="chevron" size={14} />
+                      <Glyph name="chevron" />
                     </span>
                   </button>
                 </div>

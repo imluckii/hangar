@@ -36,13 +36,15 @@ export function fmtPct(part: number, whole: number, digits = 1): string {
 
 /** A measured rate — burn per hour, tokens per second — with only the
  *  decimals that carry information: 128.4 → "128", 41.739 → "41.7",
- *  3.216 → "3.22". Anything under 0.01 reads as such, never as "0". */
+ *  3.216 → "3.22". Anything under 0.01 reads as such, never as "0". A
+ *  thousand and up is grouped the way every other figure on the panel is
+ *  ("36,301", beside "Today 1,204"). */
 export function fmtRate(n: number): string {
   if (!Number.isFinite(n)) return "—";
   const abs = Math.abs(n);
   if (abs === 0) return "0";
   if (abs < 0.01) return "<0.01";
-  if (abs >= 100) return String(Math.round(n));
+  if (abs >= 100) return fmtInt(Math.round(n));
   if (abs >= 10) return String(Math.round(n * 10) / 10);
   return String(Math.round(n * 100) / 100);
 }

@@ -56,7 +56,7 @@ const MAX_BAR = 60;
 const BAR_SHARE = 0.62;
 /** The card shows through between a bar's segments: each series is a plate. */
 const SEG_GAP = 1;
-const TOP_RADIUS = 3;
+const TOP_RADIUS = 2;
 const BAR_INK = 0.96;
 
 /** The paths' shape change, where the browser can interpolate it. */

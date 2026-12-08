@@ -6,13 +6,15 @@
 @layer components {
   /* ---------- the figure band: five figures on one panel ---------- */
   /* One panel, divided by hairlines — never five cards. Laid out by the
-     width the view actually has:
-       - 984 and up: five cells in one row, the lead figure a step larger;
-       - 636 to 983: the lead as a hero row on top (its bars fill the right
-         half), then the other four in one row;
-       - under 636: the hero row, then a 2x2.
-     Nothing is ever orphaned, and on a phone the band never pushes the main
-     chart below the first screen. */
+      width the view actually has, so a cell is never narrower than its own
+      caption can say in two lines:
+        - 1164 and up: five cells in one row (232 each at the least), the
+          lead figure a step larger;
+        - 760 to 1163: the lead as a hero row on top (its bars fill the right
+          half), then the other four in one row;
+        - under 760: the hero row, then a 2x2.
+      Nothing is ever orphaned, and on a phone the band never pushes the main
+      chart below the first screen. */
   .kpi-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -40,12 +42,12 @@
   .kpi-grid > .card:last-child {
     border-top-right-radius: var(--radius-card);
   }
-  @container view (width >= 636px) {
+  @container view (width >= 760px) {
     .kpi-grid {
       grid-template-columns: repeat(4, minmax(0, 1fr));
     }
   }
-  @container view (width >= 984px) {
+  @container view (width >= 1164px) {
     .kpi-grid {
       grid-template-columns: repeat(5, minmax(0, 1fr));
     }
@@ -54,7 +56,7 @@
   .kpi-grid > .sk.kpi--lead {
     grid-column: 1 / -1;
   }
-  @container view (width >= 984px) {
+  @container view (width >= 1164px) {
     .kpi-grid > .kpi--lead,
     .kpi-grid > .sk.kpi--lead {
       grid-column: auto;
@@ -64,7 +66,7 @@
   .kpi-grid--even {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  @container view (width >= 636px) {
+  @container view (width >= 760px) {
     .kpi-grid--even {
       grid-template-columns: repeat(4, minmax(0, 1fr));
     }
@@ -79,19 +81,20 @@
     }
   }
   .kpi {
-    /* the inline padding the bars run out to (the cell's edge) */
     --kpi-x: 16px;
     display: flex;
     flex-direction: column;
     min-width: 0;
-    padding: 14px var(--kpi-x) 0;
+    padding: 12px var(--kpi-x) 16px;
     overflow: hidden;
   }
   .kpi-body {
     /* the words' own room is a query container: how many caption lines a
-       cell keeps is read off it, not the viewport's width */
+       cell keeps is read off it, not the viewport's width. Its floor is the
+       least room there is between the words and the bars under them. */
     container: kpi / inline-size;
     min-width: 0;
+    padding-bottom: 8px;
   }
   .kpi-label {
     font-size: 12px;
@@ -112,7 +115,6 @@
     font-size: 28px;
     line-height: 32px;
     font-weight: 500;
-    letter-spacing: -0.01em;
     color: var(--color-ink);
     font-variant-numeric: tabular-nums;
     min-width: 0;
@@ -148,10 +150,20 @@
   .kpi-delta > svg {
     margin-bottom: 1px;
   }
+  /* the words that say what the share compares against: on show in a cell
+     wide enough to hold them beside the figure, in the tooltip elsewhere */
+  .kpi-delta-vs {
+    display: none;
+  }
+  @container kpi (width >= 200px) {
+    .kpi-delta-vs {
+      display: inline;
+    }
+  }
   .kpi-cap {
     display: flex;
     flex-wrap: wrap;
-    gap: 0 10px;
+    gap: 0 12px;
     margin: 4px 0 0;
     font-size: 12px;
     line-height: 16px;
@@ -172,7 +184,9 @@
     position: absolute;
     visibility: hidden;
   }
-  /* the bars run along the cell's whole bottom edge, corner to corner */
+  /* the bars sit inside the cell's own padding, on the same left edge as
+     its label, and at its foot: in a row of cells every band of bars shares
+     one line, whatever its caption wrapped to */
   .kpi-spark {
     position: relative;
     contain: paint;
@@ -180,7 +194,7 @@
     flex: none;
     height: 28px;
     min-width: 0;
-    margin: 10px calc(-1 * var(--kpi-x)) 0;
+    margin: auto 0 0;
   }
   .kpi-spark svg {
     position: absolute;
@@ -197,7 +211,7 @@
      band does not jump between its loading and its failed state */
   .kpi.kpi--failed {
     padding-bottom: var(--pad, 16px);
-    min-height: 124px;
+    min-height: 136px;
   }
   .kpi--failed .kpi-figure {
     color: var(--color-ink-3);
@@ -221,15 +235,15 @@
     flex: 1 1 50%;
     display: flex;
     flex-direction: column;
-    padding: 2px 0 12px;
+    padding: 0;
   }
   .kpi--lead .kpi-spark {
     flex: 1 1 50%;
     height: auto;
     min-height: 56px;
-    margin: 14px calc(-1 * var(--kpi-x)) 14px 0;
+    margin: 0;
   }
-  @container view (width >= 984px) {
+  @container view (width >= 1164px) {
     .kpi--lead {
       flex-direction: column;
       gap: 0;
@@ -243,13 +257,13 @@
       flex: none;
       height: 28px;
       min-height: 0;
-      margin: 10px calc(-1 * var(--kpi-x)) 0;
+      margin: auto 0 0;
     }
   }
 
   /* ---------- a chart's panel: its head, its key, its plot ---------- */
   .chart-card {
-    padding: var(--pad) var(--pad) 10px;
+    padding: var(--pad) var(--pad) 12px;
   }
   /* the head of a chart panel: the title and its controls on one line, the
      key under them. On a phone the first line holds the title and the
@@ -258,13 +272,13 @@
   .chart-head {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
     margin-bottom: 8px;
     min-width: 0;
   }
   @media (pointer: coarse) {
     .chart-head {
-      gap: 6px;
+      gap: 8px;
       margin-bottom: 4px;
     }
   }
@@ -331,7 +345,7 @@
   }
   /* the range as a caption, where the bar's button is only a glyph */
   .range-cap--desktop {
-    margin-inline-start: 10px;
+    margin-inline-start: 8px;
   }
   .range-cap {
     font-size: 12px;
@@ -368,7 +382,7 @@
   .legend > span {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     min-width: 0;
     max-width: 100%;
     white-space: nowrap;
@@ -439,7 +453,7 @@
     border: 0;
     border-radius: var(--radius-menu);
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 0 0 1px var(--color-line-2), 0 12px 30px rgb(0 0 0 / 0.55);
-    padding: 10px 12px;
+    padding: 12px;
     pointer-events: none;
     z-index: 10;
   }
@@ -460,14 +474,13 @@
     flex: none;
     background: var(--mark, var(--color-ink-3));
   }
-  .mark--s {
-    height: 10px;
-  }
 
   /* ---------- meters and bars ---------- */
+  /* a bar's corners are cut, not rounded full: 2px on a 6px track, as 1px
+     on a 3px mark and on a micro-bar. One shape grammar for every bar */
   .pctbar {
     height: 6px;
-    border-radius: 3px;
+    border-radius: 2px;
     background: var(--color-fill-2);
     overflow: hidden;
     flex: 1;
@@ -482,7 +495,7 @@
     transform-origin: left;
     background: var(--color-ink-2);
     /* one data change is one wave: the bars land with the 300ms morph, not after it */
-    transition: transform 300ms var(--spring-snappy, var(--ease-out));
+    transition: transform var(--motion-data) var(--ease-out);
   }
   @starting-style {
     .pctbar > i,
@@ -509,7 +522,7 @@
     padding: 12px var(--pad) 8px;
   }
   .barlist .row {
-    padding: 6px var(--pad);
+    padding: 8px var(--pad);
   }
   /* ranked rows read as one list: no hairline between them, the hover says
      which row is under the pointer */
@@ -517,7 +530,7 @@
     content: none;
   }
   .barlist .list-foot {
-    padding: 10px var(--pad);
+    padding: 12px var(--pad);
   }
   /* one row, two idioms: `.rk-wide` and `.rk-narrow`; the `.list-cq`
      container picks by the panel's own width */
@@ -560,7 +573,7 @@
     min-width: 112px;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     font-size: 13px;
     line-height: 20px;
     color: var(--color-ink);
@@ -577,7 +590,7 @@
     flex: none;
     display: flex;
     align-items: baseline;
-    gap: 10px;
+    gap: 8px;
     /* as wide as the panel can spare: a wide one keeps a long detail on one
        line, a narrow one lets it fold under itself */
     max-width: clamp(150px, 26cqw, 240px);
@@ -614,7 +627,7 @@
     flex: 0 1 150px;
     display: block;
     height: 6px;
-    border-radius: 3px;
+    border-radius: 2px;
     background: var(--color-fill-2);
     overflow: hidden;
     min-width: 48px;
@@ -646,7 +659,7 @@
     flex: none;
     display: block;
     width: 100%;
-    margin-top: 6px;
+    margin-top: 8px;
   }
   .rk-narrow .rk-value {
     width: auto;
@@ -674,16 +687,18 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
-    align-items: start; /* a panel takes its windows' height, no blank tail */
+    /* the panels of one row share one height: a row of accounts reads as a
+       row, not as a skyline of whatever each account reports */
+    align-items: stretch;
     min-width: 0;
   }
   /* as many panels across as fit 270px each: four on a wide desk, three on
      a small one, two on a tablet, one on a phone */
   .quota-grid--fill {
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 272px), 1fr));
   }
   .quota-card {
-    padding: 12px 16px 10px 18px;
+    padding: 12px 16px 12px 18px;
     overflow: hidden;
     /* its rows pick their idiom by the panel's own width, not the view's */
     container-type: inline-size;
@@ -695,12 +710,12 @@
     gap: 8px;
     min-width: 0;
     min-height: 24px;
-    margin-bottom: 6px;
+    margin-bottom: 8px;
   }
   .quota-card-title {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     min-width: 0;
   }
   .quota-card-name {
@@ -732,7 +747,7 @@
     grid-template-columns: 104px minmax(48px, 1fr) 44px 64px;
     align-items: center;
     column-gap: 12px;
-    min-height: 30px;
+    min-height: 32px;
   }
   .quota-row-label {
     min-width: 0;
@@ -779,7 +794,7 @@
     background: linear-gradient(to top, var(--color-card) 8%, transparent);
     opacity: 0;
     pointer-events: none;
-    transition: opacity 280ms linear;
+    transition: opacity var(--motion-data) linear;
   }
   .expandable.clamped .fold-fade {
     opacity: 1;
@@ -794,7 +809,7 @@
   .disclosure {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     min-height: 36px;
     /* no leading padding, and the glyph's own side bearing is pulled out, so
        the chevron's ink sits on the same edge as the content under it */

@@ -8,7 +8,7 @@ import { Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton, TailCode } 
 import { displayAccountName, displayKeyName } from "../lib/identity";
 import { useScrollFade } from "../useScrollFade";
 import { useOverlayInterval } from "../charts/overlay";
-import { SNAPPY, canAnimate, currentTranslateY, reducedMotion, scrollAtLastPaint, scrollSettled, useFlowPresence } from "../lib/motion";
+import { EASE_OUT, BASE_MS, DATA_MS, canAnimate, currentTranslateY, reducedMotion, scrollAtLastPaint, scrollSettled, useFlowPresence } from "../lib/motion";
 import type { FeedLamp } from "../App";
 import {
   FEED_START,
@@ -375,7 +375,7 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
       const row = rows[0];
       if (row && row.classList.contains("ledger-row") && row.getBoundingClientRect().bottom > 0) {
         row.animate([{ opacity: 0, transform: "translateY(-10px)" }, { opacity: 1, transform: "none" }], {
-          duration: 320, easing: SNAPPY,
+          duration: DATA_MS, easing: EASE_OUT,
         });
         row.dataset.fresh = "";
         window.setTimeout(() => { delete row.dataset.fresh; }, 1200);
@@ -395,8 +395,8 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
       if (Math.abs(moved) < 1) continue; // it did not move on screen (anchoring kept it still)
       running?.cancel();
       const a = row.animate([{ transform: `translateY(${moved + residual}px)` }, { transform: "none" }], {
-        duration: 320,
-        easing: SNAPPY,
+        duration: DATA_MS,
+        easing: EASE_OUT,
       });
       slides.current.set(row, a);
     }
@@ -760,7 +760,7 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
       const from = getComputedStyle(el).transform;
       el.getAnimations().forEach((animation) => animation.cancel());
       el.animate([{ transform: from }, { transform: "scale(1.08)", offset: 0.38 }, { transform: "none" }], {
-        duration: 220, easing: SNAPPY,
+        duration: BASE_MS, easing: EASE_OUT,
       });
     });
   }, [statusText]);
@@ -998,7 +998,7 @@ function CopyId({ id }: { id: string }) {
     <span className="ledger-id">
       <code ref={code} className="ledger-id-text">{id}</code>
       <button type="button" className="ledger-copy" aria-label="Copy request ID" onClick={() => void copy()}>
-        <Glyph name="copy" size={14} />
+        <Glyph name="copy" />
         {done === "copied" ? "Copied" : done === "selected" ? "Selected" : "Copy"}
       </button>
     </span>

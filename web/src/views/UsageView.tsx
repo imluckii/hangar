@@ -2,7 +2,7 @@ import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayou
 import { ApiError, api } from "../api/client";
 import { BOARD_FOLD_TOKENS, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
-import { isAll, parseDay, periodName, previousWindow, rangeKey, rangeLabel, resolveWindow, sumRows, windowDays, type Range, type RangePresentation, type Window } from "../lib/ranges";
+import { isAll, parseDay, periodName, periodShort, previousWindow, rangeKey, rangeLabel, resolveWindow, sumRows, windowDays, type Range, type RangePresentation, type Window } from "../lib/ranges";
 import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
 import type { Stack } from "../charts/StackChart";
 import type { Line } from "../charts/LineChart";
@@ -12,7 +12,7 @@ import { useOverlayInterval } from "../charts/overlay";
 import { providerColor, providerLabel, providerOrder, SERIES } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
 import { Empty, Failed, Fold, Glyph, KpiCard, Mark, MenuButton, Notice, QuotaWindowRow, RankRow, Segmented, Skeleton, Switch } from "../components/ui";
-import { DATA_MORPH_MS, SNAPPY, batchLayout, reducedMotion, useFlipPosition } from "../lib/motion";
+import { EASE_OUT, DATA_MS, DATA_MORPH_MS, batchLayout, reducedMotion, useFlipPosition } from "../lib/motion";
 import { MotionNumber, wholeNumber } from "../components/MotionNumber";
 import { ChartSkeleton, SkLine, SkLines } from "../components/Boot";
 import { useNarrow } from "../useNarrow";
@@ -140,6 +140,8 @@ interface Prev {
   latencySum: number;
   speed: number | null;
   period: string;
+  /** The same period in the words that fit on show (`periodShort`). */
+  vs: string;
 }
 
 /** Quota window label in people words. */
@@ -195,15 +197,17 @@ function legacyWindow(l: LimitWindow, key: string): UsageWindow {
 }
 
 /** One honest period delta: the rounded change against the previous equal
- *  window, and the caption that says what it compares with ("+12% from last
- *  7 days"). Neutral for everything — no celebration either way; the green
- *  and red stay reserved for health. Null unless the numbers are real: no
- *  window to compare with, or nothing in it. */
-function delta(cur: number, before: number | null | undefined, period: string): { pct: number; text: string } | null {
+ *  window, the caption that says what it compares with ("+12% from the
+ *  previous 7 days"), and the few words of it that stay on show beside the
+ *  share ("last week"), so the change never has to be hovered to be
+ *  understood. Neutral for everything — no celebration either way; the
+ *  green and red stay reserved for health. Null unless the numbers are
+ *  real: no window to compare with, or nothing in it. */
+function delta(cur: number, before: number | null | undefined, period: string, vs: string): { pct: number; text: string; vs: string } | null {
   if (before == null || !Number.isFinite(before) || before <= 0 || !period || !Number.isFinite(cur)) return null;
   const pct = Math.round(((cur - before) / before) * 100);
-  if (pct === 0) return { pct: 0, text: `Flat from ${period}` };
-  return { pct, text: `${pct > 0 ? "+" : "−"}${Math.abs(pct)}% from ${period}` };
+  if (pct === 0) return { pct: 0, text: `Flat from ${period}`, vs: "" };
+  return { pct, text: `${pct > 0 ? "+" : "−"}${Math.abs(pct)}% from ${period}`, vs };
 }
 
 /**
@@ -522,6 +526,7 @@ const UsageView = memo(function UsageView({
           latencySum: t.latencySum,
           speed: t.latencySum > 0 ? t.out / (t.latencySum / 1000) : null,
           period: periodName(visibleRange, visibleWindow.to),
+          vs: periodShort(visibleRange, visibleWindow.to),
           from: visibleWindow.from.getTime(),
           range: rangeKey(visibleRange),
         };
@@ -717,7 +722,7 @@ const Body = memo(function Body({
       return () => {
         for (const { bar, from, ongoing } of moves) {
           ongoing?.cancel();
-          bar.animate([{ transform: from }, { transform: bar.style.transform }], { duration: 300, easing: SNAPPY });
+          bar.animate([{ transform: from }, { transform: bar.style.transform }], { duration: DATA_MS, easing: EASE_OUT });
         }
       };
     });
@@ -1032,6 +1037,7 @@ const Body = memo(function Body({
   }
   const modelsSeries = modelsSeen.map((s) => s.size);
   const period = prev?.period ?? "";
+  const vs = prev?.vs ?? "";
 
   /* --- per-model chart gating: models under 1M tokens in the selected
         range stay out of the Usage chart. The Models board and the latency
@@ -1359,7 +1365,7 @@ const Body = memo(function Body({
             label="Tokens"
             figure={<MotionNumber value={tokenTotal} format={fmtCompact} />}
             state={state("provider")}
-            delta={delta(tokenTotal, prev?.tokens, period)}
+            delta={delta(tokenTotal, prev?.tokens, period, vs)}
             caption={
               <>
                 {totals.cached > 0 && (
@@ -1386,7 +1392,7 @@ const Body = memo(function Body({
             label="Requests"
             figure={<MotionNumber value={totals.requests} format={wholeNumber} />}
             state={state("provider")}
-            delta={delta(totals.requests, prev?.requests, period)}
+            delta={delta(totals.requests, prev?.requests, period, vs)}
             caption={
               <>
                 {/* every usage total leaves client cancels out, said once here */}
@@ -1409,7 +1415,7 @@ const Body = memo(function Body({
             about={responseNote}
             figure={meanLatency == null ? "—" : <MotionNumber value={meanLatency} format={fmtMs} />}
             state={state("provider")}
-            delta={meanLatency == null ? null : delta(meanLatency, prev && prev.requests > 0 ? prev.latencySum / prev.requests : null, period)}
+            delta={meanLatency == null ? null : delta(meanLatency, prev && prev.requests > 0 ? prev.latencySum / prev.requests : null, period, vs)}
             caption={
               <>
                 <span title={ttftNote}>
@@ -1438,7 +1444,7 @@ const Body = memo(function Body({
             label="Failures"
             figure={<MotionNumber value={totals.errors} format={wholeNumber} />}
             state={state("provider")}
-            delta={delta(totals.errors, prev?.errors, period)}
+            delta={delta(totals.errors, prev?.errors, period, vs)}
             caption={
               <>
                 <span>{fmtPct(totals.errors, totals.requests, 1)} of requests</span>

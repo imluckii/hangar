@@ -20,7 +20,7 @@
     flex-direction: column;
     background: var(--color-float);
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 0 0 1px var(--color-line-2), 0 28px 80px rgb(0 0 0 / 0.6);
-    transition: transform 300ms var(--spring-snappy, var(--ease-out));
+    transition: transform var(--motion-data) var(--ease-out);
   }
   /* a sheet with another sheet over it steps back: a card in a stack. The
      veil is an overlay, not a filter, so the body under it keeps scrolling
@@ -34,7 +34,7 @@
     background: rgb(9 10 12 / 0.5);
     opacity: 0;
     pointer-events: none;
-    transition: opacity 340ms var(--ease-out);
+    transition: opacity var(--motion-slow) var(--ease-out);
   }
   .sheet-panel.under {
     transform: scale(0.96);
@@ -176,7 +176,7 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 14px 20px calc(16px + env(safe-area-inset-bottom, 0px));
+    padding: 16px 20px calc(16px + env(safe-area-inset-bottom, 0px));
     border-top: 1px solid var(--color-line);
   }
   @media (min-width: 768px) {
@@ -198,7 +198,7 @@
     z-index: 5;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
     margin: -4px -20px 4px;
     padding: 8px 20px 12px;
     background: var(--color-float);
@@ -229,7 +229,7 @@
   }
   .code-tile > code {
     font-family: var(--font-mono);
-    font-size: 22px;
+    font-size: 24px;
     line-height: 32px;
     font-weight: 500;
     letter-spacing: 0.04em;
@@ -266,8 +266,8 @@
     position: relative;
     display: flex;
     align-items: flex-start;
-    gap: 10px;
-    padding: 12px 12px 12px 16px;
+    gap: 8px;
+    padding: 12px 16px 12px 16px;
     border-radius: var(--radius-menu);
     font-size: 13px;
     line-height: 20px;
@@ -285,19 +285,20 @@
     width: 2px;
     background: var(--banner);
   }
+  /* the tone is the edge and the glyph; the ring around stays the panel's
+     own hairline, so an alert is a quiet surface with one lit edge, never an
+     outlined box */
   .banner--warn {
     --banner: var(--color-warn);
     background: rgb(240 185 75 / 0.06);
-    box-shadow: inset 0 0 0 1px rgb(240 185 75 / 0.2);
   }
   .banner--bad {
     --banner: var(--color-bad);
     background: rgb(229 84 78 / 0.06);
-    box-shadow: inset 0 0 0 1px rgb(229 84 78 / 0.22);
   }
   .banner > svg {
     flex: none;
-    margin-top: 3px;
+    margin-top: 2px;
     color: var(--banner);
   }
   .banner > span {
@@ -322,7 +323,7 @@
   }
   .notice > svg {
     flex: none;
-    margin-top: 3px;
+    margin-top: 2px;
   }
 
   /* ---------- empty ---------- */
@@ -352,7 +353,7 @@
     line-height: 20px;
     color: var(--color-ink);
     user-select: all;
-    padding: 12px 14px;
+    padding: 12px 16px;
     border-radius: var(--radius-ctrl);
     background: var(--color-well);
     box-shadow: inset 0 0 0 1px var(--color-line);
@@ -374,9 +375,9 @@
   .toast {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     min-height: 44px;
-    padding: 8px 8px 8px 14px;
+    padding: 8px 8px 8px 16px;
     border-radius: var(--radius-menu);
     background: var(--color-float);
     color: var(--color-ink);
@@ -422,7 +423,7 @@
   .sk {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
     padding: var(--pad);
     pointer-events: none;
   }
@@ -506,15 +507,21 @@
     margin-left: auto;
   }
   /* what a figure weighs while it loads: the cell it will become */
+  /* as tall as the cell it becomes (a row's cells share the tallest one's), so
+     the band holds its height while its reads are still out */
   .kpi.sk,
   .kpi-grid > .sk {
-    min-height: 124px;
+    min-height: 152px;
     justify-content: flex-start;
-    gap: 12px;
+    gap: 16px;
+  }
+  .kpi.sk.kpi--lead,
+  .kpi-grid > .sk.kpi--lead {
+    min-height: 108px;
   }
   .kpi.sk > .sk-text {
     width: 34%;
-    height: 14px;
+    height: 12px;
   }
   .kpi.sk > .sk-bar {
     width: 46%;
@@ -528,12 +535,12 @@
     display: flex;
     flex-direction: column;
     gap: 0;
-    padding: 14px 0 0;
+    padding: 16px 0 0;
     pointer-events: none;
   }
   .sk--flush > .sk-text {
     display: block;
-    height: 10px;
+    height: 8px;
     width: 20%;
     margin-bottom: 16px;
   }
@@ -582,9 +589,9 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px 12px;
+    gap: 8px 12px;
     min-height: 60px;
-    padding: 10px var(--pad) 10px calc(var(--pad) + 2px);
+    padding: 12px var(--pad) 12px calc(var(--pad) + 2px);
     font-size: 13px;
     line-height: 20px;
     color: var(--color-ink-2);
@@ -607,10 +614,10 @@
   .ins-action {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     flex: none;
     min-height: 28px;
-    padding: 0 10px;
+    padding: 0 12px;
     border-radius: var(--radius-ctrl);
     background: var(--color-raised);
     box-shadow: inset 0 0 0 1px var(--color-line-2);
@@ -639,7 +646,7 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 4px 10px;
+    gap: 4px 8px;
     min-height: 32px;
     margin-bottom: 12px;
     font-size: 13px;

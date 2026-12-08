@@ -9,6 +9,7 @@ import {
   isAll,
   isElapsed,
   periodName,
+  periodShort,
   presetRange,
   previousWindow,
   windowDays,
@@ -91,6 +92,16 @@ test("the delta period for a custom span names the span it compares against", ()
   assert.equal(periodName(week, now), "the previous 7 days");
   const hours: CustomRange = { kind: "custom", from: "2026-12-01", to: "2026-12-02" };
   assert.equal(periodName(hours, now), "the previous 39 hours");
+});
+
+test("a delta's short period is the words that fit beside a figure", () => {
+  const now = new Date(2026, 11, 5, 12, 34, 0);
+  assert.equal(periodShort(presetRange("today"), now), "yesterday");
+  assert.equal(periodShort(presetRange("week"), now), "last week");
+  assert.equal(periodShort(presetRange("month"), now), "last month");
+  assert.equal(periodShort(DEFAULT_RANGE, now), "");
+  const week: CustomRange = { kind: "custom", from: "2026-11-26", to: "2026-12-02" };
+  assert.equal(periodShort(week, new Date(2026, 11, 2, 15, 20, 0)), "previous 7 days");
 });
 
 /* ---------- identity ---------- */

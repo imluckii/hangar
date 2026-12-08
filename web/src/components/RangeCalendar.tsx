@@ -10,7 +10,7 @@ import {
   stepMonth,
   weekIndex,
 } from "../lib/calendar";
-import { EASE_OUT, reducedMotion } from "../lib/motion";
+import { EASE_OUT, BASE_MS, reducedMotion } from "../lib/motion";
 import { fmtDay } from "../lib/format";
 import { parseDay } from "../lib/ranges";
 import { Glyph } from "./ui";
@@ -82,11 +82,11 @@ export function RangeCalendar({
     const exit = old.animate([
       { transform: `translateX(${job.from}px)` },
       { transform: `translateX(${-travel}px)` },
-    ], { duration: 260, easing: EASE_OUT, fill: "forwards" });
+    ], { duration: BASE_MS, easing: EASE_OUT, fill: "forwards" });
     exit.onfinish = () => old.remove();
     motion.current?.cancel();
     motion.current = grid.animate([{ transform: `translateX(${job.from + travel}px)` }, { transform: "none" }], {
-      duration: 260, easing: EASE_OUT,
+      duration: BASE_MS, easing: EASE_OUT,
     });
   }, [view]);
 
@@ -203,7 +203,7 @@ export function RangeCalendar({
           onClick={() => goMonth(-1)}
         >
           <span className="rcal-caret rcal-caret--prev">
-            <Glyph name="chevron" size={14} />
+            <Glyph name="chevron" />
           </span>
         </button>
         <span className="rcal-month" aria-live="polite">
@@ -217,7 +217,7 @@ export function RangeCalendar({
           onClick={() => goMonth(1)}
         >
           <span className="rcal-caret rcal-caret--next">
-            <Glyph name="chevron" size={14} />
+            <Glyph name="chevron" />
           </span>
         </button>
       </div>

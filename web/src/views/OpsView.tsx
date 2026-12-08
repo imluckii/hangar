@@ -160,17 +160,19 @@ const OpsView = memo(function OpsView() {
         <section className="sec span-12">
           <MemoModelsSection res={models} directory={directory} />
         </section>
-        <section className="sec span-5">
+        <section className="sec span-5 access-col">
           <MemoAccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
+          {/* the session's way out stands with the panel that says how it was
+              opened, one gap under it: never at the foot of the whole page */}
+          <div className="signout">
+            <button className="btn btn-secondary" disabled={signingOut} onClick={() => void signOut()}>
+              {signingOut ? "Signing out…" : "Sign out"}
+            </button>
+          </div>
         </section>
         <section className="sec span-7">
           <MemoConfigSection res={settings} onSaved={() => void loadRouting()} />
         </section>
-      </div>
-      <div className="sec signout">
-        <button className="btn btn-secondary" disabled={signingOut} onClick={() => void signOut()}>
-          {signingOut ? "Signing out…" : "Sign out"}
-        </button>
       </div>
     </div>
   );

@@ -62,7 +62,7 @@
     }
     .chip {
       height: 44px;
-      padding: 0 14px;
+      padding: 0 16px;
     }
     .field {
       height: 44px;
@@ -169,15 +169,15 @@
     html {
       --bar-h: 52px;
     }
-    /* the dock is 62px and the safe area; the page ends above it */
+    /* the dock is 64px and the safe area; the page ends 16 above it */
     .view {
       padding: 12px 16px calc(80px + env(safe-area-inset-bottom, 0px));
     }
     .card {
-      --pad: 14px;
+      --pad: 16px;
     }
     .topbar-row {
-      gap: 10px;
+      gap: 8px;
       padding-inline: 16px;
     }
     .topbar-brand {
@@ -202,23 +202,23 @@
     }
     .duo {
       gap: 12px;
-      margin-top: 20px;
+      margin-top: 24px;
     }
     .sec {
-      margin-top: 20px;
+      margin-top: 24px;
     }
     /* figure cells: a hero row, then a 2x2 (see the band) */
     .kpi {
-      --kpi-x: 14px;
-      padding: 10px 14px 0;
+      --kpi-x: 16px;
+      padding: 12px 16px 16px;
     }
     .kpi-figure {
-      font-size: 26px;
-      line-height: 30px;
+      font-size: 28px;
+      line-height: 32px;
     }
     .kpi--lead .kpi-figure {
-      font-size: 32px;
-      line-height: 36px;
+      font-size: 36px;
+      line-height: 40px;
     }
     .kpi-line {
       margin-top: 2px;
@@ -227,28 +227,31 @@
       margin-top: 2px;
     }
     .kpi-spark {
-      height: 22px;
-      margin-top: 8px;
+      height: 24px;
     }
     .kpi--lead {
       min-height: 92px;
     }
     .kpi.kpi--failed {
-      min-height: 112px;
+      min-height: 128px;
     }
     .kpi.sk,
     .kpi-grid > .sk {
-      min-height: 112px;
+      min-height: 144px;
+    }
+    .kpi.sk.kpi--lead,
+    .kpi-grid > .sk.kpi--lead {
+      min-height: 120px;
     }
     /* the narrowest phones: the grid gaps 1px stay, the caption's items sit
        6px apart so two figures hold one line */
     @media (max-width: 379px) {
       .kpi-cap {
-        gap: 0 6px;
+        gap: 0 8px;
       }
     }
     .chart-card {
-      padding-bottom: 6px;
+      padding-bottom: 8px;
     }
     .chart-phone .chart-fill {
       height: 224px;
@@ -259,7 +262,7 @@
     .quota-row {
       grid-template-columns: 108px minmax(40px, 1fr) 48px 64px;
       column-gap: 8px;
-      min-height: 38px;
+      min-height: 40px;
     }
     .quota-card {
       padding-left: 16px;
@@ -271,10 +274,7 @@
        meter still starts and ends on the same x inside its panel */
     @media (max-width: 359px) {
       .quota-row {
-        grid-template-columns: minmax(84px, 100px) minmax(28px, 1fr) 42px 58px;
-      }
-      .quota-card {
-        padding-inline: 14px 12px 12px;
+        grid-template-columns: minmax(84px, 100px) minmax(28px, 1fr) 44px 56px;
       }
     }
   }

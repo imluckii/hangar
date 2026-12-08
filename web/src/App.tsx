@@ -9,11 +9,9 @@ import { InsightsSkeleton, LiveSkeleton, SettingsSkeleton, UsageSkeleton } from 
 import { useNarrow } from "./useNarrow";
 import { fmtInt } from "./lib/format";
 import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
-import { EASE_OUT, SNAPPY, SOFT, guardCssAnimations, reducedMotion, scrollAtLastPaint, useFlowPresence, useSelectionThumb } from "./lib/motion";
+import { EASE_OUT, FAST_MS, guardCssAnimations, reducedMotion, scrollAtLastPaint, useFlowPresence, useSelectionThumb } from "./lib/motion";
 import { DEFAULT_RANGE, INSIGHTS_DEFAULT_RANGE, INSIGHTS_RANGES, RANGES, rangeKey, type Range, type RangePresentation } from "./lib/ranges";
 guardCssAnimations();
-document.documentElement.style.setProperty("--spring-snappy", SNAPPY);
-document.documentElement.style.setProperty("--spring-soft", SOFT);
 
 const LoginView = lazy(() => import("./views/Login"));
 const UsageView = lazy(() => import("./views/UsageView"));
@@ -224,7 +222,7 @@ export default function App() {
         const fade = out.animate([
           { clipPath: "inset(0)" },
           { transform: "translateY(-4px)", clipPath: "inset(0 100% 0 0)" },
-        ], { duration: 120, easing: EASE_OUT, fill: "forwards" });
+        ], { duration: FAST_MS, easing: EASE_OUT, fill: "forwards" });
         leaving.current = { node: out, animation: fade };
         fade.onfinish = releaseLeaving;
       } else {
@@ -589,7 +587,7 @@ function Rail({ view, navigate, feed }: { view: Shell; navigate: (v: Shell) => v
   return (
     <nav className="rail" aria-label="Views">
       <button type="button" className="rail-brand" aria-label="Hangar" title="Hangar" onClick={() => navigate("usage")}>
-        <BrandMark size={26} />
+        <BrandMark size={24} />
       </button>
       <div ref={groupRef} className="rail-group">
         <span ref={thumb} className="rail-thumb" aria-hidden />
@@ -623,7 +621,7 @@ function Dock({ view, navigate }: { view: Shell; navigate: (v: Shell) => void })
           const on = view === id;
           return (
             <button key={id} type="button" className="dock-item" aria-pressed={on} aria-current={on ? "page" : undefined} onClick={() => navigate(id)}>
-              <Glyph name={icon} size={19} />
+              <Glyph name={icon} size={18} />
               <span className="dock-label">{label}</span>
             </button>
           );
@@ -650,7 +648,7 @@ function TopBar({ view, navigate, tools, feed, pending }: {
     <header className="topbar">
       <div className="topbar-row">
         <button type="button" className="topbar-brand" aria-label="Hangar" title="Hangar" onClick={() => navigate("usage")}>
-          <BrandMark size={22} />
+          <BrandMark size={24} />
         </button>
         <div className="view-title" aria-hidden="true">{title}</div>
         {feed && <LiveLamp feed={feed} />}
