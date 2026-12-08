@@ -30,6 +30,12 @@
   .btn-primary {
     background: var(--color-accent);
     color: var(--color-on-accent);
+    /* Its disabled and enabled states invert each other (a light label on a
+       dark tint, a dark label on ink white). Cross-fading label and surface
+       separately passes through grey on grey: measured, a frame at 1.8:1.
+       The flip between the two is a switch, never a fade: only the shadow
+       and the opacity animate. */
+    transition-property: box-shadow, opacity;
   }
   /* the primary action while it cannot run (a sign-in with nothing typed, a
      save in flight): still the one filled thing on the surface, and its

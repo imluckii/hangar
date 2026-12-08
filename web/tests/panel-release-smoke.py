@@ -510,6 +510,24 @@ async def contrast_of(page, locator) -> float:
     )
 
 
+async def color_contrast(page, fg, bg, behind="rgb(12, 12, 12)") -> float:
+    """The contrast of one drawn color against another, translucent layers
+    composited the way `contrast_of` composites them."""
+    return await page.evaluate(
+        "([fg, bg, behind, code]) => (new Function('return ' + code))()([fg, bg, behind, 1])",
+        [fg, bg, behind, CONTRAST],
+    )
+
+
+# the keyboard's ring on an element: its box shadow and its outline, the
+# first color either one draws, and the surface it sits on
+FOCUS_RING = """el => { const cs = getComputedStyle(el);
+  const shadow = cs.boxShadow === 'none' ? '' : cs.boxShadow;
+  const outline = cs.outlineStyle === 'none' || parseFloat(cs.outlineWidth) === 0 ? '' : `${cs.outlineColor} 0px 0px 0px ${cs.outlineWidth} ${cs.outlineStyle}`;
+  return { shadow, outline, color: (shadow + ' ' + outline).match(/rgba?\\([^)]+\\)/)?.[0] ?? '',
+           surface: cs.backgroundColor, label: (el.textContent || '').trim().slice(0, 40) }; }"""
+
+
 def kpi(page, label):
     return page.locator(f'[data-kpi="{label}"]')
 
@@ -712,8 +730,10 @@ async def main():
                 await tap(page, page.get_by_role("menuitemradio", name="Model", exact=True))
                 await page.wait_for_timeout(1500)
                 await settle(page)
+                # the hue as it is drawn: the mark's computed fill, not the
+                # token it was handed
                 chips = await page.locator("[data-main-chart] .legend > span").evaluate_all(
-                    "els => els.map(e => ({ name: e.querySelector('.legend-name')?.textContent, prov: e.querySelector('.legend-prov')?.textContent ?? null, color: e.querySelector('.mark')?.style.getPropertyValue('--mark') }))")
+                    "els => els.map(e => ({ name: e.querySelector('.legend-name')?.textContent, prov: e.querySelector('.legend-prov')?.textContent ?? null, color: e.querySelector('.mark') && getComputedStyle(e.querySelector('.mark')).backgroundColor }))")
                 by_name = {c["name"]: c for c in chips}
                 check("GLM 5.3 FLASH" in by_name and by_name["GLM 5.3 FLASH"]["prov"], f"the key drops a family or a provider: {chips}")
                 # a model no catalog lists is nobody's: no provider word, the neutral hue
@@ -907,8 +927,21 @@ async def main():
                 await page.wait_for_timeout(400)
                 active = await page.evaluate("document.activeElement?.outerHTML?.slice(0, 160) || ''")
                 check('role="menuitemradio"' in active and 'aria-checked="true"' in active, f"opening from the keyboard leaves the focus on {active!r}")
-                ring = await page.evaluate("() => getComputedStyle(document.activeElement).boxShadow")
-                check("rgb(138, 138, 138)" in ring, f"the focused menu item has no ring of its own: {ring}")
+                # the ring is measured, not assumed: the focused item draws a
+                # line of its own (a shadow or an outline), that line clears
+                # 3:1 against the item's surface, and a merely hovered item
+                # wears none (the keyboard's place is not the pointer's)
+                ring = await page.locator(":focus").evaluate(FOCUS_RING)
+                check(ring and ring["color"], f"the focused menu item has no ring of its own: {ring}")
+                card = await menu.evaluate("el => getComputedStyle(el).backgroundColor")
+                ratio = await color_contrast(page, ring["color"], ring["surface"], card)
+                check(ratio >= 3, f"the focused menu item's ring is {ratio:.2f}:1 against its surface: {ring}")
+                elsewhere = menu.get_by_role("menuitemradio", name="Key", exact=True)
+                await elsewhere.hover()
+                hovered = await elsewhere.evaluate(FOCUS_RING)
+                await page.mouse.move(0, 0)
+                check(not hovered["color"], f"a hovered item wears the focus ring too: {hovered}")
+                check(await page.evaluate("document.activeElement?.textContent?.trim()") == "Provider", "the pointer moved the focus")
                 for key, item in (("ArrowDown", "Model"), ("ArrowDown", "Key"), ("ArrowDown", "Account"), ("ArrowDown", "Provider"),
                                   ("ArrowUp", "Account"), ("ArrowUp", "Key"), ("ArrowUp", "Model"), ("ArrowUp", "Provider")):
                     await page.keyboard.press(key)

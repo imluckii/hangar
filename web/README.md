@@ -167,5 +167,9 @@ Lineage: the panel before this one ran the Cloudflare-analytics language
 (true near-black, one blue accent, Inter, five KPI cards); its design lead's
 record and the unslop passes that shaped it are in `docs/design-system.md`
 and the git history. `scripts/responsive-check.mjs` was written against it
-and its numeric targets (an 88px KPI card, a 40px ledger row, the tab strip)
-no longer describe the panel.
+(the tab strip, an 88px KPI card, a 40px ledger row) and reads its session
+from a proxy outside this repository, so it is superseded:
+`python3 web/scripts/design-audit.py` serves the build through the mock
+engine with a fuller fleet and measures, at ten widths from 320 to 1920,
+what the new markup must hold: no overflow, no clipped text, 44px targets
+under a coarse pointer, text at 4.5:1 and every lamp, mark and fill at 3:1.
