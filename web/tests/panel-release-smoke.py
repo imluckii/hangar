@@ -468,7 +468,7 @@ SMALL_TARGETS = """els => els.filter(e => {
 }).map(e => `${(e.getAttribute('aria-label') || e.textContent || e.className || e.tagName).trim().slice(0, 40)} `
         + `${Math.round(e.getBoundingClientRect().width)}x${Math.round(e.getBoundingClientRect().height)}`)"""
 
-CONTROLS = ("main button:visible, nav.tabstrip button:visible, header button:visible, "
+CONTROLS = ("main button:visible, nav[aria-label='Views'] button:visible, header button:visible, "
             "[role='dialog'] button:visible, .menu-card button:visible")
 
 
@@ -713,7 +713,7 @@ async def main():
                 await page.wait_for_timeout(1500)
                 await settle(page)
                 chips = await page.locator("[data-main-chart] .legend > span").evaluate_all(
-                    "els => els.map(e => ({ name: e.querySelector('.legend-name')?.textContent, prov: e.querySelector('.legend-prov')?.textContent ?? null, color: e.querySelector('.dot')?.style.background }))")
+                    "els => els.map(e => ({ name: e.querySelector('.legend-name')?.textContent, prov: e.querySelector('.legend-prov')?.textContent ?? null, color: e.querySelector('.mark')?.style.getPropertyValue('--mark') }))")
                 by_name = {c["name"]: c for c in chips}
                 check("GLM 5.3 FLASH" in by_name and by_name["GLM 5.3 FLASH"]["prov"], f"the key drops a family or a provider: {chips}")
                 # a model no catalog lists is nobody's: no provider word, the neutral hue
@@ -732,8 +732,8 @@ async def main():
                 if touch:
                     small = await small_targets(page)
                     check(not small, f"controls under 44px at {width}x{height}: {small}")
-                    tabs = await page.locator("nav.tabstrip button").evaluate_all("els => els.map(e => Math.round(e.getBoundingClientRect().height))")
-                    check(min(tabs) >= 44, f"a navigation tab is under 44px: {tabs}")
+                    tabs = await page.locator("nav[aria-label='Views'] button:visible").evaluate_all("els => els.map(e => Math.round(e.getBoundingClientRect().height))")
+                    check(min(tabs) >= 44, f"a navigation item is under 44px: {tabs}")
                 await page.screenshot(path=str(OUT / f"usage-{width}x{height}.png"), full_page=True)
             await run([
                 (f"Usage at {w}x{h}: one name per measurement with its unit and definition, legends with model family and provider, an uncatalogued model neutral, coverage from the store, no overflow"

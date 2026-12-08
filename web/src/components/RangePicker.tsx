@@ -20,8 +20,8 @@ import { RangeCalendar } from "./RangeCalendar";
 import { Glyph, Sheet } from "./ui";
 
 /** Under this width the picker is one bottom sheet, not a card under the
- * trigger (the trigger is a 44px glyph at the strip's right edge there). */
-const SHEET_BELOW = "(max-width: 639px)";
+ * trigger (a phone, wherever the shell shows its dock). */
+const SHEET_BELOW = "(max-width: 767px)";
 
 /**
  * The time filter: a view's presets and a custom day span.
@@ -300,8 +300,7 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
           <span className="range-glyph" aria-hidden>
             <Glyph name="calendar" />
           </span>
-          {/* on a phone the label gives way to the glyph: the range reads
-              as a caption under the main chart's title instead */}
+          {/* the label stays on a phone: the bar has the room for it */}
           <span className="range-label min-w-0">{rangeLabel(range)}</span>
         </button>
       </div>

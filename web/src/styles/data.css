@@ -1,0 +1,852 @@
+/* --------------------------------------------------------------------------
+   Data: the figure band, a chart's head, marks and lamps, meters, ranked
+   rows, quota. Bars are the unit everywhere.
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  /* ---------- the figure band: five figures on one panel ---------- */
+  /* One panel, divided by hairlines — never five cards. Laid out by the
+     width the view actually has:
+       - 984 and up: five cells in one row, the lead figure a step larger;
+       - 636 to 983: the lead as a hero row on top (its bars fill the right
+         half), then the other four in one row;
+       - under 636: the hero row, then a 2x2.
+     Nothing is ever orphaned, and on a phone the band never pushes the main
+     chart below the first screen. */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    min-width: 0;
+    background: var(--color-line);
+    border-radius: var(--radius-card);
+    box-shadow: 0 0 0 1px rgb(255 255 255 / 0.035);
+    overflow: clip;
+  }
+  .kpi-grid > * {
+    min-width: 0;
+  }
+  /* a cell is a panel's surface with the lit top edge of one, and no
+     outline or corner of its own: the band is the panel. Keyed on the
+     cell's own class, so a cell carries its shape wherever it is drawn (a
+     loading cell's fading ghost is drawn outside the band). */
+  .card.kpi {
+    border-radius: 0;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05);
+  }
+  .kpi-grid > .card:first-child {
+    border-top-left-radius: var(--radius-card);
+  }
+  .kpi-grid > .card:last-child {
+    border-top-right-radius: var(--radius-card);
+  }
+  @container view (width >= 636px) {
+    .kpi-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  @container view (width >= 984px) {
+    .kpi-grid {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+  }
+  .kpi-grid > .kpi--lead,
+  .kpi-grid > .sk.kpi--lead {
+    grid-column: 1 / -1;
+  }
+  @container view (width >= 984px) {
+    .kpi-grid > .kpi--lead,
+    .kpi-grid > .sk.kpi--lead {
+      grid-column: auto;
+    }
+  }
+  /* a band with no lead cell (four figures that fill their row) */
+  .kpi-grid--even {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  @container view (width >= 636px) {
+    .kpi-grid--even {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  /* inside a narrow column four figures read as a 2x2 */
+  @container view (width >= 880px) {
+    .span-4 .kpi-grid,
+    .span-3 .kpi-grid,
+    .span-4 .kpi-grid--even,
+    .span-3 .kpi-grid--even {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .kpi {
+    /* the inline padding the bars run out to (the cell's edge) */
+    --kpi-x: 16px;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 14px var(--kpi-x) 0;
+    overflow: hidden;
+  }
+  .kpi-body {
+    /* the words' own room is a query container: how many caption lines a
+       cell keeps is read off it, not the viewport's width */
+    container: kpi / inline-size;
+    min-width: 0;
+  }
+  .kpi-label {
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    color: var(--color-ink-2);
+    overflow-wrap: anywhere;
+  }
+  .kpi-line {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    margin-top: 4px;
+    min-width: 0;
+  }
+  .kpi-figure {
+    font-size: 28px;
+    line-height: 32px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  /* the delta: an arrow and a share, in the muted ink; what it compares
+     against is its tooltip */
+  .motion-number {
+    display: inline-block;
+    position: relative;
+    white-space: nowrap;
+  }
+  .motion-number::before {
+    content: attr(data-final);
+    visibility: hidden;
+  }
+  .motion-number-value {
+    position: absolute;
+    contain: layout;
+    top: 0;
+    inset-inline-start: 0;
+  }
+  .kpi-delta {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .kpi-delta > svg {
+    margin-bottom: 1px;
+  }
+  .kpi-cap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 10px;
+    margin: 4px 0 0;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+  }
+  .kpi-cap > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    /* a line that must wrap breaks evenly, so a figure never dangles alone
+       under its label */
+    text-wrap: balance;
+  }
+  /* the trailing "Today ..." lines may drop on a phone: they stay in the
+     cell's tooltip (KpiCaption marks the hidden ones) */
+  .kpi-cap > [data-caption-hidden] {
+    position: absolute;
+    visibility: hidden;
+  }
+  /* the bars run along the cell's whole bottom edge, corner to corner */
+  .kpi-spark {
+    position: relative;
+    contain: paint;
+    display: block;
+    flex: none;
+    height: 28px;
+    min-width: 0;
+    margin: 10px calc(-1 * var(--kpi-x)) 0;
+  }
+  .kpi-spark svg {
+    position: absolute;
+    inset: 0;
+    display: block;
+  }
+  /* a cell with no bars keeps the padding all round */
+  .kpi--bare {
+    padding-bottom: var(--pad, 16px);
+    justify-content: center;
+  }
+  /* a figure whose read failed: its label over a dash (and "Unavailable"
+     for a screen reader), the height of the cell it was going to be, so the
+     band does not jump between its loading and its failed state */
+  .kpi.kpi--failed {
+    padding-bottom: var(--pad, 16px);
+    min-height: 124px;
+  }
+  .kpi--failed .kpi-figure {
+    color: var(--color-ink-3);
+  }
+  .kpi-retry {
+    align-self: flex-start;
+    margin: 2px 0 2px;
+  }
+  /* the hero row: the words on the left, the bars filling the right half */
+  .kpi--lead {
+    flex-direction: row;
+    align-items: stretch;
+    gap: 16px;
+    min-height: 104px;
+  }
+  .kpi--lead .kpi-figure {
+    font-size: 36px;
+    line-height: 40px;
+  }
+  .kpi--lead .kpi-body {
+    flex: 1 1 50%;
+    display: flex;
+    flex-direction: column;
+    padding: 2px 0 12px;
+  }
+  .kpi--lead .kpi-spark {
+    flex: 1 1 50%;
+    height: auto;
+    min-height: 56px;
+    margin: 14px calc(-1 * var(--kpi-x)) 14px 0;
+  }
+  @container view (width >= 984px) {
+    .kpi--lead {
+      flex-direction: column;
+      gap: 0;
+      min-height: 0;
+    }
+    .kpi--lead .kpi-body {
+      flex: 0 1 auto;
+      padding: 0;
+    }
+    .kpi--lead .kpi-spark {
+      flex: none;
+      height: 28px;
+      min-height: 0;
+      margin: 10px calc(-1 * var(--kpi-x)) 0;
+    }
+  }
+
+  /* ---------- a chart's panel: its head, its key, its plot ---------- */
+  .chart-card {
+    padding: var(--pad) var(--pad) 10px;
+  }
+  /* the head of a chart panel: the title and its controls on one line, the
+     key under them. On a phone the first line holds the title and the
+     metric, the second is ONE row that scrolls (Group by, then the key), and
+     a third carries the range and the Cumulative switch. */
+  .chart-head {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 8px;
+    min-width: 0;
+  }
+  @media (pointer: coarse) {
+    .chart-head {
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+  }
+  .chart-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    min-width: 0;
+  }
+  .chart-head-row--scroll {
+    flex-wrap: nowrap;
+    gap: 12px;
+    /* the row scrolls out to the panel's edges, under its padding */
+    margin-inline: calc(-1 * var(--pad));
+    padding-inline: var(--pad);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .chart-head-row--scroll::-webkit-scrollbar {
+    display: none;
+  }
+  .chart-head-row--sub {
+    margin-top: -2px;
+  }
+  .chart-head-row .legend {
+    margin-top: 0;
+  }
+  .card-title {
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    min-width: 0;
+  }
+  .card-tools {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-left: auto;
+    /* the controls keep their width: beside the title where they fit, on a
+       line of their own where they do not */
+    flex: 0 0 auto;
+    max-width: 100%;
+  }
+  /* "Group by" is a caption; the box after it is the control */
+  .groupby {
+    display: inline-flex;
+    align-items: center;
+    /* in a phone's scrolling head row it keeps its width: the words never
+       break, the row scrolls instead */
+    flex: none;
+    white-space: nowrap;
+    gap: 8px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+  .groupby > .menu-btn {
+    min-width: 116px;
+    justify-content: space-between;
+  }
+  /* the range as a caption, where the bar's button is only a glyph */
+  .range-cap--desktop {
+    margin-inline-start: 10px;
+  }
+  .range-cap {
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 400;
+    color: var(--color-ink-3);
+    white-space: nowrap;
+  }
+  /* a labelled switch: the words and the track are one target */
+  .cum-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    cursor: pointer;
+  }
+
+  /* a chart's key: mark, name, value — chips at the top of the panel, never
+     a column beside the plot */
+  .legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+  }
+  .legend > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    max-width: 100%;
+    white-space: nowrap;
+    /* the panel's own surface: a chip that FLIPs past its neighbour (a
+       metric change re-orders the key) covers it instead of printing over it */
+    background: var(--color-card);
+  }
+  /* on a phone the key is one run of chips that never wraps. In a head row
+     that scrolls itself it keeps its natural width; alone in a panel's head
+     (the Reliability chart's) it is the row that scrolls, out to the panel's
+     edges. */
+  .legend--scroll {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 16px;
+    margin-top: 0;
+    min-width: 0;
+  }
+  .legend--scroll > span {
+    flex: none;
+    max-width: none;
+  }
+  .chart-head > .legend--scroll {
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-inline: calc(-1 * var(--pad));
+    padding-inline: var(--pad);
+  }
+  .chart-head > .legend--scroll::-webkit-scrollbar {
+    display: none;
+  }
+  .legend-name {
+    min-width: 0;
+    color: var(--color-ink-2);
+    overflow-wrap: anywhere;
+  }
+  /* the provider a model's series belongs to, after its name: the mark
+     carries the hue, the word says whose it is */
+  .legend-prov {
+    flex: none;
+    color: var(--color-ink-3);
+  }
+  .legend-value {
+    flex: none;
+    font-weight: 500;
+  }
+  .legend-note {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    max-width: 80ch;
+  }
+
+  /* a plot's box: about a quarter of the view while it stands alone */
+  .chart-fill {
+    height: clamp(220px, 22cqw, 296px);
+  }
+  @media (max-width: 767px) {
+    .chart-fill {
+      height: 220px;
+    }
+  }
+
+  /* the scrub tooltip: a solid float surface — chart fills run under it
+     while it follows the pointer, and transparent glass reads as noise */
+  .tip {
+    background: var(--color-float);
+    border: 0;
+    border-radius: var(--radius-menu);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 0 0 1px var(--color-line-2), 0 12px 30px rgb(0 0 0 / 0.55);
+    padding: 10px 12px;
+    pointer-events: none;
+    z-index: 10;
+  }
+
+  /* ---------- marks and lamps ---------- */
+  /* A lamp is round and says a state: on, worth a look, off. A mark is a
+     short vertical bar and says whose: a provider's own hue. */
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    flex: none;
+  }
+  .mark {
+    width: 3px;
+    height: 12px;
+    border-radius: 1px;
+    flex: none;
+    background: var(--mark, var(--color-ink-3));
+  }
+  .mark--s {
+    height: 10px;
+  }
+
+  /* ---------- meters and bars ---------- */
+  .pctbar {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--color-fill-2);
+    overflow: hidden;
+    flex: 1;
+    min-width: 40px;
+  }
+  .pctbar > i,
+  .rk-track > i {
+    display: block;
+    height: 100%;
+    width: 100%;
+    border-radius: inherit;
+    transform-origin: left;
+    background: var(--color-ink-2);
+    /* one data change is one wave: the bars land with the 300ms morph, not after it */
+    transition: transform 300ms var(--spring-snappy, var(--ease-out));
+  }
+  @starting-style {
+    .pctbar > i,
+    .rk-track > i {
+      transform: scaleX(0) !important;
+    }
+  }
+
+  /* ---------- ranked rows: leaderboards and rankings ---------- */
+  /* A bar-list panel has no padding of its own: its rows run edge to edge,
+     so a hovered row lights the panel's whole width, and its title sits on
+     the same inner edge as the rows' text. */
+  .barlist {
+    display: flex;
+    flex-direction: column;
+    --value-w: 64px; /* the figure's column: one width across a row of panels */
+  }
+  .barlist > .list-head,
+  .barlist > .list-foot {
+    flex: none;
+  }
+  .barlist .list-head {
+    min-height: 0;
+    padding: 12px var(--pad) 8px;
+  }
+  .barlist .row {
+    padding: 6px var(--pad);
+  }
+  /* ranked rows read as one list: no hairline between them, the hover says
+     which row is under the pointer */
+  .barlist .row::before {
+    content: none;
+  }
+  .barlist .list-foot {
+    padding: 10px var(--pad);
+  }
+  /* one row, two idioms: `.rk-wide` and `.rk-narrow`; the `.list-cq`
+     container picks by the panel's own width */
+  .rank-row {
+    display: block;
+    min-height: 32px;
+  }
+  .rank-row:last-child {
+    border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+  }
+  /* a row that no longer takes traffic (a revoked key) steps back a role,
+     and stays readable: dimming by opacity would take it under 4.5:1 */
+  .rank-row--muted .rk-title,
+  .rank-row--muted .rk-value {
+    color: var(--color-ink-2);
+  }
+  .rank-row--muted .rk-track > i {
+    background: var(--color-ink-3);
+  }
+  @media (hover: hover) {
+    .barlist .rank-row:hover {
+      background: var(--color-raised);
+    }
+    .barlist .rank-row:hover::before {
+      background: transparent;
+    }
+  }
+  /* wide (the `.list-cq` container decides): the name, its quiet detail, the
+     track, the figure. The track takes its full width first and gives it up
+     before the name is squeezed under its floor. */
+  .rk-wide {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-width: 0;
+  }
+  .rk-title {
+    flex: 1 1 0;
+    min-width: 112px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink);
+    min-height: 20px;
+  }
+  /* the name itself (and whatever is written under it) */
+  .rk-text {
+    display: block;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .rk-extra {
+    flex: none;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    /* as wide as the panel can spare: a wide one keeps a long detail on one
+       line, a narrow one lets it fold under itself */
+    max-width: clamp(150px, 26cqw, 240px);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .rk-meta,
+  .rk-pct {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .rk-value {
+    flex: 0 0 auto;
+    min-width: 64px;
+    /* a bar list fixes it (--value-w): one width across a row of panels;
+       any other list lets the figure take its own */
+    width: var(--value-w, auto);
+    /* "2291 tok/s" is one figure: never two lines */
+    white-space: nowrap;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  /* the track: a 6px rail with a fill proportional to the value */
+  .rk-track {
+    flex: 0 1 150px;
+    display: block;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--color-fill-2);
+    overflow: hidden;
+    min-width: 48px;
+  }
+  /* a sub-line under the name (a key's last use and scope) */
+  .rk-sub {
+    display: block;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+  .rk-line {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    width: 100%;
+    min-width: 0;
+  }
+  .rk-line .rk-title {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  /* narrow: the identity and the figure, then the detail, then the track */
+  .rk-narrow .rk-extra {
+    max-width: none;
+  }
+  .rk-narrow .rk-track {
+    flex: none;
+    display: block;
+    width: 100%;
+    margin-top: 6px;
+  }
+  .rk-narrow .rk-value {
+    width: auto;
+  }
+  .list-cq {
+    container-type: inline-size;
+  }
+  .rk-wide {
+    display: none;
+  }
+  .rk-narrow {
+    display: block;
+  }
+  @container (width >= 420px) {
+    .rk-wide {
+      display: flex;
+    }
+    .rk-narrow {
+      display: none;
+    }
+  }
+
+  /* ---------- quota: one panel per account, one line per window ---------- */
+  .quota-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    align-items: start; /* a panel takes its windows' height, no blank tail */
+    min-width: 0;
+  }
+  /* as many panels across as fit 270px each: four on a wide desk, three on
+     a small one, two on a tablet, one on a phone */
+  .quota-grid--fill {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
+  }
+  .quota-card {
+    padding: 12px 16px 10px 18px;
+    overflow: hidden;
+    /* its rows pick their idiom by the panel's own width, not the view's */
+    container-type: inline-size;
+  }
+  .quota-card-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    min-height: 24px;
+    margin-bottom: 6px;
+  }
+  .quota-card-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .quota-card-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+  .quota-reset-hint {
+    flex: none;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+  .quota-stale {
+    flex: none;
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    color: var(--color-warn);
+  }
+  .quota-row {
+    display: grid;
+    /* fixed label / percent / reset columns: the label holds "5-hour
+       window" on one line, every bar starts and ends at the same x, and so
+       does every percent and reset time in the panel */
+    grid-template-columns: 104px minmax(48px, 1fr) 44px 64px;
+    align-items: center;
+    column-gap: 12px;
+    min-height: 30px;
+  }
+  .quota-row-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+  }
+  .quota-pct {
+    text-align: right;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-ink);
+  }
+  .quota-row-reset {
+    text-align: right;
+    font-size: 12px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-ink-3);
+    white-space: nowrap;
+  }
+  /* the full layout needs 292px of panel: below that the columns tighten */
+  @container (width < 292px) {
+    .quota-row {
+      grid-template-columns: 100px minmax(32px, 1fr) 40px 60px;
+      column-gap: 8px;
+    }
+  }
+
+  /* ---------- the fold: a list's tail behind a fade, expanded in place ---------- */
+  .expandable {
+    position: relative;
+    overflow: hidden;
+  }
+  .fold-fade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: var(--fold-band, 41%);
+    background: linear-gradient(to top, var(--color-card) 8%, transparent);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 280ms linear;
+  }
+  .expandable.clamped .fold-fade {
+    opacity: 1;
+  }
+  /* a fold that keeps whole rows has no fade: nothing under the button is
+     half seen */
+  .expandable--whole.clamped {
+    overflow: hidden;
+  }
+
+  /* a disclosure: a text row with a chevron */
+  .disclosure {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    /* no leading padding, and the glyph's own side bearing is pulled out, so
+       the chevron's ink sits on the same edge as the content under it */
+    padding: 0 8px 0 0;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink-2);
+    text-align: left;
+    transition: color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .disclosure:hover {
+      color: var(--color-ink);
+    }
+  }
+  .disclosure svg {
+    margin-left: -4px;
+    color: var(--color-ink-3);
+    transition: transform var(--motion-base) var(--ease-out);
+  }
+  .disclosure[aria-expanded="true"] svg {
+    transform: rotate(180deg);
+  }
+
+  /* ---------- the status tag ---------- */
+  /* A quiet tag: its fill and ink say what class of answer it was. A plain
+     answer (2xx) is plain text and never wears one. */
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: var(--radius-tag);
+    font-size: 12px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--color-ink-2);
+    background: var(--color-fill-2);
+  }
+  .pill--warn {
+    color: var(--color-warn);
+    background: rgb(240 185 75 / 0.12);
+  }
+  .pill--bad {
+    color: var(--color-bad-ink);
+    background: rgb(229 84 78 / 0.14);
+  }
+  .pill--mute {
+    color: var(--color-ink-3);
+    background: var(--color-fill);
+  }
+}

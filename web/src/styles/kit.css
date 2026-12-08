@@ -1,0 +1,782 @@
+/* --------------------------------------------------------------------------
+   Controls: buttons, the segmented control, the switch, chips, fields, the
+   menu, the time range, the sheet. One height (32) and one radius (6) for
+   every one of them under a fine pointer; 44 under a coarse one.
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  /* ---------- buttons ---------- */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--radius-ctrl);
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    white-space: nowrap;
+    flex: none;
+    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out),
+      box-shadow var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out);
+  }
+  /* a control that cannot run yet keeps a label that can be read */
+  .btn:disabled {
+    opacity: 0.55;
+  }
+  /* the one primary action on a surface: ink white, near-black text on it */
+  .btn-primary {
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+  }
+  /* the primary action while it cannot run (a sign-in with nothing typed, a
+     save in flight): still the one filled thing on the surface, and its
+     label at full strength */
+  .btn-primary:disabled {
+    opacity: 1;
+    background: rgb(255 255 255 / 0.14);
+    color: var(--color-ink-2);
+  }
+  /* every other button is the surface behind a hairline, with a 1px light
+     along its top edge */
+  .btn-secondary,
+  .btn-quiet-danger {
+    background: var(--color-card);
+    color: var(--color-ink);
+    box-shadow: inset 0 0 0 1px var(--color-line-2), inset 0 1px 0 rgb(255 255 255 / 0.05);
+  }
+  /* on a darker surface than a panel (the page, a sheet) the same button is
+     the raised step */
+  .sheet-panel .btn-secondary,
+  .menu-card .btn-secondary,
+  .topbar .btn-secondary,
+  .toast .btn-secondary {
+    background: var(--color-raised);
+  }
+  /* destructive stays quiet: red only on hover and focus, filled only
+     inside a confirm */
+  .btn-quiet-danger {
+    background: transparent;
+    color: var(--color-ink-2);
+  }
+  .btn-quiet-danger:focus-visible {
+    box-shadow: inset 0 0 0 1px var(--color-bad);
+  }
+  @media (hover: hover) {
+    .btn-primary:hover:not(:disabled) {
+      background: #ffffff;
+    }
+    .btn-secondary:hover:not(:disabled),
+    .sheet-panel .btn-secondary:hover:not(:disabled),
+    .btn-quiet-danger:hover:not(:disabled) {
+      background: var(--color-raised);
+    }
+    .btn-quiet-danger:hover:not(:disabled) {
+      color: var(--color-bad-ink);
+      box-shadow: inset 0 0 0 1px var(--color-bad);
+    }
+  }
+  .btn-confirm-danger {
+    background: var(--color-bad);
+    color: var(--color-on-accent);
+  }
+  @media (hover: hover) {
+    .btn-confirm-danger:hover:not(:disabled) {
+      background: #ef6a64;
+    }
+  }
+  .btn-sm {
+    height: 28px;
+    padding: 0 10px;
+  }
+  .btn-icon {
+    width: 32px;
+    padding: 0;
+  }
+  .btn-icon.btn-sm {
+    width: 28px;
+  }
+  .btn-full {
+    width: 100%;
+  }
+
+  /* ---------- segmented control ---------- */
+  /* A sunken track; the selection is one object that travels between the
+     options (Segmented places it by measurement), never a background each
+     option switches on. */
+  .seg {
+    position: relative;
+    display: inline-flex;
+    align-items: stretch;
+    gap: 2px;
+    height: 32px;
+    padding: 2px;
+    border-radius: var(--radius-ctrl);
+    background: var(--color-fill);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    flex: none;
+  }
+  .seg > button {
+    position: relative;
+    z-index: 1;
+    padding: 0 10px;
+    border-radius: calc(var(--radius-ctrl) - 2px);
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 400;
+    color: var(--color-ink-2);
+    white-space: nowrap;
+    transition: color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .seg > button:hover {
+      color: var(--color-ink);
+    }
+  }
+  .seg > button[aria-pressed="true"] {
+    color: var(--color-ink);
+    font-weight: 500;
+  }
+  .seg > button:active {
+    background: var(--color-fill-2);
+  }
+  .seg-thumb {
+    position: absolute;
+    top: 2px;
+    left: 0;
+    height: calc(100% - 4px);
+    border-radius: calc(var(--radius-ctrl) - 2px);
+    background: var(--color-raised);
+    box-shadow: inset 0 0 0 1px var(--color-line-2), inset 0 1px 0 rgb(255 255 255 / 0.06);
+    pointer-events: none;
+    visibility: hidden;
+    transform-origin: top left;
+  }
+  /* whole names as options ("Time to first token"): where the row has no room
+     for them on one line, the words wrap inside their option, the three
+     sharing the width, instead of the control running past the panel */
+  .seg--wrap {
+    height: auto;
+    min-height: 32px;
+    max-width: 100%;
+    align-items: stretch;
+  }
+  .seg--wrap > button {
+    flex: 0 1 auto;
+    min-width: 0;
+    white-space: normal;
+    text-align: center;
+    line-height: 16px;
+    padding-block: 6px;
+    overflow-wrap: balance;
+  }
+
+  /* ---------- switch ---------- */
+  /* A pill track and one knob that travels. Neutral while off, ink while on. */
+  .switch {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 32px;
+    padding: 0;
+    margin-right: -6px;
+    background: none;
+    flex: none;
+    border-radius: var(--radius-ctrl);
+  }
+  .switch .track {
+    position: relative;
+    flex: none;
+    width: 34px;
+    height: 20px;
+    border-radius: var(--radius-pill);
+    background: var(--color-fill-2);
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
+    transition: background-color var(--motion-base) var(--ease-out), box-shadow var(--motion-base) var(--ease-out);
+  }
+  .switch[aria-checked="true"] .track {
+    background: var(--color-accent);
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+  .switch .knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: var(--radius-pill);
+    background: var(--color-ink-3);
+    transition:
+      transform 260ms var(--spring-snappy, var(--ease-out)),
+      background-color var(--motion-base) var(--ease-out);
+  }
+  .switch[aria-checked="true"] .knob {
+    transform: translateX(14px);
+    background: var(--color-on-accent);
+  }
+  @media (hover: hover) {
+    .switch:hover:not(:disabled) .track {
+      background: rgb(255 255 255 / 0.13);
+    }
+    .switch[aria-checked="true"]:hover:not(:disabled) .track {
+      background: #ffffff;
+    }
+  }
+  .switch:focus-visible {
+    outline: none;
+  }
+  .switch:focus-visible .track {
+    box-shadow: inset 0 0 0 1px var(--color-ink-3), 0 0 0 2px var(--color-page), 0 0 0 4px var(--color-ink-3);
+  }
+  .switch:disabled {
+    opacity: 0.4;
+  }
+
+  /* ---------- chips (filter tabs) ---------- */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-ctrl);
+    background: var(--color-fill);
+    color: var(--color-ink-2);
+    font-size: 13px;
+    line-height: 20px;
+    white-space: nowrap;
+    flex: none;
+    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .chip:hover {
+      color: var(--color-ink);
+    }
+  }
+  .chip.on {
+    background: var(--color-raised);
+    color: var(--color-ink);
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
+  }
+  .chip:active {
+    background: var(--color-fill-2);
+  }
+
+  /* ---------- fields ---------- */
+  .field {
+    background: var(--color-fill);
+    border-radius: var(--radius-ctrl);
+    padding: 0 12px;
+    height: 32px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink);
+    min-width: 0;
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    transition: background-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
+  }
+  .field::placeholder {
+    color: var(--color-ink-3);
+  }
+  .field:hover:not(:disabled) {
+    background: rgb(255 255 255 / 0.07);
+  }
+  .field:focus {
+    /* the one focus indicator a field has: a clear, quiet line */
+    box-shadow: inset 0 0 0 1px var(--color-ink-3);
+  }
+  .field:focus-visible {
+    /* the inset line is a field's focus look; the 2px ring on top of it read
+       as a doubled, harsh outline */
+    outline: none;
+  }
+  .field:disabled {
+    opacity: 0.5;
+  }
+  textarea.field {
+    display: block;
+    height: auto;
+    padding: 12px;
+    line-height: 1.6;
+  }
+  .field--bad {
+    box-shadow: inset 0 0 0 1px var(--color-bad);
+  }
+  .field--bad:focus {
+    box-shadow: inset 0 0 0 1px var(--color-bad);
+  }
+
+  .search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .search > svg {
+    position: absolute;
+    left: 12px;
+    color: var(--color-ink-3);
+    pointer-events: none;
+  }
+  .search > input {
+    padding-left: 36px;
+    width: 100%;
+  }
+  .search-clear {
+    position: absolute;
+    right: 2px;
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-ctrl);
+    color: var(--color-ink-3);
+  }
+  @media (hover: hover) {
+    .search-clear:hover {
+      color: var(--color-ink);
+      background: var(--color-fill-2);
+    }
+  }
+
+  /* a field with a name above it and one hint, or its error, under it */
+  .form-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .form-label {
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    color: var(--color-ink-2);
+  }
+  .form-hint {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+  .form-error {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-bad-ink);
+  }
+
+  /* ---------- menu (pull-down) ---------- */
+  .menu-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 8px 0 12px;
+    border-radius: var(--radius-ctrl);
+    background: var(--color-card);
+    box-shadow: inset 0 0 0 1px var(--color-line-2), inset 0 1px 0 rgb(255 255 255 / 0.05);
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    white-space: nowrap;
+    flex: none;
+    transition: background-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
+  }
+  .topbar .menu-btn,
+  .sheet-panel .menu-btn {
+    background: var(--color-raised);
+  }
+  @media (hover: hover) {
+    .menu-btn:hover:not(:disabled) {
+      background: var(--color-raised);
+    }
+  }
+  .menu-btn:disabled {
+    opacity: 0.4;
+  }
+  /* the trigger's chevron follows the menu: closed it points down, open up
+     (a select's two-way caret and a bare glyph stay as they are) */
+  .menu-btn > span[aria-hidden] {
+    display: flex;
+    transition: transform var(--motion-base) var(--ease-out);
+  }
+  .menu-btn[aria-expanded="true"] > span[aria-hidden].mi-caret {
+    transform: rotate(180deg);
+  }
+  .menu-card {
+    position: fixed;
+    /* above a sheet's backdrop (90) and panel (91) — a menu can open from
+       inside a sheet (the add-account flow) — and below the toast host (100). */
+    z-index: 92;
+    min-width: 200px;
+    /* never wider than the viewport less 16px, whatever it has to say */
+    max-width: min(calc(100vw - 16px), 340px);
+    padding: 4px;
+    border-radius: var(--radius-menu);
+    background: var(--color-float);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 0 0 1px var(--color-line-2), 0 16px 40px rgb(0 0 0 / 0.55);
+    /* its entrance and exit run via Web Animations in MenuButton, from the
+       trigger's own corner (transform-origin is set there) */
+  }
+  .menu-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 32px;
+    padding: 6px 10px;
+    border-radius: calc(var(--radius-ctrl) - 2px);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink);
+    text-align: left;
+    transition: background-color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .menu-item:hover {
+      background: var(--color-raised);
+    }
+  }
+  .menu-item:focus-visible {
+    background: var(--color-raised);
+    /* its own ring: the keyboard's place inside a menu is a line, not a tint */
+    box-shadow: inset 0 0 0 1px var(--color-ink-3);
+    outline: none;
+  }
+  .menu-item[aria-disabled="true"] {
+    opacity: 0.4;
+  }
+  .menu-item .mi-check {
+    width: 16px;
+    flex: none;
+    color: var(--color-ink);
+    opacity: 0;
+  }
+  .menu-item[aria-selected="true"] .mi-check {
+    opacity: 1;
+  }
+  .menu-item .mi-note {
+    margin-left: auto;
+    padding-left: 16px;
+    color: var(--color-ink-3);
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .menu-sep {
+    height: 1px;
+    margin: 4px 8px;
+    background: var(--color-line-2);
+  }
+  /* the "..." card: a few standing controls, not a list of options */
+  .kebab-card {
+    padding: 6px;
+  }
+  .kebab-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    min-height: 36px;
+    padding: 0 4px 0 10px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+  }
+
+  /* ---------- time range (presets + a custom span) ---------- */
+  .range-btn > .range-glyph {
+    display: flex;
+    color: var(--color-ink-3);
+  }
+  /* the trigger stays raised while its card is open: the calendar glyph is
+     not a disclosure arrow, so the surface is what says the card is out */
+  .menu-btn.range-btn[aria-expanded="true"] {
+    background: var(--color-raised);
+  }
+  .range-card {
+    width: 320px;
+    max-width: min(92vw, 340px);
+    padding: 6px;
+  }
+  .range-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 10px 8px;
+  }
+  .range-title {
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+  /* the exact days on screen */
+  .range-note {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    white-space: nowrap;
+  }
+  .range-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .range-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 36px;
+    padding: 8px 10px;
+    border-radius: calc(var(--radius-ctrl) - 2px);
+    font-size: 13px;
+    line-height: 20px;
+    text-align: left;
+    color: var(--color-ink);
+    transition: background-color var(--motion-fast) var(--ease-out);
+  }
+  .range-option[aria-pressed="true"],
+  .range-option[aria-current="true"] {
+    background: var(--color-fill);
+  }
+  @media (hover: hover) {
+    .range-option:hover {
+      background: var(--color-raised);
+    }
+  }
+  .range-option:focus-visible {
+    background: var(--color-raised);
+    box-shadow: inset 0 0 0 1px var(--color-ink-3);
+    outline: none;
+  }
+  .range-option .mi-check {
+    width: 16px;
+    flex: none;
+    color: var(--color-ink);
+    opacity: 0;
+  }
+  .range-option[aria-pressed="true"] .mi-check,
+  .range-option[aria-current="true"] .mi-check {
+    opacity: 1;
+  }
+  .range-option[aria-pressed="true"] .range-name {
+    font-weight: 500;
+  }
+  .range-option .mi-note {
+    margin-left: auto;
+    padding-left: 16px;
+    color: var(--color-ink-3);
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .range-sep {
+    height: 1px;
+    margin: 6px 10px;
+    background: var(--color-line-2);
+  }
+  .range-pane {
+    animation: range-pane var(--motion-base) var(--ease-out) both;
+  }
+  @keyframes range-pane {
+    from {
+      opacity: 0;
+    }
+  }
+  .range-head--pick {
+    align-items: center;
+    padding-bottom: 4px;
+  }
+  .range-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 8px 0 4px;
+    margin-right: -4px;
+    border-radius: var(--radius-ctrl);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-2);
+    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .range-back:hover {
+      background: var(--color-fill-2);
+      color: var(--color-ink);
+    }
+  }
+  .range-back:focus-visible {
+    background: var(--color-fill-2);
+    color: var(--color-ink);
+    outline: none;
+  }
+  .range-go {
+    display: flex;
+    color: var(--color-ink-3);
+    transform: rotate(-90deg);
+  }
+
+  /* the month grid: one click opens the span, the second closes it, and the
+     days in between wear a quiet fill */
+  .rcal {
+    margin-top: 2px;
+  }
+  .rcal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+    padding: 0 2px;
+  }
+  .rcal-month {
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+  .rcal-nav {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-ctrl);
+    color: var(--color-ink-2);
+    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .rcal-nav:hover:not(:disabled) {
+      background: var(--color-raised);
+      color: var(--color-ink);
+    }
+  }
+  .rcal-nav:focus-visible {
+    background: var(--color-fill-2);
+    color: var(--color-ink);
+    outline: none;
+  }
+  .rcal-nav:disabled {
+    opacity: 0.3;
+  }
+  .rcal-caret {
+    display: flex;
+  }
+  .rcal-caret--prev {
+    transform: rotate(90deg);
+  }
+  .rcal-caret--next {
+    transform: rotate(-90deg);
+  }
+  .rcal-grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .rcal-wd {
+    margin-bottom: 2px;
+  }
+  .rcal-wd > span {
+    padding: 2px 0;
+    font-size: 11px;
+    line-height: 16px;
+    text-align: center;
+    color: var(--color-ink-3);
+  }
+  .rcal-pad,
+  .rcal-day {
+    height: 36px;
+  }
+  .rcal-day {
+    display: grid;
+    place-items: center;
+    border-radius: calc(var(--radius-ctrl) - 2px);
+    font-size: 13px;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-ink-2);
+    transition: background-color 100ms var(--ease-out), color 100ms var(--ease-out);
+  }
+  @media (hover: hover) {
+    .rcal-day:hover:not(:disabled):not(.is-start):not(.is-end) {
+      background: var(--color-raised);
+      color: var(--color-ink);
+    }
+  }
+  .rcal-day:focus-visible {
+    color: var(--color-ink);
+    box-shadow: inset 0 0 0 1px var(--color-ink-3);
+    outline: none;
+  }
+  .rcal-day:disabled {
+    color: var(--color-ink-3);
+    opacity: 0.4;
+  }
+  .rcal-days-window {
+    position: relative;
+    overflow: clip;
+  }
+  .rcal-month-exit {
+    position: absolute;
+    inset: 0 0 auto;
+    pointer-events: none;
+  }
+  .rcal-days.rcal-sweep .rcal-day.is-in {
+    position: relative;
+    isolation: isolate;
+    background: transparent;
+  }
+  .rcal-sweep .rcal-day.is-in::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: rgb(255 255 255 / 0.09);
+    animation: spark-draw 140ms var(--ease-out) min(calc(var(--day-index, 0) * 6ms), 90ms) backwards;
+  }
+  .rcal-day.is-in {
+    border-radius: 0;
+    background: rgb(255 255 255 / 0.09);
+    color: var(--color-ink);
+  }
+  .rcal-day.is-start,
+  .rcal-day.is-end {
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+    font-weight: 600;
+  }
+  .rcal-day.is-start {
+    border-radius: var(--radius-ctrl) 0 0 var(--radius-ctrl);
+  }
+  .rcal-day.is-end {
+    border-radius: 0 var(--radius-ctrl) var(--radius-ctrl) 0;
+  }
+  .rcal-day.is-start.is-end {
+    border-radius: var(--radius-ctrl);
+  }
+  .rcal-foot {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 8px;
+    padding: 10px 4px 4px;
+    border-top: 1px solid var(--color-line);
+  }
+  .rcal-span {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-2);
+  }
+  .rcal-count {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    white-space: nowrap;
+  }
+}

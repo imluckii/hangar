@@ -3163,35 +3163,36 @@ const thirdPartyNotice = "# Third-party notices\n" +
 	"\n" +
 	"## Fonts shipped with the panel\n" +
 	"\n" +
-	"### Inter (latin subset, variable 400\u2013600)\n" +
+	"### Funnel Sans (latin subset, variable 300\u2013800)\n" +
 	"\n" +
-	"Files: `web/public/assets/fonts/inter-latin-400-600-normal.woff2`\n" +
-	"Revision: Inter v20 from Google Fonts, subset to latin (see the file header\n" +
-	"below). Source: https://github.com/rsms/inter  \n" +
+	"Files: `web/public/assets/fonts/funnel-sans-latin-wght-normal.woff2`\n" +
+	"Revision: Funnel Sans v1.000 from Google Fonts, latin subset (see the file\n" +
+	"header below). Source: https://github.com/Dicotype/Funnel  \n" +
 	"Licence: SIL Open Font License 1.1  \n" +
-	"Copyright (c) 2016 The Inter Project Authors.\n" +
+	"Copyright 2023 The Funnel Project Authors.\n" +
 	"\n" +
-	"### IBM Plex Mono (latin 400 and 500)\n" +
+	"### Spline Sans Mono (latin subset, variable 300\u2013700)\n" +
 	"\n" +
-	"Files: `web/public/assets/fonts/ibm-plex-mono-latin-400-normal.woff2`,\n" +
-	"`web/public/assets/fonts/ibm-plex-mono-latin-500-normal.woff2`\n" +
-	"Source: https://github.com/IBM/plex  \n" +
+	"Files: `web/public/assets/fonts/spline-sans-mono-latin-wght-normal.woff2`\n" +
+	"Revision: Spline Sans Mono v1.004 from Google Fonts, latin subset (see the\n" +
+	"file header below). Source: https://github.com/SorkinType/SplineSansMono  \n" +
 	"Licence: SIL Open Font License 1.1  \n" +
-	"Copyright 2017 IBM Corp. All rights reserved.\n" +
+	"Copyright 2022 The Spline Sans Mono Project Authors.\n" +
 	"\n" +
-	"### Inter OFL text (as shipped in the repository)\n" +
+	"### Funnel Sans OFL text (as shipped in the repository)\n" +
 	"\n" +
 	"```text\n" +
-	"Inter (latin subset, variable wght 400-600)\n" +
-	"Source: the Google Fonts CSS API (family=Inter:wght@400..600, a Chrome User-Agent), Inter v20\n" +
-	"File: inter-latin-400-600-normal.woff2 (sha256 3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62)\n" +
-	"Upstream: https://github.com/rsms/inter\n" +
+	"Funnel Sans (latin subset, variable wght 300-800)\n" +
+	"Source: the Google Fonts CSS API (family=Funnel+Sans:wght@300..800, a Chrome User-Agent), Funnel Sans v1.000\n" +
+	"File: funnel-sans-latin-wght-normal.woff2 (sha256 478c99dc8be6e8df5baeb9c509140bc7817cb479d617d773038028da168ef3fd)\n" +
+	"Upstream: https://github.com/Dicotype/Funnel\n" +
 	"\n" +
-	"Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)\n" +
+	"Copyright 2024 The Funnel Project Authors (https://github.com/Dicotype/Funnel)\n" +
 	"\n" +
 	"This Font Software is licensed under the SIL Open Font License, Version 1.1.\n" +
 	"This license is copied below, and is also available with a FAQ at:\n" +
-	"http://scripts.sil.org/OFL\n" +
+	"https://openfontlicense.org\n" +
+	"\n" +
 	"\n" +
 	"-----------------------------------------------------------\n" +
 	"SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007\n" +
@@ -3206,7 +3207,7 @@ const thirdPartyNotice = "# Third-party notices\n" +
 	"\n" +
 	"The OFL allows the licensed fonts to be used, studied, modified and\n" +
 	"redistributed freely as long as they are not sold by themselves. The\n" +
-	"fonts, including any derivative works, can be bundled, embedded,\n" +
+	"fonts, including any derivative works, can be bundled, embedded, \n" +
 	"redistributed and/or sold with any software provided that any reserved\n" +
 	"names are not used by derivative works. The fonts and derivatives,\n" +
 	"however, cannot be released under any other type of license. The\n" +
@@ -3275,19 +3276,25 @@ const thirdPartyNotice = "# Third-party notices\n" +
 	"MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT\n" +
 	"OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE\n" +
 	"COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,\n" +
-	"WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n" +
-	"OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM\n" +
+	"INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL\n" +
+	"DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING\n" +
+	"FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM\n" +
 	"OTHER DEALINGS IN THE FONT SOFTWARE.\n" +
 	"```\n" +
 	"\n" +
-	"### IBM Plex Mono OFL text (as shipped in the repository)\n" +
+	"### Spline Sans Mono OFL text (as shipped in the repository)\n" +
 	"\n" +
 	"```text\n" +
-	"Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-ThinItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-ExtraLight.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-ExtraLightItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Light.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-LightItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Regular.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Italic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Medium.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-MediumItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-SemiBold.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-SemiBoldItalic.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-Bold.ttf: Copyright 2017 IBM Corp. All rights reserved. IBMPlexMono-BoldItalic.ttf: Copyright 2017 IBM Corp. All rights reserved.\n" +
+	"Spline Sans Mono (latin subset, variable wght 300-700)\n" +
+	"Source: the Google Fonts CSS API (family=Spline+Sans+Mono:wght@300..700, a Chrome User-Agent), Spline Sans Mono v1.004\n" +
+	"File: spline-sans-mono-latin-wght-normal.woff2 (sha256 46b7dcafe3e51dbe87be1bafaac3fed7646db1fe0a146647a6ffce3699f2752d)\n" +
+	"Upstream: https://github.com/SorkinType/SplineSansMono\n" +
+	"\n" +
+	"Copyright 2022 The Spline Sans Mono Project Authors (https://github.com/SorkinType/SplineSansMono)\n" +
 	"\n" +
 	"This Font Software is licensed under the SIL Open Font License, Version 1.1.\n" +
 	"This license is copied below, and is also available with a FAQ at:\n" +
-	"http://scripts.sil.org/OFL\n" +
+	"https://scripts.sil.org/OFL\n" +
 	"\n" +
 	"\n" +
 	"-----------------------------------------------------------\n" +
@@ -3303,7 +3310,7 @@ const thirdPartyNotice = "# Third-party notices\n" +
 	"\n" +
 	"The OFL allows the licensed fonts to be used, studied, modified and\n" +
 	"redistributed freely as long as they are not sold by themselves. The\n" +
-	"fonts, including any derivative works, can be bundled, embedded,\n" +
+	"fonts, including any derivative works, can be bundled, embedded, \n" +
 	"redistributed and/or sold with any software provided that any reserved\n" +
 	"names are not used by derivative works. The fonts and derivatives,\n" +
 	"however, cannot be released under any other type of license. The\n" +

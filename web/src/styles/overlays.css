@@ -1,0 +1,697 @@
+/* --------------------------------------------------------------------------
+   What covers the page: the sheet, the menu's kin. And what a panel says
+   when something went wrong, is still arriving, or is empty.
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  /* ---------- sheet: bottom sheet on phone, dialog on desktop ---------- */
+  .sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    background: rgb(4 5 7 / 0.68);
+    /* its fade in and out run via Web Animations in the Sheet component, so
+       the exit can start from the opacity a drag has already taken it to */
+  }
+  .sheet-panel {
+    position: fixed;
+    z-index: 91;
+    display: flex;
+    flex-direction: column;
+    background: var(--color-float);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 0 0 1px var(--color-line-2), 0 28px 80px rgb(0 0 0 / 0.6);
+    transition: transform 300ms var(--spring-snappy, var(--ease-out));
+  }
+  /* a sheet with another sheet over it steps back: a card in a stack. The
+     veil is an overlay, not a filter, so the body under it keeps scrolling
+     cheaply and nothing re-rasterises. */
+  .sheet-panel::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    border-radius: inherit;
+    background: rgb(9 10 12 / 0.5);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 340ms var(--ease-out);
+  }
+  .sheet-panel.under {
+    transform: scale(0.96);
+  }
+  .sheet-panel.under::after {
+    opacity: 1;
+  }
+  /* A held sheet follows the finger with no lag. */
+  .sheet-panel.dragging {
+    transition: none;
+  }
+  @media (max-width: 767px) {
+    .sheet-panel {
+      left: 0;
+      right: 0;
+      bottom: 0;
+      max-height: min(90dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 12px));
+      border-radius: 16px 16px 0 0;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      /* stepping back drops the top edge and keeps the bottom on the screen */
+      transform-origin: 50% 100%;
+      /* the entrance runs via Web Animations in the Sheet component (a CSS
+         animation here once froze at its first keyframe on some compositors) */
+    }
+  }
+  @media (min-width: 768px) {
+    .sheet-panel {
+      /* centred on the viewport. The centring is the `translate` property,
+         NOT `transform`: the entrance and exit animate `transform` and a
+         keyframe of `transform: none` used to drop the centring for the
+         length of the animation. */
+      left: 50%;
+      top: 50%;
+      translate: -50% -50%;
+      width: min(92vw, 456px);
+      max-height: min(84dvh, 760px);
+      border-radius: var(--radius-panel);
+    }
+    .sheet-panel.wide {
+      width: min(94vw, 680px);
+    }
+  }
+  /* the drag handle: the grabber and the header row around it */
+  .sheet-grip {
+    flex: none;
+  }
+  .grabber {
+    width: 36px;
+    height: 4px;
+    border-radius: 2px;
+    background: rgb(255 255 255 / 0.22);
+    margin: 8px auto 0;
+  }
+  @media (min-width: 768px) {
+    .grabber {
+      display: none;
+    }
+  }
+  @media (max-width: 767px) {
+    .sheet-grip {
+      touch-action: none;
+    }
+  }
+  .sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 60px;
+    padding: 8px;
+  }
+  .sheet-title {
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    overflow-wrap: anywhere;
+  }
+  .sheet-sub {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    margin-top: 4px;
+    overflow-wrap: anywhere;
+  }
+  .sheet-x,
+  .sheet-act {
+    flex: none;
+    height: 40px;
+    padding: 0 12px;
+    border-radius: var(--radius-ctrl);
+    font-size: 13px;
+    line-height: 20px;
+    white-space: nowrap;
+    transition: color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
+  }
+  .sheet-x {
+    font-weight: 400;
+    color: var(--color-ink-2);
+  }
+  .sheet-act {
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+  .sheet-act.danger {
+    color: var(--color-bad-ink);
+  }
+  .sheet-act:disabled {
+    opacity: 0.4;
+  }
+  @media (hover: hover) {
+    .sheet-x:hover,
+    .sheet-act:hover:not(:disabled) {
+      background: var(--color-raised);
+    }
+  }
+  .sheet-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+    padding: 4px 20px 20px;
+  }
+  /* rows sit straight on the sheet, their text on the header's own edge */
+  .sheet-body .row {
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .sheet-body .row:not(:first-child)::before {
+    left: 0;
+  }
+  .sheet-body > .row:first-child::before,
+  .sheet-body > .list:first-child > .row:first-child::before {
+    display: none;
+  }
+  .sheet-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 20px calc(16px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--color-line);
+  }
+  @media (min-width: 768px) {
+    .sheet-foot {
+      flex-direction: row-reverse; /* the confirming button sits on the right */
+      justify-content: flex-start;
+      padding-bottom: 16px;
+    }
+    /* stacked full-width on a phone; a fixed, comfortable width in a dialog */
+    .sheet-foot > .btn-full {
+      width: auto;
+      min-width: 148px;
+    }
+  }
+  /* what must stay in reach while a long sheet scrolls: the search and tabs */
+  .sheet-sticky {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: -4px -20px 4px;
+    padding: 8px 20px 12px;
+    background: var(--color-float);
+    border-bottom: 1px solid var(--color-line);
+  }
+  @media (max-width: 767px) {
+    .sheet-sticky {
+      margin-inline: -20px;
+      padding-inline: 20px;
+    }
+  }
+  /* a step of the add-account sheet arrives: a short fade (a small block,
+     never a whole view) */
+  .step-in {
+    animation: step-in var(--motion-base) var(--ease-out) both;
+  }
+  /* the sign-in code: one sunken tile, the code large in the mono face */
+  .code-tile {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 60px;
+    padding: 8px 8px 8px 16px;
+    background: var(--color-well);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    border-radius: var(--radius-ctrl);
+  }
+  .code-tile > code {
+    font-family: var(--font-mono);
+    font-size: 22px;
+    line-height: 32px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    color: var(--color-ink);
+    user-select: all;
+    overflow-wrap: anywhere;
+  }
+  /* placeholders standing in for a control take that control's radius; a
+     .btn.skeleton is a button's box with the skeleton's fill, so the footer
+     holds its height until the real control arrives */
+  .code-tile .skeleton,
+  .sheet-foot .skeleton {
+    border-radius: var(--radius-ctrl);
+  }
+  /* the device sign-in's working area under the provider row: the code tile
+     over one status line. Its height is fixed, so the sheet takes this
+     step's size once and keeps it for as long as the step runs. */
+  .sign-in {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    /* the tile's own 60px, the gap, one 20px line of status text */
+    min-height: 88px;
+  }
+  /* a failure has no tile; its reason sits centred in the area the tile
+     leaves, not pinned under the provider row above a void */
+  .sign-in--failed {
+    justify-content: center;
+  }
+
+  /* ---------- banners: what needs attention, with its way out ---------- */
+  /* The leading edge is the tone; the words stay in the bright ink. */
+  .banner {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 12px 12px 16px;
+    border-radius: var(--radius-menu);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink);
+    min-width: 0;
+    background: var(--color-fill);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    overflow: hidden;
+    --banner: var(--color-ink-3);
+  }
+  .banner::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 2px;
+    background: var(--banner);
+  }
+  .banner--warn {
+    --banner: var(--color-warn);
+    background: rgb(240 185 75 / 0.06);
+    box-shadow: inset 0 0 0 1px rgb(240 185 75 / 0.2);
+  }
+  .banner--bad {
+    --banner: var(--color-bad);
+    background: rgb(229 84 78 / 0.06);
+    box-shadow: inset 0 0 0 1px rgb(229 84 78 / 0.22);
+  }
+  .banner > svg {
+    flex: none;
+    margin-top: 3px;
+    color: var(--banner);
+  }
+  .banner > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .banner > .btn {
+    margin-top: -4px;
+  }
+  .banner code {
+    color: var(--color-ink);
+  }
+
+  /* a notice in a panel's own flow (a config save's outcome) */
+  .notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+  }
+  .notice > svg {
+    flex: none;
+    margin-top: 3px;
+  }
+
+  /* ---------- empty ---------- */
+  .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 40px 24px;
+    text-align: center;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-3);
+    min-width: 0;
+  }
+  .empty > p {
+    max-width: 44ch;
+  }
+
+  /* ---------- machine strings ---------- */
+  .code,
+  .command {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--color-ink);
+    user-select: all;
+    padding: 12px 14px;
+    border-radius: var(--radius-ctrl);
+    background: var(--color-well);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .code {
+    word-break: break-all;
+  }
+  /* the enroll one-liner: one command block that wraps on a phone */
+  .command {
+    overflow-wrap: anywhere;
+  }
+  .form-note {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+
+  /* ---------- toast ---------- */
+  .toast {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 8px 8px 8px 14px;
+    border-radius: var(--radius-menu);
+    background: var(--color-float);
+    color: var(--color-ink);
+    font-size: 13px;
+    line-height: 20px;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 0 0 1px var(--color-line-2), 0 14px 36px rgb(0 0 0 / 0.55);
+    pointer-events: auto;
+  }
+  .toast > span:nth-child(2) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .toast-dismiss {
+    flex: none;
+    width: 28px;
+    height: 28px;
+    margin: -2px -2px -2px 0;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-ctrl);
+    color: var(--color-ink-3);
+    transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .toast-dismiss:hover {
+      background: var(--color-fill-2);
+      color: var(--color-ink);
+    }
+  }
+
+  /* ---------- loading ---------- */
+  /* A panel still loading reads the way its content will stand: a short
+     text line where the first words go, a bar where a figure will, a line
+     per row where a list's rows go. The fill breathes, slowly.
+     `.skeleton` on each line is what dissolve.ts and the reduced-motion
+     rule look for; a `.skeleton` on its own still stands in for a control
+     (a button's box) with the fill alone. */
+  .skeleton {
+    background: rgb(255 255 255 / 0.07);
+    border-radius: 3px;
+    animation: sk-breathe 2.6s ease-in-out infinite;
+  }
+  .sk {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: var(--pad);
+    pointer-events: none;
+  }
+  .sk-text {
+    width: 38%;
+    height: 12px;
+  }
+  .sk-bar {
+    width: 60%;
+    height: 6px;
+  }
+  /* one line on its own (a label, a title, a key): it stands in the flow at
+     the line height of the text it stands in for */
+  .sk-text--loose {
+    display: block;
+    width: 26%;
+    height: 16px;
+  }
+  /* a control's box: the height of every control under a fine pointer (44
+     under a coarse one), so a head that is still loading is as tall as the
+     head it becomes */
+  .sk-ctrl {
+    display: block;
+    flex: none;
+    width: 148px;
+    height: 32px;
+    margin-left: auto;
+    border-radius: var(--radius-ctrl);
+  }
+  .sk-ctrl--sm {
+    width: 116px;
+    margin-left: 0;
+  }
+  /* a section head's action button */
+  .sk-ctrl--btn {
+    width: 92px;
+    height: 32px;
+    margin-left: 0;
+  }
+  .sk-ctrl--grow {
+    width: auto;
+    flex: 1 1 240px;
+    margin-left: 0;
+  }
+  .sk-key {
+    min-height: 16px;
+  }
+  .chart-head-row > .sk-text--loose {
+    margin: 0;
+  }
+  /* the toolbar's placeholder while the Live view's first rows arrive */
+  .sk--bar {
+    min-height: 44px;
+    padding: 8px var(--pad);
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+  .sk-text--wide {
+    width: 48%;
+  }
+  /* where a provider's mark will stand */
+  .sk-dot {
+    flex: none;
+    width: 3px;
+    height: 12px;
+    border-radius: 1px;
+  }
+  /* a list row still loading: a mark, a name, a short figure at the end */
+  .sk-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 36px;
+  }
+  .sk-row > .sk-text {
+    flex: 0 0 30%;
+  }
+  .sk-row > .sk-text--end {
+    flex: 0 0 12%;
+    margin-left: auto;
+  }
+  /* what a figure weighs while it loads: the cell it will become */
+  .kpi.sk,
+  .kpi-grid > .sk {
+    min-height: 124px;
+    justify-content: flex-start;
+    gap: 12px;
+  }
+  .kpi.sk > .sk-text {
+    width: 34%;
+    height: 14px;
+  }
+  .kpi.sk > .sk-bar {
+    width: 46%;
+    height: 24px;
+    margin-top: 2px;
+  }
+  /* a plot's placeholder: the ghost of a chart. No padding of its own (the
+     chart panel has it); the tall one takes the plot's own height, the short
+     one stands where a lazy chart chunk is still arriving. */
+  .sk--flush {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding: 14px 0 0;
+    pointer-events: none;
+  }
+  .sk--flush > .sk-text {
+    display: block;
+    height: 10px;
+    width: 20%;
+    margin-bottom: 16px;
+  }
+  .sk-plot {
+    display: block;
+    width: 100%;
+    height: clamp(220px, 22cqw, 296px);
+    overflow: visible;
+  }
+  .sk--flush--sm .sk-plot {
+    height: 140px;
+  }
+  .sk-ghost {
+    fill: rgb(255 255 255 / 0.055);
+    animation: sk-breathe 2.6s ease-in-out infinite;
+  }
+  line.sk-ghost {
+    fill: none;
+    stroke: rgb(255 255 255 / 0.16);
+  }
+  @media (max-width: 767px) {
+    .sk-plot {
+      height: 224px;
+    }
+  }
+  .exit-ghost {
+    position: fixed;
+    z-index: -1;
+    pointer-events: none;
+  }
+  .exit-ghost--kpi {
+    z-index: 1;
+  }
+  .exit-ghost--kpi > .sk {
+    visibility: hidden;
+  }
+  .exit-ghost--kpi .skeleton {
+    visibility: visible;
+  }
+
+  /* ---------- a section without its data ---------- */
+  /* A failed read never blanks a view: the panel keeps its place, says so
+     in one quiet line, and offers the retry; everything else on the page
+     keeps what it has. */
+  .fail {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    min-height: 60px;
+    padding: 10px var(--pad) 10px calc(var(--pad) + 2px);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    --edge: var(--color-bad);
+  }
+  .fail > svg {
+    flex: none;
+    color: var(--color-ink-3);
+  }
+  .fail > svg:first-child {
+    color: var(--color-bad-ink);
+  }
+  .fail > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    flex: 1 1 0;
+  }
+  .fail-retry,
+  .notice-act,
+  .ins-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    min-height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-ctrl);
+    background: var(--color-raised);
+    box-shadow: inset 0 0 0 1px var(--color-line-2);
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    white-space: nowrap;
+    transition: background-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .fail-retry:hover,
+    .notice-act:hover,
+    .ins-action:hover {
+      box-shadow: inset 0 0 0 1px var(--color-ink-3);
+    }
+  }
+  .fail-retry:focus-visible,
+  .notice-act:focus-visible,
+  .ins-action:focus-visible {
+    outline-offset: 2px;
+  }
+  /* a quiet notice above a view's first section: what happened, and the
+     way back */
+  .notice-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    min-height: 32px;
+    margin-bottom: 12px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+  }
+  .notice-line > svg {
+    flex: none;
+    color: var(--color-ink-3);
+  }
+  .notice-line--warn > svg {
+    color: var(--color-warn);
+  }
+  .notice-line > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .notice-act {
+    /* at the end of its line: beside the words where they fit, on a line
+       of its own (still at the right) on a phone */
+    margin-left: auto;
+    padding: 0 8px;
+  }
+  /* a read the Usage page draws from did not load: the notice sits between
+     the band's title and its figures, one per failed read, each with that
+     read's one Retry. */
+  .notice-line--strip {
+    margin-bottom: 8px;
+  }
+  /* what the store holds against the range on screen, when the two differ */
+  .coverage {
+    margin: -2px 0 8px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    overflow-wrap: anywhere;
+  }
+
+  /* the selected range can move immediately while its result is in flight */
+  .range-progress {
+    position: absolute;
+    inset: auto 0 0;
+    height: 2px;
+    overflow: hidden;
+    pointer-events: none;
+    background: var(--color-line);
+  }
+  .range-progress > span {
+    display: block;
+    width: 30%;
+    height: 100%;
+    background: var(--color-ink);
+    animation: range-progress 850ms ease-in-out infinite;
+  }
+}

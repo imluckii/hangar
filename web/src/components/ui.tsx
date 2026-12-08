@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 import { Sparkline } from "../charts/Sparkline";
@@ -48,6 +48,12 @@ const ICONS = {
   arrowDownRight: "M6 6l12 12 M18 9v9H9",
   // three dots: drawn with a heavy stroke they read solid (a "..." button)
   more: "M5.5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M18.5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0",
+  /* the four destinations. Usage: bars on a baseline. Insights: a radar
+     sweep. Settings: sliders. Live: a pulse. */
+  bars: "M4 20h16 M7.5 20v-6 M12 20V5.5 M16.5 20v-9",
+  radar: "M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M12 12l6.2-4.6 M12 12m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0",
+  sliders: "M4 7h8 M18 7h2 M4 17h5 M15 17h5 M15 7m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M12 17m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0",
+  pulse: "M3 12h4l3-7 4 14 3-7h4",
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -63,15 +69,17 @@ export function Glyph({ name, size = 16, strokeWidth = 1.5 }: { name: IconName; 
 
 /**
  * The product's own mark, redrawn from the favicon: a hangar with its door
- * slats, the lower one in the accent. Flat, two inks, no tile.
+ * slats, the lower one lit. Flat, two inks, no tile. The door light is the
+ * one brand hue the shell ever wears.
  */
 export function BrandMark({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}
       strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
       <path d="M3 10.2 12 4l9 6.2V20H3Z" />
-      <path d="M7 13h10" />
-      <path d="M7 16.5h10" stroke="var(--color-accent)" />
+      <path d="M7 13h10" opacity={0.55} />
+      {/* the door light: its length is normalized, so a style can draw it in */}
+      <path d="M7 16.5h10" stroke="var(--color-brand)" pathLength={1} className="brand-door" />
     </svg>
   );
 }
@@ -86,12 +94,22 @@ export function Brand({ size = 22 }: { size?: number }) {
   );
 }
 
-/* ---------- provider dots ---------- */
+/* ---------- marks and lamps ---------- */
 
 /**
- * A provider as its dot. One table (lib/palette.ts) colors every chart
- * series, legend, badge and row mark, so a provider is the same hue wherever
- * it appears; the shape carries nothing the color does not.
+ * A provider as its mark: a short vertical bar in its own hue. One table
+ * (lib/palette.ts) colors every chart series, legend, badge and row, so a
+ * provider is the same hue wherever it appears. The bar is the rule: a
+ * provider is a bar at the leading edge of what belongs to it, never a blob
+ * (a round dot is a lamp, and says a state).
+ */
+export function Mark({ color, className = "" }: { color: string; className?: string }) {
+  return <i className={`mark ${className}`} style={{ "--mark": color } as CSSProperties} aria-hidden="true" />;
+}
+
+/**
+ * A lamp: a round dot that says a state — on, worth a look, off. Never a
+ * provider (that is a `Mark`).
  */
 export function Dot({ color, className = "" }: { color: string; className?: string }) {
   return <i className={`dot ${className}`} style={{ background: color }} aria-hidden="true" />;
@@ -185,13 +203,14 @@ export function RankRow({
         <i
           style={{
             transform: `scaleX(${Math.max(0, Math.min(share, 1))})`,
-            background: barColor ?? color ?? "var(--color-accent)",
+            background: barColor ?? color ?? "var(--color-ink-2)",
           }}
         />
       </span>
     );
+  // a provider's mark leads its row, in its series color
   const mark =
-    icon || color ? <Dot color={icon ? providerColor(icon) : (color as string)} className="self-center" /> : null;
+    icon || color ? <Mark color={icon ? providerColor(icon) : (color as string)} /> : null;
   const pctText =
     pct != null ? (
       <span className="rk-pct tnum">{pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%</span>
@@ -410,13 +429,14 @@ export function Skeleton({ h, rows = 0, className = "" }: { h?: number; rows?: n
 
 /**
  * A section whose data did not arrive. Its card keeps the place the content
- * would have taken, says so in one quiet line, and offers the retry; every
- * other section on the page keeps what it has. A failed read never blanks a
- * view.
+ * would have taken, says so in one quiet line under a red leading edge, and
+ * offers the retry; every other section on the page keeps what it has. A
+ * failed read never blanks a view.
  */
 export function Failed({ note, onRetry, className = "" }: { note: ReactNode; onRetry?: () => void; className?: string }) {
   return (
     <div className={`card fail ${className}`} data-failed role="status">
+      <i className="edge" aria-hidden="true" />
       <Glyph name="alert" />
       <span className="min-w-0">{note}</span>
       {onRetry && (

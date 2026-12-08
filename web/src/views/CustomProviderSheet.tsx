@@ -184,17 +184,17 @@ function FormField({
   children: ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-1">
-      <label htmlFor={id} className="text-footnote text-ink-2">
+    <div className="form-field">
+      <label htmlFor={id} className="form-label">
         {label}
       </label>
       {children}
       {error ? (
-        <p id={`${id}-error`} className="text-footnote text-bad-ink" role="alert">
+        <p id={`${id}-error`} className="form-error" role="alert">
           {error}
         </p>
       ) : hint ? (
-        <p className="text-caption text-ink-3">{hint}</p>
+        <p className="form-hint">{hint}</p>
       ) : null}
     </div>
   );
@@ -429,7 +429,7 @@ export function CustomProviderStep({
       {advanced && (
         <div id={fieldId("advanced")} className="flex flex-col gap-4">
           <div className="flex flex-col gap-1">
-            <span className="text-footnote text-ink-2">Authentication</span>
+            <span className="form-label">Authentication</span>
             {/* the full width of the form, the two options even. (The
                 segment's own height is the house control's: web/src/index.css
                 .seg under a coarse pointer.) */}
@@ -468,7 +468,7 @@ export function CustomProviderStep({
       )}
 
       {formError && (
-        <p ref={formErrorRef} tabIndex={-1} role="alert" className="notice text-bad-ink">
+        <p ref={formErrorRef} tabIndex={-1} role="alert" className="notice form-error">
           <Glyph name="alert" />
           {formError}
         </p>

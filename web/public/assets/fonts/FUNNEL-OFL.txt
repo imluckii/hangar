@@ -1,13 +1,14 @@
-Inter (latin subset, variable wght 400-600)
-Source: the Google Fonts CSS API (family=Inter:wght@400..600, a Chrome User-Agent), Inter v20
-File: inter-latin-400-600-normal.woff2 (sha256 3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62)
-Upstream: https://github.com/rsms/inter
+Funnel Sans (latin subset, variable wght 300-800)
+Source: the Google Fonts CSS API (family=Funnel+Sans:wght@300..800, a Chrome User-Agent), Funnel Sans v1.000
+File: funnel-sans-latin-wght-normal.woff2 (sha256 478c99dc8be6e8df5baeb9c509140bc7817cb479d617d773038028da168ef3fd)
+Upstream: https://github.com/Dicotype/Funnel
 
-Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+Copyright 2024 The Funnel Project Authors (https://github.com/Dicotype/Funnel)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
-http://scripts.sil.org/OFL
+https://openfontlicense.org
+
 
 -----------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
@@ -22,7 +23,7 @@ with others.
 
 The OFL allows the licensed fonts to be used, studied, modified and
 redistributed freely as long as they are not sold by themselves. The
-fonts, including any derivative works, can be bundled, embedded,
+fonts, including any derivative works, can be bundled, embedded, 
 redistributed and/or sold with any software provided that any reserved
 names are not used by derivative works. The fonts and derivatives,
 however, cannot be released under any other type of license. The
@@ -91,6 +92,7 @@ EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
 MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
 OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
 COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.

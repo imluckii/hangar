@@ -9,6 +9,8 @@ const MIN_PASSWORD = 8;
  * Password-mode signs in here. Gateway instances never see this screen —
  * but a first-run instance does, in set-password mode: no password exists
  * yet and the only way in is to create one.
+ *
+ * One column: the mark, a panel with the one action in it.
  */
 export default function LoginView({
   onSuccess,
@@ -51,12 +53,15 @@ export default function LoginView({
   };
 
   return (
-    <div className="min-h-dvh flex items-center justify-center px-6 py-10">
-      <form onSubmit={submit} className="w-full max-w-[360px] flex flex-col gap-6">
-        <Brand size={28} />
-        <div className="card p-5 flex flex-col gap-4">
-          <p className="text-footnote text-ink-2 leading-5">{note}</p>
-          <div className="flex flex-col gap-2">
+    <div className="auth">
+      <form onSubmit={submit} className="auth-body" noValidate>
+        <div className="auth-brand">
+          <Brand size={30} />
+        </div>
+        <div className="card auth-panel">
+          <h1 className="auth-title">{setting ? "Set the admin password" : "Sign in"}</h1>
+          {note && <p className="auth-note">{note}</p>}
+          <div className="auth-fields">
             <input
               type="password"
               value={password}
@@ -80,11 +85,11 @@ export default function LoginView({
             )}
           </div>
           {setting && password.length > 0 && password.length < MIN_PASSWORD && (
-            <p className="text-footnote leading-5 text-warn">At least {MIN_PASSWORD} characters</p>
+            <p className="auth-hint auth-hint--warn">At least {MIN_PASSWORD} characters</p>
           )}
-          {mismatch && <p className="text-footnote leading-5 text-warn">Passwords do not match</p>}
+          {mismatch && <p className="auth-hint auth-hint--warn">Passwords do not match</p>}
           {error && (
-            <p className="text-footnote leading-5 text-bad-ink" role="alert">
+            <p className="auth-hint auth-hint--bad" role="alert">
               {error}
             </p>
           )}

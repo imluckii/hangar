@@ -1,821 +1,817 @@
 /*
-   Insights: one column of three ranked lists, led by a reading summary.
+   Insights: what needs attention, then the evidence for it.
 
-   Every rule is scoped under .insights and written outside the cascade
-   layers, so each is the last word on its own elements and nothing in the
-   shell or the shared kit changes with it. Palette and type are the
-   panel's own tokens: the three inks, warn / bad-ink / ok for a status
-   that means something, 13px rows, 12px evidence, Inter throughout and
-   Plex Mono only where a tool identifier benefits.
+   One column of three ranked lists, led by a reading summary. Every rule
+   is scoped under .insights and lives in the components layer with the
+   rest of the kit: palette and type are the panel's own tokens (the three
+   inks; warn / bad-ink / ok for a status that means something; Funnel Sans
+   for everything that is read, the mono face only where a tool's name is
+   an identifier).
 
-   Phone first. From a view 700px wide the same DOM reads as aligned
+   Phone first. From a view 760px wide the same DOM reads as aligned
    columns: the quota rows (account, window, used, resets, outlook), the
    stream rows (model, provider, stalled, longest pause, output speed) and
    the tool rows (rank, tool, calls, requests), each under one header row.
 */
 
-.insights {
-  /* the kit's fast step, named once: every change here answers a press */
-  --ins-fast: 140ms;
-}
+@layer components {
+  .insights {
+    /* the kit's fast step, named once: every change here answers a press */
+    --ins-fast: 140ms;
+  }
 
-/* ---------- head: title, the window the numbers answer, its age ---------- */
-
-.ins-head {
-  margin-bottom: 14px;
-}
-.ins-title {
-  margin: 0;
-  font-size: 1rem;
-  line-height: 24px;
-  font-weight: 500;
-  color: var(--color-ink);
-}
-.ins-window {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 6px;
-  row-gap: 0;
-  margin: 2px 0 0;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--color-ink-3);
-  font-variant-numeric: tabular-nums;
-}
-.ins-window > span {
-  white-space: nowrap;
-}
-.ins-window-label {
-  color: var(--color-ink);
-  font-weight: 500;
-}
-.ins-window > span + span::before {
-  content: "· ";
-}
-.ins-status {
-  margin: 4px 0 0;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--color-ink-2);
-}
-
-/* ---------- the reading summary: a status rule per finding ---------- */
-
-.ins-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 18px;
-}
-.ins-finding {
-  position: relative;
-  margin: 0;
-  padding-left: 12px;
-  font-size: 14px;
-  line-height: 21px;
-  font-weight: 500;
-  color: var(--color-ink);
-  overflow-wrap: anywhere;
-}
-/* the rule is the finding's urgency; the sentence is its text */
-.ins-finding::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 4px;
-  bottom: 4px;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--ins-tone, var(--color-ink-3));
-}
-.ins-tone--warn {
-  --ins-tone: var(--color-warn);
-}
-.ins-tone--bad {
-  --ins-tone: var(--color-bad-ink);
-}
-.ins-tone--ok {
-  --ins-tone: var(--color-ok);
-}
-
-/* ---------- sections ---------- */
-
-.ins-sec + .ins-sec {
-  margin-top: 22px;
-}
-.ins-sec-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 2px 12px;
-  min-height: 20px;
-}
-.ins-sec-title {
-  margin: 0;
-  font-size: 15px;
-  line-height: 20px;
-  font-weight: 500;
-  color: var(--color-ink);
-  min-width: 0;
-}
-.ins-sec-meta {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--color-ink-3);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-.ins-gloss {
-  margin: 4px 0 10px;
-  max-width: 76ch;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--color-ink-2);
-}
-
-/* ---------- the lists and what they share ---------- */
-
-.ins-list {
-  overflow: hidden; /* a hovered row and the last row's corners stay inside */
-}
-.ins-rows {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.ins-rows > li + li {
-  border-top: 1px solid var(--color-line);
-}
-
-.ins-cols {
-  display: none; /* the phone labels each figure in its own row */
-}
-
-/* a disclosure: a whole 44px row, on every pointer */
-.ins-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-height: 44px;
-  margin: 0;
-  padding: 6px var(--pad);
-  border: 0;
-  border-top: 1px solid var(--color-line);
-  background: none;
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 500;
-  color: var(--color-ink-2);
-  text-align: left;
-  transition: color var(--ins-fast) var(--ease-out), background-color var(--ins-fast) var(--ease-out);
-}
-@media (hover: hover) {
-  .ins-toggle:hover {
+  /* ---------- head: the window its numbers answer, and its age ---------- */
+  .ins-head {
+    margin-bottom: 14px;
+  }
+  .ins-window {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 6px;
+    row-gap: 0;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .ins-window > span {
+    white-space: nowrap;
+  }
+  .ins-window-label {
+    font-weight: 500;
     color: var(--color-ink);
-    background: var(--color-fill);
   }
-}
-.ins-toggle:active {
-  color: var(--color-ink);
-  background: var(--color-fill);
-}
-.ins-toggle:focus-visible {
-  outline-offset: -2px;
-}
-/* one more step inside something already open */
-.ins-toggle--more {
-  border-top: 0;
-  color: var(--color-accent-ink);
-}
-.ins-chev {
-  display: inline-flex;
-  flex: none;
-  color: var(--color-ink-3);
-  transition: transform 120ms var(--ease-out);
-}
-.insights [aria-expanded="true"] > .ins-chev {
-  transform: rotate(180deg);
-}
-
-.ins-note {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--color-ink-3);
-}
-.ins-pad {
-  margin: 0;
-  padding: 10px var(--pad);
-}
-.ins-foot {
-  margin: 0;
-  padding: 4px var(--pad) 8px;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--color-ink-3);
-}
-
-/* a reading kept on screen after its refresh failed */
-.ins-stale {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  margin: 0 0 8px;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--color-ink-2);
-}
-.ins-stale > svg {
-  flex: none;
-  color: var(--color-warn);
-}
-.ins-stale .ins-action {
-  margin-left: auto;
-}
-.ins-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius-ctrl);
-  background: var(--color-card);
-  box-shadow: inset 0 0 0 1px var(--color-line-2);
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 500;
-  color: var(--color-ink);
-  white-space: nowrap;
-  transition: background-color var(--ins-fast) var(--ease-out);
-}
-@media (hover: hover) {
-  .ins-action:hover {
-    background: var(--color-raised);
+  .ins-window > span + span::before {
+    content: "· ";
   }
-}
-.ins-fail {
-  row-gap: 8px;
-  padding-block: 12px;
-}
-.ins-outage {
-  margin-bottom: 20px;
-}
-
-/* ---------- a model and its provider ---------- */
-
-.ins-model {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--color-ink);
-}
-.ins-model .dot {
-  align-self: center;
-}
-.ins-model-id {
-  min-width: 0;
-  overflow-wrap: anywhere; /* an id wraps; it is never cut or shortened */
-}
-.ins-provider {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--color-ink-3);
-  overflow-wrap: anywhere;
-}
-
-/* ---------- streaming quality ---------- */
-
-.ins-sr {
-  display: grid;
-  grid-template-columns: 100px minmax(0, 1fr);
-  column-gap: 8px;
-  row-gap: 0;
-  padding: 10px var(--pad);
-}
-.ins-sr-model {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0 8px;
-  margin-bottom: 4px;
-  min-width: 0;
-}
-.ins-sr-cell {
-  display: contents; /* its label and its figure are the row's own cells */
-}
-.ins-sr-label {
-  font-size: 12px;
-  line-height: 20px;
-  color: var(--color-ink-3);
-}
-.ins-sr-fig {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0 6px;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--color-ink);
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-.ins-sr-note {
-  min-width: 0;
-  max-width: 100%;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--color-ink-3);
-}
-
-/* ---------- tool usage ---------- */
-
-.ins-totals {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 32px;
-  padding: 12px var(--pad) 4px;
-}
-.ins-total {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.ins-label {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--color-ink-3);
-}
-.ins-num {
-  margin-top: 2px;
-  font-size: 15px;
-  line-height: 20px;
-  font-weight: 500;
-  color: var(--color-ink);
-  font-variant-numeric: tabular-nums;
-}
-.ins-subhead {
-  padding: 8px var(--pad) 6px;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--color-ink-2);
-}
-.ins-list > .ins-subhead:first-child {
-  padding-top: 12px;
-}
-.ins-list > .ins-subhead + .ins-rows {
-  border-top: 1px solid var(--color-line);
-}
-
-.ins-tl {
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  grid-template-areas:
-    "rank name calls"
-    "rank track track"
-    "rank requests requests";
-  column-gap: 8px;
-  row-gap: 4px;
-  padding: 8px var(--pad);
-}
-.ins-tl-rank {
-  grid-area: rank;
-  font-size: 12px;
-  line-height: 20px;
-  text-align: right;
-  color: var(--color-ink-3);
-  font-variant-numeric: tabular-nums;
-}
-.ins-tl-name {
-  grid-area: name;
-  font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--color-ink);
-  overflow-wrap: anywhere;
-}
-.ins-tl-track {
-  grid-area: track;
-}
-.ins-tl-calls {
-  grid-area: calls;
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 500;
-  color: var(--color-ink);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ins-tl-requests {
-  grid-area: requests;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--color-ink-3);
-  font-variant-numeric: tabular-nums;
-}
-
-/* the same calls by model: plain counts, no bar per model */
-.ins-rows--models {
-  border-top: 1px solid var(--color-line);
-}
-.ins-tm {
-  padding: 10px var(--pad);
-}
-.ins-tm-head {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0 8px;
-  min-width: 0;
-}
-.ins-tm-total {
-  margin-left: auto;
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 500;
-  color: var(--color-ink);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ins-tm-tools {
-  list-style: none;
-  margin: 6px 0 0;
-  padding: 0;
-}
-.ins-tm-tools > li {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0 12px;
-  padding: 3px 0;
-  font-size: 12px;
-  line-height: 16px;
-}
-.ins-tm-tools .ins-tl-name {
-  color: var(--color-ink-2);
-}
-.ins-tm-count {
-  color: var(--color-ink-3);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.ins-tm-empty {
-  margin: 6px 0 0;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--color-ink-3);
-}
-
-/* ---------- plan limits ---------- */
-
-.ins-qw-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 16px;
-  grid-template-areas:
-    "who pct chev"
-    "window window window"
-    "meter meter meter"
-    "state state state";
-  column-gap: 8px;
-  row-gap: 4px;
-  width: 100%;
-  margin: 0;
-  padding: 10px var(--pad);
-  border: 0;
-  background: none;
-  color: inherit;
-  text-align: left;
-  font-size: 13px;
-  line-height: 20px;
-  transition: background-color var(--ins-fast) var(--ease-out);
-}
-@media (hover: hover) {
-  .ins-qw-row:hover {
-    background: var(--color-raised);
+  .ins-status {
+    margin-top: 4px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
   }
-}
-.ins-qw-row:active {
-  background: var(--color-fill);
-}
-.ins-qw-row:focus-visible {
-  outline-offset: -2px;
-}
-.ins-qw-who {
-  grid-area: who;
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0 6px;
-  min-width: 0;
-}
-.ins-qw-who .dot {
-  align-self: center;
-}
-.ins-qw-account {
-  font-weight: 500;
-  color: var(--color-ink);
-  overflow-wrap: anywhere;
-}
-.ins-qw-provider {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--color-ink-3);
-}
-.ins-qw-window {
-  grid-area: window;
-  color: var(--color-ink-2);
-  overflow-wrap: anywhere;
-}
-.ins-qw-pct {
-  grid-area: pct;
-  min-width: 44px;
-  text-align: right;
-  font-size: 15px;
-  line-height: 20px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-.ins-qw-meter {
-  grid-area: meter;
-  display: block;
-}
-/* the status and the reset share a line while they fit; the reset drops
-   whole beneath the status when they do not */
-.ins-qw-state {
-  grid-area: state;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0 12px;
-  min-width: 0;
-}
-.ins-qw-outlook {
-  color: var(--ins-tone, var(--color-ink-2));
-  overflow-wrap: anywhere;
-}
-.ins-qw-reset {
-  color: var(--color-ink-2);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.ins-qw-chev {
-  grid-area: chev;
-  align-self: center;
-  justify-self: end;
-}
 
-/* the evidence behind a row */
-.ins-qw-detail {
-  margin-top: 2px;
-  padding: 10px var(--pad) 12px calc(var(--pad) + 14px);
-  border-top: 1px solid var(--color-line);
-}
-.ins-qw-fact {
-  margin: 4px 0 0;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--color-ink-2);
-  overflow-wrap: anywhere;
-}
-.ins-qw-fact .ins-note {
-  font-size: 12px;
-}
-.ins-qw-fact--head {
-  margin-top: 10px;
-  font-weight: 500;
-  color: var(--color-ink);
-}
-.ins-qw-detail > .ins-toggle--more {
-  padding-left: 0;
-}
-.ins-qw-detail .ins-note {
-  display: block;
-  margin-top: 4px;
-}
-
-/* one completed cycle: its span and its peak, then the traffic inside it */
-.ins-cy {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "span peak"
-    "traffic traffic";
-  column-gap: 12px;
-  row-gap: 0;
-  padding: 6px 0;
-  font-size: 12px;
-  line-height: 16px;
-  font-variant-numeric: tabular-nums;
-}
-.ins-cy + .ins-cy {
-  border-top: 1px solid var(--color-line);
-}
-.ins-cy-span {
-  grid-area: span;
-  color: var(--color-ink);
-  overflow-wrap: anywhere;
-}
-.ins-cy-peak {
-  grid-area: peak;
-  font-weight: 500;
-  color: var(--color-ink);
-  text-align: right;
-  white-space: nowrap;
-}
-.ins-cy-peak-word {
-  font-weight: 400;
-  color: var(--color-ink-3);
-}
-.ins-cy-traffic {
-  grid-area: traffic;
-  color: var(--color-ink-3);
-}
-
-/* the changes the pollers saw */
-.ins-changes {
-  list-style: none;
-  margin: 0;
-  padding: 0 var(--pad) 4px;
-}
-.ins-ev {
-  display: grid;
-  grid-template-columns: 92px 8px minmax(0, 1fr);
-  column-gap: 10px;
-  padding: 8px 0;
-  font-size: 13px;
-  line-height: 20px;
-}
-.ins-ev + .ins-ev {
-  border-top: 1px solid var(--color-line);
-}
-.ins-ev-when {
-  color: var(--color-ink-3);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ins-ev-dot {
-  width: 8px;
-  height: 8px;
-  margin-top: 6px;
-  border-radius: 4px;
-}
-.ins-ev-title {
-  display: block;
-  color: var(--color-ink);
-  overflow-wrap: anywhere;
-}
-.ins-ev-account {
-  display: block;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--color-ink-3);
-  overflow-wrap: anywhere;
-}
-
-/* ---------- while a section loads: the shape of the list it becomes ---------- */
-
-.ins-sk {
-  gap: 0;
-}
-.ins-sk-row {
-  min-height: 64px;
-}
-.ins-sk-row + .ins-sk-row {
-  border-top: 1px solid var(--color-line);
-}
-.ins-sk--tall .ins-sk-row {
-  min-height: 96px;
-}
-
-/* ---------- the kit's own meters, at this page's pace ---------- */
-
-.insights .pctbar > i,
-.insights .rk-track > i {
-  transition-duration: var(--ins-fast);
-}
-
-/* ---------- touch and motion ---------- */
-
-@media (pointer: coarse) {
-  .ins-action,
-  .insights .fail-retry {
-    min-height: 44px;
+  /* ---------- the reading summary: a leading edge per finding ---------- */
+  .ins-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 20px;
+    padding: 14px 18px;
   }
-}
-@media (prefers-reduced-motion: reduce) {
-  .insights *,
-  .insights *::before,
-  .insights *::after {
-    transition: none !important;
-  }
-}
-
-/* ---------- from a view 700px wide: aligned columns, one header row ---------- */
-
-@container view (width >= 700px) {
   .ins-finding {
-    font-size: 15px;
-    line-height: 22px;
+    position: relative;
+    margin: 0;
+    padding-left: 14px;
+    font-size: 14px;
+    line-height: 21px;
+    font-weight: 500;
+    color: var(--color-ink);
+    overflow-wrap: anywhere;
   }
-  .ins-cols {
-    display: grid;
+  /* the edge is the finding's urgency; the sentence is its text */
+  .ins-finding::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 3px;
+    bottom: 3px;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--ins-tone, var(--color-ink-3));
+  }
+  .ins-tone--warn {
+    --ins-tone: var(--color-warn);
+  }
+  .ins-tone--bad {
+    --ins-tone: var(--color-bad-ink);
+  }
+  .ins-tone--ok {
+    --ins-tone: var(--color-ok);
+  }
+
+  /* ---------- sections ---------- */
+  .ins-sec + .ins-sec {
+    margin-top: 24px;
+  }
+  .ins-sec-head {
+    display: flex;
     align-items: center;
-    column-gap: 12px;
-    padding: 10px var(--pad) 6px;
-    border-bottom: 1px solid var(--color-line);
+    justify-content: space-between;
+    gap: 2px 12px;
+    min-height: 32px;
+    margin-bottom: 10px;
+  }
+  .ins-sec-title {
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 500;
+    letter-spacing: -0.005em;
+    color: var(--color-ink);
+    min-width: 0;
+  }
+  .ins-sec-meta {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .ins-gloss {
+    margin: -4px 0 10px;
+    max-width: 76ch;
     font-size: 12px;
     line-height: 16px;
     color: var(--color-ink-3);
   }
 
-  /* the mins are the widest one-line content each column holds at 728:
-     a reset with its day and time, a speed with its sample count */
-  .ins-sr,
-  .ins-sr-cols {
-    grid-template-columns: minmax(140px, 1.5fr) 92px minmax(112px, 1.1fr) minmax(148px, 1.2fr) minmax(166px, 1.4fr);
+  /* ---------- the lists and what they share ---------- */
+  .ins-list {
+    overflow: hidden; /* a hovered row and the last row's corners stay inside */
   }
-  .ins-sr {
+  .ins-rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .ins-rows > li + li {
+    border-top: 1px solid var(--color-line);
+  }
+  .ins-cols {
+    display: none; /* the phone labels each figure in its own row */
+  }
+  /* a disclosure: a whole row, on every pointer */
+  .ins-toggle {
+    display: flex;
     align-items: center;
-    column-gap: 12px;
+    gap: 6px;
+    width: 100%;
+    min-height: 40px;
+    margin: 0;
     padding: 8px var(--pad);
-  }
-  .ins-sr-model {
-    grid-column: auto;
-    display: contents; /* the model and its provider each take a column */
-  }
-  .ins-sr-label {
-    display: none; /* the header row names each column once */
-  }
-  .ins-provider {
+    border: 0;
+    border-top: 1px solid var(--color-line);
+    background: none;
     font-size: 13px;
     line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink-2);
+    text-align: left;
+    transition: color var(--ins-fast) var(--ease-out), background-color var(--ins-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .ins-toggle:hover {
+      color: var(--color-ink);
+      background: var(--color-raised);
+    }
+  }
+  .ins-toggle:active {
+    color: var(--color-ink);
+    background: var(--color-fill-2);
+  }
+  .ins-toggle:focus-visible {
+    outline-offset: -2px;
+  }
+  /* one more step inside something already open */
+  .ins-toggle--more {
+    border-top: 0;
+    color: var(--color-ink-2);
+    min-height: 36px;
+    padding-block: 6px;
+  }
+  .ins-chev {
+    display: inline-flex;
+    flex: none;
+    color: var(--color-ink-3);
+    transition: transform 120ms var(--ease-out);
+  }
+  .insights [aria-expanded="true"] > .ins-chev {
+    transform: rotate(180deg);
+  }
+  .ins-note {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+  .ins-pad {
+    margin: 0;
+    padding: 10px var(--pad);
+  }
+  .ins-foot {
+    margin: 0;
+    padding: 4px var(--pad) 10px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
   }
 
-  /* the bar stays near the name it belongs to: the name column takes what
-     it needs, the track takes the room */
-  .ins-tl,
-  .ins-tl-cols {
-    grid-template-columns: 28px minmax(140px, 0.7fr) minmax(120px, 1.6fr) 96px 104px;
-  }
-  .ins-tl {
-    grid-template-areas: "rank name track calls requests";
-    column-gap: 12px;
-    row-gap: 0;
+  /* a reading kept on screen after its refresh failed */
+  .ins-stale {
+    display: flex;
     align-items: center;
-    padding: 6px var(--pad);
-  }
-  .ins-tl-calls {
-    text-align: right;
-  }
-  .ins-tl-requests {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin: 0 0 8px;
     font-size: 13px;
     line-height: 20px;
     color: var(--color-ink-2);
+  }
+  .ins-stale > svg {
+    flex: none;
+    color: var(--color-warn);
+  }
+  .ins-stale .ins-action {
+    margin-left: auto;
+  }
+  .ins-fail {
+    row-gap: 8px;
+    padding-block: 12px;
+  }
+  .ins-outage {
+    margin-bottom: 20px;
+  }
+
+  /* ---------- a model and its provider ---------- */
+  .ins-model {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+  .ins-model .mark {
+    align-self: center;
+  }
+  .ins-model-id {
+    min-width: 0;
+    overflow-wrap: anywhere; /* an id wraps; it is never cut or shortened */
+  }
+  .ins-provider {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    overflow-wrap: anywhere;
+  }
+
+  /* ---------- streaming quality ---------- */
+  .ins-sr {
+    display: grid;
+    grid-template-columns: 100px minmax(0, 1fr);
+    column-gap: 8px;
+    row-gap: 0;
+    padding: 10px var(--pad);
+  }
+  .ins-sr-model {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    margin-bottom: 4px;
+    min-width: 0;
+  }
+  .ins-sr-cell {
+    display: contents; /* its label and its figure are the row's own cells */
+  }
+  .ins-sr-label {
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--color-ink-3);
+  }
+  .ins-sr-fig {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 6px;
+    min-width: 0;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .ins-sr-note {
+    min-width: 0;
+    max-width: 100%;
+    font-weight: 400;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+
+  /* ---------- tool usage ---------- */
+  .ins-totals {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 40px;
+    padding: 14px var(--pad) 6px;
+  }
+  .ins-total {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .ins-label {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+  .ins-num {
+    margin-top: 2px;
+    font-size: 20px;
+    line-height: 24px;
+    font-weight: 500;
+    letter-spacing: -0.005em;
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+  }
+  .ins-subhead {
+    padding: 8px var(--pad) 6px;
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    color: var(--color-ink-3);
+  }
+  .ins-list > .ins-subhead:first-child {
+    padding-top: 14px;
+  }
+  .ins-list > .ins-subhead + .ins-rows {
+    border-top: 1px solid var(--color-line);
+  }
+  .ins-tl {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "rank name calls"
+      "rank track track"
+      "rank requests requests";
+    column-gap: 8px;
+    row-gap: 4px;
+    padding: 8px var(--pad);
+  }
+  .ins-tl-rank {
+    grid-area: rank;
+    font-size: 12px;
+    line-height: 20px;
+    text-align: right;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  /* a tool's name is an identifier */
+  .ins-tl-name {
+    grid-area: name;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink);
+    overflow-wrap: anywhere;
+  }
+  .ins-tl-track {
+    grid-area: track;
+    height: 6px;
+  }
+  .ins-tl-calls {
+    grid-area: calls;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .ins-tl-requests {
+    grid-area: requests;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* the same calls by model: plain counts, no bar per model */
+  .ins-rows--models {
+    border-top: 1px solid var(--color-line);
+  }
+  .ins-tm {
+    padding: 12px var(--pad);
+  }
+  .ins-tm-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    min-width: 0;
+  }
+  .ins-tm-total {
+    margin-left: auto;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .ins-tm-tools {
+    list-style: none;
+    margin: 6px 0 0;
+    padding: 0 0 0 11px;
+  }
+  .ins-tm-tools > li {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0 12px;
+    padding: 3px 0;
+    font-size: 12px;
+    line-height: 16px;
+    border-left: 1px solid var(--color-line);
+    padding-left: 12px;
+  }
+  .ins-tm-tools .ins-tl-name {
+    color: var(--color-ink-2);
+  }
+  .ins-tm-count {
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  .ins-tm-empty {
+    margin: 6px 0 0;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+
+  /* ---------- plan limits ---------- */
+  .ins-qw {
+    position: relative;
+  }
+  .ins-qw-row {
+    display: grid;
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) auto 16px;
+    grid-template-areas:
+      "who pct chev"
+      "window window window"
+      "meter meter meter"
+      "state state state";
+    column-gap: 8px;
+    row-gap: 4px;
+    width: 100%;
+    margin: 0;
+    padding: 10px var(--pad) 10px 18px;
+    border: 0;
+    background: none;
+    color: inherit;
+    text-align: left;
+    font-size: 13px;
+    line-height: 20px;
+    transition: background-color var(--ins-fast) var(--ease-out);
+  }
+  /* the window's leading edge is its provider's mark */
+  .ins-qw-row::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 1px;
+    bottom: 0;
+    width: 2px;
+    background: var(--mark, var(--color-ink-3));
+  }
+  @media (hover: hover) {
+    .ins-qw-row:hover {
+      background: var(--color-raised);
+    }
+  }
+  .ins-qw-row:active {
+    background: var(--color-fill-2);
+  }
+  .ins-qw-row:focus-visible {
+    outline-offset: -2px;
+  }
+  .ins-qw-who {
+    grid-area: who;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0 6px;
+    min-width: 0;
+  }
+  .ins-qw-who .mark {
+    display: none; /* the row's own edge carries the hue on a phone */
+  }
+  .ins-qw-account {
+    font-weight: 500;
+    color: var(--color-ink);
+    overflow-wrap: anywhere;
+  }
+  .ins-qw-provider {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+  }
+  .ins-qw-window {
+    grid-area: window;
+    color: var(--color-ink-2);
+    overflow-wrap: anywhere;
+  }
+  .ins-qw-pct {
+    grid-area: pct;
+    min-width: 44px;
+    text-align: right;
+    font-size: 16px;
+    line-height: 20px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .ins-qw-meter {
+    grid-area: meter;
+    display: block;
+  }
+  /* the status and the reset share a line while they fit; the reset drops
+     whole beneath the status when they do not */
+  .ins-qw-state {
+    grid-area: state;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0 12px;
+    min-width: 0;
+  }
+  .ins-qw-outlook {
+    color: var(--ins-tone, var(--color-ink-2));
+    overflow-wrap: anywhere;
+  }
+  .ins-qw-reset {
+    color: var(--color-ink-2);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  .ins-qw-chev {
+    grid-area: chev;
+    align-self: center;
+    justify-self: end;
+  }
+
+  /* the evidence behind a row */
+  .ins-qw-detail {
+    margin-top: 2px;
+    padding: 10px var(--pad) 12px 18px;
+    border-top: 1px solid var(--color-line);
+  }
+  .ins-qw-fact {
+    margin: 4px 0 0;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    overflow-wrap: anywhere;
+  }
+  .ins-qw-fact .ins-note {
+    font-size: 12px;
+  }
+  .ins-qw-fact--head {
+    margin-top: 12px;
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+  .ins-qw-detail > .ins-toggle--more {
+    padding-left: 0;
+  }
+  .ins-qw-detail .ins-note {
+    display: block;
+    margin-top: 4px;
+  }
+
+  /* one completed cycle: its span and its peak, then the traffic inside it */
+  .ins-cy {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "span peak"
+      "traffic traffic";
+    column-gap: 12px;
+    row-gap: 0;
+    padding: 6px 0;
+    font-size: 12px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ins-cy + .ins-cy {
+    border-top: 1px solid var(--color-line);
+  }
+  .ins-cy-span {
+    grid-area: span;
+    color: var(--color-ink);
+    overflow-wrap: anywhere;
+  }
+  .ins-cy-peak {
+    grid-area: peak;
+    font-weight: 500;
+    color: var(--color-ink);
     text-align: right;
     white-space: nowrap;
   }
-
-  .ins-qw-row,
-  .ins-qw-cols {
-    grid-template-columns: minmax(132px, 1.3fr) minmax(88px, 1fr) minmax(72px, 1fr) 48px minmax(128px, 1fr) minmax(150px, 1.3fr) 16px;
+  .ins-cy-peak-word {
+    font-weight: 400;
+    color: var(--color-ink-3);
   }
-  .ins-qw-row {
-    grid-template-areas: "who window meter pct reset outlook chev";
-    column-gap: 12px;
-    row-gap: 0;
-    align-items: center;
-    padding: 8px var(--pad);
-  }
-  /* "Used" names the meter and its percent together */
-  .ins-qw-cols > :nth-child(3) {
-    grid-column: span 2;
-  }
-  .ins-qw-state {
-    display: contents; /* the status and the reset each take a column */
-  }
-  .ins-qw-outlook {
-    grid-area: outlook;
-    padding-left: 8px; /* a reset time and its verdict never read as one run */
-  }
-  /* a reset with its day and time holds one line; "Window timing
-     unavailable" is the wider phrase and wraps rather than overruns */
-  .ins-qw-reset {
-    grid-area: reset;
-    min-width: 0;
+  .ins-cy-traffic {
+    grid-area: traffic;
+    color: var(--color-ink-3);
   }
 
-  .ins-cy {
-    grid-template-columns: minmax(0, 1.3fr) 64px minmax(0, 2fr);
-    grid-template-areas: "span peak traffic";
+  /* the changes the pollers saw */
+  .ins-changes {
+    list-style: none;
+    margin: 0;
+    padding: 0 var(--pad) 4px;
   }
-  .ins-cy-peak {
-    text-align: left;
+  .ins-ev {
+    display: grid;
+    grid-template-columns: 92px 8px minmax(0, 1fr);
+    column-gap: 10px;
+    padding: 8px 0;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .ins-ev + .ins-ev {
+    border-top: 1px solid var(--color-line);
+  }
+  .ins-ev-when {
+    color: var(--color-ink-3);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .ins-ev-dot {
+    width: 8px;
+    height: 8px;
+    margin-top: 6px;
+    border-radius: 4px;
+  }
+  .ins-ev-title {
+    display: block;
+    color: var(--color-ink);
+    overflow-wrap: anywhere;
+  }
+  .ins-ev-account {
+    display: block;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    overflow-wrap: anywhere;
+  }
+
+  /* ---------- while a section loads: the shape of the list it becomes ---------- */
+  .ins-sk {
+    gap: 0;
+  }
+  .ins-sk-row {
+    min-height: 64px;
+  }
+  .ins-sk-row + .ins-sk-row {
+    border-top: 1px solid var(--color-line);
+  }
+  .ins-sk--tall .ins-sk-row {
+    min-height: 96px;
+  }
+
+  /* ---------- the kit's own meters, at this page's pace ---------- */
+  .insights .pctbar > i,
+  .insights .rk-track > i {
+    transition-duration: var(--ins-fast);
+  }
+
+  /* ---------- touch and motion ---------- */
+  /* a row that opens its evidence is a control: a finger's height under a
+     coarse pointer, in either layout */
+  @media (pointer: coarse) {
+    .ins-qw-row {
+      min-height: 44px;
+    }
+    .ins-toggle {
+      min-height: 44px;
+    }
+    .ins-toggle--more {
+      min-height: 44px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .insights *,
+    .insights *::before,
+    .insights *::after {
+      transition: none !important;
+      animation: none !important;
+    }
+  }
+
+  /* ---------- from a view 760px wide: aligned columns, one header row. (The
+     widest of the three, the plan limits, needs 750px for its columns.) ---------- */
+  @container view (width >= 760px) {
+    .ins-finding {
+      font-size: 15px;
+      line-height: 22px;
+    }
+    .ins-cols {
+      display: grid;
+      align-items: center;
+      column-gap: 12px;
+      padding: 10px var(--pad) 8px;
+      border-bottom: 1px solid var(--color-line);
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--color-ink-3);
+    }
+    .ins-cols > span:last-child:empty {
+      display: none;
+    }
+
+    /* the mins are the widest one-line content each column holds at 760:
+       a reset with its day and time, a speed with its sample count */
+    .ins-sr,
+    .ins-sr-cols {
+      grid-template-columns: minmax(150px, 1.5fr) 96px minmax(112px, 1.1fr) minmax(148px, 1.2fr) minmax(166px, 1.4fr);
+    }
+    .ins-sr {
+      align-items: center;
+      column-gap: 12px;
+      padding: 8px var(--pad);
+    }
+    .ins-sr-model {
+      grid-column: auto;
+      display: contents; /* the model and its provider each take a column */
+    }
+    .ins-sr-label {
+      display: none; /* the header row names each column once */
+    }
+    .ins-provider {
+      font-size: 13px;
+      line-height: 20px;
+    }
+
+    /* the bar stays near the name it belongs to: the name column takes what
+       it needs, the track takes the room */
+    .ins-tl,
+    .ins-tl-cols {
+      grid-template-columns: 24px minmax(140px, 0.7fr) minmax(120px, 1.6fr) 96px 104px;
+    }
+    .ins-tl {
+      grid-template-areas: "rank name track calls requests";
+      column-gap: 12px;
+      row-gap: 0;
+      align-items: center;
+      padding: 7px var(--pad);
+    }
+    .ins-tl-calls {
+      text-align: right;
+    }
+    .ins-tl-requests {
+      font-size: 13px;
+      line-height: 20px;
+      color: var(--color-ink-2);
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .ins-qw-row,
+    .ins-qw-cols {
+      grid-template-columns: minmax(132px, 1.3fr) minmax(88px, 1fr) minmax(72px, 1fr) 48px minmax(128px, 1fr) minmax(150px, 1.3fr) 16px;
+    }
+    .ins-qw-row {
+      grid-template-areas: "who window meter pct reset outlook chev";
+      column-gap: 12px;
+      row-gap: 0;
+      align-items: center;
+      padding: 10px var(--pad) 10px 18px;
+    }
+    /* "Used" names the meter and its percent together */
+    .ins-qw-cols > :nth-child(3) {
+      grid-column: span 2;
+    }
+    .ins-qw-state {
+      display: contents; /* the status and the reset each take a column */
+    }
+    .ins-qw-outlook {
+      grid-area: outlook;
+      padding-left: 8px; /* a reset time and its verdict never read as one run */
+    }
+    /* a reset with its day and time holds one line; "Window timing
+       unavailable" is the wider phrase and wraps rather than overruns */
+    .ins-qw-reset {
+      grid-area: reset;
+      min-width: 0;
+    }
+
+    .ins-cy {
+      grid-template-columns: minmax(0, 1.3fr) 64px minmax(0, 2fr);
+      grid-template-areas: "span peak traffic";
+    }
+    .ins-cy-peak {
+      text-align: left;
+    }
   }
 }

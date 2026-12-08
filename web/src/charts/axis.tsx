@@ -1,5 +1,5 @@
 import { axisTicks, tickEvery } from "./scale";
-import { AXIS_FONT, AXIS_FONT_SIZE, AXIS_CHAR_W, GRID_LINES, GRID_STROKE, GRID_DASH, BASELINE_STROKE, TICK_STROKE, axisLabel } from "./theme";
+import { AXIS_FONT, AXIS_FONT_SIZE, AXIS_CHAR_W, GRID_LINES, GRID_STROKE, RULE_STROKE, BASELINE_STROKE, TICK_STROKE, axisLabel } from "./theme";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DATA_MORPH_MS, reducedMotion } from "../lib/motion";
 
@@ -29,17 +29,21 @@ interface YGridProps {
   yMax: number;
   y: (v: number) => number;
   /** How a tick reads: a compact count, or a duration in one unit. */
-  fmt?: (v: number) => string;
+  fmt?: (v: number) => number | string;
 }
 
-/** The grid: three dashed hairlines in the card's own line color, no
- *  verticals; the baseline is the one solid, brighter line. Each label is
- *  right-aligned against a small tick dash, in the interface face, muted and
- *  always compact. The lines stay in place through a scale change. */
+/**
+ * The ruler. A vertical rule down the left of the plot with a tick and a
+ * right-aligned label at each level; a whisper of a line across the plot at
+ * each of them; the baseline the one solid horizontal line. No verticals,
+ * no dashes: the plot is left to the data.
+ */
 export function YGrid({ width, left, right, yMax, y, fmt = axisLabel, draw }: YGridProps) {
   const x2 = Math.max(left, width - right);
   const ticks = axisTicks(yMax, GRID_LINES);
-  const labels = ticks.map((v) => v <= 0 ? "0" : fmt(v));
+  const labels = ticks.map((v) => (v <= 0 ? "0" : fmt(v)));
+  const top = y(yMax);
+  const base = y(0);
   return (
     <>
       <g className={draw ? "plot-grid--draw" : undefined}>
@@ -47,26 +51,18 @@ export function YGrid({ width, left, right, yMax, y, fmt = axisLabel, draw }: YG
           const yy = y(v);
           const baseline = v <= 0;
           return (
-            <line
-              key={i}
-              x1={baseline ? left : left + 4}
-              x2={x2}
-              y1={yy}
-              y2={yy}
-              stroke={baseline ? BASELINE_STROKE : GRID_STROKE}
-              strokeWidth={1}
-              strokeDasharray={baseline ? undefined : GRID_DASH}
-            />
+            <line key={i} x1={left} x2={x2} y1={yy} y2={yy} stroke={baseline ? BASELINE_STROKE : GRID_STROKE} strokeWidth={1} />
           );
         })}
+        {/* the rule */}
+        <line x1={left} x2={left} y1={top} y2={base} stroke={RULE_STROKE} strokeWidth={1} />
       </g>
       <AxisLabels signature={labels.join("|")}>
         <g style={{ fontVariantNumeric: "tabular-nums" }}>
           {ticks.map((v, i) => (
             <g key={i}>
-              {/* the tick dash beside its label */}
-              <line x1={left - 7} x2={left - 3} y1={y(v)} y2={y(v)} stroke={TICK_STROKE} strokeWidth={1} />
-              <text x={left - 11} y={y(v) + 4} textAnchor="end" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT} fill="var(--color-ink-3)">
+              <line x1={left - 6} x2={left} y1={y(v)} y2={y(v)} stroke={TICK_STROKE} strokeWidth={1} />
+              <text x={left - 10} y={y(v) + 4} textAnchor="end" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT} fill="var(--color-ink-3)">
                 {labels[i]}
               </text>
             </g>
@@ -82,7 +78,10 @@ interface XLabelsProps {
   groups: { key: string; label: string }[];
   band: number;
   left: number;
+  /** The baseline of the labels' text. */
   y: number;
+  /** The plot's baseline: the ticks hang from it. */
+  axisY?: number;
   /** Plot width, so the last label can clamp inside the edge. */
   width?: number;
 }
@@ -90,9 +89,9 @@ interface XLabelsProps {
 const PAD = 8;
 
 /** X labels under the plot, at a pixel-aware density: the spacing adapts to
- *  the widest label, the last bucket is always labelled and its stamp never
- *  clips the edge. */
-export function XLabels({ groups, band, left, y, width, draw }: XLabelsProps) {
+ * the widest label, every labelled bucket wears a tick under the baseline,
+ * the last bucket is always labelled and its stamp never clips the edge. */
+export function XLabels({ groups, band, left, y, axisY, width, draw }: XLabelsProps) {
   const n = groups.length;
   if (n === 0) return null;
   const widest = Math.max(...groups.map((g) => g.label.length)) * AXIS_CHAR_W;
@@ -103,27 +102,29 @@ export function XLabels({ groups, band, left, y, width, draw }: XLabelsProps) {
   // too close to it steps aside instead of colliding
   const lastX = Math.min(xOf(last), Math.max(left, (width ?? left + band * n) - widest / 2 - 2));
   const show = (i: number) => i % every === 0 && i !== last;
-  const out: ReactNode[] = [];
-  for (let i = 0; i < n; i++) {
-    if (show(i)) {
-      if (Math.abs(xOf(i) - lastX) < widest + PAD) continue;
-      out.push(
-        <text key={groups[i].key} x={xOf(i)} y={y} textAnchor="middle" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT}
-          fill="var(--color-ink-3)" style={{ fontVariantNumeric: "tabular-nums" }}>
-          {groups[i].label}
-        </text>,
-      );
-    }
-  }
-  out.push(
-    <text key={groups[last].key} x={lastX} y={y} textAnchor="middle" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT}
+  const marks: ReactNode[] = [];
+  const texts: ReactNode[] = [];
+  const tickY = axisY ?? y - 16;
+  const text = (key: string, x: number, label: string) => (
+    <text key={key} x={x} y={y} textAnchor="middle" fontSize={AXIS_FONT_SIZE} fontFamily={AXIS_FONT}
       fill="var(--color-ink-3)" style={{ fontVariantNumeric: "tabular-nums" }}>
-      {groups[last].label}
-    </text>,
+      {label}
+    </text>
   );
+  for (let i = 0; i < n; i++) {
+    if (!show(i)) continue;
+    if (Math.abs(xOf(i) - lastX) < widest + PAD) continue;
+    marks.push(<line key={groups[i].key} x1={xOf(i)} x2={xOf(i)} y1={tickY} y2={tickY + 4} stroke={TICK_STROKE} strokeWidth={1} />);
+    texts.push(text(groups[i].key, xOf(i), groups[i].label));
+  }
+  marks.push(<line key={`${groups[last].key}-tick`} x1={xOf(last)} x2={xOf(last)} y1={tickY} y2={tickY + 4} stroke={TICK_STROKE} strokeWidth={1} />);
+  texts.push(text(groups[last].key, lastX, groups[last].label));
   return (
     <g className={draw ? "plot-labels--draw" : undefined}>
-      <AxisLabels signature={`${groups[0].key}|${groups[last].key}|${n}`}>{out}</AxisLabels>
+      <AxisLabels signature={`${groups[0].key}|${groups[last].key}|${n}`}>
+        {marks}
+        {texts}
+      </AxisLabels>
     </g>
   );
 }

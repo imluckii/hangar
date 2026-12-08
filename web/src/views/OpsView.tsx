@@ -25,7 +25,7 @@ import {
   subscribeProviders,
   type ProviderMeta,
 } from "../lib/palette";
-import { ConfirmSheet, Dot, Empty, Glyph, MenuButton, QuotaWindowRow, SearchField, Sheet, Skeleton, Switch, statusColor } from "../components/ui";
+import { ConfirmSheet, Empty, Glyph, Mark, MenuButton, QuotaWindowRow, SearchField, Sheet, Skeleton, Switch, statusColor } from "../components/ui";
 import { useToast } from "../components/Toast";
 import { CustomProviderStep, CustomProviderSubmit, type CustomProviderSent } from "./CustomProviderSheet";
 
@@ -123,47 +123,52 @@ const OpsView = memo(function OpsView() {
     window.location.reload();
   };
 
-  // No navigation header: the page is the sections, in reading order.
+  // The page is its panels: two columns on a desk, each row a pair that
+  // belongs together (the fleet and how it is routed; who may call, and the
+  // machines that do; the panel's own door, and the file under it), and the
+  // catalog on a row of its own. One column, in this order, on a phone.
   return (
-    <div className="view">
+    <div className="view view--settings">
       <h1 className="sr-only">Settings</h1>
-      <section>
-        <MemoAccountsSection
-          res={accounts}
-          reload={loadAccounts}
-          directory={directory}
-          directoryError={directoryLoad.error}
-          directoryBusy={directoryLoad.busy}
-          reloadDirectory={() => void loadDirectory()}
-        />
-      </section>
-      <section className="sec">
-        <MemoKeysSection res={keys} reload={loadKeys} accounts={accounts} />
-      </section>
-      <section className="sec">
-        <MemoModelsSection res={models} directory={directory} />
-      </section>
-      <section className="sec">
-        <MemoRoutingSection res={routing} accounts={accounts} reloadAccounts={loadAccounts} directory={directory} />
-      </section>
-      <section className="sec">
-        <MemoAccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
-      </section>
-      <section className="sec">
-        <MemoConfigSection res={settings} onSaved={() => void loadRouting()} />
-      </section>
-      <section className="sec">
-        <MemoEnvironmentsSection
-          res={envs}
-          reloadKeys={loadKeys}
-          onRemoved={() => {
-            void loadEnvs();
-            void loadKeys(); // the machine's consumer key went with it
-          }}
-        />
-      </section>
-      <div className="sec">
-        <button className="btn btn-secondary btn-full" disabled={signingOut} onClick={() => void signOut()}>
+      <div className="duo settings-grid">
+        <section className="sec span-7">
+          <MemoAccountsSection
+            res={accounts}
+            reload={loadAccounts}
+            directory={directory}
+            directoryError={directoryLoad.error}
+            directoryBusy={directoryLoad.busy}
+            reloadDirectory={() => void loadDirectory()}
+          />
+        </section>
+        <section className="sec span-5">
+          <MemoRoutingSection res={routing} accounts={accounts} reloadAccounts={loadAccounts} directory={directory} />
+        </section>
+        <section className="sec span-6">
+          <MemoKeysSection res={keys} reload={loadKeys} accounts={accounts} />
+        </section>
+        <section className="sec span-6">
+          <MemoEnvironmentsSection
+            res={envs}
+            reloadKeys={loadKeys}
+            onRemoved={() => {
+              void loadEnvs();
+              void loadKeys(); // the machine's consumer key went with it
+            }}
+          />
+        </section>
+        <section className="sec span-12">
+          <MemoModelsSection res={models} directory={directory} />
+        </section>
+        <section className="sec span-5">
+          <MemoAccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
+        </section>
+        <section className="sec span-7">
+          <MemoConfigSection res={settings} onSaved={() => void loadRouting()} />
+        </section>
+      </div>
+      <div className="sec signout">
+        <button className="btn btn-secondary" disabled={signingOut} onClick={() => void signOut()}>
           {signingOut ? "Signing out…" : "Sign out"}
         </button>
       </div>
@@ -1155,7 +1160,7 @@ function AddAccountSheet({
         <div key={provider} ref={stepRef} tabIndex={-1} className="flex flex-col gap-4">
           <div className="row">
             <span className="w-4 flex-none flex">
-              <Dot color={providerColor(provider)} />
+              <Mark color={providerColor(provider)} />
             </span>
             <span className="row-main">
               <span className="row-title">{providerLabel(provider)}</span>
@@ -1245,7 +1250,7 @@ function AddAccountSheet({
                 }}
               >
                 <span className="w-4 flex-none flex">
-                  <Dot color={providerColor(p.id)} />
+                  <Mark color={providerColor(p.id)} />
                 </span>
                 <span className="row-main">
                   <span className="row-title">{p.label}</span>
@@ -1461,7 +1466,7 @@ function KeysSection(
                   if (e.key === "Enter" && !busy) void create();
                 }}
               />
-              <button className="btn btn-primary btn-sm" onClick={() => void create()} disabled={busy}>
+              <button className="btn btn-primary" onClick={() => void create()} disabled={busy}>
                 {busy ? "Creating…" : "Create"}
               </button>
             </div>
@@ -2227,8 +2232,8 @@ function ModelsSection({ res, directory }: { res: Resource<ModelsReply>; /** Rea
               if (list.length === 0) return null;
               return (
                 <div key={prov}>
-                  <div className="flex items-center gap-2 h-8 text-footnote text-ink-3">
-                    <Dot color={providerColor(prov)} />
+                  <div className="flex items-center gap-2 min-h-8 text-footnote text-ink-3">
+                    <Mark color={providerColor(prov)} />
                     {providerLabel(prov)}
                   </div>
                   <div>
@@ -2941,8 +2946,8 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
               setDraft(e.target.value);
               setNotice(null);
             }}
-            className="field w-full mono"
-            style={{ minHeight: 320, resize: "vertical", fontSize: 13, lineHeight: 1.6, whiteSpace: "pre", overflowX: "auto" }}
+            className="config-field w-full"
+            style={{ minHeight: 320, resize: "vertical", whiteSpace: "pre", overflowX: "auto" }}
           />
           <p className="text-caption text-ink-3 mt-3">
             Credentials stay hidden when you edit this file. The password hash, the gateway secret and the key hashes are already

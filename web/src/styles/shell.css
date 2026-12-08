@@ -1,0 +1,382 @@
+/* --------------------------------------------------------------------------
+   The shell: a rail of four destinations and a bar on a desk; a bar and a
+   dock on a phone. The shell is ink on the page and carries no hue: the
+   light on it is the live lamp, and the door light in the mark.
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  .app {
+    min-height: 100dvh;
+  }
+  @media (min-width: 768px) {
+    .app {
+      display: grid;
+      grid-template-columns: 64px minmax(0, 1fr);
+    }
+  }
+  .main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 100dvh;
+  }
+  /* the views stay mounted; the one on screen is in the flow */
+  .view-host {
+    min-width: 0;
+  }
+  .view-host.hidden {
+    display: none;
+  }
+
+  /* ---------- the rail (a desk and a tablet) ---------- */
+  .rail {
+    display: none;
+  }
+  @media (min-width: 768px) {
+    .rail {
+      position: sticky;
+      top: 0;
+      align-self: stretch;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      height: 100dvh;
+      padding: 10px 0 calc(12px + env(safe-area-inset-bottom, 0px));
+      z-index: 41;
+    }
+  }
+  .rail-brand {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    margin-bottom: 6px;
+    border-radius: var(--radius-ctrl);
+    color: var(--color-ink);
+    flex: none;
+  }
+  /* the brand: the mark and the wordmark */
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    color: var(--color-ink);
+  }
+  .brand-name {
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--color-ink);
+  }
+  .rail-group {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+  /* a destination: an icon over its name, always labelled (no tooltip to
+     hunt for), a 52px tile */
+  .rail-item {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    width: 52px;
+    height: 52px;
+    border-radius: 8px;
+    color: var(--color-ink-3);
+    transition: color var(--motion-fast) var(--ease-out);
+  }
+  .rail-item > svg {
+    color: var(--color-ink-2);
+    transition: color var(--motion-fast) var(--ease-out);
+  }
+  .rail-item:hover:not(:disabled) {
+    background: var(--color-fill);
+    color: var(--color-ink-2);
+  }
+  .rail-item[aria-pressed="true"] {
+    color: var(--color-ink);
+  }
+  .rail-item[aria-pressed="true"] > svg {
+    color: var(--color-ink);
+  }
+  .rail-item:focus-visible {
+    outline-offset: -2px;
+  }
+  .rail-label {
+    font-size: 11px;
+    line-height: 12px;
+    font-weight: 500;
+  }
+  /* the selection is one surface that travels between the tiles (placed by
+     measurement), with the leading-edge mark riding on it: where you are is
+     a tick on the rail's own edge */
+  .rail-thumb {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+    transform-origin: top left;
+    border-radius: 8px;
+    background: var(--color-raised);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06);
+  }
+  .rail-thumb::before {
+    content: "";
+    position: absolute;
+    left: -6px;
+    top: 50%;
+    translate: 0 -50%;
+    width: 2px;
+    height: 18px;
+    border-radius: 1px;
+    background: var(--color-ink);
+  }
+  /* the rail's foot: the live feed's lamp */
+  .rail-foot {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding-top: 8px;
+  }
+
+  /* the lamp: a dot and a word for the live feed's state */
+  .live-lamp {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-ink-3);
+    white-space: nowrap;
+  }
+  .live-lamp .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 3px;
+  }
+  .live-lamp--rail {
+    flex-direction: column;
+    gap: 6px;
+    max-width: 60px;
+    font-size: 11px;
+    line-height: 13px;
+    font-weight: 500;
+    text-align: center;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* ---------- the bar ---------- */
+  /* The bar pins to the top edge of the main column. It is a sibling of the
+     views (not wrapped around them): a sticky element only sticks for as
+     long as its parent is on screen. Its hairline is a box-shadow, so the
+     pinned bar is exactly its own height. What stands on it sits on the
+     content's own column, so the title lines up with the first panel's
+     edge and the range control with the last one's. */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    height: var(--chrome-top);
+    padding-top: env(safe-area-inset-top, 0px);
+    background: var(--color-page);
+    box-shadow: inset 0 -1px 0 var(--color-line-2);
+  }
+  .topbar-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    max-width: calc(1320px + 56px);
+    height: var(--bar-h);
+    margin-inline: auto;
+    padding-inline: 28px;
+  }
+  .topbar-brand {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    margin-left: -10px;
+    border-radius: var(--radius-ctrl);
+    color: var(--color-ink);
+  }
+  .view-title {
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 500;
+    letter-spacing: -0.005em;
+    color: var(--color-ink);
+    white-space: nowrap;
+  }
+  /* in the bar the lamp sits at the right, with the controls: the left of
+     the bar is the mark and the view's name and nothing else */
+  .topbar .live-lamp {
+    margin-left: auto;
+  }
+  .topbar-tools {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .topbar-tools > .range-btn {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  /* the "..." trigger: a square, a bare glyph until it is used */
+  .menu-btn.strip-btn--icon {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+  .menu-btn.strip-btn--icon > svg {
+    color: var(--color-ink-2);
+  }
+
+  /* ---------- the dock (a phone) ---------- */
+  .dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    background: var(--color-page);
+    box-shadow: inset 0 1px 0 var(--color-line-2);
+  }
+  @media (min-width: 768px) {
+    .dock {
+      display: none;
+    }
+  }
+  .dock-group {
+    position: relative;
+    display: flex;
+    gap: 2px;
+  }
+  .dock-item {
+    position: relative;
+    z-index: 1;
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-width: 0;
+    height: 50px;
+    border-radius: 8px;
+    color: var(--color-ink-3);
+    transition: color var(--motion-fast) var(--ease-out);
+  }
+  .dock-item > svg {
+    color: var(--color-ink-2);
+  }
+  .dock-item[aria-pressed="true"] {
+    color: var(--color-ink);
+  }
+  .dock-item[aria-pressed="true"] > svg {
+    color: var(--color-ink);
+  }
+  .dock-item:focus-visible {
+    outline-offset: -2px;
+  }
+  .dock-label {
+    font-size: 11px;
+    line-height: 12px;
+    font-weight: 500;
+  }
+  .dock-thumb {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+    transform-origin: top left;
+    border-radius: 8px;
+    background: var(--color-raised);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06);
+  }
+
+  /* ---------- the stale strip: the engine cannot be reached ---------- */
+  .strip {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    padding: 8px 16px;
+    background: rgb(240 185 75 / 0.06);
+    box-shadow: inset 0 -1px 0 rgb(240 185 75 / 0.16);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+  }
+  .strip > svg {
+    flex: none;
+    color: var(--color-warn);
+  }
+  .strip > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .strip-retry {
+    flex: none;
+    margin-left: auto;
+    min-height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-ctrl);
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--color-ink);
+    white-space: nowrap;
+    transition: box-shadow var(--motion-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .strip-retry:hover {
+      box-shadow: inset 0 0 0 1px var(--color-ink-3);
+    }
+  }
+  @media (min-width: 768px) {
+    .strip {
+      padding-inline: 28px;
+    }
+  }
+
+  /* ---------- the gates before the panel ---------- */
+  .splash {
+    min-height: 100dvh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .splash-body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 16px;
+    max-width: 340px;
+  }
+  .splash-note {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+  }
+}

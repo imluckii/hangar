@@ -95,8 +95,8 @@ head -5 NOTICE
 `LICENSE` must be the unmodified Apache License 2.0 text. The project
 copyright (`Hangar`, `imluckii`, 2026) lives in `NOTICE`. `THIRD-PARTY.md`
 lists every linked Go module, every panel dependency that contributes
-JavaScript or CSS to the shipped SPA, and the Inter and IBM Plex Mono SIL OFL
-texts. Reconcile it against the actual graphs before tagging:
+JavaScript or CSS to the shipped SPA, and the Funnel Sans and Spline Sans
+Mono SIL OFL texts. Reconcile it against the actual graphs before tagging:
 
 ```sh
 GOFLAGS=-p=2 GOOS=linux GOARCH=amd64 go list -deps -json ./cmd/hangar

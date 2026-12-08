@@ -29,7 +29,8 @@ What it holds the page to, in order:
     traffic while the view is hidden;
   - at 360, 390, 768 and 1440: the first urgent window in the first
     viewport, no overflow, 44px targets, no text under 12px, 4.5:1 text and
-    3:1 graphics measured from computed styles, aligned columns on a desk.
+    3:1 graphics measured from computed styles, aligned columns on a desk
+    (from 880px, where the view is wide enough for them).
 
 Screenshots land in HANGAR_TEST_OUTPUT (default /tmp/hangar-ui-smoke). The
 exit code is non-zero on the first failed check.
@@ -178,10 +179,12 @@ async def overflow(page):
 
 
 async def open_view(page, name):
-    """Switch views the way a person does: the tab strip. The view being
-    left stays on screen for a moment and is marked aria-hidden while it
-    does; the heading asked for is the arriving view's own."""
-    await tap(page, page.locator("nav.tabstrip").get_by_role("button", name=name, exact=True))
+    """Switch views the way a person does: the rail on a desk, the dock on a
+    phone (one landmark, "Views"; only the one on screen is in the
+    accessibility tree). The view being left stays on screen for a moment
+    and is marked aria-hidden while it does; the heading asked for is the
+    arriving view's own."""
+    await tap(page, page.locator("nav[aria-label='Views']").get_by_role("button", name=name, exact=True))
     await expect(page.locator("main > .view-host:not(.hidden):not([aria-hidden]) h1:visible")).to_have_text(name)
     await settle(page)
 
@@ -287,7 +290,7 @@ GRAPHIC_AUDIT = r"""root => {
   const see = (el, color, what) => { const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 1) return;
     const bg = bgOf(el.parentElement || el); const [x, y] = [lum(color), lum(bg)];
     out.push({ what, ratio: Math.round((Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05) * 100) / 100, color, bg }); };
-  for (const el of root.querySelectorAll('.insights .dot, .insights .pctbar > i, .insights .rk-track > i, .insights .ev-dot')) {
+  for (const el of root.querySelectorAll('.insights .dot, .insights .mark, .insights .pctbar > i, .insights .rk-track > i, .insights .ev-dot')) {
     const cs = getComputedStyle(el);
     // a transform scale flattens the box without changing its layout width:
     // measure what is drawn
@@ -1132,7 +1135,9 @@ async def main():
                     status = await quota_row(page, "Grok Heavy").locator(".ins-qw-outlook").bounding_box()
                     check(box["y"] >= 0 and box["y"] + box["height"] <= height, f"the first quota row is not whole in the first viewport at {width}px: {box}")
                     check(status and status["y"] + status["height"] <= height, f"the first quota status is below the fold at {width}px")
-                    check(await view(page).locator(".ins-title").bounding_box() and (await view(page).locator(".ins-window").bounding_box())["y"] < box["y"],
+                    # the view's name is the bar's title; the reading line leads the page under it
+                    title = await page.locator(".topbar .view-title").bounding_box()
+                    check(title and title["y"] + title["height"] <= (await view(page).locator(".ins-window").bounding_box())["y"] < box["y"],
                           "the title and the window do not lead the page")
                     clipped = await view(page).evaluate(CLIPPED)
                     check(not clipped, f"text is clipped at {width}px: {clipped}")
@@ -1149,6 +1154,13 @@ async def main():
                     if width < 640:
                         small_targets = await view(page).locator("button:visible").evaluate_all(SMALL_TARGETS)
                         check(not small_targets, f"controls under 44px at {width}px: {small_targets}")
+                    elif width < 880:
+                        # a small tablet reads each window top down (the rail takes
+                        # 64px and the view 56 more; the seven plan columns need 750):
+                        # every row keeps the one-line block it has on a phone
+                        heights = await sec(page, "Plan limits").locator("li.ins-qw .ins-qw-row").evaluate_all(
+                            "els => els.map(e => Math.round(e.getBoundingClientRect().height))")
+                        check(min(heights) >= 44, f"a plan window row is under 44px at {width}px: {heights}")
                     else:
                         # aligned columns: every row's window, reset and outlook start at the same x
                         for cls in (".ins-qw-window", ".ins-qw-reset", ".ins-qw-outlook", ".ins-qw-pct"):
@@ -1253,9 +1265,9 @@ async def main():
                 await open_view(page, "Live")
                 await expect(page.locator("main h1:visible").first).to_have_text("Live")
                 await open_view(page, "Insights")
-                names = await page.locator("nav.tabstrip .tab").all_inner_texts()
-                check(names == ["Usage", "Insights", "Settings", "Live"], f"the tab strip reads {names}")
-            await step("Settings and Live still open from the tab strip, which lists the four views", shell)
+                names = await page.locator("nav[aria-label='Views'] button:visible").all_inner_texts()
+                check(names == ["Usage", "Insights", "Settings", "Live"], f"the navigation reads {names}")
+            await step("Settings and Live still open from the navigation, which lists the four views", shell)
 
             await phone.close()
 

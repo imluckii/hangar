@@ -97,53 +97,75 @@ directory (`go:embed`) and `internal/server/static.go` serves it:
 ## Stack
 
 Vite 8 · React 19 · TypeScript · Tailwind CSS 4 (CSS-first tokens in
-`src/index.css`) · hand-rolled SVG charts (no chart lib) · a hand-drawn
-line-icon set (`Glyph` in `src/components/ui.tsx`). Fonts are self-hosted
-(Inter + IBM Plex Mono, SIL OFL, in `public/assets/fonts`) so the embedded
-build makes zero external requests.
+`src/index.css`, the rest of the stylesheet in `src/styles/*.css`) ·
+hand-rolled SVG charts (no chart lib) · a hand-drawn line-icon set (`Glyph`
+in `src/components/ui.tsx`). Fonts are self-hosted (Funnel Sans + Spline Sans
+Mono, SIL OFL, in `public/assets/fonts`) so the embedded build makes zero
+external requests.
 
 ## Design
 
-The direction is written at the top of `src/index.css`: cool, exact,
-instrument-like, in the Cloudflare-analytics language. A true near-black
-page (`canvas`), cards as hairline panels (`card`, `raised`, `float`) and
-three text roles (ink, ink-2, ink-3); Inter for everything that is read,
-labels, legends and axis text included, with tabular numerals on every
-figure; Plex Mono only for literal identifiers (key prefixes, file paths,
-raw ids); every size on a 4px step; one easing curve. `tests/contrast.test.ts`
-holds the floor: every text token clears 4.5:1 on the card, the raised
-surface and the float surface, every series color 3:1.
+The direction is written at the top of `src/index.css`: night ops. A
+control room after dark: a graphite shell, white type, and light only where
+it means something.
 
-Color means something and nothing else. One blue is the accent: the chart
-line, the bar, the active state, the primary button, the lit lamp; as text
-on a card it is `accent-ink`. Green is on, live or healthy; yellow is worth
-a look (a tight quota, a stale reading, a paused feed); red is a failure.
-Provider hues come from one table (`src/lib/palette.ts`) shared by charts,
-dots, badges and legends, so a provider is the same hue everywhere it
-appears.
+- Four surface steps, each deliberate: `page`, `card` (a panel: one step up,
+  a lit top edge, no outline), `float` (what covers the page: menus, sheets,
+  tooltips), `raised` (what is pressed, hovered or chosen). Three text
+  roles: `ink`, `ink-2`, `ink-3`; each clears 4.5:1 on the lightest surface
+  (`tests/contrast.test.ts` holds the floor, with 3:1 for every series
+  color and status fill).
+- The shell is ink on near-black and carries no hue. Its one signal is ink
+  white: the primary button, a switch that is on, a selected day. The one
+  brand hue is the door light in the mark (the favicon's).
+- Color is data. A provider is a vertical mark at the leading edge of what
+  belongs to it (a bar, never a blob); a state is a round lamp. Bar =
+  provider, dot = state, everywhere. Green is on, live or healthy; yellow is
+  worth a look (a tight quota, a stale reading, a paused feed); red is a
+  failure. A quota meter carries no hue until it needs a look. Provider hues
+  come from one table (`src/lib/palette.ts`) shared by charts, marks, rows
+  and legends.
+- Type: Funnel Sans (drawn for dashboards; tabular numerals on every
+  figure) for everything that is read; Spline Sans Mono only for machine
+  strings (ids, hashes, the config file, a command). Sentence case
+  throughout, no caps, no mono labels.
+- Bars are the unit: micro-bars under a figure, stacked bars in the main
+  chart, horizontal bars in a board, a meter for a quota. The chart's axes
+  are a ruler (a vertical rule, ticks, a whisper of a line per level); the
+  bucket still filling in is an outline; a scrub keeps the bar under the
+  pointer at full strength and steps the others back.
 
-The signature is the KPI strip on Usage: five figures, each over its own
-sparkline. The shell is a top bar and a tab strip (no sidebar, no dock);
-the range and the chart's "..." card sit in the strip, so there is never a
-second range control in a page. The page has one reveal on load: the KPI
-figures fade in and the main chart's line draws itself in, once.
+The shell is a rail of four destinations and a bar on a desk, a bar and a
+dock on a phone. The range and the chart's "..." sit in the bar, so there is
+never a second range control in a page. Usage opens on one figure band (a
+single panel divided by hairlines, never five cards), the chart, Reliability
+with Errors beside it, Quota as a row of account panels, then the boards.
+Settings is a grid of panels; Live is a strip board (each strip's leading
+edge is its provider).
+
+Loading states are the shape of what arrives at the height it will have
+(`src/components/Boot.tsx` and the skeleton rules): a figure cell shows a
+label and a figure block, a list its rows, a chart a ghost of its plot, so
+nothing moves when the read lands. One reveal per page load, and it is the
+page's own: the figures settle in, their bars rise, the chart's bars rise
+out of the baseline. Nothing else moves uninvited (no scroll reveals, no
+hover lifts). What does move answers a change: figures count, bars morph,
+legend chips and list rows FLIP, a fold opens in place, a banner rises and
+the content under it follows, a sheet or a menu opens from its trigger and
+closes the same way.
 
 Layouts read the width they have, not the viewport: each view is a CSS
-container, and the two-column rows (`duo`), quota grids and figure grids
-switch on container queries in `src/index.css`. Phones get 44px targets and
-the strip's controls on a second row; a sheet is a bottom sheet there and a
-dialog on a desk. Error states offer a retry; closed live feeds offer reconnect.
-Numeric fields keep typed text until blur or Enter.
+container. The shell switches at 768px; the twelve-column rows (`duo`,
+`span-3` to `span-12`) at a view 880px wide; the figure band at 984px (five
+in a row) and 636px (a hero row over four); Insights' aligned columns at
+760px. Under a coarse pointer every control is a 44px target; a sheet is a
+bottom sheet on a phone and a dialog on a desk. Error states offer a retry;
+closed live feeds offer reconnect. Numeric fields keep typed text until blur
+or Enter.
 
-Three passes of an unslop by the book ([unslop](https://heydamir.design/unslop)
-by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)), CC BY 4.0) shaped
-this: the audit, the direction and the nine passes, spacing first, once for
-the desk, once for the phone (touch sizing follows the pointer, not the
-width, so a tablet keeps the 44px targets in any orientation) and once as a
-sweep of every width from 320 to 1920 in 16px steps, breakpoints either side,
-landscape phones and tablets included, with every menu, sheet and expanded
-board open. Each fix sits under a comment where it lives, mostly
-`src/index.css`: a section's controls take their own lines under a 640px
-view instead of squeezing beside the title; a quota card is measured by its
-own width, so a card in a three-column grid keeps its labels; a dialog
-centres on the viewport; a chart tooltip keeps its width near an edge; a sheet title wraps a long name instead of cutting it.
+Lineage: the panel before this one ran the Cloudflare-analytics language
+(true near-black, one blue accent, Inter, five KPI cards); its design lead's
+record and the unslop passes that shaped it are in `docs/design-system.md`
+and the git history. `scripts/responsive-check.mjs` was written against it
+and its numeric targets (an 88px KPI card, a 40px ledger row, the tab strip)
+no longer describe the panel.

@@ -1,10 +1,10 @@
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { MotionNumber, wholeNumber } from "../components/MotionNumber";
 import { api } from "../api/client";
 import type { Account } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, providerLabel, tailCode } from "../lib/palette";
-import { Dot, Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton, TailCode } from "../components/ui";
+import { Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton, TailCode } from "../components/ui";
 import { displayAccountName, displayKeyName } from "../lib/identity";
 import { useScrollFade } from "../useScrollFade";
 import { useOverlayInterval } from "../charts/overlay";
@@ -770,7 +770,6 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
   ) : (
     <span className={`pill pill--${tone}`}>{statusText}</span>
   );
-  const dot = <Dot color={providerColor(e.provider)} />;
   const env = displayKeyName(e.key_name);
   const latency = (
     <span style={{ color: slow ? "var(--color-warn)" : undefined }}>{fmtMs(e.latency_ms)}</span>
@@ -803,6 +802,8 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
       ref={mark}
       className={`row ledger-row${open ? " ledger-row--open" : ""}`}
       data-key={eventKey(e)}
+      // the strip's leading edge is its provider's mark
+      style={{ "--edge": providerColor(e.provider) } as CSSProperties}
       // Escape closes open details from anywhere in the row: its button is
       // outside the details, and a reader who opened them by Enter is on it
       onKeyDown={open ? (ev) => {
@@ -815,7 +816,6 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
       <div role="row" className="feed-grid feed-cols w-full text-footnote tnum">
         <span role="cell" className="feed-time">{rowClock(e)}</span>
         <span role="cell" className="feed-model min-w-0 flex items-center gap-2">
-          {dot}
           <TailCode>
             <span className="text-ink">{tailCode(e.model)}</span>
           </TailCode>
@@ -860,7 +860,6 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
       <div className="feed-compact w-full">
         <div className="feed-line">
           <span className="feed-time">{rowClock(e)}</span>
-          {dot}
           <span className="feed-model" title={e.model}>
             {e.model}
             <span className="sr-only">{provider}</span>

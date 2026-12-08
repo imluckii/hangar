@@ -413,7 +413,7 @@ export default function InsightsView({
   return (
     <div className="view insights" aria-busy={anyLoading && !anyTraffic ? "true" : undefined}>
       <header className="ins-head">
-        <h1 className="ins-title">Insights</h1>
+        <h1 className="sr-only">Insights</h1>
         <p className="ins-window" data-insights-range={sourceKey ?? undefined}>
           <span className="ins-window-label">{shownLabel}</span>
           {bounds && <span className="ins-window-bounds">{bounds}</span>}

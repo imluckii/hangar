@@ -117,10 +117,11 @@ export function useChartScrub(
       const row = document.createElement("div");
       row.className = "flex items-center justify-between gap-5 leading-5";
       const name = span("", "flex items-center gap-2 text-footnote text-ink-2 min-w-0");
-      const dot = span("", "dot");
-      dot.style.backgroundColor = color;
-      dot.setAttribute("aria-hidden", "true");
-      name.append(dot, span(label, "min-w-0"));
+      // a series is named by its mark: the bar in its own color
+      const mark = span("", "mark mark--s");
+      mark.style.setProperty("--mark", color);
+      mark.setAttribute("aria-hidden", "true");
+      name.append(mark, span(label, "min-w-0"));
       row.append(name, span(value, "tnum font-medium text-footnote text-ink shrink-0"));
       return row;
     });
