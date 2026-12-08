@@ -61,6 +61,7 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/admin/keys/{name}", wrap(s.handleAdminKeysDelete))
 	mux.Handle("GET /api/admin/usage", wrap(s.handleAdminUsage))
 	mux.Handle("GET /api/admin/insights", wrap(s.handleAdminInsights))
+	s.registerInsightSections(mux, wrap)
 	mux.Handle("GET /api/admin/events/recent", wrap(s.handleAdminEventsRecent))
 	mux.Handle("GET /api/admin/events/stream", wrap(s.handleAdminEventsStream))
 	mux.Handle("/api/admin/", wrap(func(w http.ResponseWriter, r *http.Request) {
