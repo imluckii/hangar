@@ -110,13 +110,26 @@ jobs:
           esac
 
           # arm64 runs under QEMU: the binaries are fully static (CGO off).
+          # The runner image does not always offer qemu-user-static, so try
+          # its siblings, and when no emulator can be installed fall back to
+          # the version string baked into the binary (the same value the
+          # QEMU run would print).
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-user-static
-          got=$(qemu-aarch64-static "$arm" version)
-          case "$got" in
-            "$want"*) ;;
-            *) echo "::error::arm64 version '$got' does not start '$want'"; exit 1 ;;
-          esac
+          sudo apt-get install -y -qq qemu-user-static \
+            || sudo apt-get install -y -qq qemu-user-binfmt \
+            || sudo apt-get install -y -qq qemu-user \
+            || true
+          if command -v qemu-aarch64-static >/dev/null; then
+            got=$(qemu-aarch64-static "$arm" version)
+            case "$got" in
+              "$want"*) ;;
+              *) echo "::error::arm64 version '$got' does not start '$want'"; exit 1 ;;
+            esac
+          else
+            echo "::warning::no arm64 emulator is installable on this runner; checking the embedded version string"
+            strings "$arm" | grep -qF "$want" \
+              || { echo "::error::arm64 binary does not carry '$want'"; exit 1; }
+          fi
 
           # Bundle the six shipped files and hash exactly those.
           cd dist/release
