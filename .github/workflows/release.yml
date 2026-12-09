@@ -126,9 +126,11 @@ jobs:
               *) echo "::error::arm64 version '$got' does not start '$want'"; exit 1 ;;
             esac
           else
-            echo "::warning::no arm64 emulator is installable on this runner; checking the embedded version string"
-            strings "$arm" | grep -qF "$want" \
-              || { echo "::error::arm64 binary does not carry '$want'"; exit 1; }
+            echo "::warning::no arm64 emulator is installable on this runner; checking the embedded version strings"
+            # version and commit are separate ldflags values, not one formatted line
+            strings "$arm" | grep -qxF "$TAG" \
+              && strings "$arm" | grep -qxF "$commit" \
+              || { echo "::error::arm64 binary does not carry $TAG / $commit"; exit 1; }
           fi
 
           # Bundle the six shipped files and hash exactly those.
