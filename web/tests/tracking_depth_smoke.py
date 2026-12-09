@@ -443,7 +443,7 @@ async def main():
                 check(re.search(r"Coding plan Z.ai 5-hour window 96%[\s\S]{0,40}?May fill \d\d:\d\d", text),
                       f"the at-risk window is not named on the page: {text[:400]!r}")
                 # the headline stall rate, with both counts
-                check("most stalled replies by rate: 21 of 187 (11%)" in text, "the headline stall rate is not on the page")
+                check("highest stall rate, 21 of 187 (11%)" in text, "the headline stall rate is not on the page")
                 # the most-called tool, with its count
                 tools = sec(page, "Tool usage")
                 first = tools.locator("li.ins-tl").first
@@ -458,9 +458,9 @@ async def main():
                 findings = await view(page).locator(".ins-summary .ins-finding").all_inner_texts()
                 full = fixture_window(panel, "grok-main", "weekly")
                 check(len(findings) == 2, f"expected two findings, got {findings}")
-                check(findings[0].startswith("Grok Heavy: Weekly is full and resets at "), f"the quota finding does not lead: {findings[0]!r}")
+                check(findings[0].startswith("Grok Heavy: Weekly full, resets "), f"the quota finding does not lead: {findings[0]!r}")
                 check(local(datetime.fromisoformat(full["resets_at"])) in findings[0], f"the reset time is not the fixture's: {findings[0]!r}")
-                check(findings[1] == "deepseek-v4.1-flash on OpenCode Go had the most stalled replies by rate: 21 of 187 (11%).",
+                check(findings[1] == "deepseek-v4.1-flash on OpenCode Go: highest stall rate, 21 of 187 (11%)",
                       f"the stall finding is wrong: {findings[1]!r}")
             await step("the reading summary leads with the most urgent credible quota issue, then the highest measured stall rate with its counts",
                        summary)
@@ -551,11 +551,11 @@ async def main():
                 await tap(page, button)
                 await expect(button).to_have_attribute("aria-expanded", "true")
                 detail = (await row.locator(".ins-qw-detail").inner_text()).replace("\n", " ")
-                check(re.search(r"58 checks since \w{3} \d{1,2} \d\d:\d\d, the latest (just now|\d+s ago|\dm ago)\.", detail),
+                check(re.search(r"58 quota checks since \w{3} \d{1,2} \d\d:\d\d, the latest (just now|\d+s ago|\dm ago)\.", detail),
                       f"the checks line: {detail[:200]!r}")
                 check("Rising 12% an hour" in detail or "Rising 12.4% an hour" in detail, f"the rate is missing: {detail!r}")
-                check("At this rate it fills before it resets." in detail, "the estimate is not explained")
-                check("High confidence, from 58 samples." in detail, "the confidence and sample count are missing")
+                check("fills before its reset" in detail, "the estimate is not explained")
+                check("high confidence, 58 samples" in detail, "the confidence and sample count are missing")
                 check("a cycle is the time between two quota resets" in detail, "a cycle is not explained")
                 # six cycles with traffic stand; four idle ones wait under their own fold
                 check(await row.locator(".ins-cy").count() == 6, f"cycles with traffic on the first view: {await row.locator('.ins-cy').count()}")
@@ -577,7 +577,7 @@ async def main():
                 check("No estimate" in await low.inner_text(), "a low-confidence projection leads its row")
                 await tap(page, low.locator("button.ins-qw-row"))
                 low_text = await low.locator(".ins-qw-detail").inner_text()
-                check("Low confidence" in low_text and "from 3 samples" in low_text and re.search(r"it may fill \w{3} \d\d:\d\d", low_text),
+                check("low confidence, 3 samples" in low_text and re.search(r"may fill \w{3} \d\d:\d\d", low_text),
                       f"the low-confidence estimate: {low_text!r}")
                 await tap(page, low.locator("button.ins-qw-row"))
             await step("a row opens on its evidence: checks and when the latest landed, what the estimate rests on, and its cycles; "
@@ -686,7 +686,7 @@ async def main():
                 panel.override("GET", STREAMS, streams_reply(rows))
                 await pick_range(page, "Last 7 days")
                 streams = sec(page, "Streaming quality")
-                await expect(streams.get_by_text("No model has 20 measured replies in this range, so none is ranked.", exact=True)).to_be_visible()
+                await expect(streams.get_by_text("No model has 20 measured replies in this range; none is ranked.", exact=True)).to_be_visible()
                 check(await streams.locator("li.ins-sr--few").count() == len(rows), "with nothing well-sampled the small rows are the section")
                 panel.override("GET", STREAMS, streams_reply([]))
                 await pick_range(page, "Last 24 hours")
@@ -701,7 +701,7 @@ async def main():
             async def tool_board():
                 tools = sec(page, "Tool usage")
                 text = await tools.inner_text()
-                check(re.search(r"Tool calls\s*\n?\s*1,484 calls", text) and re.search(r"Requests that used tools\s*\n?\s*396 requests", text),
+                check(re.search(r"Tool calls\s*\n?\s*1,484(?!\S)", text) and re.search(r"Requests that used tools\s*\n?\s*396(?!\S)", text),
                       f"the two totals: {text[:160]!r}")
                 for absent in ("Distinct tool names", "Model/provider pairs"):
                     check(absent not in text, f"a total the engine does not vouch for is shown: {absent}")
@@ -716,7 +716,7 @@ async def main():
                 shares = [w / widths[0] for w in widths]
                 expect_shares = [631 / 631, 265 / 631, 230 / 631, 118 / 631, 110 / 631, 73 / 631]
                 check(all(abs(a - b) < 0.02 for a, b in zip(shares, expect_shares)), f"the bars do not share one scale: {shares}")
-                for absent in ("Reported tool names", "Some model tool lists are shortened.", "Some models are not listed in the breakdown.",
+                for absent in ("Reported tool names", "Some model tool lists are partial", "Some models omitted from breakdown",
                                "20 most-used"):
                     check(absent not in text, f"coverage is claimed without the engine's flag: {absent}")
             await step("tool usage shows the two totals the engine vouches for and the top six tools in the engine's order, every bar on the "
@@ -750,8 +750,8 @@ async def main():
                 await pick_range(page, "Last 24 hours")
                 await pick_range(page, "Last 7 days")
                 tools = sec(page, "Tool usage")
-                for piece in ("Reported tool names", "Only the most-called tool names are listed.",
-                              "Some model tool lists are shortened.", "Some models are not listed in the breakdown."):
+                for piece in ("Reported tool names", "Most-called tools only",
+                              "Some model tool lists are partial", "Some models omitted from breakdown"):
                     await expect(tools.get_by_text(piece, exact=True)).to_be_visible()
                 check("Top tools" not in await tools.inner_text(), "a partial leaderboard is called top tools")
                 # tools were called, but no names were recorded
@@ -760,7 +760,7 @@ async def main():
                 blank["tool_names_truncated"] = False
                 panel.override("GET", TOOLS, tools_reply(blank))
                 await pick_range(page, "Last 30 days")
-                await expect(tools.get_by_text("Tools were called, but no tool names were recorded in this range.", exact=True)).to_be_visible()
+                await expect(tools.get_by_text("No tool names recorded", exact=True)).to_be_visible()
                 panel.remove("GET", TOOLS)
                 await pick_range(page, "Last 24 hours")
             await step("coverage is the engine's word: a cut name list reads Reported tool names, a shortened model list and a cut model list each say so, "
@@ -1051,14 +1051,14 @@ async def main():
                 text = (await plans.inner_text()).replace("\n", " ")
                 check("Forecast unavailable" in text, "the forecast's failure is not explained on the rows")
                 check("May fill" not in text and "Resets before full" not in text, "a failed forecast left verdicts behind")
-                check("Fill times are estimates" not in text, "the estimate note shows with nothing estimated")
+                check("Fill estimates" not in text, "the estimate note shows with nothing estimated")
                 check("100%" in text and "Full now" in text and re.search(r"Resets \w{3} \d\d:\d\d", text), "the percent and reset did not survive")
                 check(await plans.locator("[data-failed]").count() == 0, "a failed forecast became an error card")
                 panel.remove("GET", FORECAST)
                 await goto_view(page, url, "/#/insights", "Insights")
                 await wait_reads(page)
                 await expect(plans.get_by_text(re.compile(r"^May fill"))).to_be_visible()
-                await expect(plans.get_by_text("Fill times are estimates: each window's use since its cycle began, over the last 48 hours of checks.", exact=True)
+                await expect(plans.get_by_text("Fill estimates use up to 48 hours of checks since the last reset.", exact=True)
                              ).to_be_visible()
             await step("a failed forecast leaves every percent and reset on screen, says Forecast unavailable where a verdict would be, "
                        "adds no note and no error, and the verdicts return on the next good read", forecast_fails)
@@ -1107,7 +1107,7 @@ async def main():
                 await wait_reads(page)
                 text = await view(page).inner_text()
                 for piece in ("No streamed replies in this range.", "No tool calls in this range.",
-                              "No quota readings in the last 30 days. Accounts report quota after their first check."):
+                              "No quota readings in the last 30 days. Quota appears after the first check."):
                     check(piece in text, f"empty state missing: {piece!r}")
                 for leak in ("NaN", "undefined", "null", "Infinity"):
                     check(not re.search(rf"\b{leak}\b", text), f"an empty reply leaked {leak}: {text[:300]!r}")

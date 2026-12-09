@@ -307,7 +307,6 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
       {sheet && (
         <Sheet
           title="Time range"
-          sub={<span className="range-note tnum">{summary}</span>}
           onClose={() => setSheet(false)}
           closeRequest={sheetClose}
           label="Time range"

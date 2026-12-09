@@ -252,7 +252,7 @@ function useResource<T>(loader: () => Promise<T>): Resource<T> {
         setError(null);
       });
     } catch (e) {
-      await apply(() => setError(errText(e, "Could not reach the engine")));
+      await apply(() => setError(errText(e, "Engine unreachable")));
     }
   }, []);
 
@@ -343,26 +343,25 @@ function activityLine(a: Account): string {
   const use =
     requests > 0
       ? `Last 24 hours: ${count(requests, "request")} · ${fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0))} tokens`
-      : "No requests in the last 24 hours";
+      : "Last 24 hours: no requests";
   const note = quotaNote(a);
   return note ? `${use} · ${note}` : use;
 }
 
 /** A recorded provider serves nothing until the engine restarts: said once,
  *  with both ways to do it (a service, or a process started by hand). */
-function RestartNote({ names }: { names: string[] }) {
+function RestartNote({ names = [] }: { names?: string[] }) {
   const listed = names.length > 2 ? `${names.length} providers (${names.join(", ")})` : names.join(" and ");
-  const what = names.length === 1 ? `${names[0]} is` : `${listed} are`;
   return (
     <div className="banner banner--warn items-start">
       <Glyph name="alert" />
       <span className="flex-1 min-w-0">
-        <span className="block">Restart required</span>
+        {listed && <span className="block">Restart required</span>}
         <span className="block text-ink-2">
-          {what} saved and {names.length === 1 ? "takes" : "take"} no requests until hangar restarts.
+          {listed ? `${listed} saved. ` : "Saved. "}Restart to serve requests.
         </span>
         <code className="mono block break-words mt-1 text-ink">sudo systemctl restart hangar</code>
-        <span className="block text-ink-2">If you started hangar by hand, stop it and start it again.</span>
+        <span className="block text-ink-2">Started by hand? Stop and start Hangar.</span>
       </span>
     </div>
   );
@@ -575,7 +574,7 @@ function AccountsSection({
                 setName(e.target.value);
                 if (renameError) setRenameError(null);
               }}
-              placeholder="Name, like Codex 2"
+              placeholder="Name"
               aria-label="Account name"
               autoComplete="off"
               spellCheck={false}
@@ -598,7 +597,7 @@ function AccountsSection({
       {confirm && (
         <ConfirmSheet
           title={`Remove ${displayAccountName(confirm.label, confirm.provider)}?`}
-          message="Its traffic stops now. Requests already routed to it finish; nothing new is sent."
+          message="In-flight requests finish. New requests stop."
           confirmLabel="Remove"
           busyLabel="Removing…"
           busy={busyId === confirm.id}
@@ -658,7 +657,7 @@ function AccountSheet({
     >
       {account.activation === "restart_required" && (
         <div className="mb-3">
-          <RestartNote names={[name]} />
+          <RestartNote />
         </div>
       )}
       <div className="list">
@@ -669,10 +668,7 @@ function AccountSheet({
           onClick={onRename}
           aria-label={`Rename ${name}`}
         >
-          <span className="row-sub flex-1">Name</span>
-          <span className="text-footnote text-ink min-w-0 text-right">
-            {name}
-          </span>
+          <span className="row-sub flex-1">Rename</span>
           <span className="chev flex flex-none" aria-hidden>
             <Glyph name="chevron" />
           </span>
@@ -984,7 +980,7 @@ function AddAccountSheet({
         return;
       }
       if (p.status === "expired") {
-        finish(p.error || p.message || "The sign-in did not finish. Start again");
+        finish(p.error || p.message || "The sign-in did not finish");
         return;
       }
       setProgress(p.message ?? "");
@@ -1017,7 +1013,7 @@ function AddAccountSheet({
       const window = msUntil(d.expires_at);
       if (window > 0) {
         deadlineRef.current = setTimeout(
-          () => finish("The sign-in window closed. Start again"),
+          () => finish("The sign-in window closed"),
           Math.min(window + 2000, 15 * 60_000),
         );
       }
@@ -1166,7 +1162,7 @@ function AddAccountSheet({
             </span>
             <span className="row-main">
               <span className="row-title">{providerLabel(provider)}</span>
-              <span className="row-sub">{mode === "device" ? "Browser sign-in" : "API key"}</span>
+              {mode === "device" && <span className="row-sub">Browser sign-in</span>}
             </span>
           </div>
           {mode === "device" ? (
@@ -1274,7 +1270,7 @@ function AddAccountSheet({
             </span>
             <span className="row-main">
               <span className="row-title">Custom provider…</span>
-              <span className="row-sub">Any OpenAI-compatible API</span>
+              <span className="row-sub">OpenAI-compatible API</span>
             </span>
             <span className="chev flex flex-none" aria-hidden>
               <Glyph name="chevron" />
@@ -1290,7 +1286,7 @@ function AddAccountSheet({
                 <div className="row row--top">
                   <span className="row-main">
                     <span className="row-sub block whitespace-normal">
-                      hangar did not list its providers, so these are the built-ins. A provider it added by hand may be missing
+                      Hangar did not list its providers. Showing built-ins; a custom one may be missing.
                     </span>
                     <button type="button" className="btn btn-secondary btn-sm mt-2" onClick={reloadDirectory}>
                       Try again
@@ -1379,7 +1375,7 @@ function KeysSection(
   const create = async (force = false): Promise<boolean> => {
     const wanted = name.trim();
     if (!wanted) {
-      toast("err", "Give the key a name first");
+      toast("err", "Give the key a name");
       return false;
     }
     if (res.data?.some((k) => k.name === wanted)) {
@@ -1448,7 +1444,7 @@ function KeysSection(
         }
       />
       <p className="sec-intro">
-        Machine keys live with their environment. These keys are for anything else that needs its own limit or scope
+        Machine keys live under Environments; other keys live here.
       </p>
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
@@ -1460,7 +1456,7 @@ function KeysSection(
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Key name, like box-or-client"
+                placeholder="Key name"
                 disabled={busy}
                 className="field w-64 max-w-full"
                 aria-label="Key name"
@@ -1474,7 +1470,7 @@ function KeysSection(
             </div>
           )}
           {clientKeys.length === 0
-            ? !creating && <Empty note="No keys of your own yet" />
+            ? !creating && <Empty note="No keys yet" />
             : clientKeys.map((k) => (
                 <button
                   key={k.name}
@@ -1490,8 +1486,14 @@ function KeysSection(
                     <span className="row-title">{displayKeyName(k.name)}</span>
                     <span className="row-sub">
                       {k.disabled ? "Disabled" : "Enabled"}
-                      {" · last used "}
-                      {k.last_used ? <Stamp iso={k.last_used} fallback="never" /> : "never"}
+                      {k.last_used ? (
+                        <>
+                          {" · last used "}
+                          <Stamp iso={k.last_used} fallback="never" />
+                        </>
+                      ) : (
+                        " · never used"
+                      )}
                     </span>
                     {k.name.startsWith("env-") && (
                       <span className="row-sub text-warn">No environment owns this key</span>
@@ -1537,7 +1539,7 @@ function KeysSection(
           <div className="flex flex-col gap-2">
             {detail.name.startsWith("env-") && (
               <p className="text-footnote text-warn">
-                No environment owns this key. Reconnect the machine, or revoke it.
+                No environment owns this key. Reconnect the machine or revoke it.
               </p>
             )}
             <div className="list">
@@ -1581,8 +1583,8 @@ function KeysSection(
           title="Create another key?"
           message={
             minted
-              ? `Key ${displayKeyName(minted.name)} is still on screen; creating another replaces it.`
-              : "Creating another key replaces the one on screen."
+              ? `Replaces ${displayKeyName(minted.name)} on screen.`
+              : "Replaces the key on screen."
           }
           confirmLabel="Create anyway"
           busyLabel="Creating…"
@@ -1596,8 +1598,8 @@ function KeysSection(
 
       {minted && (
         <Sheet
-          title="Copy your API key"
-          sub="Shown once. It clears in two minutes"
+          title="New API key"
+          sub="Shown once for 2 minutes"
           onClose={dismissKey}
           closeLabel="Done"
           label="Copy your API key"
@@ -1610,7 +1612,7 @@ function KeysSection(
       {confirmRevoke && (
         <ConfirmSheet
           title={`Revoke ${displayKeyName(confirmRevoke.name)}?`}
-          message="Anything using it starts failing. This cannot be undone."
+          message="Requests using it start failing. This cannot be undone."
           confirmLabel="Revoke"
           busyLabel="Revoking…"
           busy={busyKey === confirmRevoke.name}
@@ -1663,7 +1665,7 @@ function EnvironmentsSection({
     setBusyId(env.id);
     try {
       const reply = (await api.deleteEnvironment(env.id)) as { key_revoked?: boolean } | undefined;
-      toast("ok", reply?.key_revoked ? "Environment removed, its consumer key was revoked" : "Environment removed");
+      toast("ok", reply?.key_revoked ? "Environment removed, its key revoked" : "Environment removed");
       // The detail sheet described the row that just went away; leaving it
       // open would offer Re-pair and Remove for a machine that is gone.
       setDetail(null);
@@ -1715,7 +1717,7 @@ function EnvironmentsSection({
         !res.error && <Skeleton h={100} />
       ) : res.data.length === 0 ? (
         <div className="card">
-          <Empty note="No environments yet. Connect a machine to enroll one" />
+          <Empty note="No environments yet" />
         </div>
       ) : (
         <div className="card">
@@ -1831,7 +1833,7 @@ function EnvironmentsSection({
       {confirm && (
         <ConfirmSheet
           title={`Remove ${displayEnvironmentName(confirm.name)}?`}
-          message="Its consumer key is revoked and the machine can no longer connect."
+          message="Its key is revoked and the machine can no longer connect."
           confirmLabel="Remove"
           busyLabel="Removing…"
           busy={busyId === confirm.id}
@@ -1939,14 +1941,14 @@ function ConnectMachineSheet({
             <code className="code">{minted}</code>
           </div>
           <div>
-            <p className="text-footnote text-ink-2">Run this on the machine</p>
+            <p className="text-footnote text-ink-2">Run on the machine</p>
             <code className="command">{command}</code>
           </div>
           <button type="button" className="btn btn-secondary btn-full" onClick={() => void copy()}>
             <Glyph name={copied ? "check" : "copy"} />
             {copied ? "Copied" : "Copy command"}
           </button>
-          <p className="text-footnote text-ink-3">The token is shown once and works for 30 minutes</p>
+          <p className="text-footnote text-ink-3">Shown once. Valid for 30 minutes.</p>
         </div>
       </Sheet>
     );
@@ -1978,7 +1980,7 @@ function ConnectMachineSheet({
         )}
         {replaces && (
           <p className="text-footnote text-warn">
-            Its current key stops working when the new one is issued
+            Issuing a new key disables the current one.
           </p>
         )}
         {!lockName && (
@@ -2044,6 +2046,7 @@ function ModelsSection({ res, directory }: { res: Resource<ModelsReply>; /** Rea
   const visibleOf = (m: ModelInfo) => draft.get(qualified(m)) ?? m.visible;
   // Counts the draft, so a toggle moves the count before anything is saved.
   const visibleCount = catalog.filter(visibleOf).length;
+  const hiddenCount = catalog.length - visibleCount;
 
   const providers = useMemo(() => {
     const seen: string[] = [];
@@ -2155,7 +2158,7 @@ function ModelsSection({ res, directory }: { res: Resource<ModelsReply>; /** Rea
       ) : catalog.length === 0 ? (
         <div className="card">
           <Empty
-            note="No models listed. The provider catalogs returned nothing"
+            note="No models listed. Provider catalogs returned nothing"
             action={
               <button className="btn btn-secondary btn-sm" onClick={() => void res.load()}>
                 Retry
@@ -2170,26 +2173,32 @@ function ModelsSection({ res, directory }: { res: Resource<ModelsReply>; /** Rea
               {visibleCount} of {fmtInt(catalog.length)} enabled
             </span>
           </div>
-          <div className="row row--top">
-            <span className="row-main">
-              <span className="row-sub block whitespace-normal">
-                {fmtInt(catalog.length - visibleCount)} models hidden; they error if requested
-                {unknownHidden.length > 0 && `. ${fmtInt(unknownHidden.length)} enabled ids not in any catalog`}
-              </span>
-              {unknownHidden.length > 0 && (
-                <span className="block mt-3">
-                  {unknownHidden.map((id) => (
-                    <span key={id} className="flex items-center justify-between gap-4 py-1">
-                      <span className="mono text-footnote text-ink-2 min-w-0 break-all">{id}</span>
-                      <button className="btn btn-secondary btn-sm shrink-0" onClick={() => void unhide(id)} disabled={saving}>
-                        Show
-                      </button>
-                    </span>
-                  ))}
+          {/* what is hidden and what it costs, said only while something is:
+              a fully enabled catalog has nothing to explain */}
+          {(hiddenCount > 0 || unknownHidden.length > 0) && (
+            <div className="row row--top">
+              <span className="row-main">
+                <span className="row-sub block whitespace-normal">
+                  {hiddenCount > 0 &&
+                    `${fmtInt(hiddenCount)} ${hiddenCount === 1 ? "model" : "models"} hidden; ${hiddenCount === 1 ? "it errors" : "they error"} if requested`}
+                  {hiddenCount > 0 && unknownHidden.length > 0 && " · "}
+                  {unknownHidden.length > 0 && `${fmtInt(unknownHidden.length)} enabled ${unknownHidden.length === 1 ? "ID" : "IDs"} not in any catalog`}
                 </span>
-              )}
-            </span>
-          </div>
+                {unknownHidden.length > 0 && (
+                  <span className="block mt-3">
+                    {unknownHidden.map((id) => (
+                      <span key={id} className="flex items-center justify-between gap-4 py-1">
+                        <span className="mono text-footnote text-ink-2 min-w-0 break-all">{id}</span>
+                        <button className="btn btn-secondary btn-sm shrink-0" onClick={() => void unhide(id)} disabled={saving}>
+                          Show
+                        </button>
+                      </span>
+                    ))}
+                  </span>
+                )}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -2256,8 +2265,8 @@ function ModelsSection({ res, directory }: { res: Resource<ModelsReply>; /** Rea
 
       {confirmDiscard && (
         <ConfirmSheet
-          title="Discard unsaved changes?"
-          message={`${draft.size} unsaved ${draft.size === 1 ? "change" : "changes"} will be lost.`}
+          title="Discard changes?"
+          message={`${draft.size} unsaved ${draft.size === 1 ? "change" : "changes"}.`}
           confirmLabel="Discard"
           busy={saving}
           onClose={() => {
@@ -2336,7 +2345,7 @@ function RoutingSection({
   const save = async () => {
     if (!routing) return;
     if (!isDuration(cooldown)) {
-      setSaveError("Skip duration should look like 5m, 90s or 1h, not a bare number");
+      setSaveError("Add a unit to the cooldown (5m, 90s or 1h)");
       return;
     }
     setSaving(true);
@@ -2389,8 +2398,8 @@ function RoutingSection({
                 ariaLabel="Strategy"
                 align="right"
                 items={[
-                  { value: "fill-first", label: "Use one account until it's full" },
-                  { value: "round-robin", label: "Spread requests across accounts" },
+                  { value: "fill-first", label: "Fill one account first" },
+                  { value: "round-robin", label: "Rotate accounts" },
                 ]}
                 value={routing.strategy}
                 onChange={(v) => res.set({ ...routing, strategy: v })}
@@ -2412,10 +2421,10 @@ function RoutingSection({
           }
         />
         <Setting
-          title="Keep sessions on one account"
+          title="One account per session"
           control={
             <Switch
-              label="Keep sessions on one account"
+              label="One account per session"
               checked={routing.session_affinity}
               onChange={(v) => res.set({ ...routing, session_affinity: v })}
             />
@@ -2423,7 +2432,7 @@ function RoutingSection({
         />
         <Setting
           title="Failover attempts"
-          sub="Per request, before its error is returned"
+          sub="Per request before returning an error"
           control={
             <NumField
               value={routing.failover.max_attempts}
@@ -2433,11 +2442,11 @@ function RoutingSection({
           }
         />
         <Setting
-          title="Wait out short rate limits"
-          sub="On a 429, retry instead of failing your turn"
+          title="Retry short rate limits"
+          sub="On a 429"
           control={
             <Switch
-              label="Wait out short rate limits"
+              label="Retry short rate limits"
               checked={routing.failover.hold_throttle?.enabled ?? false}
               onChange={(v) =>
                 res.set({
@@ -2456,8 +2465,8 @@ function RoutingSection({
           htmlFor="fo-cooldown"
           sub={
             isDuration(cooldown)
-              ? "How long a quota- or auth-failed account sits out"
-              : "Use a duration like 5m, 90s or 1h"
+              ? "Skip accounts after quota or sign-in errors"
+              : "Use a duration such as 5m, 90s or 1h"
           }
           control={
             <input
@@ -2589,7 +2598,7 @@ function FillOrderSheet({
   return (
     <Sheet title="Fill order" onClose={onClose} closeLabel="Done" label="Fill order">
       <div className="stack">
-        <p className="text-footnote text-ink-3">Drag to reorder; each move saves</p>
+        <p className="text-footnote text-ink-3">Each move saves</p>
         {groups.map((g) => {
           if (g.accounts.length === 1) {
             // nothing to order here: one provider, one line, no caption
@@ -2856,7 +2865,7 @@ function AccessSection({
             </div>
           ))}
           {settings.first_run && (
-            <p className="list-foot list-foot--line text-warn">No config.yaml yet, defaults are in use</p>
+            <p className="list-foot list-foot--line text-warn">No config.yaml. Using defaults.</p>
           )}
         </div>
       )}
@@ -2880,7 +2889,7 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
 
   const save = async () => {
     if (!text.trim()) {
-      setError("The config is empty, nothing was saved");
+      setError("Config is empty. Save skipped.");
       return;
     }
     setSaving(true);
@@ -2898,7 +2907,7 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
         });
         toast("ok", "Config saved, restart to apply");
       } else {
-        setNotice({ text: "Saved. The new config is live", restart: false });
+        setNotice({ text: "Saved and applied", restart: false });
         toast("ok", "Config saved");
       }
       onSaved();
@@ -2910,7 +2919,9 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
         setDraft(null);
         await res.load();
       }
-      setError(errText(e, "Could not save the config"));
+      setError(e instanceof ApiError && e.status === 409 && e.message.startsWith("config.yaml changed since it was loaded")
+        ? "config.yaml changed since it was loaded. Reapply edits to the live file."
+        : errText(e, "Could not save the config"));
     } finally {
       setSaving(false);
     }
@@ -2951,7 +2962,7 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
             style={{ minHeight: 320, resize: "vertical", whiteSpace: "pre", overflowX: "auto" }}
           />
           <p className="text-caption text-ink-3 mt-3">
-            Credentials stay hidden when you edit this file: saving keeps the masked values
+            Saving preserves masked credentials.
           </p>
           {error && (
             <p className="notice text-bad-ink mt-2" role="alert">

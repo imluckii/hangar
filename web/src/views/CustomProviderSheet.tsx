@@ -114,13 +114,13 @@ function parseBaseUrl(raw: string): BaseUrl {
     return { ok: false, error: "Enter a full address, like https://api.example.com/v1" };
   }
   if (url.protocol !== "https:") return { ok: false, error: "Use an https:// address" };
-  if (url.username || url.password) return { ok: false, error: "Take the user name and password out of the address" };
+  if (url.username || url.password) return { ok: false, error: "Remove credentials from the URL" };
   if (url.search || url.hash) return { ok: false, error: "The address cannot contain \"?\" or \"#\"" };
   if (!url.hostname) return { ok: false, error: "Enter a full address, like https://api.example.com/v1" };
   if (isPrivateHost(url.hostname)) {
     return {
       ok: false,
-      error: "The address has to be on the public internet. A private one can only be added by hand in the config file",
+      error: "Use a URL on the public internet. Add private URLs in the config file.",
     };
   }
   // the base is the full API prefix, with one trailing slash dropped
@@ -132,9 +132,9 @@ function validate(draft: { label: string; id: string; base_url: string; api_key:
   const errors: Errors = {};
   const label = draft.label.trim();
   if (!label) errors.label = "Enter a name";
-  else if ([...label].length > LABEL_MAX) errors.label = `Keep the name to ${LABEL_MAX} characters or fewer`;
+  else if ([...label].length > LABEL_MAX) errors.label = `${LABEL_MAX} characters max`;
   if (!draft.id) errors.id = "Enter a provider ID";
-  else if (!ID_RE.test(draft.id)) errors.id = "Use lowercase letters, numbers and dashes, starting and ending with a letter or number";
+  else if (!ID_RE.test(draft.id)) errors.id = "Use lowercase letters, numbers and dashes. Start and end with a letter or number.";
   else if (RESERVED_IDS.includes(draft.id)) errors.id = `"${draft.id}" is reserved. Choose another ID`;
   else if (takenIds.includes(draft.id)) errors.id = "A provider with this ID already exists. Choose another";
   const base = parseBaseUrl(draft.base_url);
@@ -149,7 +149,7 @@ const ORDER: Field[] = ["label", "id", "base_url", "api_key"];
 /** A refusal from the engine: its own words (already sanitized there), on
  *  the field they are about when they name one. */
 function describeFailure(err: unknown): { field?: Field; message: string; openAdvanced?: boolean } {
-  if (!(err instanceof ApiError)) return { message: "Could not reach the engine. Try again" };
+  if (!(err instanceof ApiError)) return { message: "Engine unreachable" };
   const message = err.message.trim();
   if (err.status === 409) return { field: "id", message: message || "A provider or account with this ID already exists. Choose another ID" };
   if (err.status === 400) {
@@ -163,10 +163,10 @@ function describeFailure(err: unknown): { field?: Field; message: string; openAd
   if (err.status === 422) {
     // the provider's answer to the address and the key: the engine's reason
     // says which of them it was
-    return { message: message || "The provider did not accept this URL and key. Check both and try again" };
+    return { message: message || "The provider did not accept this URL and key" };
   }
-  if (err.status === 0) return { message: message || "The engine did not answer. Try again" };
-  return { message: message || "The provider could not be saved. Try again" };
+  if (err.status === 0) return { message: message || "The engine did not answer" };
+  return { message: message || "The provider could not be saved" };
 }
 
 /** A labeled field with its one hint, or its error in the hint's place. */
@@ -356,7 +356,7 @@ export function CustomProviderStep({
         id={fieldId("id")}
         label="Provider ID"
         error={errors.id}
-        hint={idEdited || !suggested ? "Lowercase letters, numbers and dashes" : "Suggested from the name"}
+        hint={idEdited || !suggested ? "Lowercase letters, numbers and dashes" : "From the name"}
       >
         <input
           ref={setField("id")}
@@ -379,7 +379,7 @@ export function CustomProviderStep({
         />
       </FormField>
 
-      <FormField id={fieldId("url")} label="Base URL" error={errors.base_url} hint="Include the version part">
+      <FormField id={fieldId("url")} label="Base URL" error={errors.base_url} hint="Include the API version">
         <input
           ref={setField("base_url")}
           id={fieldId("url")}
@@ -405,7 +405,6 @@ export function CustomProviderStep({
           type="password"
           value={key}
           onChange={(e) => edit("api_key", setKey)(e.target.value)}
-          placeholder="Paste the key"
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
@@ -448,7 +447,7 @@ export function CustomProviderStep({
           <FormField
             id={fieldId("models")}
             label="Model IDs"
-            hint="One per line; empty means every model the provider lists"
+            hint="One per line. Blank uses all listed models."
           >
             <textarea
               id={fieldId("models")}

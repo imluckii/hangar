@@ -550,7 +550,11 @@ export interface Finding {
 
 /** The one reading summary: the most urgent credible quota issue, and the
  *  highest measured stall rate. A clause is left out, never guessed, when
- *  its section has nothing on screen or nothing worth saying. */
+ *  its section has nothing on screen or nothing worth saying.
+ *
+ *  Each finding is one headline line in the row's own words (its account and
+ *  window, its percent, "may fill", "resets"): the sentence a row would
+ *  already have said is not repeated as prose. */
 export function readingSummary(
   quota: QuotaRow[] | null,
   streams: StreamRanking | null,
@@ -561,23 +565,24 @@ export function readingSummary(
   const first = quota?.[0];
   if (quota && first) {
     const who = `${nameOf(first)}: ${first.windowLabel}`;
+    const used = `${Math.round(first.percent)}% used`;
     if (first.group === "full") {
-      const when = first.resetsAt !== null && first.resetsAt > now ? ` and resets at ${fmtInstant(first.resetsAt, now)}` : "";
-      out.push({ text: `${who} is full${when}.`, tone: "bad" });
+      const when = first.resetsAt !== null && first.resetsAt > now ? `, resets ${fmtInstant(first.resetsAt, now)}` : "";
+      out.push({ text: `${who} full${when}`, tone: "bad" });
     } else if (first.group === "may-fill" && first.fillsAt !== null) {
-      out.push({ text: `${who} is ${Math.round(first.percent)}% used and may fill at ${fmtInstant(first.fillsAt, now)}.`, tone: "warn" });
+      out.push({ text: `${who} ${used}, may fill ${fmtInstant(first.fillsAt, now)}`, tone: "warn" });
     } else if (first.group === "near-limit") {
-      out.push({ text: `${who} is ${Math.round(first.percent)}% used.`, tone: first.tone });
+      out.push({ text: `${who} ${used}`, tone: first.tone });
     } else if (first.group === "fine") {
-      out.push({ text: "No plan window is near its limit.", tone: "ok" });
+      out.push({ text: "No plan window near its limit", tone: "ok" });
     } else {
       // nothing on the list vouches for itself: say how old the best reading is
       const newest = Math.max(...quota.map((r) => r.lastSeen ?? -Infinity));
       const age = Number.isFinite(newest) ? fmtAgoSince(newest, now) : "unknown";
       out.push({
         text: age === "unknown" || age === "just now"
-          ? "Plan limits have no current quota reading."
-          : `The newest quota reading is ${age.replace(" ago", "")} old, so plan limits may be out of date.`,
+          ? "Plan limits have no current quota reading"
+          : `Newest quota reading ${age.replace(" ago", "")} old, plan limits may be out of date`,
         tone: "warn",
       });
     }
@@ -585,11 +590,11 @@ export function readingSummary(
   if (streams && streams.headline) {
     const s = streams.headline;
     out.push({
-      text: `${s.model} on ${providerName(s.provider)} had the most stalled replies by rate: ${stallCounts(s)} (${fmtStallPct((s.stallRate ?? 0) * 100)}).`,
+      text: `${s.model} on ${providerName(s.provider)}: highest stall rate, ${stallCounts(s)} (${fmtStallPct((s.stallRate ?? 0) * 100)})`,
       tone: "warn",
     });
   } else if (streams && streams.lead.length > 0) {
-    out.push({ text: `No stalled replies among ${fmtInt(streams.measured)} measured replies.`, tone: "ok" });
+    out.push({ text: `No stalled replies among ${fmtInt(streams.measured)} measured replies`, tone: "ok" });
   }
   return out;
 }

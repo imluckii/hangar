@@ -659,35 +659,35 @@ const nameOf = () => "Coding plan";
 test("the summary names the most urgent quota window, in the words of its state", () => {
   const summary = (w: QuotaWindow[], forecast: ForecastRow[] | null = null) => readingSummary(quotaRows(w, forecast, "ok", now), null, nameOf, now);
   assert.deepEqual(summary([win(identity("a"), { percent_used: 100 })]), [
-    { text: `Coding plan: 5-hour window is full and resets at ${fmtInstant(now + 42 * MIN, now)}.`, tone: "bad" },
+    { text: `Coding plan: 5-hour window full, resets ${fmtInstant(now + 42 * MIN, now)}`, tone: "bad" },
   ]);
   assert.deepEqual(summary([win(identity("a"), { percent_used: 96 })], [fc(identity("a"), { projected_full_at: iso(now + 18 * MIN) })]), [
-    { text: `Coding plan: 5-hour window is 96% used and may fill at ${fmtInstant(now + 18 * MIN, now)}.`, tone: "warn" },
+    { text: `Coding plan: 5-hour window 96% used, may fill ${fmtInstant(now + 18 * MIN, now)}`, tone: "warn" },
   ]);
-  assert.deepEqual(summary([win(identity("a"), { percent_used: 78 })]), [{ text: "Coding plan: 5-hour window is 78% used.", tone: "warn" }]);
+  assert.deepEqual(summary([win(identity("a"), { percent_used: 78 })]), [{ text: "Coding plan: 5-hour window 78% used", tone: "warn" }]);
   // the first row leads, whoever it belongs to
   const two = summary([win(identity("quiet"), { percent_used: 12 }), win(identity("loud"), { percent_used: 95 })]);
-  assert.equal(two[0].text, "Coding plan: 5-hour window is 95% used.");
+  assert.equal(two[0].text, "Coding plan: 5-hour window 95% used");
 });
 
 test("with nothing at risk the summary says so, and with no current reading it says that instead", () => {
   const quiet = readingSummary(quotaRows([win(identity("a"))], null, "ok", now), null, nameOf, now);
-  assert.deepEqual(quiet, [{ text: "No plan window is near its limit.", tone: "ok" }]);
+  assert.deepEqual(quiet, [{ text: "No plan window near its limit", tone: "ok" }]);
   const unseen = readingSummary(
     quotaRows([win(identity("a"), { freshness: "stale", last_seen_ts: iso(now - 3 * H) }), win(identity("b"), { freshness: "stale", last_seen_ts: iso(now - 9 * H) })], null, "ok", now),
     null, nameOf, now,
   );
-  assert.deepEqual(unseen, [{ text: "The newest quota reading is 3h old, so plan limits may be out of date.", tone: "warn" }]);
+  assert.deepEqual(unseen, [{ text: "Newest quota reading 3h old, plan limits may be out of date", tone: "warn" }]);
   const unreadable = readingSummary(quotaRows([win(identity("a"), { last_seen_ts: "" })], null, "ok", now), null, nameOf, now);
-  assert.deepEqual(unreadable, [{ text: "Plan limits have no current quota reading.", tone: "warn" }]);
+  assert.deepEqual(unreadable, [{ text: "Plan limits have no current quota reading", tone: "warn" }]);
 });
 
 test("the stall clause carries both counts and the percentage, or is left out", () => {
   const ranked = (rows: StreamRow[]) => rankStreams(streamSeries({ streams: rows }));
   const withStalls = readingSummary(null, ranked([series({ provider: "opencode-go", model: "deepseek-v4.1-flash", stall_requests: 21, stall_rate_pct: 11.23 })]), nameOf, now);
-  assert.deepEqual(withStalls, [{ text: "deepseek-v4.1-flash on OpenCode Go had the most stalled replies by rate: 21 of 100 (11%).", tone: "warn" }]);
+  assert.deepEqual(withStalls, [{ text: "deepseek-v4.1-flash on OpenCode Go: highest stall rate, 21 of 100 (11%)", tone: "warn" }]);
   const clean = readingSummary(null, ranked([series({ provider: "zai", model: "glm-5.3-flash" })]), nameOf, now);
-  assert.deepEqual(clean, [{ text: "No stalled replies among 100 measured replies.", tone: "ok" }]);
+  assert.deepEqual(clean, [{ text: "No stalled replies among 100 measured replies", tone: "ok" }]);
   // nothing measured, or nothing on screen: no clause at all
   assert.deepEqual(readingSummary(null, ranked([]), nameOf, now), []);
   assert.deepEqual(readingSummary(null, null, nameOf, now), []);

@@ -102,7 +102,7 @@ export function StreamSection({ ranking }: { ranking: StreamRanking }) {
         </>
       ) : (
         <p className="ins-pad ins-note">
-          No model has {MIN_MEASURED_STREAMS} measured replies in this range, so none is ranked.
+          No model has {MIN_MEASURED_STREAMS} measured replies in this range; none is ranked.
         </p>
       )}
       {ranking.few.length > 0 && (

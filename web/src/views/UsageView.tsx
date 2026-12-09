@@ -2,7 +2,7 @@ import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayou
 import { ApiError, api } from "../api/client";
 import { BOARD_FOLD_TOKENS, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
-import { isAll, parseDay, periodName, periodShort, previousWindow, rangeKey, rangeLabel, resolveWindow, sumRows, windowDays, type Range, type RangePresentation, type Window } from "../lib/ranges";
+import { isAll, parseDay, periodName, periodShort, previousWindow, rangeKey, resolveWindow, sumRows, windowDays, type Range, type RangePresentation, type Window } from "../lib/ranges";
 import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
 import type { Stack } from "../charts/StackChart";
 import type { Line } from "../charts/LineChart";
@@ -96,12 +96,13 @@ const GROUP_OF: Record<PartName, GroupBy> = {
   errorKind: "error_kind",
 };
 
-const OFFLINE = "The engine didn’t answer. Try again in a moment";
+const OFFLINE = "The engine didn’t answer";
 
-/** The two reads behind the KPI strip, named by the figures a failed one
- *  leaves blank (its one Retry sits on the line that says so). */
+/** The two reads behind the KPI strip, named by what a failed one leaves
+ *  blank (its one Retry sits on the line that says so): the band's figures,
+ *  or its models count. */
 const STRIP_READS: Readonly<Partial<Record<PartName, string>>> = {
-  provider: "Tokens, requests, response time and failures",
+  provider: "Figures",
   model: "Models",
 };
 
@@ -119,7 +120,7 @@ function coverageNote(range: Range, win: Window, dataStart: number): string | nu
   // the range reaches back before the first row kept
   if (dataStart > win.from.getTime()) return `Data starts ${since}`;
   // the store holds more than this range reads ("All time" reads a fixed span)
-  return isAll(range) ? `Data is kept since ${since}. This view reads ${windowDays(win)}` : null;
+  return isAll(range) ? `Data since ${since} · this view reads ${windowDays(win)}` : null;
 }
 
 /** summary() grew today/window_5m; keep the panel compiling against either. */
@@ -295,8 +296,8 @@ const UsageView = memo(function UsageView({
   const visibleSince = useRef(0);
   const [prev, setPrev] = useState<(Prev & { from: number; range: string }) | null>(null);
   const periodRef = useRef("");
-  /** "Try this month again": the two series reads of that range get no
-   *  fallback, once each. */
+  /** The fallback notice's Retry: the two series reads of that range get
+   *  no fallback, once each. */
   const insist = useRef<{ key: string; left: number } | null>(null);
   const estimates = useRef<Partial<Record<PartName, boolean>>>({});
   /** The reads in flight for the window on screen, one promise per query. */
@@ -585,7 +586,7 @@ const UsageView = memo(function UsageView({
           outcome changes, never as figures update) */}
       <p role="status" className="sr-only" data-usage-status>{announce}</p>
       {fallen && (
-        <Notice fallback action={{ label: "Try this month again", onClick: tryAgain }}>
+        <Notice fallback action={{ label: "Retry", onClick: tryAgain }}>
           This month took too long, showing this week
         </Notice>
       )}
@@ -615,6 +616,7 @@ const UsageView = memo(function UsageView({
         parts={parts}
         retry={retryParts}
         outage={outage}
+        outageReasons={outageReasons}
         ttftEstimated={ttftEstimated}
         accounts={accounts}
         accountsError={accountsError}
@@ -648,6 +650,7 @@ const Body = memo(function Body({
   parts,
   retry,
   outage,
+  outageReasons,
   ttftEstimated,
   accounts,
   accountsError,
@@ -679,6 +682,8 @@ const Body = memo(function Body({
   /** Every read failed: the page has one line and one Retry for all of
    *  them, so no section offers its own. */
   outage: boolean;
+  /** The engine's reasons on the outage line, already said once. */
+  outageReasons: string[];
   /** Which reads came from an engine that sends no first-token sample count. */
   ttftEstimated: Partial<Record<PartName, boolean>>;
   accounts: Account[] | null;
@@ -1078,7 +1083,7 @@ const Body = memo(function Body({
         range, stacked — the chart's top edge is the range total and the
         y-axis/tooltip follow those values. Never a fake full-store total. --- */
   const shownStacks = cumulative ? cumulativeStacks(chartStacks) : chartStacks;
-  const shownTotal = cumulativeTotal(chartStacks);
+  const shownTotal = cumulative ? cumulativeTotal(chartStacks) : 0;
   const chartEmpty = chartStacks.every((st) => st.values.every((v) => v == null || v === 0));
 
   /* --- model speed lines: latency / first token / tokens-per-second. The
@@ -1159,8 +1164,17 @@ const Body = memo(function Body({
     output: modelTotals.out,
   };
   const chartNote = metricDefinition(speedMetric, modelMeasures, Boolean(ttftEstimated.model));
-  /** A failed read's engine message, with its colon: nothing when the engine sent none. */
-  const why = (part: Part<Row[]>): string => (part.kind === "failed" && part.reason ? `: ${part.reason}` : "");
+  /** A failed read's engine message, with its colon: nothing when the engine
+   *  sent none, and nothing once the same reason is already on the page. A
+   *  page in outage says it in its one line above; a read that feeds more
+   *  than one section (the provider read: the band, the chart, a board) says
+   *  it at the first of them. */
+  const said = new Set(outage ? outageReasons : []);
+  const why = (part: Part<Row[]>): string => {
+    if (part.kind !== "failed" || !part.reason || said.has(part.reason)) return "";
+    said.add(part.reason);
+    return `: ${part.reason}`;
+  };
   /** The reads behind the KPI strip that failed: one line, one Retry each
    *  (none when the whole page is in outage: its one line says it). */
   const failedInStrip = outage ? [] : (Object.keys(STRIP_READS) as PartName[]).filter((name) => parts[name].kind === "failed");
@@ -1171,11 +1185,11 @@ const Body = memo(function Body({
   const chartData = parts[chartPart];
   const modelPart = parts.model;
   const errorPart = parts.errorKind;
-  // the range on screen, as the strip's button names it (and, on a phone
-  // where that button is only a glyph, as a caption under the chart's head)
-  const rangeCaption = isAll(range)
-    ? rangeLabel(range)
-    : `${rangeLabel(range)} · ${windowDays(win)}`;
+  // the chart's own caption is the exact days it covers, where the bar's
+  // range button does not say them: a preset's or a custom span's days.
+  // "All time" adds none (the button says it, the axis and the coverage
+  // line say the rest)
+  const rangeCaption = isAll(range) ? "" : windowDays(win);
 
   /* --- quota: one panel per account, one line per real usage window. The
      depth (forecast, cycles, change history) lives in Insights. --- */
@@ -1198,7 +1212,7 @@ const Body = memo(function Body({
                   <span className="quota-card-name">Cursor</span>
                 </span>
               </div>
-              <p className="text-footnote text-ink-2">Not connected, no usage reporter</p>
+              <p className="text-footnote text-ink-2">Not connected · no usage reporter</p>
             </div>
           )}
         </div>
@@ -1286,7 +1300,7 @@ const Body = memo(function Body({
     if (activeKeys.length === 0 && revokedKeys.length === 0) {
       return (
         <div className="card">
-          <Empty note="No keys yet. Machines need one to send traffic" />
+          <Empty note="No keys yet" />
         </div>
       );
     }
@@ -1309,7 +1323,7 @@ const Body = memo(function Body({
           </button>
         )}
         {showRevokedKeys && revokedKeys.map((r) => <KeyRow key={r.group || "unknown"} row={r} top={keyTop} revoked />)}
-        <p className="list-foot list-foot--line">Read-only. Revoke and enable live in Settings</p>
+        <p className="list-foot list-foot--line">Revoke or enable in Settings</p>
       </div>
     );
   }
@@ -1331,11 +1345,8 @@ const Body = memo(function Body({
   /* The key changes with the chart, in the same commit: its values count up
      and its chips FLIP while the paths morph, so one change is one wave. */
 
-  const cumulativeNote = cumulative && !chartEmpty ? (
-    <p className="legend-note">
-      Running total, ends at {metric === "tokens" ? fmtCompact(shownTotal) : fmtInt(shownTotal)}
-    </p>
-  ) : null;
+  /** The chart's key, the line it arrives on, or nothing (an empty chart). */
+  const legendRow = !chartReady || chartData.kind === "loading" ? <SkLine wide /> : chartLegend;
 
   return (
     <div ref={bodyRef}>
@@ -1461,17 +1472,18 @@ const Body = memo(function Body({
         </div>
       </section>
 
-      {/* 2 · the main chart, the whole row. Desk: its title and its two
-          selectors on one line, the key under them. Phone: the title and
-          the metric on the first line, Group by and the key as one row that
-          scrolls, then the range and the Cumulative switch (the strip's
-          "..." card has no room there). */}
+      {/* 2 · the main chart, the whole row. Desk: its controls on one line,
+          the key under them. Phone: the title and the metric on the first
+          line, Group by and the key as one row that scrolls, then the days
+          and the Cumulative switch (the strip's "..." card has no room
+          there). The title names the chart once; the metric and the
+          grouping are the controls' own words, beside it. */}
       <div className="card chart-card chart-panel mt-4" data-main-chart="">
         <div className="chart-head">
           <div className="chart-head-row">
             <div className="card-title">
-              {metric === "tokens" ? "Tokens" : "Requests"} over time
-              {!narrow && <span className="range-cap range-cap--desktop tnum">{rangeCaption}</span>}
+              Over time
+              {!narrow && rangeCaption && <span className="range-cap range-cap--desktop tnum">{rangeCaption}</span>}
             </div>
             <div className="card-tools">
               {narrow ? null : groupByControl}
@@ -1486,14 +1498,23 @@ const Body = memo(function Body({
               />
             </div>
           </div>
-          <div ref={chartHeadFade} className={`chart-head-row${narrow ? " chart-head-row--scroll" : ""}`}>
-            {narrow && groupByControl}
-            {chartReady && chartData.kind === "ready" ? chartLegend : <SkLine wide />}
-          </div>
-          {cumulativeNote}
+          {/* a phone's row always stands (it carries Group by); a desk's
+              only while it has a key or the line where the key is arriving,
+              so an empty chart leaves no blank row under its controls */}
+          {(narrow || legendRow) && (
+            <div ref={chartHeadFade} className={`chart-head-row${narrow ? " chart-head-row--scroll" : ""}`}>
+              {narrow && groupByControl}
+              {legendRow}
+            </div>
+          )}
+          {cumulative && !chartEmpty && (
+            <p className="legend-note">
+              Total {metric === "tokens" ? `${fmtCompact(shownTotal)} tokens` : `${fmtInt(shownTotal)} requests`}
+            </p>
+          )}
           {narrow && (
             <div className="chart-head-row chart-head-row--sub">
-              <span className="range-cap tnum">{rangeCaption}</span>
+              {rangeCaption && <span className="range-cap tnum">{rangeCaption}</span>}
               <label className="cum-toggle">
                 Cumulative
                 <Switch checked={cumulative} onChange={setCumulative} label="Cumulative graph" />
@@ -1510,7 +1531,7 @@ const Body = memo(function Body({
             note={
               groupBy === "model" && modelChartSource.length > 0
                 ? `No model over ${fmtCompact(MODEL_CHART_TOKEN_THRESHOLD)} tokens in this range`
-                : "No traffic in this window"
+                : "No traffic"
             }
           />
         ) : (
@@ -1543,7 +1564,7 @@ const Body = memo(function Body({
             // nothing streamed in the window: nothing to time, said where
             // the chart would have stood
             <div className="card">
-              <Empty note="No replies to time in this window" />
+              <Empty note="No replies to time" />
             </div>
           ) : (
             <div className="card chart-card">
@@ -1608,11 +1629,6 @@ const Body = memo(function Body({
         <section className="sec span-5">
           <div className="sec-head">
             <h2 className="sec-title">Errors by kind</h2>
-            {errorPart.kind === "ready" && totals.errors > 0 && state("provider") === "ready" && (
-              <span className="sec-note tnum">
-                <span className="text-bad-ink">{fmtInt(totals.errors)}</span> · {fmtPct(totals.errors, totals.requests, 1)} of requests
-              </span>
-            )}
             {errorPart.kind === "ready" && kindRows.length > 0 && state("provider") !== "ready" && (
               <span className="sec-note" title="The failures total comes from the provider read, which didn’t load">Total unavailable</span>
             )}
@@ -1623,7 +1639,7 @@ const Body = memo(function Body({
             <Failed note={<>Failures by kind didn’t load{why(errorPart)}</>} onRetry={outage ? undefined : () => retry(["errorKind"])} />
           ) : kindRows.length === 0 ? (
             <div className="card">
-              <Empty note="No failed requests in this window" />
+              <Empty note="No failed requests" />
             </div>
           ) : (
             <ErrorsCard kindRows={kindRows.filter((r) => r.errors > 0)} narrow={narrow} />
@@ -1662,17 +1678,17 @@ const Body = memo(function Body({
           {/* 5 · models + providers — one row, one row component. */}
           <div className="duo">
             <section className="sec span-6">
-              {board("model", "Top models", "No traffic in this window", modelFold.shown.map(modelRow), modelFold.hidden.map(modelRow), modelsOpen, () => setModelsOpen((v) => !v), showMore(modelFold.hidden.length, "model"))}
+              {board("model", "Top models", "No traffic", modelFold.shown.map(modelRow), modelFold.hidden.map(modelRow), modelsOpen, () => setModelsOpen((v) => !v), showMore(modelFold.hidden.length, "model"))}
             </section>
             <section className="sec span-6">
-              {board("provider", "Top providers", "No traffic in this window", providerFold.shown.map(providerRow), providerFold.hidden.map(providerRow), providersOpen, () => setProvidersOpen((v) => !v), showMore(providerFold.hidden.length, "provider"))}
+              {board("provider", "Top providers", "No traffic", providerFold.shown.map(providerRow), providerFold.hidden.map(providerRow), providersOpen, () => setProvidersOpen((v) => !v), showMore(providerFold.hidden.length, "provider"))}
             </section>
           </div>
 
           {/* 6 + 7 · accounts, and the keys that traffic came in on. */}
           <div className="duo">
             <section className="sec span-6">
-              {board("account", "Top accounts", "No traffic in this window", accountFold.shown.map(accountRow), accountFold.hidden.map(accountRow), accountsOpen, () => setAccountsOpen((v) => !v), showMore(accountFold.hidden.length, "account"))}
+              {board("account", "Top accounts", "No traffic", accountFold.shown.map(accountRow), accountFold.hidden.map(accountRow), accountsOpen, () => setAccountsOpen((v) => !v), showMore(accountFold.hidden.length, "account"))}
             </section>
             <section className="sec span-6">
               {keysCard()}

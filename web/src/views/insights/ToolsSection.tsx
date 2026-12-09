@@ -70,11 +70,11 @@ export function ToolsSection({ board }: { board: ToolBoard }) {
       <div className="ins-totals">
         <span className="ins-total">
           <span className="ins-label">Tool calls</span>
-          <span className="ins-num">{fmtInt(board.calls)} calls</span>
+          <span className="ins-num">{fmtInt(board.calls)}</span>
         </span>
         <span className="ins-total">
           <span className="ins-label">Requests that used tools</span>
-          <span className="ins-num">{fmtInt(board.requests)} requests</span>
+          <span className="ins-num">{fmtInt(board.requests)}</span>
         </span>
       </div>
 
@@ -96,12 +96,12 @@ export function ToolsSection({ board }: { board: ToolBoard }) {
           )}
         </>
       ) : (
-        <p className="ins-pad ins-note">Tools were called, but no tool names were recorded in this range.</p>
+        <p className="ins-pad ins-note">No tool names recorded</p>
       )}
 
-      {board.namesTruncated && <p className="ins-foot">Only the most-called tool names are listed.</p>}
-      {board.someListsShortened && <p className="ins-foot">Some model tool lists are shortened.</p>}
-      {board.modelsTruncated && <p className="ins-foot">Some models are not listed in the breakdown.</p>}
+      {board.namesTruncated && <p className="ins-foot">Most-called tools only</p>}
+      {board.someListsShortened && <p className="ins-foot">Some model tool lists are partial</p>}
+      {board.modelsTruncated && <p className="ins-foot">Some models omitted from breakdown</p>}
 
       <button
         type="button"

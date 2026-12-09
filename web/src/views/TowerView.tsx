@@ -541,14 +541,14 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
           text={
             conn.phase === "closed"
               ? authed === false
-                ? "Session expired. Sign in again, then reconnect"
+                ? "Session expired"
                 : authed === null
-                  ? "The feed disconnected, and the panel could not reach the engine"
-                  : "The feed disconnected, the stream stopped"
+                  ? "Disconnected. Engine unreachable"
+                  : "Feed disconnected"
               : retrying
-                ? "Reconnecting to the live feed"
+                ? "Reconnecting"
                 : stale
-                  ? "No events for 45s, the stream may be stalled"
+                  ? "No events for 45s. Feed may be stalled"
                   : ""
           }
           action={
@@ -578,10 +578,10 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
                 ? (() => {
                     const cancels = merged.filter((e) => isCancel(e)).length;
                     return cancels > 0
-                      ? `No server errors · ${fmtInt(cancels)} client cancels in the log`
-                      : "No server errors in the log";
+                      ? `No server errors · ${fmtInt(cancels)} client cancels`
+                      : "No server errors";
                   })()
-                : "No traffic yet. The feed fills as requests arrive"
+                : merged.length ? "No matching requests" : "No requests yet"
             }
           />
         </div>
@@ -725,10 +725,10 @@ function rowClock(e: LiveEvent): string {
   return Number.isNaN(d.getTime()) ? "—" : fmtClock(d);
 }
 
-/** One request: a single ledger line when the card is wide, three lines when
- *  it is not. The model is its id, once, in either layout (an id carries
- *  its own family); the account that served it and the key it came in on
- *  are named. A plain answer (a 2xx) is plain
+/** One request: a single ledger line when the card is wide, a few short
+ *  lines when it is not (its three figures under the head's names). The
+ *  model is its id, once, in either layout (an id carries its own family);
+ *  the account that served it and the key it came in on are named. A plain answer (a 2xx) is plain
  *  text; anything else is a pill, and a request that did not answer cleanly
  *  has its details behind a real button. */
 const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
@@ -850,9 +850,10 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
         </span>
       </div>
 
-      {/* narrow: three lines — the time, the dot, the model and its status;
-          then the environment, the account and the tokens; then the two
-          timings, each under its own name */}
+      {/* narrow: the time, the model and its status; the environment and the
+          account; then the three figures alone, each under its name in the
+          column head (the names are said once there, not on every strip);
+          and its details button, when it has one */}
       <div className="feed-compact w-full">
         <div className="feed-line">
           <span className="feed-time">{rowClock(e)}</span>
@@ -865,12 +866,16 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
             {retryTag}
           </span>
         </div>
-        <div className="feed-meta">
-          {env && <span title={env}>{env}</span>}
-          {account && <span>{account}</span>}
-          <span>{tokens === null ? tokenText.toLowerCase() : `${tokenText} tok`}</span>
-          <span>time to first token {ttftText}</span>
-          <span>response time {latency}</span>
+        {(env || account) && (
+          <div className="feed-meta">
+            {env && <span title={env}>{env}</span>}
+            {account && <span>{account}</span>}
+          </div>
+        )}
+        <div className="feed-figs">
+          <span>{tokenText}</span>
+          <span>{ttftText}</span>
+          <span>{latency}</span>
         </div>
         {detail && (
           <button
@@ -882,7 +887,7 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
             {...moreProps}
           >
             <Glyph name="chevron" />
-            {open ? "Hide failure details" : "Show failure details"}
+            Details
           </button>
         )}
       </div>
@@ -910,6 +915,7 @@ function FailureFacts({ e, account, env }: { e: LiveEvent; account: string; env:
   const tokens = reportedTokens(e);
   const requestId = typeof e.request_id === "string" && REQUEST_ID.test(e.request_id) ? e.request_id : null;
   const stored = eventId(e);
+  const sameId = requestId !== null && requestId === stored;
   const ttft = firstTokenMs(e);
   return (
     <div className={`ledger-facts ledger-facts--${tone}`}>
@@ -923,7 +929,7 @@ function FailureFacts({ e, account, env }: { e: LiveEvent; account: string; env:
         {attempts !== null && (
           <>
             <dt>Attempts</dt>
-            <dd>{attempts === 0 ? "None, refused before an account ran it" : `${fmtInt(attempts)} ${attempts === 1 ? "attempt" : "attempts"}`}</dd>
+            <dd>{fmtInt(attempts)}</dd>
           </>
         )}
         {account && (
@@ -943,7 +949,7 @@ function FailureFacts({ e, account, env }: { e: LiveEvent; account: string; env:
         {e.usage_state !== "not_applicable" && (
           <>
             <dt>Tokens</dt>
-            <dd>{tokens === null ? (e.usage_state === "unknown" ? "Not reported by the provider" : "None recorded") : fmtInt(tokens)}</dd>
+            <dd>{tokens === null ? (e.usage_state === "unknown" ? "Not reported" : "None recorded") : fmtInt(tokens)}</dd>
           </>
         )}
         {requestId && (
@@ -952,7 +958,7 @@ function FailureFacts({ e, account, env }: { e: LiveEvent; account: string; env:
             <dd><CopyId id={requestId} /></dd>
           </>
         )}
-        {stored && (
+        {stored && !sameId && (
           <>
             <dt>Stored as</dt>
             <dd><code className="ledger-id-text">{stored}</code></dd>

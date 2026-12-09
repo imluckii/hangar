@@ -154,7 +154,6 @@ export function InsightsSkeleton() {
       </header>
       <section className="ins-sec">
         <div className="ins-sec-head"><SkLine /></div>
-        <p className="ins-gloss"><SkLine wide /></p>
         <div className="card sk ins-sk ins-sk--tall">
           {Array.from({ length: 4 }, (_, i) => (
             <div key={i} className="sk-row ins-sk-row">

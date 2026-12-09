@@ -177,6 +177,20 @@ bottom sheet on a phone and a dialog on a desk. Error states offer a retry;
 closed live feeds offer reconnect. Numeric fields keep typed text until blur
 or Enter.
 
+Words follow the same rule as marks: each thing is said once, in the
+shortest honest form. A control's own face is its label, so nothing repeats
+it beside it: the main chart is titled "Over time" (its metric is the
+pressed option), and the bar's range button names the range (a caption adds
+only the days it cannot show). A label that already names a figure's unit
+does not say it again ("Tool calls" over "1,484"), and a read's reason for
+failing is said once per page, at the first section it leaves blank. The
+name of a measurement is said where it is read: under 920px of panel Live's
+strips print their three figures alone, under the three names the column
+head keeps. A sentence stays only where a newcomer needs it: a definition
+beside its term (a stall, a cycle), an empty state's reason, the one way
+back from an error. The suites assert these strings; a rewording changes
+the assertion with it.
+
 Craft rules the last pass left behind, which `scripts/design-audit.py` and
 the suites hold: every padding, gap and fixed size on a 4px grid (a 2px step
 only inside a small control, and the odd value that exactly centers one

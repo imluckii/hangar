@@ -777,7 +777,7 @@ async def main():
                     check((await kpi(page, label).locator(".kpi-figure").inner_text()).strip() == "—", f"the {label} figure is not a dash")
                 check((await kpi(page, "Models").locator(".kpi-figure").inner_text()).strip().isdigit(), "a good read's figure did not stay")
                 note = await page.locator(".notice-line--strip").inner_text()
-                check("Tokens, requests, response time and failures didn’t load: store busy" in note, f"the failed read's line reads {note!r}")
+                check("Figures didn’t load: store busy" in note, f"the failed read's line reads {note!r}")
                 check(await page.locator("section", has_text="Reliability").locator(".chart-card").count() == 1, "the good Reliability chart did not stay")
                 for title in ("Top models", "Top keys", "Top accounts", "Errors by kind"):
                     check(await page.get_by_text(title, exact=True).count() == 1, f"the good {title} panel did not stay")
@@ -1064,8 +1064,11 @@ async def main():
                 detail = bad.locator(".ledger-detail")
                 await expect(detail).to_be_visible()
                 text = await detail.inner_text()
-                for piece in ("Upstream rejected the request", "429, rate limited", "2 attempts", "Coding plan", "env-nas", req(1)):
+                for piece in ("Upstream rejected the request", "429, rate limited", "Coding plan", "env-nas", req(1)):
                     check(piece in text, f"the details do not say {piece!r}: {text!r}")
+                attempts = detail.locator("dt", has_text=re.compile(r"^Attempts$")).locator("xpath=following-sibling::dd[1]")
+                await expect(attempts).to_have_text("2")
+                await expect(detail.get_by_text(req(1), exact=True)).to_have_count(1)
                 check("SECRET" not in text, "the details print the upstream's own text")
                 # open, the button names what it now does: Hide
                 opened = details_button(page, bad)
@@ -1171,20 +1174,20 @@ async def main():
                 # on: that connection is held, so the feed is reconnecting, but
                 # within its grace it is not news yet
                 await page.wait_for_timeout(700)
-                await expect(page.get_by_text("Reconnecting to the live feed", exact=True)).to_have_count(0)
+                await expect(page.get_by_text("Reconnecting", exact=True)).to_have_count(0)
                 await expect(page.locator(".live-lamp")).to_have_text(re.compile(r"\s*live\s*"))
                 # ...and news once it has lasted two seconds
-                await expect(page.get_by_text("Reconnecting to the live feed", exact=True)).to_be_visible(timeout=6000)
+                await expect(page.get_by_text("Reconnecting", exact=True)).to_be_visible(timeout=6000)
                 await expect(page.locator(".live-lamp")).to_have_text(re.compile(r"\s*connecting\s*"))
                 await expect(page.locator("[data-feed-status]")).to_have_text("Live feed reconnecting.")
                 check(await auth_probes(page) == probes, "a reconnecting stream was probed for the session")
                 await page.screenshot(path=str(OUT / "live-reconnecting-390x844.png"))
                 gate.set()
                 await expect(rows).to_have_count(RECENT_ROWS + 2, timeout=8000)
-                await expect(page.get_by_text("Reconnecting to the live feed", exact=True)).to_have_count(0, timeout=8000)
+                await expect(page.get_by_text("Reconnecting", exact=True)).to_have_count(0, timeout=8000)
                 await expect(page.locator(".live-lamp")).to_have_text(re.compile(r"\s*live\s*"))
                 # the engine closes that stream too, and the next connection is refused for good
-                await expect(page.get_by_text("The feed disconnected, the stream stopped", exact=True)).to_be_visible(timeout=8000)
+                await expect(page.get_by_text("Feed disconnected", exact=True)).to_be_visible(timeout=8000)
                 await expect(page.locator("[data-feed-status]")).to_have_text("Live feed disconnected.")
                 for _ in range(40):
                     if await auth_probes(page) > probes:
@@ -1195,7 +1198,7 @@ async def main():
                 check(got == 1, f"a closed stream probed the session {got} times, want once")
                 await page.screenshot(path=str(OUT / "live-disconnected-390x844.png"))
                 await tap(page, page.get_by_role("button", name="Reconnect", exact=True))
-                await expect(page.get_by_text("The feed disconnected, the stream stopped", exact=True)).to_have_count(0, timeout=8000)
+                await expect(page.get_by_text("Feed disconnected", exact=True)).to_have_count(0, timeout=8000)
                 await expect(page.locator("[data-feed-status]")).to_have_text("Live feed connected.")
                 await expect(rows).to_have_count(RECENT_ROWS + 3, timeout=8000)
             await run([

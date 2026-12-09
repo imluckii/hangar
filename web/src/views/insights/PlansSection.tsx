@@ -82,7 +82,7 @@ export function PlansSection({
   if (rows.length === 0) {
     return (
       <div className="card">
-        <Empty note="No quota readings in the last 30 days. Accounts report quota after their first check." />
+        <Empty note="No quota readings in the last 30 days. Quota appears after the first check." />
       </div>
     );
   }
@@ -167,7 +167,7 @@ export function PlansSection({
         )}
       </div>
       {verdict && (
-        <p className="ins-gloss">Fill times are estimates: each window's use since its cycle began, over the last 48 hours of checks.</p>
+        <p className="ins-gloss">Fill estimates use up to 48 hours of checks since the last reset.</p>
       )}
     </>
   );
@@ -210,23 +210,26 @@ function QuotaItem({
   const hiddenCycles = (history?.withTraffic.length ?? 0) - shownCycles.length;
   const f = row.forecast;
 
+  /** What the estimate rests on, as one line of facts in the row's own
+   *  words (its rate, its verdict, its confidence and samples): the status
+   *  column has already said the verdict in three words. */
   const estimate: ReactNode = (() => {
-    if (f == null && forecastState === "failed") return "Forecast unavailable for this window.";
+    if (f == null && forecastState === "failed") return "Forecast unavailable";
     if (f == null) return null;
     const slope = Number.isFinite(f.slope_per_hour) ? f.slope_per_hour : 0;
-    const rate = slope > 0 ? `Rising ${fmtRate(slope)}% an hour.` : "Not rising.";
-    const trust = `${f.confidence === "high" ? "High" : "Low"} confidence, from ${fmtInt(f.samples)} samples.`;
+    const rate = slope > 0 ? `Rising ${fmtRate(slope)}% an hour` : "Not rising";
+    const trust = `${f.confidence === "high" ? "high" : "low"} confidence, ${fmtInt(f.samples)} samples`;
     const verdict =
       f.projection_status === "resets_before_full"
-        ? "At this rate it resets before it fills."
+        ? "resets before full"
         : row.fillsAt !== null
-          ? "At this rate it fills before it resets."
+          ? "fills before its reset"
           : row.lowConfidenceAt !== null
-            ? `Low confidence: it may fill ${fmtInstant(row.lowConfidenceAt, now)}.`
+            ? `may fill ${fmtInstant(row.lowConfidenceAt, now)}`
             : f.projection_status === "insufficient"
-              ? "Too little use yet to estimate when it fills."
+              ? "too little use to estimate a fill time"
               : null;
-    return [rate, verdict, trust].filter(Boolean).join(" ");
+    return [rate, verdict, trust].filter(Boolean).join(" · ");
   })();
 
   const cycleRow = (c: CycleRow) => (
@@ -321,7 +324,7 @@ function QuotaItem({
       {open && (
         <div id={id} className="ins-qw-detail">
           <p className="ins-qw-fact">
-            {fmtInt(row.observations)} {row.observations === 1 ? "check" : "checks"}
+            {fmtInt(row.observations)} quota {row.observations === 1 ? "check" : "checks"}
             {row.since !== null ? ` since ${fmtDayTime(new Date(row.since))}` : ""}
             {row.lastSeen !== null ? `, the latest ${fmtAgoSince(row.lastSeen, now)}` : ""}.
           </p>

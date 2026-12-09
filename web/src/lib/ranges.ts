@@ -51,10 +51,10 @@ const LABELS: Record<RangeId, string> = {
 };
 
 export const RANGES: { id: RangeId; label: string; note: string }[] = [
-  { id: "today", label: LABELS.today, note: "hourly" },
-  { id: "week", label: LABELS.week, note: "daily" },
-  { id: "month", label: LABELS.month, note: "daily" },
-  { id: "all", label: LABELS.all, note: "kept 30 days" },
+  { id: "today", label: LABELS.today, note: "" },
+  { id: "week", label: LABELS.week, note: "" },
+  { id: "month", label: LABELS.month, note: "" },
+  { id: "all", label: LABELS.all, note: "" },
 ];
 
 /**

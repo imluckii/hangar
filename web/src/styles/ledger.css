@@ -83,13 +83,17 @@
   /* the board */
   .ledger {
     overflow: visible; /* its column head sticks out under the bar */
+    /* under 920px of panel the head keeps only the three figures' names,
+       on the compact strip's own three columns (the middle name is the
+       longest: its column takes the extra room) */
+    --feed-figs: minmax(0, 0.8fr) minmax(0, 1.3fr) minmax(0, 1fr);
   }
   .feed-grid {
     display: none;
   }
   /* the compact strip: its lines stacked in the row (the time, the model
-     and the status; the environment, the account and the tokens; the two
-     timings under their names; its details button when it has one) */
+     and the status; the environment and the account; its three figures
+     under the head's names; its details button when it has one) */
   .feed-compact {
     display: flex;
     flex-direction: column;
@@ -108,9 +112,30 @@
     }
   }
   .feed-cols {
-    grid-template-columns: 56px minmax(0, 2.1fr) minmax(0, 1fr) minmax(0, 1.1fr) 80px 104px 84px minmax(108px, auto) 36px;
+    /* the strip line's nine columns; the column head reuses the list under
+       a wide panel (below) */
+    --feed-cols: 56px minmax(0, 2.1fr) minmax(0, 1fr) minmax(0, 1.1fr) 80px 104px 84px minmax(108px, auto) 36px;
+    grid-template-columns: var(--feed-cols);
     gap: 12px;
     align-items: center;
+  }
+  /* the compact strip's three figures (tokens, the two timings), under the
+     three names of the column head: one set of columns for both, so each
+     figure sits under its name */
+  .feed-figs {
+    display: grid;
+    grid-template-columns: var(--feed-figs, repeat(3, minmax(0, 1fr)));
+    column-gap: 12px;
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--color-ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .feed-figs > span {
+    min-width: 0;
+    text-align: right;
+    white-space: nowrap;
   }
   /* the column head stays under the pinned bar while the board scrolls */
   .ledger-head {
@@ -129,6 +154,25 @@
      themselves (text-left), the rest line up with their numbers */
   .ledger-head > span:not(:first-child) {
     text-align: right;
+  }
+  /* under 920px of panel the head keeps only the three figures' names, on
+     the compact strip's own three columns; from 920px the whole line is
+     shown over the nine columns */
+  .ledger-head {
+    display: grid;
+    grid-template-columns: var(--feed-figs);
+    column-gap: 12px;
+  }
+  .ledger-head > span:not(.feed-num) {
+    display: none;
+  }
+  @container (width >= 920px) {
+    .ledger-head {
+      grid-template-columns: var(--feed-cols);
+    }
+    .ledger-head > span:not(.feed-num) {
+      display: block;
+    }
   }
   /* the strip is one line, and under it, while it is open, the failure's
      details: one per line, so neither squeezes the other. Its leading edge
@@ -180,9 +224,9 @@
     white-space: nowrap;
   }
 
-  /* a compact strip is three lines: the time, the model's name once (its id
-     carries its family) and the status; the environment, the account that
-     served it and the tokens; the two timings under their own names */
+  /* a compact strip: the time, the model's name once (its id carries its
+     family) and the status; the environment and the account that served it;
+     its three figures under the head's names; its details button */
   .feed-line {
     display: flex;
     align-items: center;

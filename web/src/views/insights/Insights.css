@@ -42,14 +42,8 @@
     font-weight: 500;
     color: var(--color-ink);
   }
-  .ins-window > span + span::before {
+  .ins-window > span:not(.sr-only) + span::before {
     content: "· ";
-  }
-  .ins-status {
-    margin-top: 4px;
-    font-size: 13px;
-    line-height: 20px;
-    color: var(--color-ink-2);
   }
 
   /* ---------- the reading summary: a leading edge per finding ---------- */

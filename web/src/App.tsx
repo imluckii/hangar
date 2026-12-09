@@ -443,7 +443,7 @@ export default function App() {
   const narrow = useNarrow();
 
   if (gate === "offline") {
-    return <Splash note="Can’t reach the engine. Check the service, then retry" retry={retry} />;
+    return <Splash note="Engine unreachable. Check the service." retry={retry} />;
   }
   if (gate === "firstrun") {
     return (
@@ -456,7 +456,7 @@ export default function App() {
   if (gate === "gateway") {
     return (
       <Splash
-        note="Not signed in through the gateway. Open the panel at hangar.example.com"
+        note="Not signed in through the gateway. Sign in at hangar.example.com"
         retry={retry}
       />
     );
@@ -567,7 +567,7 @@ function StaleStrip({ setNode, onRetry }: { setNode: (node: HTMLElement | null) 
   return (
     <div ref={setNode} role="status" className="strip">
       <Glyph name="alert" />
-      <span>Can’t reach the engine, showing the last known state</span>
+      <span>Engine unreachable, showing the last known state</span>
       <button onClick={onRetry} className="strip-retry">
         Retry
       </button>
@@ -693,7 +693,7 @@ function LiveLamp({ feed, rail = false }: { feed: FeedLamp; rail?: boolean }) {
       className={`live-lamp${rail ? " live-lamp--rail" : ""}`}
       data-live={feed.conn === "live" && !feed.paused && !feed.stale ? "" : undefined}
       role="status"
-      title={rail ? `${word} (the Live view)` : "The live feed (the Live view)"}
+      title={`Live view: ${word}`}
     >
       <i className="dot" style={{ background: tone }} />
       {rail ? short : word}

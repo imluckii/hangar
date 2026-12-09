@@ -70,7 +70,7 @@ const PLAN_KEY = "plan-limits";
 const FORECAST_KEY = "forecast";
 const ACCOUNTS_KEY = "accounts";
 
-const OFFLINE = "The engine didn’t answer. Try again in a moment";
+const OFFLINE = "The engine didn’t answer";
 
 const failureNote = (err: unknown): string =>
   err instanceof Error && err.message ? err.message : OFFLINE;
@@ -342,17 +342,6 @@ export default function InsightsView({
   const toolsId = useId();
 
   const anyLoading = sS.loading || tS.loading;
-  const anyFailed = sS.failedKey === key || tS.failedKey === key;
-  let status = "";
-  if (anyLoading) {
-    status = sourceKey && sourceKey !== key
-      ? `Updating. Showing the last reading for the ${shownLabel.toLowerCase()}.`
-      : anyTraffic
-        ? "Updating."
-        : "Loading.";
-  } else if (anyFailed && sourceKey !== key && shownRange) {
-    status = `Couldn’t load the ${rangeLabel(range).toLowerCase()}. Showing the last reading for the ${shownLabel.toLowerCase()}, from ${fmtAgoSince(oldest, now)}.`;
-  }
 
   /** A traffic section's own line while it is not simply showing the
    *  current selection: a short state in its head, the whole sentence (with
@@ -417,13 +406,12 @@ export default function InsightsView({
       <header className="ins-head">
         <h1 className="sr-only">Insights</h1>
         <p className="ins-window" data-insights-range={sourceKey ?? undefined}>
-          <span className="ins-window-label">{shownLabel}</span>
+          <span className={`ins-window-label${shownLabel === rangeLabel(range) ? " sr-only" : ""}`}>{shownLabel}</span>
           {bounds && <span className="ins-window-bounds">{bounds}</span>}
           {oldest !== null && !anyLoading && sourceKey === key && (
             <span className="ins-window-age">read {fmtAgoSince(oldest, now)}</span>
           )}
         </p>
-        {status && <p className="ins-status">{status}</p>}
       </header>
       <p className="sr-only" role="status" ref={live} />
 
@@ -455,14 +443,11 @@ export default function InsightsView({
 
       {/* 1 · Plan limits: which account window is likely to run out, and
           when it recovers. Always the last 30 days of quota, whatever the
-          selected range: the list is ranked by urgency, most urgent first. */}
+          selected range: the list is ranked by urgency, most urgent first.
+          Its two terms (a quota check, a cycle) are defined where they are
+          read, inside a row's evidence. */}
       <section className="ins-sec" aria-labelledby={planId}>
         {head(planId, "Plan limits", planMeta)}
-        {outage ? null : (
-          <p className="ins-gloss">
-            A check is one provider quota reading. A cycle is the time between two quota resets.
-          </p>
-        )}
         {outage ? null : pS.data ? (
           <>
             {pS.failedKey === PLAN_KEY && staleNotice(
@@ -490,9 +475,11 @@ export default function InsightsView({
           fast it wrote, over the selected range. */}
       <section className="ins-sec" aria-labelledby={streamId}>
         {head(streamId, "Streaming quality", trafficState(sS))}
-        {outage ? null : (
-          /* the two terms a newcomer needs defined, in one line; the ranking is the order of the rows, and the speed carries its unit */
-          <p className="ins-gloss">A stall is a pause over 2 seconds. Longest pause is the 95th percentile.</p>
+        {/* the two terms a newcomer needs defined, in one line, and only
+            over rows that use them; the ranking is the order of the rows,
+            and the speed carries its unit */}
+        {!outage && ranking && (ranking.lead.length > 0 || ranking.few.length > 0) && (
+          <p className="ins-gloss">Stall: pause over 2 seconds. Longest pause: 95th percentile.</p>
         )}
         {outage ? null : sS.data && ranking ? (
           <>
@@ -511,9 +498,6 @@ export default function InsightsView({
           selected range. */}
       <section className="ins-sec" aria-labelledby={toolsId}>
         {head(toolsId, "Tool usage", trafficState(tS))}
-        {outage ? null : (
-          <p className="ins-gloss">Every call counts; a request counts once.</p>
-        )}
         {outage ? null : tS.data && board ? (
           <>
             {tS.failedKey === key && staleNotice(trafficSentence(tS), () => retryAndTell(tools))}
