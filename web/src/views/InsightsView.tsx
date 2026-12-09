@@ -350,9 +350,9 @@ export default function InsightsView({
     s.loading ? "Updating." : s.failedKey === key && s.data ? "Showing last reading" : "";
   const trafficSentence = (s: ReadState<StreamsReply | ToolsReply>): string => {
     const age = fmtAgoSince(s.at, now);
-    if (s.dataKey === key) return `Couldn’t refresh. Showing the reading from ${age}.`;
+    if (s.dataKey === key) return `Couldn’t refresh. Showing the reading from ${age}`;
     const label = rangeLabel(rangeFromKey(s.dataKey ?? "") ?? range).toLowerCase();
-    return `Couldn’t load the ${rangeLabel(range).toLowerCase()}. Showing the ${label}, from ${age}.`;
+    return `Couldn’t load the ${rangeLabel(range).toLowerCase()}. Showing the ${label}, from ${age}`;
   };
 
   const staleNotice = (note: ReactNode, onRetry: () => void) => (
@@ -451,7 +451,7 @@ export default function InsightsView({
         {outage ? null : pS.data ? (
           <>
             {pS.failedKey === PLAN_KEY && staleNotice(
-              `Couldn’t refresh plan limits. Showing the reading from ${fmtAgoSince(pS.at, now)}.`,
+              `Couldn’t refresh plan limits. Showing the reading from ${fmtAgoSince(pS.at, now)}`,
               () => retryAndTell(plan),
             )}
             <PlansSection
@@ -479,7 +479,7 @@ export default function InsightsView({
             over rows that use them; the ranking is the order of the rows,
             and the speed carries its unit */}
         {!outage && ranking && (ranking.lead.length > 0 || ranking.few.length > 0) && (
-          <p className="ins-gloss">Stall: pause over 2 seconds. Longest pause: 95th percentile.</p>
+          <p className="ins-gloss">Stall: pause over 2 seconds. Longest pause: 95th percentile</p>
         )}
         {outage ? null : sS.data && ranking ? (
           <>

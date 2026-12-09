@@ -250,9 +250,11 @@ export function fmtStallPct(pct: number | null): string {
   return `${Math.round(pct * 10) / 10}%`;
 }
 
-/** The long-gap measure, always in milliseconds: "0 ms", "212 ms", "1,841 ms". */
+/** The long-gap measure, always in milliseconds and in the panel's one
+ *  spelling of a duration ("412ms", as Usage and Live write it): "0ms",
+ *  "212ms", "1,841ms". */
 export function fmtGapMs(ms: number | null): string {
-  return ms === null || !Number.isFinite(ms) ? "No gap measured" : `${fmtInt(Math.max(0, Math.round(ms)))} ms`;
+  return ms === null || !Number.isFinite(ms) ? "No gap measured" : `${fmtInt(Math.max(0, Math.round(ms)))}ms`;
 }
 
 /** Output speed with its unit and its separator: "2,291 tok/s", "22.5 tok/s". */

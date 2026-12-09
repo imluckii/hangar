@@ -188,8 +188,11 @@ name of a measurement is said where it is read: under 920px of panel Live's
 strips print their three figures alone, under the three names the column
 head keeps. A sentence stays only where a newcomer needs it: a definition
 beside its term (a stall, a cycle), an empty state's reason, the one way
-back from an error. The suites assert these strings; a rewording changes
-the assertion with it.
+back from an error. A model is its id on every view, as the engine reports
+it, and a duration is written one way (`412ms`, `1.42s`). A short visible
+string never ends with a period: its sentences are separated with one, and
+only what a screen reader hears is punctuated as a sentence. The suites
+assert these strings; a rewording changes the assertion with it.
 
 Craft rules the last pass left behind, which `scripts/design-audit.py` and
 the suites hold: every padding, gap and fixed size on a 4px grid (a 2px step

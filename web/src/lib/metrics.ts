@@ -9,14 +9,13 @@
  * sample count (never an average of averages, never a request with nothing
  * measured counted as an instant one).
  *
- * Then the two helpers that label rows by model: which provider a model
- * row belongs to (BOTH-16) and a model's compact name with its family kept
- * (BOTH-12).
+ * Then the helper that says which provider a model row belongs to
+ * (BOTH-16). A model is named by its id everywhere, as the engine reports
+ * it, so nothing here spells a second name for one.
  *
  * Nothing here reads the DOM, so the tests load the file directly.
  */
 import { fmtInt } from "./format.ts";
-import { tailCode } from "./palette.ts";
 
 /* ---------- the three measurements ---------- */
 
@@ -73,21 +72,24 @@ export const METRIC_LABELS: Readonly<Record<SpeedMetric, string>> = {
 /** How a measurement is taken, in one plain sentence with its samples.
  *  `estimated` marks a count the engine did not send and the panel
  *  inferred, which the sentence says. That client cancels are left out is
- *  said once, by the Requests figure's caption on the same page. */
+ *  said once, by the Requests figure's caption on the same page.
+ *
+ *  These are captions, not paragraphs: sentences inside them are separated
+ *  with a period, and the last one never ends with one. */
 export function metricDefinition(metric: SpeedMetric, m: Measures, estimated = false): string {
   if (metric === "latency") {
     return m.requests > 0
-      ? `Average time per request, over ${fmtInt(m.requests)} ${plural(m.requests, "request")}.`
-      : "Average time per request. No requests in this range.";
+      ? `Average time per request, over ${fmtInt(m.requests)} ${plural(m.requests, "request")}`
+      : "Average time per request. No requests in this range";
   }
   if (metric === "ttft") {
-    if (m.ttftCount <= 0) return "Time until the first token reached the client. No streamed request reported one in this range.";
+    if (m.ttftCount <= 0) return "Time until the first token reached the client. No streamed request reported one in this range";
     const over = `over the ${fmtInt(m.ttftCount)} streamed ${plural(m.ttftCount, "request")} that reported one`;
     return estimated
-      ? `Average time until the first token reached the client, ${over}. The engine did not send a sample count, so this may include non-streaming samples.`
-      : `Average time until the first token reached the client, ${over}.`;
+      ? `Average time until the first token reached the client, ${over}. The engine did not send a sample count, so this may include non-streaming samples`
+      : `Average time until the first token reached the client, ${over}`;
   }
-  return "Output tokens per second of request time, across every counted request.";
+  return "Output tokens per second of request time, across every counted request";
 }
 
 function plural(n: number, noun: string): string {
@@ -167,29 +169,4 @@ export function knownProviders(models: ReadonlyArray<{ provider?: string }>, pro
   for (const m of models) if (m?.provider) out.add(m.provider);
   for (const p of providerRows) if (p) out.add(p);
   return out;
-}
-
-/* ---------- a model's compact name ---------- */
-
-/** The model families a tail code drops from the front of an id ("glm-5.3"
- *  reads "5.3 FLASH"); the family is put back in front of the mark. */
-const FAMILY = /^(gpt|glm|grok|deepseek|gemini|claude|mimo|muse|qwen)(?=[-\d_]|$)/i;
-
-/**
- * A model's compact name with its family kept: the tail code the panel
- * already labels series by, fronted by the family word that code cuts
- * off, in the same upper-case mark.
- *   glm-5.3-flash              -> GLM 5.3 FLASH
- *   gpt-6.2-sol               -> GPT 6.2 SOL
- *   zai-org/GLM-5.3-Flash     -> GLM 5.3 FLASH   (a namespace is never the name)
- *   qwen/Qwen3.8-Flash-Next   -> QWEN 3.8 FLASH NEXT
- *   pulse-alpha-free          -> PULSE ALPHA     (no family to put back)
- * The id itself stays the row's name wherever there is room for it.
- */
-export function modelMark(id: string): string {
-  if (!id) return "—";
-  const bare = id.toLowerCase().replace(/^([a-z0-9][a-z0-9.-]*\/)+/, "");
-  const family = FAMILY.exec(bare)?.[1]?.toUpperCase() ?? "";
-  const tail = tailCode(id);
-  return family && !tail.startsWith(family) ? `${family} ${tail}` : tail;
 }

@@ -358,10 +358,10 @@ function RestartNote({ names = [] }: { names?: string[] }) {
       <span className="flex-1 min-w-0">
         {listed && <span className="block">Restart required</span>}
         <span className="block text-ink-2">
-          {listed ? `${listed} saved. ` : "Saved. "}Restart to serve requests.
+          {listed ? `${listed} saved. ` : "Saved. "}Restart to serve requests
         </span>
         <code className="mono block break-words mt-1 text-ink">sudo systemctl restart hangar</code>
-        <span className="block text-ink-2">Started by hand? Stop and start Hangar.</span>
+        <span className="block text-ink-2">Started by hand? Stop and start Hangar</span>
       </span>
     </div>
   );
@@ -597,7 +597,7 @@ function AccountsSection({
       {confirm && (
         <ConfirmSheet
           title={`Remove ${displayAccountName(confirm.label, confirm.provider)}?`}
-          message="In-flight requests finish. New requests stop."
+          message="In-flight requests finish. New requests stop"
           confirmLabel="Remove"
           busyLabel="Removing…"
           busy={busyId === confirm.id}
@@ -1286,7 +1286,7 @@ function AddAccountSheet({
                 <div className="row row--top">
                   <span className="row-main">
                     <span className="row-sub block whitespace-normal">
-                      Hangar did not list its providers. Showing built-ins; a custom one may be missing.
+                      Hangar did not list its providers. Showing built-ins; a custom one may be missing
                     </span>
                     <button type="button" className="btn btn-secondary btn-sm mt-2" onClick={reloadDirectory}>
                       Try again
@@ -1444,7 +1444,7 @@ function KeysSection(
         }
       />
       <p className="sec-intro">
-        Machine keys live under Environments; other keys live here.
+        Machine keys live under Environments; other keys live here
       </p>
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
@@ -1539,7 +1539,7 @@ function KeysSection(
           <div className="flex flex-col gap-2">
             {detail.name.startsWith("env-") && (
               <p className="text-footnote text-warn">
-                No environment owns this key. Reconnect the machine or revoke it.
+                No environment owns this key. Reconnect the machine or revoke it
               </p>
             )}
             <div className="list">
@@ -1583,8 +1583,8 @@ function KeysSection(
           title="Create another key?"
           message={
             minted
-              ? `Replaces ${displayKeyName(minted.name)} on screen.`
-              : "Replaces the key on screen."
+              ? `Replaces ${displayKeyName(minted.name)} on screen`
+              : "Replaces the key on screen"
           }
           confirmLabel="Create anyway"
           busyLabel="Creating…"
@@ -1612,7 +1612,7 @@ function KeysSection(
       {confirmRevoke && (
         <ConfirmSheet
           title={`Revoke ${displayKeyName(confirmRevoke.name)}?`}
-          message="Requests using it start failing. This cannot be undone."
+          message="Requests using it start failing. This cannot be undone"
           confirmLabel="Revoke"
           busyLabel="Revoking…"
           busy={busyKey === confirmRevoke.name}
@@ -1833,7 +1833,7 @@ function EnvironmentsSection({
       {confirm && (
         <ConfirmSheet
           title={`Remove ${displayEnvironmentName(confirm.name)}?`}
-          message="Its key is revoked and the machine can no longer connect."
+          message="Its key is revoked and the machine can no longer connect"
           confirmLabel="Remove"
           busyLabel="Removing…"
           busy={busyId === confirm.id}
@@ -1948,7 +1948,7 @@ function ConnectMachineSheet({
             <Glyph name={copied ? "check" : "copy"} />
             {copied ? "Copied" : "Copy command"}
           </button>
-          <p className="text-footnote text-ink-3">Shown once. Valid for 30 minutes.</p>
+          <p className="text-footnote text-ink-3">Shown once. Valid for 30 minutes</p>
         </div>
       </Sheet>
     );
@@ -1980,7 +1980,7 @@ function ConnectMachineSheet({
         )}
         {replaces && (
           <p className="text-footnote text-warn">
-            Issuing a new key disables the current one.
+            Issuing a new key disables the current one
           </p>
         )}
         {!lockName && (
@@ -2266,7 +2266,7 @@ function ModelsSection({ res, directory }: { res: Resource<ModelsReply>; /** Rea
       {confirmDiscard && (
         <ConfirmSheet
           title="Discard changes?"
-          message={`${draft.size} unsaved ${draft.size === 1 ? "change" : "changes"}.`}
+          message={`${draft.size} unsaved ${draft.size === 1 ? "change" : "changes"}`}
           confirmLabel="Discard"
           busy={saving}
           onClose={() => {
@@ -2865,7 +2865,7 @@ function AccessSection({
             </div>
           ))}
           {settings.first_run && (
-            <p className="list-foot list-foot--line text-warn">No config.yaml. Using defaults.</p>
+            <p className="list-foot list-foot--line text-warn">No config.yaml. Using defaults</p>
           )}
         </div>
       )}
@@ -2889,7 +2889,7 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
 
   const save = async () => {
     if (!text.trim()) {
-      setError("Config is empty. Save skipped.");
+      setError("Config is empty. Save skipped");
       return;
     }
     setSaving(true);
@@ -2920,7 +2920,7 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
         await res.load();
       }
       setError(e instanceof ApiError && e.status === 409 && e.message.startsWith("config.yaml changed since it was loaded")
-        ? "config.yaml changed since it was loaded. Reapply edits to the live file."
+        ? "config.yaml changed since it was loaded. Reapply edits to the live file"
         : errText(e, "Could not save the config"));
     } finally {
       setSaving(false);
@@ -2962,7 +2962,7 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
             style={{ minHeight: 320, resize: "vertical", whiteSpace: "pre", overflowX: "auto" }}
           />
           <p className="text-caption text-ink-3 mt-3">
-            Saving preserves masked credentials.
+            Saving preserves masked credentials
           </p>
           {error && (
             <p className="notice text-bad-ink mt-2" role="alert">

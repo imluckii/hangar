@@ -648,7 +648,7 @@ async def main():
                 check(await page.locator(".config-eye, .config-card--masked").count() == 0, "the config still has a reveal control or a mask")
                 check(await sec.get_by_role("button").count() == 1, "the Config file section has more than its Save button")
                 check("__HANGAR_MASKED__" in await box.input_value(), "the editor does not show the engine's masked file")
-                note = sec.get_by_text("Saving preserves masked credentials.", exact=True)
+                note = sec.get_by_text("Saving preserves masked credentials", exact=True)
                 check(await note.count() == 1 and await note.is_visible(), "the credentials note is missing")
                 await sec.get_by_label("config.yaml").scroll_into_view_if_needed()
                 await shot(page, "config-file")

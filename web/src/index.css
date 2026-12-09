@@ -131,7 +131,7 @@
   --radius-card: 10px;
   --radius-panel: 12px;
   --radius-menu: 8px;
-  --radius-tag: 3px;
+  --radius-tag: 4px;
   --radius-pill: 999px;
 
   /* one curve for everything (lib/motion.ts scripts with the same one), and

@@ -82,7 +82,7 @@ export function PlansSection({
   if (rows.length === 0) {
     return (
       <div className="card">
-        <Empty note="No quota readings in the last 30 days. Quota appears after the first check." />
+        <Empty note="No quota readings in the last 30 days. Quota appears after the first check" />
       </div>
     );
   }
@@ -142,7 +142,7 @@ export function PlansSection({
         </ul>
 
         {changes.length === 0 ? (
-          <p className="ins-pad ins-note">No plan changes in the last 30 days.</p>
+          <p className="ins-pad ins-note">No plan changes in the last 30 days</p>
         ) : (
           <>
             <button
@@ -167,7 +167,7 @@ export function PlansSection({
         )}
       </div>
       {verdict && (
-        <p className="ins-gloss">Fill estimates use up to 48 hours of checks since the last reset.</p>
+        <p className="ins-gloss">Fill estimates use up to 48 hours of checks since the last reset</p>
       )}
     </>
   );
@@ -249,12 +249,12 @@ function QuotaItem({
   );
 
   const cyclesBlock: ReactNode = (() => {
-    if (history === null) return <p className="ins-note">Cycle history unavailable.</p>;
+    if (history === null) return <p className="ins-note">Cycle history unavailable</p>;
     const total = history.withTraffic.length + history.idle.length;
-    if (total === 0) return <p className="ins-note">No completed cycle yet.</p>;
+    if (total === 0) return <p className="ins-note">No completed cycle yet</p>;
     return (
       <>
-        {history.withTraffic.length === 0 && <p className="ins-note">No cycle with traffic yet.</p>}
+        {history.withTraffic.length === 0 && <p className="ins-note">No cycle with traffic yet</p>}
         {shownCycles.map(cycleRow)}
         {hiddenCycles > 0 && (
           <button
@@ -281,7 +281,7 @@ function QuotaItem({
             {idleOpen && history.idle.map(cycleRow)}
           </>
         )}
-        {cyclesTruncated && <p className="ins-note">Some older cycles are not listed.</p>}
+        {cyclesTruncated && <p className="ins-note">Some older cycles are not listed</p>}
       </>
     );
   })();
@@ -326,7 +326,7 @@ function QuotaItem({
           <p className="ins-qw-fact">
             {fmtInt(row.observations)} quota {row.observations === 1 ? "check" : "checks"}
             {row.since !== null ? ` since ${fmtDayTime(new Date(row.since))}` : ""}
-            {row.lastSeen !== null ? `, the latest ${fmtAgoSince(row.lastSeen, now)}` : ""}.
+            {row.lastSeen !== null ? `, the latest ${fmtAgoSince(row.lastSeen, now)}` : ""}
           </p>
           {estimate && <p className="ins-qw-fact">{estimate}</p>}
           <p className="ins-qw-fact ins-qw-fact--head">

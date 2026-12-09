@@ -29,7 +29,6 @@ import {
   measure as measureOf,
   METRIC_LABELS,
   metricDefinition,
-  modelMark,
   outputSpeed as outputPerSecond,
   type Measures,
   type SpeedMetric,
@@ -886,7 +885,7 @@ const Body = memo(function Body({
         // the model's bar is its provider's hue too: a model belongs to a fleet
         barColor={providerColor(prov ?? undefined)}
         title={<span title={r.group || "Unknown"}>{r.group || "Unknown"}</span>}
-        meta={`${fmtInt(r.requests)} req`}
+        meta={`${fmtInt(r.requests)} requests`}
         value={fmtCompact(tok(r))}
         share={modelTokensSum ? tok(r) / modelTokensSum : 0}
         bar
@@ -917,7 +916,7 @@ const Body = memo(function Body({
         icon={series}
         barColor={providerColor(series)}
         title={displayAccountName(acct?.label, acct?.provider ?? prov)}
-        meta={`${fmtInt(r.requests)} req`}
+        meta={`${fmtInt(r.requests)} requests`}
         value={fmtCompact(tok(r))}
         share={accountSum ? tok(r) / accountSum : 0}
         bar
@@ -1059,8 +1058,10 @@ const Body = memo(function Body({
   if (!chartReady) chartStacks = [];
   else switch (groupBy) {
     case "model":
+      // a model is its id, as on Insights and Live: never a second,
+      // upper-case spelling of the same name
       chartStacks = stackSet(modelChartRows, bucketKeys, keyOf, pick,
-        (g) => modelMark(g), (g) => providerColor(providerForModel(g) ?? undefined), (g) => providerForModel(g) ?? undefined);
+        (g) => g, (g) => providerColor(providerForModel(g) ?? undefined), (g) => providerForModel(g) ?? undefined);
       break;
     case "key":
       chartStacks = stackSet(keyRows, bucketKeys, keyOf, pick,
@@ -1129,8 +1130,8 @@ const Body = memo(function Body({
         const provider = providerForModel(key);
         return {
           key,
-          // the compact name with its family kept (BOTH-12)
-          label: modelMark(key),
+          // the id keeps its family, so two models never read alike
+          label: key,
           provider,
           color: providerColor(provider ?? undefined),
           icon: provider ?? undefined,
@@ -1144,10 +1145,6 @@ const Body = memo(function Body({
           b.values.reduce<number>((s, v) => s + (v ?? 0), 0) - a.values.reduce<number>((s, v) => s + (v ?? 0), 0),
       );
   })();
-  // two models whose compact names read alike are told apart by their ids
-  const marksNamed = new Map<string, number>();
-  for (const line of speedLines) marksNamed.set(line.label, (marksNamed.get(line.label) ?? 0) + 1);
-  const speedLabel = (line: { key: string; label: string }): string => (marksNamed.get(line.label) === 1 ? line.label : line.key);
 
   /** The Reliability chart's title says what is drawn per; the metric's
    *  one name (BOTH-05) is the pressed option beside it, said once. */
@@ -1386,7 +1383,7 @@ const Body = memo(function Body({
                 )}
                 {fav && (
                   <span title={`Top model: ${fav.group} (${fmtPct(tok(fav), modelTokensSum, 0)} of tokens)`}>
-                    Top {modelMark(fav.group)} · {fmtPct(tok(fav), modelTokensSum, 0)}
+                    Top {fav.group} · {fmtPct(tok(fav), modelTokensSum, 0)}
                   </span>
                 )}
                 {today && (
@@ -1590,8 +1587,8 @@ const Body = memo(function Body({
                   </div>
                   {/* the key, same row style as the Usage chart's: the plot
                       below keeps the whole card width for its lines. A model
-                      is its compact name with the family kept, then the
-                      provider it belongs to (BOTH-12). */}
+                      is its id, which keeps its family (BOTH-12), then the
+                      provider it belongs to. */}
                   <div ref={speedLegendFade} className={`legend${narrow ? " legend--scroll" : ""}`}>
                     {speedLines.map((line) => {
                       const measured = line.values.some((v) => typeof v === "number" && Number.isFinite(v));
@@ -1602,7 +1599,7 @@ const Body = memo(function Body({
                           title={measured ? undefined : `${line.label}: no data in this range`}
                         >
                           <Mark color={line.color} />
-                          <span className="legend-name">{speedLabel(line)}</span>
+                          <span className="legend-name">{line.label}</span>
                           {line.provider && <span className="legend-prov">{providerLabel(line.provider)}</span>}
                           {measured && line.avg != null && <span className="legend-value tnum">{speedFmt(line.avg)}</span>}
                         </span>
@@ -1796,11 +1793,12 @@ function SpeedChart({
   );
 }
 
-/** A moment in words: "Dec 7, 03:55", with the year once it is not this
- *  one. A key's last use reads as a time, not as a stamp to decode. */
+/** A moment in words: "Dec 7 03:55", with the year once it is not this
+ *  one, in the same shape Settings and Insights write a day and its time.
+ *  A key's last use reads as a time, not as a stamp to decode. */
 function humanStamp(d: Date): string {
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  return d.getFullYear() === new Date().getFullYear() ? `${fmtDay(d)}, ${hm}` : `${fmtDay(d)}, ${d.getFullYear()}, ${hm}`;
+  return d.getFullYear() === new Date().getFullYear() ? `${fmtDay(d)} ${hm}` : `${fmtDay(d)} ${d.getFullYear()}, ${hm}`;
 }
 
 /** A key as one bar-list row: its name, then when it was last used and what

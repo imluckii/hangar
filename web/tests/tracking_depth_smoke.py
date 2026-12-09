@@ -551,7 +551,7 @@ async def main():
                 await tap(page, button)
                 await expect(button).to_have_attribute("aria-expanded", "true")
                 detail = (await row.locator(".ins-qw-detail").inner_text()).replace("\n", " ")
-                check(re.search(r"58 quota checks since \w{3} \d{1,2} \d\d:\d\d, the latest (just now|\d+s ago|\dm ago)\.", detail),
+                check(re.search(r"58 quota checks since \w{3} \d{1,2} \d\d:\d\d, the latest (just now|\d+s ago|\dm ago)", detail),
                       f"the checks line: {detail[:200]!r}")
                 check("Rising 12% an hour" in detail or "Rising 12.4% an hour" in detail, f"the rate is missing: {detail!r}")
                 check("fills before its reset" in detail, "the estimate is not explained")
@@ -619,7 +619,7 @@ async def main():
                 await goto_view(page, url, "/#/insights", "Insights")
                 await wait_reads(page)
                 await tap(page, quota_row(page, "Coding plan", "5-hour window").locator("button.ins-qw-row"))
-                await expect(quota_row(page, "Coding plan").get_by_text("Cycle history unavailable.", exact=True)).to_be_visible()
+                await expect(quota_row(page, "Coding plan").get_by_text("Cycle history unavailable", exact=True)).to_be_visible()
                 check("96%" in await quota_row(page, "Coding plan", "5-hour window").inner_text(), "a missing history took the current quota with it")
                 # one cycle more than the first view holds: the count is singular
                 single = dict(base)
@@ -650,7 +650,7 @@ async def main():
                 check([re.match(r"\S+", t).group(0) for t in texts] == [
                     "deepseek-v4.1-flash", "glm-5.4", "gpt-6.2-sol", "grok-4.7", "tinygrad/zai-org/GLM-5.3-Flash", "glm-5.3-flash"],
                     f"rows are not ranked by stalled share: {texts}")
-                check("11% · 21 of 187" in texts[0] and "1,841 ms · 38 pauses" in texts[0] and "22.5 tok/s · 120 samples" in texts[0],
+                check("11% · 21 of 187" in texts[0] and "1,841ms · 38 pauses" in texts[0] and "22.5 tok/s · 120 samples" in texts[0],
                       f"the lead row's evidence: {texts[0]!r}")
                 check("2.5% · 1 of 40" in texts[1] and "2.3% · 9 of 396" in texts[2] and "2.1% · 2 of 96" in texts[3],
                       f"the share, then the count, orders the rows: {texts[1:4]}")
@@ -671,13 +671,13 @@ async def main():
                 await tap(page, streams.get_by_role("button", name="Show 3 models with few measurements", exact=True))
                 await expect(streams.get_by_role("button", name="Hide 3 models with few measurements", exact=True)).to_have_attribute("aria-expanded", "true")
                 few = [(await r.inner_text()).replace("\n", " ") for r in await streams.locator("li.ins-sr--few").all()]
-                check("0 ms" in few[1] and "No gap measured" not in few[1], f"a measured zero must print 0 ms: {few[1]!r}")
+                check("0ms" in few[1] and "No gap measured" not in few[1], f"a measured zero must print 0ms: {few[1]!r}")
                 check("No gap measured" in few[2], f"an absent gap must say so: {few[2]!r}")
                 check("Not enough speed measurements" in few[0], f"a speed under the sample floor: {few[0]!r}")
                 check(not any("%" in f.split("Longest pause")[0] for f in few), f"a small cohort was given a share: {few}")
                 await tap(page, streams.get_by_role("button", name="Hide 3 models with few measurements", exact=True))
                 await expect(streams.locator(".ins-sr--few")).to_have_count(0)
-            await step("rows under the sample floor sit in Few measurements with their counts and no share; a measured zero prints 0 ms, "
+            await step("rows under the sample floor sit in Few measurements with their counts and no share; a measured zero prints 0ms, "
                        "no measurement prints No gap measured, too few speed samples say so", few_measurements)
 
             async def nothing_ranked():
@@ -686,11 +686,11 @@ async def main():
                 panel.override("GET", STREAMS, streams_reply(rows))
                 await pick_range(page, "Last 7 days")
                 streams = sec(page, "Streaming quality")
-                await expect(streams.get_by_text("No model has 20 measured replies in this range; none is ranked.", exact=True)).to_be_visible()
+                await expect(streams.get_by_text("No model has 20 measured replies in this range; none is ranked", exact=True)).to_be_visible()
                 check(await streams.locator("li.ins-sr--few").count() == len(rows), "with nothing well-sampled the small rows are the section")
                 panel.override("GET", STREAMS, streams_reply([]))
                 await pick_range(page, "Last 24 hours")
-                await expect(streams.get_by_text("No streamed replies in this range.", exact=True)).to_be_visible()
+                await expect(streams.get_by_text("No streamed replies in this range", exact=True)).to_be_visible()
                 panel.remove("GET", STREAMS)
                 await pick_range(page, "Last 30 days")
                 await pick_range(page, "Last 24 hours")
@@ -981,7 +981,7 @@ async def main():
                 await expect(streams.get_by_role("button", name="Retry", exact=True)).to_be_visible()
                 text = (await streams.inner_text()).replace("\n", " ")
                 check(re.search(r"Showing last reading", text), f"the old reading is not marked: {text[:200]!r}")
-                check(re.search(r"Couldn’t load the last 7 days\. Showing the last 24 hours, from (just now|\d+s ago|\dm ago)\.", text),
+                check(re.search(r"Couldn’t load the last 7 days\. Showing the last 24 hours, from (just now|\d+s ago|\dm ago)", text),
                       f"the old reading's range and age are not stated: {text[:260]!r}")
                 # the old rows are still there, under the old range's name
                 check("deepseek-v4.1-flash" in text, "the last good reading was replaced")
@@ -1058,7 +1058,7 @@ async def main():
                 await goto_view(page, url, "/#/insights", "Insights")
                 await wait_reads(page)
                 await expect(plans.get_by_text(re.compile(r"^May fill"))).to_be_visible()
-                await expect(plans.get_by_text("Fill estimates use up to 48 hours of checks since the last reset.", exact=True)
+                await expect(plans.get_by_text("Fill estimates use up to 48 hours of checks since the last reset", exact=True)
                              ).to_be_visible()
             await step("a failed forecast leaves every percent and reset on screen, says Forecast unavailable where a verdict would be, "
                        "adds no note and no error, and the verdicts return on the next good read", forecast_fails)
@@ -1106,8 +1106,8 @@ async def main():
                 await goto_view(page, url, "/#/insights", "Insights")
                 await wait_reads(page)
                 text = await view(page).inner_text()
-                for piece in ("No streamed replies in this range.", "No tool calls in this range.",
-                              "No quota readings in the last 30 days. Quota appears after the first check."):
+                for piece in ("No streamed replies in this range", "No tool calls in this range",
+                              "No quota readings in the last 30 days. Quota appears after the first check"):
                     check(piece in text, f"empty state missing: {piece!r}")
                 for leak in ("NaN", "undefined", "null", "Infinity"):
                     check(not re.search(rf"\b{leak}\b", text), f"an empty reply leaked {leak}: {text[:300]!r}")

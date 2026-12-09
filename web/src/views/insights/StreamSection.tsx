@@ -32,7 +32,7 @@ export function StreamSection({ ranking }: { ranking: StreamRanking }) {
   if (ranking.lead.length === 0 && ranking.few.length === 0) {
     return (
       <div className="card">
-        <Empty note="No streamed replies in this range." />
+        <Empty note="No streamed replies in this range" />
       </div>
     );
   }
@@ -102,7 +102,7 @@ export function StreamSection({ ranking }: { ranking: StreamRanking }) {
         </>
       ) : (
         <p className="ins-pad ins-note">
-          No model has {MIN_MEASURED_STREAMS} measured replies in this range; none is ranked.
+          No model has {MIN_MEASURED_STREAMS} measured replies in this range; none is ranked
         </p>
       )}
       {ranking.few.length > 0 && (

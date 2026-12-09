@@ -32,7 +32,6 @@ import {
   meanLatency,
   measure,
   metricDefinition,
-  modelMark,
   outputSpeed,
   stripProvider,
 } from "../src/lib/metrics.ts";
@@ -299,17 +298,17 @@ test("output speed is output tokens per second of request time", () => {
 test("each measurement says how it is taken and over how many samples", () => {
   assert.equal(
     metricDefinition("latency", measures),
-    "Average time per request, over 10 requests.",
+    "Average time per request, over 10 requests",
   );
-  assert.equal(metricDefinition("latency", { ...measures, requests: 1 }), "Average time per request, over 1 request.");
-  assert.equal(metricDefinition("latency", { ...measures, requests: 0 }), "Average time per request. No requests in this range.");
+  assert.equal(metricDefinition("latency", { ...measures, requests: 1 }), "Average time per request, over 1 request");
+  assert.equal(metricDefinition("latency", { ...measures, requests: 0 }), "Average time per request. No requests in this range");
   assert.equal(
     metricDefinition("ttft", measures),
-    "Average time until the first token reached the client, over the 4 streamed requests that reported one.",
+    "Average time until the first token reached the client, over the 4 streamed requests that reported one",
   );
   assert.match(metricDefinition("ttft", measures, true), /may include non-streaming samples/);
   assert.match(metricDefinition("ttft", { ...measures, ttftCount: 0 }), /No streamed request reported one/);
-  assert.equal(metricDefinition("tok/s", measures), "Output tokens per second of request time, across every counted request.");
+  assert.equal(metricDefinition("tok/s", measures), "Output tokens per second of request time, across every counted request");
 });
 
 /* ---------- attribution (BOTH-16) ---------- */
@@ -368,24 +367,4 @@ test("one model id on two providers: the one serving in the range, else neutral"
   assert.equal(attributeModel("deepseek-v4.1-flash", { known, catalog, active: new Set(["codex"]) }), null);
   // the row that names its provider is not asked of the catalog
   assert.equal(attributeModel("acme/deepseek-v4.1-flash", { known, catalog, active: new Set(["opencode-go"]) }), "acme");
-});
-
-/* ---------- a model's compact name (BOTH-12, BOTH-15) ---------- */
-
-test("the compact name keeps the family the tail code drops", () => {
-  assert.equal(modelMark("glm-5.3-flash"), "GLM 5.3 FLASH");
-  assert.equal(modelMark("glm-5.4"), "GLM 5.4");
-  assert.equal(modelMark("gpt-6.2-sol"), "GPT 6.2 SOL");
-  assert.equal(modelMark("deepseek-v4.1-flash"), "DEEPSEEK 4.1 FLASH"); // the tail code drops the v before a version
-  assert.equal(modelMark("grok-4.7"), "GROK 4.7");
-  assert.equal(modelMark("zai-org/GLM-5.3-Flash"), "GLM 5.3 FLASH");
-  assert.equal(modelMark("qwen/Qwen3.8-Flash-Next"), "QWEN 3.8 FLASH NEXT");
-  assert.equal(modelMark("qwen3.8-flash-next"), "QWEN 3.8 FLASH NEXT");
-});
-
-test("a model with no family to put back keeps its tail code as it was", () => {
-  assert.equal(modelMark("opencode-go/pulse-alpha-free"), "PULSE ALPHA");
-  assert.equal(modelMark("acme/rocket-1"), "ROCKET 1");
-  assert.equal(modelMark("muse-ember-1.0"), "MUSE EMBER 1.0");
-  assert.equal(modelMark(""), "—");
 });

@@ -443,7 +443,7 @@ export default function App() {
   const narrow = useNarrow();
 
   if (gate === "offline") {
-    return <Splash note="Engine unreachable. Check the service." retry={retry} />;
+    return <Splash note="Engine unreachable. Check the service" retry={retry} />;
   }
   if (gate === "firstrun") {
     return (

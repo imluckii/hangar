@@ -215,9 +215,9 @@ test("the wire's declared unit is normalized once: an RFC3339 instant is epoch m
 /* ---------- words for figures ---------- */
 
 test("a measured zero and an absent gap read differently, and a gap is always in milliseconds", () => {
-  assert.equal(fmtGapMs(0), "0 ms");
-  assert.equal(fmtGapMs(212.3), "212 ms");
-  assert.equal(fmtGapMs(1840.9), "1,841 ms");
+  assert.equal(fmtGapMs(0), "0ms");
+  assert.equal(fmtGapMs(212.3), "212ms");
+  assert.equal(fmtGapMs(1840.9), "1,841ms");
   assert.equal(fmtGapMs(null), "No gap measured");
   assert.equal(fmtGapMs(Number.NaN), "No gap measured");
 });

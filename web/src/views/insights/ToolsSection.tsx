@@ -24,7 +24,7 @@ export function ToolsSection({ board }: { board: ToolBoard }) {
   if (board.calls === 0 && board.top.length === 0) {
     return (
       <div className="card">
-        <Empty note="No tool calls in this range." />
+        <Empty note="No tool calls in this range" />
       </div>
     );
   }

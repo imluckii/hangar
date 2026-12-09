@@ -120,7 +120,7 @@ function parseBaseUrl(raw: string): BaseUrl {
   if (isPrivateHost(url.hostname)) {
     return {
       ok: false,
-      error: "Use a URL on the public internet. Add private URLs in the config file.",
+      error: "Use a URL on the public internet. Add private URLs in the config file",
     };
   }
   // the base is the full API prefix, with one trailing slash dropped
@@ -134,7 +134,7 @@ function validate(draft: { label: string; id: string; base_url: string; api_key:
   if (!label) errors.label = "Enter a name";
   else if ([...label].length > LABEL_MAX) errors.label = `${LABEL_MAX} characters max`;
   if (!draft.id) errors.id = "Enter a provider ID";
-  else if (!ID_RE.test(draft.id)) errors.id = "Use lowercase letters, numbers and dashes. Start and end with a letter or number.";
+  else if (!ID_RE.test(draft.id)) errors.id = "Use lowercase letters, numbers and dashes. Start and end with a letter or number";
   else if (RESERVED_IDS.includes(draft.id)) errors.id = `"${draft.id}" is reserved. Choose another ID`;
   else if (takenIds.includes(draft.id)) errors.id = "A provider with this ID already exists. Choose another";
   const base = parseBaseUrl(draft.base_url);
@@ -447,7 +447,7 @@ export function CustomProviderStep({
           <FormField
             id={fieldId("models")}
             label="Model IDs"
-            hint="One per line. Blank uses all listed models."
+            hint="One per line. Blank uses all listed models"
           >
             <textarea
               id={fieldId("models")}

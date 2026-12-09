@@ -713,7 +713,7 @@ async def main():
                     heights = await segment.locator("button").evaluate_all("els => els.map(e => Math.round(e.getBoundingClientRect().height))")
                     check(min(heights) >= 44, f"the chart's options are under 44px: {heights}")
                 names = await card.locator(".legend-name").all_inner_texts()
-                check(any("GLM" in n for n in names) and any("DEEPSEEK" in n for names_ in [names] for n in names_), f"the legends lose the model family: {names}")
+                check("glm-5.3-flash" in names and "deepseek-v4.1-flash" in names, f"the legends lose a model id: {names}")
                 provs = await card.locator(".legend-prov").all_inner_texts()
                 check(len(provs) == len(names) and all(provs), f"a legend entry has no provider context: {names} / {provs}")
                 await tap(page, segment.get_by_role("button", name="Output speed (tok/s)", exact=True))
@@ -723,7 +723,7 @@ async def main():
                 # a key's last use is a time in words, named as such (BOTH-11)
                 keys = page.locator(".barlist", has_text="Top keys").locator(".rank-row").first
                 key_line = (await keys.inner_text()).replace("\n", " ")
-                check("Last used" in key_line and re.search(r"Last used \w{3} \d+, \d\d:\d\d", key_line), f"a key's row reads {key_line!r}")
+                check("Last used" in key_line and re.search(r"Last used \w{3} \d+ \d\d:\d\d", key_line), f"a key's row reads {key_line!r}")
                 # the main chart grouped by model: the family in the key, the provider after it
                 await tap(page, page.get_by_role("button", name="Group by", exact=True))
                 await page.wait_for_timeout(500)
@@ -735,12 +735,12 @@ async def main():
                 chips = await page.locator("[data-main-chart] .legend > span").evaluate_all(
                     "els => els.map(e => ({ name: e.querySelector('.legend-name')?.textContent, prov: e.querySelector('.legend-prov')?.textContent ?? null, color: e.querySelector('.mark') && getComputedStyle(e.querySelector('.mark')).backgroundColor }))")
                 by_name = {c["name"]: c for c in chips}
-                check("GLM 5.3 FLASH" in by_name and by_name["GLM 5.3 FLASH"]["prov"], f"the key drops a family or a provider: {chips}")
+                check("glm-5.3-flash" in by_name and by_name["glm-5.3-flash"]["prov"], f"the key drops a model id or its provider: {chips}")
                 # a model no catalog lists is nobody's: no provider word, the neutral hue
-                mystery = by_name.get("MYSTERY MODEL")
+                mystery = by_name.get("mystery-model")
                 check(mystery and mystery["prov"] is None and mystery["color"] == "rgb(125, 148, 166)", f"an uncatalogued model is not neutral: {mystery}")
                 # a custom provider's model is that provider's, in its own name and the neutral hue
-                rocket = by_name.get("ROCKET 1")
+                rocket = by_name.get("acme/rocket-1")
                 check(rocket and rocket["prov"] == "acme" and rocket["color"] == "rgb(125, 148, 166)", f"a custom provider's model: {rocket}")
                 check("Other" not in [c["prov"] for c in chips], f"the key names a provider Other: {chips}")
                 # what the store holds, from the reply's own timestamp
@@ -756,7 +756,7 @@ async def main():
                     check(min(tabs) >= 44, f"a navigation item is under 44px: {tabs}")
                 await page.screenshot(path=str(OUT / f"usage-{width}x{height}.png"), full_page=True)
             await run([
-                (f"Usage at {w}x{h}: one name per measurement with its unit and definition, legends with model family and provider, an uncatalogued model neutral, coverage from the store, no overflow"
+                (f"Usage at {w}x{h}: one name per measurement with its unit and definition, legends with the model id and its provider, an uncatalogued model neutral, coverage from the store, no overflow"
                  + (", 44px targets" if (w < 700 or h < 700) else ""),
                  (lambda w=w, h=h: usage_healthy(w, h)))
                 for w, h in VIEWPORTS
