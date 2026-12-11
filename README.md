@@ -318,7 +318,7 @@ days); quota history remains 30 days independent of request retention.
 ## Build and release
 
 The panel needs Node `^20.19 || >=22.12`; Go requirements are in `go.mod`
-(Go 1.27+). The web bundle is built before the binary so the embedded assets
+(Go 1.27.5+). The web bundle is built before the binary so the embedded assets
 match the source. Release binaries are static and come in amd64 and arm64.
 
 ```sh
