@@ -33,7 +33,7 @@ const (
 	defaultClientID = "b1a00492-073a-47ea-816f-4c329264a828"
 	// defaultClientVersion is sent as x-grok-client-version. The proxy
 	// rejects chat requests without it (426 "CLI version is outdated").
-	defaultClientVersion = "1.0.77"
+	defaultClientVersion = "1.0.106"
 
 	// deviceScope is the scope set the CLI requests for its own login.
 	deviceScope = "openid profile email offline_access grok-cli:access"

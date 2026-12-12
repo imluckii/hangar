@@ -21,7 +21,7 @@ import (
 
 const (
 	defaultBaseURL      = "https://chatgpt.com/backend-api/codex"
-	defaultClientVer    = "0.159.0"
+	defaultClientVer    = "0.177.3"
 	defaultUserAgent    = "codex_cli_rs/0.159.0 (Mac OS 26.3.1; arm64) iTerm.app/3.6.9"
 	defaultOriginator   = "codex_cli_rs"
 	betaHeader          = "responses=experimental"

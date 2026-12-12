@@ -52,7 +52,7 @@ func newGrokFidelityHarness(t *testing.T) *grokFidelityHarness {
 	t.Helper()
 	h := &grokFidelityHarness{}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer grok-account-token" || r.Header.Get("x-grok-client-version") != "1.0.77" {
+		if r.Header.Get("Authorization") != "Bearer grok-account-token" || r.Header.Get("x-grok-client-version") != "1.0.106" {
 			t.Error("native authorization/version missing")
 		}
 		if r.URL.Path == "/models" {
@@ -88,7 +88,7 @@ func newGrokFidelityHarness(t *testing.T) *grokFidelityHarness {
 	}
 	cfg := config.Default()
 	cfg.DataDir = dir
-	cfg.Providers.Grok = config.GrokSettings{BaseURL: up.URL, AuthURL: "https://auth.x.ai", ClientID: "client", ClientVersion: "1.0.77", AuthFile: authFile}
+	cfg.Providers.Grok = config.GrokSettings{BaseURL: up.URL, AuthURL: "https://auth.x.ai", ClientID: "client", ClientVersion: "1.0.106", AuthFile: authFile}
 	for _, name := range []string{"codex", "claude", "grok", "opencode-go"} {
 		cfg.Accounts = append(cfg.Accounts, config.Account{ID: name + "-account", Provider: name, AuthFile: authFile})
 	}
@@ -251,7 +251,7 @@ func TestGrokManagementAuthFilesAndBilling(t *testing.T) {
 		if r.Method != "GET" || r.URL.String() != "https://cli-chat-proxy.grok.com/v1/billing?format=credits" {
 			t.Fatalf("wrong billing target: %s %s", r.Method, r.URL)
 		}
-		if r.Header.Get("Authorization") != "Bearer grok-account-token" || r.Header.Get("x-grok-client-version") != "1.0.77" {
+		if r.Header.Get("Authorization") != "Bearer grok-account-token" || r.Header.Get("x-grok-client-version") != "1.0.106" {
 			t.Fatalf("billing headers = %v", r.Header)
 		}
 		if r.Header.Get("Chatgpt-Account-Id") != "" {

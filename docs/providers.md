@@ -154,7 +154,7 @@ Serving, once an account exists:
   native endpoints. Bodies, SSE framing, usage chunks, errors and end-to-end
   vendor headers pass through. Hangar does not inject
   `stream_options.include_usage`; callers control that option.
-- Calls default to `x-grok-client-version: 1.0.77` unless the caller sends its
+- Calls default to `x-grok-client-version: 1.0.106` unless the caller sends its
   own version. The proxy answers 426 without it. The default lives at
   `providers.grok.client_version`.
 - `/v1/models` and `/models` return the complete native envelope for Grok-only

@@ -338,7 +338,7 @@ type GrokSettings struct {
 	// public id).
 	ClientID string `yaml:"client_id"`
 	// ClientVersion is sent as x-grok-client-version. The proxy rejects
-	// inference calls without it (default 1.0.77).
+	// inference calls without it (default 1.0.106).
 	ClientVersion string `yaml:"client_version"`
 	// AuthFile points at the Grok CLI auth store. Empty resolves to
 	// ~/.grok/auth.json so Hangar reuses the CLI login and refreshes the
@@ -471,7 +471,7 @@ func Default() *Config {
 				BaseURL:       "https://chatgpt.com/backend-api/codex",
 				AuthBaseURL:   "https://auth.openai.com",
 				ClientID:      "app_EMoamEEZ73f0CkXaXp7hrann",
-				ClientVersion: "0.159.0",
+				ClientVersion: "0.177.3",
 			},
 			Claude: ClaudeSettings{
 				BaseURL:      "https://api.anthropic.com",
@@ -484,7 +484,7 @@ func Default() *Config {
 				BaseURL:       "https://cli-chat-proxy.grok.com/v1",
 				AuthURL:       "https://auth.x.ai",
 				ClientID:      "b1a00492-073a-47ea-816f-4c329264a828",
-				ClientVersion: "1.0.77",
+				ClientVersion: "1.0.106",
 			},
 			OpencodeGo: OpencodeGoSettings{
 				BaseURL: "https://opencode.ai/zen/v1",

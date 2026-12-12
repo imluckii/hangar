@@ -396,7 +396,7 @@ func (s *Server) fetchGrokQuota(ctx context.Context, st pool.AccountStatus, now 
 	}
 	version := strings.TrimSpace(settings.ClientVersion)
 	if version == "" {
-		version = "1.0.77"
+		version = "1.0.106"
 	}
 	raw, err := quotaGet(ctx, base+"/billing?format=credits", map[string]string{
 		"Authorization":         "Bearer " + token,

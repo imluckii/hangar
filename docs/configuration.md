@@ -191,7 +191,7 @@ that the upstream service authorizes the flow; see
 | `base_url` | `https://chatgpt.com/backend-api/codex` |
 | `auth_base_url` | `https://auth.openai.com` |
 | `client_id` | `app_EMoamEEZ73f0CkXaXp7hrann` (codex CLI public id) |
-| `client_version` | `0.159.0` (sent as `?client_version=` on model lists) |
+| `client_version` | `0.177.3` (sent as `?client_version=` on model lists) |
 
 ### `providers.claude`
 
@@ -212,7 +212,7 @@ that the upstream service authorizes the flow; see
 | `base_url` | `https://cli-chat-proxy.grok.com/v1` | subscription-backed Grok CLI proxy |
 | `auth_url` | `https://auth.x.ai` | OIDC issuer used for token refresh and device login |
 | `client_id` | `b1a00492-073a-47ea-816f-4c329264a828` (Grok CLI public id) | OAuth client id |
-| `client_version` | `1.0.77` | sent as `x-grok-client-version`; the proxy rejects inference calls without it |
+| `client_version` | `1.0.106` | sent as `x-grok-client-version`; the proxy rejects inference calls without it |
 | `auth_file` | `~/.grok/auth.json` | the CLI's auth store; Hangar reads and rewrites the same entry |
 
 ### `providers.opencode-go`
