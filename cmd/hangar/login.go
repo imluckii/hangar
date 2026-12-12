@@ -125,9 +125,14 @@ func cmdLogin(args []string) error {
 	}
 
 	// Register the account in config.yaml (the file is the truth). Hot
-	// reload picks it up on a running server.
-	if _, err := cfgMgr.Edit(func(c *config.Config) {
+	// reload picks it up on a running server; re-logins refresh the auth
+	// file in place and the running server picks up the new token automatically.
+	reauthed := false
+	if _, exists := cfgMgr.Current().AccountByID(res.ID); exists {
+		reauthed = true
+	} else if _, err := cfgMgr.Edit(func(c *config.Config) {
 		if _, exists := c.AccountByID(res.ID); exists {
+			reauthed = true
 			return // already registered (re-login refreshes the auth file only)
 		}
 		c.Accounts = append(c.Accounts, config.Account{
@@ -145,14 +150,22 @@ func cmdLogin(args []string) error {
 	if plan == "" {
 		plan = "unknown"
 	}
-	fmt.Printf("account registered: %s (plan: %s)\n", res.ID, plan)
+	if reauthed {
+		fmt.Printf("account re-authenticated: %s (plan: %s)\n", res.ID, plan)
+	} else {
+		fmt.Printf("account registered: %s (plan: %s)\n", res.ID, plan)
+	}
 	if res.Email != "" {
 		fmt.Printf("  email:     %s\n", res.Email)
 	}
 	fmt.Printf("  auth file: %s\n", res.AuthFile)
 	fmt.Printf("  config:    %s\n", path)
 	fmt.Println()
-	fmt.Println("If `hangar serve` is already running it picks the account up via hot reload.")
+	if reauthed {
+		fmt.Println("If `hangar serve` is already running it reloads the refreshed credentials automatically.")
+	} else {
+		fmt.Println("If `hangar serve` is already running it picks the account up via hot reload.")
+	}
 	return nil
 }
 

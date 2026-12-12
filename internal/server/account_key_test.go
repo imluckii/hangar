@@ -127,8 +127,16 @@ func TestAdminAccountKeyReloginRefreshes(t *testing.T) {
 		t.Fatalf("first add: %d", code)
 	}
 	body = `{"provider":"zai","label":"team","key":"zk-second"}`
-	if code, _ := doJSON(t, http.DefaultClient, "POST", srv.URL+"/api/admin/accounts/key", body, nil); code != 200 {
+	var out struct {
+		Status          string `json:"status"`
+		Message         string `json:"message"`
+		Reauthenticated bool   `json:"reauthenticated"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "POST", srv.URL+"/api/admin/accounts/key", body, &out); code != 200 {
 		t.Fatalf("re-login: %d", code)
+	}
+	if out.Status != "complete" || !out.Reauthenticated || out.Message != "account re-authenticated" {
+		t.Errorf("re-login reply = %+v", out)
 	}
 	disk, err := config.Load(filepath.Join(dir, "config.yaml"))
 	if err != nil {
@@ -136,6 +144,63 @@ func TestAdminAccountKeyReloginRefreshes(t *testing.T) {
 	}
 	if len(disk.Accounts) != 1 {
 		t.Errorf("accounts = %d, want 1 (re-login refreshes)", len(disk.Accounts))
+	}
+}
+
+func TestAdminAccountReauthKeyRenamedAccountAndRefusals(t *testing.T) {
+	srv, _, dir := keyLoginHarness(t, http.StatusOK)
+	if code, _ := doJSON(t, http.DefaultClient, "POST", srv.URL+"/api/admin/accounts/key",
+		`{"provider":"zai","label":"team","key":"zk-first"}`, nil); code != 200 {
+		t.Fatalf("initial add: %d", code)
+	}
+	// Rename the account so its label no longer derives its ID.
+	if code, body := doJSON(t, http.DefaultClient, "PATCH", srv.URL+"/api/admin/accounts/zai-team",
+		`{"label":"Production Coding Plan"}`, nil); code != 200 {
+		t.Fatalf("rename: %d %s", code, body)
+	}
+
+	var out struct {
+		Status          string `json:"status"`
+		Message         string `json:"message"`
+		Reauthenticated bool   `json:"reauthenticated"`
+		Account         struct {
+			ID    string `json:"id"`
+			Label string `json:"label"`
+			State string `json:"state"`
+		} `json:"account"`
+	}
+	if code, body := doJSON(t, http.DefaultClient, "POST", srv.URL+"/api/admin/accounts/zai-team/reauth/key",
+		`{"key":"zk-rotated"}`, &out); code != 200 {
+		t.Fatalf("reauth key: %d %s", code, body)
+	}
+	if out.Status != "complete" || !out.Reauthenticated || out.Message != "account re-authenticated" {
+		t.Errorf("reply = %+v", out)
+	}
+	if out.Account.ID != "zai-team" || out.Account.Label != "Production Coding Plan" || out.Account.State != "active" {
+		t.Errorf("account = %+v", out.Account)
+	}
+
+	disk, err := config.Load(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(disk.Accounts) != 1 || disk.Accounts[0].ID != "zai-team" || disk.Accounts[0].Label != "Production Coding Plan" {
+		t.Fatalf("config accounts = %+v, want single account with preserved label", disk.Accounts)
+	}
+	auth, err := zai.LoadAuth(disk.Accounts[0].AuthFile)
+	if err != nil || auth.APIKey != "zk-rotated" {
+		t.Fatalf("auth file = %+v, err=%v; want zk-rotated", auth, err)
+	}
+
+	// Refusals: unknown account, empty key, key-only provider on device reauth start.
+	if code, _ := doJSON(t, http.DefaultClient, "POST", srv.URL+"/api/admin/accounts/missing/reauth/key", `{"key":"zk-1"}`, nil); code != 404 {
+		t.Errorf("unknown account = %d, want 404", code)
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "POST", srv.URL+"/api/admin/accounts/zai-team/reauth/key", `{"key":""}`, nil); code != 400 {
+		t.Errorf("empty key = %d, want 400", code)
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "POST", srv.URL+"/api/admin/accounts/zai-team/reauth/start", "", nil); code != 400 {
+		t.Errorf("key provider on device reauth start = %d, want 400", code)
 	}
 }
 

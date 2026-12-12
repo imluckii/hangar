@@ -2,13 +2,16 @@ package server_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/pool"
 	"github.com/imluckii/hangar/internal/provider"
+	"github.com/imluckii/hangar/internal/provider/codex"
 	"github.com/imluckii/hangar/internal/server"
 )
 
@@ -317,12 +321,26 @@ func TestSettingsRejectsCombinedEditAtomically(t *testing.T) {
 // fakeLoginProvider drives the wizard endpoints without touching a real
 // provider: Login shows its code immediately, then blocks until released.
 type fakeLoginProvider struct {
-	release chan struct{}
-	options chan provider.LoginOptions
-	result  *provider.LoginResult
+	release     chan struct{}
+	options     chan provider.LoginOptions
+	result      *provider.LoginResult
+	mu          sync.Mutex
+	invalidated []string
 }
 
 func (f *fakeLoginProvider) Name() string { return "fake" }
+
+func (f *fakeLoginProvider) InvalidateCredentials(authFile string) {
+	f.mu.Lock()
+	f.invalidated = append(f.invalidated, authFile)
+	f.mu.Unlock()
+}
+
+func (f *fakeLoginProvider) invalidatedPaths() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.invalidated...)
+}
 
 func (f *fakeLoginProvider) Login(ctx context.Context, ui provider.LoginUI, opts provider.LoginOptions) (*provider.LoginResult, error) {
 	f.options <- opts
@@ -696,5 +714,414 @@ func TestSettingsPutRefusesStaleDraft(t *testing.T) {
 	}
 	if h.cfgMgr.Current().Routing.Strategy != config.StrategyFillFirst || len(h.cfgMgr.Current().Accounts) != 1 {
 		t.Errorf("fresh draft did not land cleanly: strategy=%q accounts=%d", h.cfgMgr.Current().Routing.Strategy, len(h.cfgMgr.Current().Accounts))
+	}
+}
+
+// ---- account re-authentication ----
+
+func TestAdminAccountReauthDeviceFlow(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	authFile := filepath.Join(dataDir, "fake-1.json")
+	if err := os.WriteFile(authFile, []byte(`{"token":"old"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Server.Bind = "127.0.0.1:0"
+	cfg.DataDir = dataDir
+	cfg.Accounts = []config.Account{{
+		ID:       "fake-1",
+		Provider: "fake",
+		Label:    "Anchit (Work)",
+		AuthFile: authFile,
+	}}
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := config.NewManager(cfgPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeLoginProvider{
+		release: make(chan struct{}),
+		options: make(chan provider.LoginOptions, 4),
+		result: &provider.LoginResult{
+			Provider: "fake",
+			ID:       "fake-1",
+			Label:    "provider-default",
+			AuthFile: authFile,
+			Email:    "anchit@example.com",
+			PlanType: "plus",
+		},
+	}
+	p := pool.New(mgr, map[string]provider.Provider{"fake": fake}, nil)
+	p.Report("fake-1", &provider.StatusError{Code: http.StatusUnauthorized, Body: `{"error":"expired"}`})
+	s := server.New(server.Options{
+		Config:    mgr,
+		Pool:      p,
+		Providers: map[string]provider.Provider{"fake": fake},
+		Version:   "test-1",
+	})
+	hs := newHTTPServer(t, s)
+
+	// Before re-auth the panel sees cooldown with class=auth.
+	var before struct {
+		Accounts []struct {
+			ID            string `json:"id"`
+			State         string `json:"state"`
+			CooldownClass string `json:"cooldown_class"`
+		} `json:"accounts"`
+	}
+	if code, body := doJSON(t, http.DefaultClient, "GET", hs.URL+"/api/admin/accounts", "", &before); code != 200 {
+		t.Fatalf("accounts before: %d %s", code, body)
+	}
+	if len(before.Accounts) != 1 || before.Accounts[0].State != "cooldown" || before.Accounts[0].CooldownClass != "auth" {
+		t.Fatalf("accounts before = %+v, want cooldown class=auth", before.Accounts)
+	}
+
+	// Unknown account refuses with 404.
+	if code, _ := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/nope/reauth/start", "", nil); code != 404 {
+		t.Fatalf("unknown account reauth = %d, want 404", code)
+	}
+
+	// Start re-auth for fake-1.
+	var start struct {
+		DeviceCode      string `json:"device_code"`
+		UserCode        string `json:"user_code"`
+		VerificationURL string `json:"verification_url"`
+	}
+	if code, body := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/fake-1/reauth/start", "", &start); code != 200 {
+		t.Fatalf("reauth start: %d %s", code, body)
+	}
+	opts := <-fake.options
+	if !opts.NoReuse || opts.AccountID != "fake-1" || opts.AuthFile != authFile || opts.Label != "Anchit (Work)" {
+		t.Fatalf("reauth options = %+v", opts)
+	}
+
+	close(fake.release)
+	var poll struct {
+		Status          string `json:"status"`
+		Message         string `json:"message"`
+		Reauthenticated bool   `json:"reauthenticated"`
+		Account         *struct {
+			ID    string `json:"id"`
+			Label string `json:"label"`
+			State string `json:"state"`
+		} `json:"account"`
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if code, _ := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/login/poll",
+			`{"device_code":"`+start.DeviceCode+`"}`, &poll); code == 200 && poll.Status == "complete" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if poll.Status != "complete" || !poll.Reauthenticated || poll.Message != "account re-authenticated" {
+		t.Fatalf("poll = %+v", poll)
+	}
+	if poll.Account == nil || poll.Account.ID != "fake-1" || poll.Account.Label != "Anchit (Work)" || poll.Account.State != "active" {
+		t.Fatalf("poll account = %+v, want preserved label and active state", poll.Account)
+	}
+	if got := fake.invalidatedPaths(); len(got) != 1 || got[0] != authFile {
+		t.Errorf("invalidated = %v, want [%s]", got, authFile)
+	}
+	if st := p.Statuses(); len(st) != 1 || st[0].State != pool.StateActive {
+		t.Errorf("pool status after reauth = %+v, want active", st)
+	}
+	disk, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(disk.Accounts) != 1 || disk.Accounts[0].Label != "Anchit (Work)" {
+		t.Errorf("config accounts after reauth = %+v", disk.Accounts)
+	}
+}
+
+func TestAdminAccountReauthPausedStaysPausedAndRejectsMismatch(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	authFile := filepath.Join(dataDir, "fake-1.json")
+	if err := os.WriteFile(authFile, []byte(`{"token":"old"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	cfg := config.Default()
+	cfg.Server.Bind = "127.0.0.1:0"
+	cfg.DataDir = dataDir
+	cfg.Accounts = []config.Account{{
+		ID:       "fake-1",
+		Provider: "fake",
+		Label:    "Paused One",
+		AuthFile: authFile,
+		Enabled:  &disabled,
+	}}
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mgr, _ := config.NewManager(cfgPath, nil)
+
+	// 1. Mismatch: signed in as another account -> expired with error, never invalidates.
+	fake := &fakeLoginProvider{
+		release: make(chan struct{}),
+		options: make(chan provider.LoginOptions, 4),
+		result:  &provider.LoginResult{Provider: "fake", ID: "fake-wrong", AuthFile: filepath.Join(dataDir, "fake-wrong.json")},
+	}
+	p := pool.New(mgr, map[string]provider.Provider{"fake": fake}, nil)
+	s := server.New(server.Options{
+		Config:    mgr,
+		Pool:      p,
+		Providers: map[string]provider.Provider{"fake": fake},
+	})
+	hs := newHTTPServer(t, s)
+
+	var start struct {
+		DeviceCode string `json:"device_code"`
+	}
+	if code, body := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/fake-1/reauth/start", "", &start); code != 200 {
+		t.Fatalf("mismatch start: %d %s", code, body)
+	}
+	<-fake.options
+	close(fake.release)
+
+	var poll struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+		Error   string `json:"error"`
+		Account *struct {
+			State string `json:"state"`
+		} `json:"account"`
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if code, _ := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/login/poll",
+			`{"device_code":"`+start.DeviceCode+`"}`, &poll); code == 200 && poll.Status != "pending" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if poll.Status != "expired" || !strings.Contains(poll.Error, "different account") {
+		t.Fatalf("mismatch poll = %+v, want expired with mismatch error", poll)
+	}
+	if len(fake.invalidatedPaths()) != 0 {
+		t.Errorf("mismatched reauth invalidated cache: %v", fake.invalidatedPaths())
+	}
+
+	// 2. Matching sign-in on a hand-paused account keeps it paused honestly.
+	fake.release = make(chan struct{})
+	fake.result = &provider.LoginResult{Provider: "fake", ID: "fake-1", AuthFile: authFile}
+	if code, body := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/fake-1/reauth/start", "", &start); code != 200 {
+		t.Fatalf("paused start: %d %s", code, body)
+	}
+	<-fake.options
+	close(fake.release)
+	poll = struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+		Error   string `json:"error"`
+		Account *struct {
+			State string `json:"state"`
+		} `json:"account"`
+	}{}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if code, _ := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/login/poll",
+			`{"device_code":"`+start.DeviceCode+`"}`, &poll); code == 200 && poll.Status == "complete" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if poll.Status != "complete" || poll.Account == nil || poll.Account.State != "paused" {
+		t.Fatalf("paused reauth poll = %+v, want state=paused", poll)
+	}
+}
+
+// TestAdminReauthEndToEndCodexCacheRecovery reproduces the live stale-codex
+// bug end to end: a cached dead token fails 401 and benches the account; both
+// an in-panel re-auth and an out-of-process auth file rewrite drop the cache,
+// clear the cooldown and restore 200 responses with no process restart.
+func TestAdminReauthEndToEndCodexCacheRecovery(t *testing.T) {
+	var mu sync.Mutex
+	activeToken := "tok-fresh-1"
+	issuedToken := "tok-fresh-1"
+
+	craftJWT := func(email, acctID string) string {
+		hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
+		payload, _ := json.Marshal(map[string]any{
+			"email": email,
+			"https://api.openai.com/auth": map[string]any{
+				"chatgpt_account_id": acctID,
+				"chatgpt_plan_type":  "plus",
+			},
+		})
+		return hdr + "." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/accounts/deviceauth/usercode", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"device_auth_id":"dev_1","user_code":"REAU-1234","interval":1}`)
+	})
+	mux.HandleFunc("POST /api/accounts/deviceauth/token", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"authorization_code":"code_1","code_verifier":"ver_1"}`)
+	})
+	mux.HandleFunc("POST /oauth/token", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		tok := issuedToken
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  tok,
+			"refresh_token": "ref-new",
+			"id_token":      craftJWT("anchit@example.com", "acct_anchit"),
+			"token_type":    "bearer",
+			"expires_in":    3600,
+		})
+	})
+	mux.HandleFunc("POST /responses", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		want := "Bearer " + activeToken
+		mu.Unlock()
+		if r.Header.Get("Authorization") != want {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"message":"invalid token"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fixture, err := os.ReadFile(sseFixture)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(fixture)
+	})
+	upstream := httptest.NewServer(mux)
+	t.Cleanup(upstream.Close)
+
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	authFile := filepath.Join(dataDir, "codex-anchit.json")
+	if err := codex.SaveToken(authFile, &codex.Token{
+		AccessToken:  "tok-dead",
+		RefreshToken: "ref-dead",
+		AccountID:    "acct_anchit",
+		Email:        "anchit@example.com",
+		PlanType:     "plus",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	cfg := config.Default()
+	cfg.Server.Bind = "127.0.0.1:0"
+	cfg.DataDir = dataDir
+	cfg.Providers.Codex.Enabled = &enabled
+	cfg.Providers.Codex.BaseURL = upstream.URL
+	cfg.Providers.Codex.AuthBaseURL = upstream.URL
+	cfg.Accounts = []config.Account{{
+		ID:       "codex-anchit",
+		Provider: "codex",
+		Label:    "Anchit",
+		AuthFile: authFile,
+	}}
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := config.NewManager(cfgPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := codex.New(cfg.Providers.Codex, dataDir)
+	providers := map[string]provider.Provider{"codex": client}
+	p := pool.New(mgr, providers, nil)
+	s := server.New(server.Options{
+		Config:    mgr,
+		Pool:      p,
+		Providers: providers,
+		Version:   "test-1",
+	})
+	hs := newHTTPServer(t, s)
+
+	callChat := func() int {
+		resp, err := http.Post(hs.URL+"/v1/chat/completions", "application/json",
+			strings.NewReader(`{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.ReadAll(resp.Body)
+		return resp.StatusCode
+	}
+
+	// 1. Dead token caches in codex.Client, fails 401, benches account class=auth.
+	if code := callChat(); code != http.StatusUnauthorized {
+		t.Fatalf("dead token status = %d, want 401", code)
+	}
+	if st := p.Statuses(); len(st) != 1 || st[0].State != pool.StateCooldown || st[0].CooldownClass != "auth" {
+		t.Fatalf("status after 401 = %+v, want cooldown class=auth", st)
+	}
+
+	// 2. Re-auth through admin API refreshes token, invalidates cache, clears cooldown.
+	var start struct {
+		DeviceCode string `json:"device_code"`
+	}
+	if code, body := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/codex-anchit/reauth/start", "", &start); code != 200 {
+		t.Fatalf("reauth start: %d %s", code, body)
+	}
+	var poll struct {
+		Status          string `json:"status"`
+		Reauthenticated bool   `json:"reauthenticated"`
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if code, _ := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/login/poll",
+			`{"device_code":"`+start.DeviceCode+`"}`, &poll); code == 200 && poll.Status == "complete" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if poll.Status != "complete" || !poll.Reauthenticated {
+		t.Fatalf("reauth poll = %+v", poll)
+	}
+	if code := callChat(); code != http.StatusOK {
+		t.Fatalf("chat after in-panel reauth = %d, want 200", code)
+	}
+
+	// 3. Out-of-process `hangar login` path: revoke tok-fresh-1, bench again,
+	// rewrite the auth file on disk directly without touching any admin route.
+	mu.Lock()
+	activeToken = "tok-fresh-2"
+	mu.Unlock()
+	if code := callChat(); code != http.StatusUnauthorized {
+		t.Fatalf("revoked token status = %d, want 401", code)
+	}
+	if st := p.Statuses(); len(st) != 1 || st[0].State != pool.StateCooldown {
+		t.Fatalf("status after second 401 = %+v, want cooldown", st)
+	}
+	if err := codex.SaveToken(authFile, &codex.Token{
+		AccessToken:  "tok-fresh-2",
+		RefreshToken: "ref-new-2",
+		AccountID:    "acct_anchit",
+		Email:        "anchit@example.com",
+		PlanType:     "plus",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code := callChat(); code != http.StatusOK {
+		t.Fatalf("chat after out-of-process auth file rewrite = %d, want 200", code)
 	}
 }

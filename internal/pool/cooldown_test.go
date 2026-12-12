@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -420,5 +421,76 @@ func TestNoFailoverEventOnSameAccountHold(t *testing.T) {
 	}
 	if got := strings.Count(logs.String(), "msg="+accountWarmEvent); got != 1 {
 		t.Fatalf("hold success warm events = %d, want 1", got)
+	}
+}
+
+func TestAuthCooldownReportsClassAndClearsWhenAuthFileRewritten(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(cooldownEpoch)
+	logs := captureLogs(f)
+
+	f.pool.Report("a", &provider.StatusError{Code: http.StatusUnauthorized, Body: `{"error":"expired"}`})
+	f.pool.Report("b", windowErr(cooldownEpoch.Add(time.Hour)))
+
+	statuses := map[string]AccountStatus{}
+	for _, st := range f.pool.Statuses() {
+		statuses[st.ID] = st
+	}
+	if statuses["a"].State != StateCooldown || statuses["a"].CooldownClass != "auth" {
+		t.Fatalf("a status = %+v, want cooldown class=auth", statuses["a"])
+	}
+	if statuses["b"].State != StateCooldown || statuses["b"].CooldownClass != "quota" {
+		t.Fatalf("b status = %+v, want cooldown class=quota", statuses["b"])
+	}
+
+	// Simulate out-of-process `hangar login` rewriting both files atomically:
+	// the auth bench on "a" must clear immediately; the quota bench on "b" stays.
+	if err := provider.WriteAuthFile(statuses["a"].AuthFile, []byte(`{"access_token":"fresh-a"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.WriteAuthFile(statuses["b"].AuthFile, []byte(`{"access_token":"fresh-b"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	pick, err := f.pool.Pick("m", "", nil)
+	if err != nil || pick.Account.ID != "a" {
+		t.Fatalf("pick after auth file rewrite = %+v, err=%v; want a", pick, err)
+	}
+	after := map[string]AccountStatus{}
+	for _, st := range f.pool.Statuses() {
+		after[st.ID] = st
+	}
+	if after["a"].State != StateActive {
+		t.Fatalf("a after rewrite = %+v, want active", after["a"])
+	}
+	if after["b"].State != StateCooldown || after["b"].CooldownClass != "quota" {
+		t.Fatalf("b after rewrite = %+v, want quota cooldown preserved", after["b"])
+	}
+	if !strings.Contains(logs.String(), "msg="+accountWarmEvent) || !strings.Contains(logs.String(), "outcome=cleared") {
+		t.Fatalf("expected cleared warm event in logs:\n%s", logs.String())
+	}
+}
+
+func TestMissingAuthFileRecoversWhenRestoredOnDisk(t *testing.T) {
+	var missingPath string
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Accounts = cfg.Accounts[:1]
+		missingPath = cfg.Accounts[0].AuthFile
+	})
+	if err := os.Remove(missingPath); err != nil {
+		t.Fatal(err)
+	}
+
+	st := f.pool.Statuses()
+	if len(st) != 1 || st[0].State != StateError || !strings.Contains(st[0].Reason, "auth file missing") {
+		t.Fatalf("before restore = %+v, want missing auth file error", st)
+	}
+
+	if err := provider.WriteAuthFile(missingPath, []byte(`{"access_token":"restored"}`)); err != nil {
+		t.Fatal(err)
+	}
+	st = f.pool.Statuses()
+	if len(st) != 1 || st[0].State != StateActive {
+		t.Fatalf("after restore = %+v, want active", st)
 	}
 }

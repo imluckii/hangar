@@ -20,6 +20,9 @@ import (
 
 	"github.com/imluckii/hangar/internal/auth"
 	"github.com/imluckii/hangar/internal/config"
+	"github.com/imluckii/hangar/internal/pool"
+	"github.com/imluckii/hangar/internal/provider"
+	"github.com/imluckii/hangar/internal/provider/zai"
 )
 
 type auditRecorded struct {
@@ -276,5 +279,96 @@ func TestAuditUpdateWithNoChangeIsDropped(t *testing.T) {
 	srv.auditAdminChange(req, auditObjectAccount, auditActionCreate, "a")
 	if got := len(capture.adminChanges()); got != 1 {
 		t.Fatalf("create recorded %d events, want 1", got)
+	}
+}
+
+func TestAdminAuditAccountReauthRecordsRotateWithoutLeakingSecret(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer zk-bad-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"glm-5.3"}]}`)
+	}))
+	defer up.Close()
+
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	authFile := filepath.Join(dataDir, "zai-team.json")
+	if err := zai.SaveAuth(authFile, zai.NewAuth("zk-initial", "Team")); err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	cfg := config.Default()
+	cfg.Server.Bind = "127.0.0.1:0"
+	cfg.DataDir = dataDir
+	cfg.Providers.Zai.Enabled = &enabled
+	cfg.Providers.Zai.BaseURL = up.URL
+	cfg.Accounts = []config.Account{{
+		ID:       "zai-team",
+		Provider: "zai",
+		Label:    "Team",
+		AuthFile: authFile,
+	}}
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	capture := &auditCapture{}
+	logger := slog.New(capture)
+	mgr, err := config.NewManager(cfgPath, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provs := map[string]provider.Provider{"zai": zai.New(cfg.Providers.Zai, dataDir)}
+	p := pool.New(mgr, provs, logger)
+	p.Report("zai-team", &provider.StatusError{Code: http.StatusUnauthorized, Body: `{"error":"bad key"}`})
+	srv := New(Options{Config: mgr, Pool: p, Providers: provs, Logger: logger})
+	srv.quotaReports["zai-team"] = &quotaReport{
+		AccountID: "zai-team",
+		Provider:  "zai",
+		Stale:     true,
+		Err:       "usage check failed (upstream status 401)",
+	}
+
+	// Failed re-auth must emit no audit event.
+	if code, _ := auditCall(t, srv, "POST", "/api/admin/accounts/zai-team/reauth/key", `{"key":"zk-bad-secret"}`); code != 400 {
+		t.Fatalf("bad key reauth = %d, want 400", code)
+	}
+	if got := len(capture.adminChanges()); got != 0 {
+		t.Fatalf("failed reauth recorded %d audit events, want 0", got)
+	}
+	if rep := srv.quotaReportFor("zai-team"); rep == nil || !rep.Stale {
+		t.Fatalf("failed reauth cleared stale quota report: %+v", rep)
+	}
+
+	// Successful re-auth clears the cooldown, resets the stale quota report,
+	// and audits object=account action=rotate.
+	const secret = "zk-super-secret-rotated"
+	if code, body := auditCall(t, srv, "POST", "/api/admin/accounts/zai-team/reauth/key", `{"key":"`+secret+`"}`); code != 200 {
+		t.Fatalf("reauth key = %d %s", code, body)
+	}
+	if rep := srv.quotaReportFor("zai-team"); rep != nil {
+		t.Fatalf("stale quota report survived reauth: %+v", rep)
+	}
+	events := capture.adminChanges()
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want 1: %+v", len(events), events)
+	}
+	ev := events[0]
+	if ev.attrs["object"] != auditObjectAccount || ev.attrs["action"] != auditActionRotate || ev.attrs["object_id"] != "zai-team" {
+		t.Fatalf("audit event = %+v", ev.attrs)
+	}
+	fields := changedFieldsOf(t, ev)
+	if fmt.Sprint(fields) != "[cooldown credentials]" {
+		t.Fatalf("changed_fields = %v, want [cooldown credentials]", fields)
+	}
+	for k, v := range ev.attrs {
+		if strings.Contains(fmt.Sprint(v), secret) {
+			t.Fatalf("audit attr %s leaked secret", k)
+		}
 	}
 }

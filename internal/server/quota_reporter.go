@@ -242,6 +242,21 @@ func (s *Server) quotaCheckedRecently(id string, now time.Time, interval time.Du
 	return ok && now.Sub(last) < interval
 }
 
+// resetQuotaReport drops a stale quota report and clears the poll throttle for
+// account id after its credentials were refreshed, so stale 401 errors vanish
+// immediately and the next poll runs without waiting out the cache interval.
+func (s *Server) resetQuotaReport(id string) {
+	if id == "" {
+		return
+	}
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	delete(s.quotaAttempts, id)
+	if r := s.quotaReports[id]; r != nil && r.Stale {
+		delete(s.quotaReports, id)
+	}
+}
+
 func (s *Server) quotaReportFor(id string) *quotaReport {
 	s.quotaMu.Lock()
 	defer s.quotaMu.Unlock()

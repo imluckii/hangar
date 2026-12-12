@@ -94,11 +94,13 @@ type Pool struct {
 
 // bench is one account sitting out after a quota/auth error.
 type bench struct {
-	until  time.Time
-	class  provider.ErrorClass
-	reason string
-	since  time.Time // when this bench was first entered
-	token  uint64    // 0 for real benches, hold token for coordination benches
+	until    time.Time
+	class    provider.ErrorClass
+	reason   string
+	since    time.Time   // when this bench was first entered
+	token    uint64      // 0 for real benches, hold token for coordination benches
+	authFile string      // resolved auth file path when class == ClassAuth
+	authInfo os.FileInfo // file stat captured when an auth bench started
 }
 
 type affinityBinding struct {
@@ -142,13 +144,23 @@ type registryEntry struct {
 }
 
 type registry struct {
-	cfg     *config.Config
-	entries []registryEntry
+	cfg            *config.Config
+	entries        []registryEntry
+	hasMissingAuth bool
+}
+
+// InvalidateRegistry drops the cached account registry so the next pick or
+// status read re-stats auth files on disk (e.g. after re-authentication).
+func (p *Pool) InvalidateRegistry() {
+	p.regMu.Lock()
+	p.reg = nil
+	p.regMu.Unlock()
 }
 
 // registry loads the accounts of one config snapshot, resolving each
 // auth file against the data dir and recording problems. Result is cached
-// per snapshot (pointer compare) so per-request routing does not stat.
+// per snapshot (pointer compare) so per-request routing does not stat unless
+// an account had a missing auth file that may have been restored on disk.
 func (p *Pool) registry(cfg *config.Config) *registry {
 	// The whole resolve-and-store runs under regMu: a check-then-build-then-
 	// store outside the lock let two requests race (both built, last store
@@ -156,11 +168,12 @@ func (p *Pool) registry(cfg *config.Config) *registry {
 	// cheap and once per snapshot, so serializing it is the simple fix.
 	p.regMu.Lock()
 	defer p.regMu.Unlock()
-	if p.reg != nil && p.reg.cfg == cfg {
+	if p.reg != nil && p.reg.cfg == cfg && !p.reg.hasMissingAuth {
 		return p.reg
 	}
 
 	entries := make([]registryEntry, 0, len(cfg.Accounts))
+	hasMissingAuth := false
 	for _, a := range cfg.Accounts {
 		e := registryEntry{
 			enabled: a.IsEnabled(),
@@ -178,6 +191,7 @@ func (p *Pool) registry(cfg *config.Config) *registry {
 			e.account.AuthFile = resolved
 			if _, err := os.Stat(resolved); err != nil {
 				e.problem = fmt.Sprintf("auth file missing: %s", resolved)
+				hasMissingAuth = true
 			}
 		}
 		e.order = accountOrder(e.account)
@@ -211,7 +225,7 @@ func (p *Pool) registry(cfg *config.Config) *registry {
 		return strings.Compare(a.account.ID, b.account.ID)
 	})
 
-	reg := &registry{cfg: cfg, entries: entries}
+	reg := &registry{cfg: cfg, entries: entries, hasMissingAuth: hasMissingAuth}
 	p.reg = reg
 	return reg
 }
@@ -297,6 +311,8 @@ func (p *Pool) pickFromContext(ctx context.Context, cfg *config.Config, reg *reg
 	if len(candidates) == 0 {
 		return Pick{}, ErrNoAccounts
 	}
+
+	p.clearRefreshedAuthCooldowns(ctx, cfg)
 
 	p.mu.Lock()
 	now := p.now()
@@ -881,6 +897,16 @@ func (p *Pool) Report(accountID string, err error) {
 func (p *Pool) benchAccount(ctx context.Context, cfg *config.Config, accountID string, class provider.ErrorClass, err error) {
 	now := p.now()
 	until, reason := cooldownFor(cfg, class, err, now)
+	var authFile string
+	var authInfo os.FileInfo
+	if class == provider.ClassAuth && cfg != nil {
+		if acct, ok := cfg.AccountByID(accountID); ok && acct.AuthFile != "" {
+			authFile = resolveAuthFile(cfg.DataDir, acct.AuthFile)
+			if info, statErr := os.Stat(authFile); statErr == nil {
+				authInfo = info
+			}
+		}
+	}
 	p.mu.Lock()
 	prior, exists := p.cooldown[accountID]
 	since := now
@@ -888,11 +914,81 @@ func (p *Pool) benchAccount(ctx context.Context, cfg *config.Config, accountID s
 		since = prior.since
 		if now.Before(prior.until) && !until.After(prior.until) {
 			until, reason, class = prior.until, prior.reason, prior.class
+			authFile, authInfo = prior.authFile, prior.authInfo
 		}
 	}
-	p.cooldown[accountID] = bench{until: until, class: class, reason: reason, since: since}
+	p.cooldown[accountID] = bench{
+		until:    until,
+		class:    class,
+		reason:   reason,
+		since:    since,
+		authFile: authFile,
+		authInfo: authInfo,
+	}
 	p.mu.Unlock()
 	p.logCooling(ctx, cfg, accountID, class, until.Sub(now), exists)
+}
+
+// clearRefreshedAuthCooldowns drops any live ClassAuth bench whose underlying
+// auth file has changed on disk since the bench began (e.g. an out-of-process
+// `hangar login`). When no account is sitting out an auth failure this returns
+// without touching the filesystem.
+func (p *Pool) clearRefreshedAuthCooldowns(ctx context.Context, cfg *config.Config) {
+	type probe struct {
+		id       string
+		since    time.Time
+		authFile string
+		authInfo os.FileInfo
+	}
+	now := p.now()
+	p.mu.Lock()
+	var probes []probe
+	for id, b := range p.cooldown {
+		if b.class == provider.ClassAuth && b.authFile != "" && now.Before(b.until) {
+			probes = append(probes, probe{id: id, since: b.since, authFile: b.authFile, authInfo: b.authInfo})
+		}
+	}
+	p.mu.Unlock()
+	if len(probes) == 0 {
+		return
+	}
+
+	var refreshed []probe
+	for _, pr := range probes {
+		cur, err := os.Stat(pr.authFile)
+		if err != nil {
+			continue
+		}
+		changed := pr.authInfo == nil ||
+			!os.SameFile(pr.authInfo, cur) ||
+			cur.Size() != pr.authInfo.Size() ||
+			!cur.ModTime().Equal(pr.authInfo.ModTime())
+		if changed {
+			refreshed = append(refreshed, pr)
+		}
+	}
+	if len(refreshed) == 0 {
+		return
+	}
+
+	now = p.now()
+	p.mu.Lock()
+	var warmed []warmRecord
+	for _, pr := range refreshed {
+		b, ok := p.cooldown[pr.id]
+		if !ok || b.class != provider.ClassAuth || b.authFile != pr.authFile || !b.since.Equal(pr.since) {
+			continue
+		}
+		delete(p.cooldown, pr.id)
+		warmed = append(warmed, warmRecord{
+			accountID: pr.id,
+			class:     b.class,
+			cooledFor: now.Sub(b.since),
+			outcome:   "cleared",
+		})
+	}
+	p.mu.Unlock()
+	p.logWarm(ctx, cfg, warmed)
 }
 
 // cooldownFor computes the bench instant and its bounded operator reason.
@@ -1054,6 +1150,7 @@ type AccountStatus struct {
 	AuthFile      string    `json:"auth_file"`
 	State         string    `json:"state"`
 	Reason        string    `json:"reason,omitempty"`
+	CooldownClass string    `json:"cooldown_class,omitempty"`
 	CooldownUntil time.Time `json:"cooldown_until,omitempty"`
 }
 
@@ -1061,6 +1158,7 @@ type AccountStatus struct {
 func (p *Pool) Statuses() []AccountStatus {
 	cfg := p.mgr.Current()
 	reg := p.registry(cfg)
+	p.clearRefreshedAuthCooldowns(context.Background(), cfg)
 
 	p.mu.Lock()
 	now := p.now()
@@ -1092,6 +1190,7 @@ func (p *Pool) Statuses() []AccountStatus {
 			if b, cooling := cooldown[e.account.ID]; cooling && now.Before(b.until) {
 				st.State = StateCooldown
 				st.Reason = b.reason
+				st.CooldownClass = b.class.String()
 				st.CooldownUntil = b.until
 			}
 		}

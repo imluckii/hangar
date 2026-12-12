@@ -40,6 +40,8 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/admin/forecast", wrap(s.handleAdminForecast))
 	mux.Handle("POST /api/admin/accounts/{id}/pause", wrap(s.handleAdminAccountPause))
 	mux.Handle("POST /api/admin/accounts/{id}/resume", wrap(s.handleAdminAccountResume))
+	mux.Handle("POST /api/admin/accounts/{id}/reauth/start", wrap(s.handleAdminAccountReauthStart))
+	mux.Handle("POST /api/admin/accounts/{id}/reauth/key", wrap(s.handleAdminAccountReauthKey))
 	mux.Handle("PATCH /api/admin/accounts/{id}", wrap(s.handleAdminAccountPatch))
 	mux.Handle("DELETE /api/admin/accounts/{id}", wrap(s.handleAdminAccountRemove))
 	mux.Handle("POST /api/admin/accounts/login/start", wrap(s.handleAdminLoginStart))

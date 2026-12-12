@@ -138,6 +138,16 @@ func (s *Server) auditLoginComplete(actor, requestID, accountID string) {
 	s.auditRecord(actor, requestID, auditObjectAccount, auditActionCreate, accountID, nil)
 }
 
+// auditLoginReauth records refreshed credentials on an existing account.
+// changed names only approved metadata fields ("credentials", optionally
+// "auth_file" or "cooldown"), never secret values.
+func (s *Server) auditLoginReauth(actor, requestID, accountID string, changed ...string) {
+	if len(changed) == 0 {
+		changed = []string{"credentials"}
+	}
+	s.auditRecord(actor, requestID, auditObjectAccount, auditActionRotate, accountID, changed)
+}
+
 // normalizeAuditFields sorts, deduplicates and caps the approved field names.
 func normalizeAuditFields(in []string) []string {
 	seen := make(map[string]bool, len(in))

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -552,21 +553,25 @@ const (
 )
 
 type loginSession struct {
-	mu        sync.Mutex
-	id        string
-	cancel    context.CancelFunc
-	userCode  string
-	verifyURL string
-	progress  string
-	ready     chan struct{}
+	mu              sync.Mutex
+	id              string
+	targetID        string
+	cancel          context.CancelFunc
+	userCode        string
+	verifyURL       string
+	progress        string
+	ready           chan struct{}
 	// finished is closed when the provider's Login goroutine returns
 	// (success, failure or panic), so waiters wake on a pre-code failure
 	// instead of sitting out the prompt timeout.
-	finished chan struct{}
-	done     bool
-	result   *provider.LoginResult
-	err      error
-	expires  time.Time
+	finished        chan struct{}
+	done            bool
+	result          *provider.LoginResult
+	reauthenticated bool
+	accountLabel    string
+	accountState    string
+	err             error
+	expires         time.Time
 }
 
 // loginUI adapts a provider's LoginUI callbacks into the wizard state.
@@ -591,7 +596,155 @@ func (u *loginUI) Progress(msg string) {
 	u.s.mu.Unlock()
 }
 
-func (s *Server) startLogin(provName, label, actor, requestID string) (*loginSession, error) {
+// resolveAccountAuthFileForWrite picks the path a re-authentication should
+// write to: an existing resolved file on disk is overwritten in place; a
+// missing relative path lands under DataDir so pool.resolveAuthFile always
+// finds it afterward.
+func (s *Server) resolveAccountAuthFileForWrite(a config.Account) string {
+	if filepath.IsAbs(a.AuthFile) {
+		return a.AuthFile
+	}
+	resolved := s.accountAuthFile(a)
+	if _, err := os.Stat(resolved); err == nil {
+		return resolved
+	}
+	if dataDir := s.cfg.Current().DataDir; dataDir != "" {
+		return filepath.Join(dataDir, filepath.Base(a.AuthFile))
+	}
+	return resolved
+}
+
+// finishAccountAuth completes an account login or re-authentication: registers
+// a new account in config.yaml (or updates an existing account's auth file
+// path only when needed), drops provider credential/catalog caches, clears any
+// pool cooldown bench, resets stale quota errors, and writes the admin_change
+// audit event.
+func (s *Server) finishAccountAuth(actor, requestID, targetID string, res *provider.LoginResult) (reauthenticated bool, label, state string, err error) {
+	if targetID != "" && res.ID != targetID {
+		return false, "", "", fmt.Errorf("signed in with a different account than the one being re-authenticated; switch accounts in your browser and try again")
+	}
+
+	var (
+		added            bool
+		authFileChanged  bool
+		existingAuthFile string
+		finalLabel       = res.Label
+	)
+	needsConfigEdit := true
+	if existing, exists := s.cfg.Current().AccountByID(res.ID); exists {
+		reauthenticated = true
+		existingAuthFile = s.accountAuthFile(existing)
+		finalLabel = existing.Label
+		if finalLabel == "" {
+			finalLabel = res.Label
+		}
+		needsConfigEdit = authFileNeedsUpdate(existingAuthFile, res.AuthFile)
+	} else if targetID != "" {
+		return false, "", "", fmt.Errorf("account %q no longer exists", targetID)
+	}
+
+	if needsConfigEdit {
+		errTargetMissing := errors.New("account no longer exists")
+		if _, cerr := s.cfg.EditChecked(func(c *config.Config) error {
+			for i := range c.Accounts {
+				if c.Accounts[i].ID != res.ID {
+					continue
+				}
+				reauthenticated = true
+				existingAuthFile = s.accountAuthFile(c.Accounts[i])
+				finalLabel = c.Accounts[i].Label
+				if finalLabel == "" {
+					finalLabel = res.Label
+				}
+				if authFileNeedsUpdate(existingAuthFile, res.AuthFile) {
+					c.Accounts[i].AuthFile = res.AuthFile
+					authFileChanged = true
+				}
+				return nil
+			}
+			if targetID != "" {
+				return errTargetMissing
+			}
+			c.Accounts = append(c.Accounts, config.Account{
+				ID:       res.ID,
+				Provider: res.Provider,
+				Label:    res.Label,
+				AuthFile: res.AuthFile,
+			})
+			added = true
+			return nil
+		}); cerr != nil {
+			if errors.Is(cerr, errTargetMissing) {
+				return false, "", "", fmt.Errorf("account %q no longer exists", targetID)
+			}
+			return false, "", "", cerr
+		}
+	}
+
+	if prov, ok := s.providers[res.Provider]; ok {
+		if inv, ok := prov.(provider.CredentialInvalidator); ok {
+			if res.AuthFile != "" {
+				inv.InvalidateCredentials(res.AuthFile)
+			}
+			if existingAuthFile != "" && existingAuthFile != res.AuthFile {
+				inv.InvalidateCredentials(existingAuthFile)
+			}
+		}
+	}
+
+	clearedCooldown := false
+	if s.pool != nil {
+		s.pool.InvalidateRegistry()
+		clearedCooldown = s.pool.ClearCooldown(res.ID)
+	}
+	s.resetQuotaReport(res.ID)
+
+	switch {
+	case added:
+		s.auditLoginComplete(actor, requestID, res.ID)
+	case reauthenticated:
+		changed := []string{"credentials"}
+		if authFileChanged {
+			changed = append(changed, "auth_file")
+		}
+		if clearedCooldown {
+			changed = append(changed, "cooldown")
+		}
+		s.auditLoginReauth(actor, requestID, res.ID, changed...)
+	}
+
+	state = pool.StateActive
+	if s.pool != nil {
+		for _, st := range s.pool.Statuses() {
+			if st.ID == res.ID {
+				state = st.State
+				break
+			}
+		}
+	}
+	return reauthenticated, finalLabel, state, nil
+}
+
+// authFileNeedsUpdate reports whether config.yaml should update an existing
+// account's AuthFile after a login wrote credentials to writtenPath. When the
+// configured file already resolves to writtenPath or exists on disk, no config
+// rewrite is needed.
+func authFileNeedsUpdate(existingResolved, writtenPath string) bool {
+	if writtenPath == "" || existingResolved == writtenPath {
+		return false
+	}
+	absExisting, err1 := filepath.Abs(existingResolved)
+	absWritten, err2 := filepath.Abs(writtenPath)
+	if err1 == nil && err2 == nil && absExisting == absWritten {
+		return false
+	}
+	if _, err := os.Stat(existingResolved); err == nil {
+		return false
+	}
+	return true
+}
+
+func (s *Server) startLogin(provName, label, targetID, targetAuthFile, actor, requestID string) (*loginSession, error) {
 	prov, ok := s.providers[provName]
 	if !ok {
 		return nil, fmt.Errorf("unknown provider %q", provName)
@@ -603,6 +756,7 @@ func (s *Server) startLogin(provName, label, actor, requestID string) (*loginSes
 	ctx, cancel := context.WithCancel(context.Background())
 	sess := &loginSession{
 		id:       hex.EncodeToString(idBuf[:]),
+		targetID: targetID,
 		cancel:   cancel,
 		ready:    make(chan struct{}),
 		finished: make(chan struct{}),
@@ -619,50 +773,68 @@ func (s *Server) startLogin(provName, label, actor, requestID string) (*loginSes
 				sess.mu.Unlock()
 			}
 		}()
-		// NoReuse: the wizard adds an account, so a store that already
-		// holds a credential (grok shares the CLI's auth.json) must start
-		// its device flow, not return the old login as if it were new.
-		res, err := prov.Login(ctx, ui, provider.LoginOptions{Label: label, NoReuse: true})
+		// NoReuse: the wizard always runs a real interactive flow instead of
+		// returning an existing credential as if it were fresh.
+		res, err := prov.Login(ctx, ui, provider.LoginOptions{
+			Label:     label,
+			NoReuse:   true,
+			AccountID: targetID,
+			AuthFile:  targetAuthFile,
+		})
+		var (
+			reauthed   bool
+			finalLabel string
+			finalState string
+		)
 		if err == nil {
-			// Register in config.yaml (same as `hangar login`) BEFORE the
-			// session reads as complete, so a completed wizard always means
-			// a registered account. A running server picks it up via hot
-			// reload.
-			registered := false
-			if _, cerr := s.cfg.Edit(func(c *config.Config) {
-				if _, exists := c.AccountByID(res.ID); exists {
-					return // re-login refreshes the auth file only
-				}
-				c.Accounts = append(c.Accounts, config.Account{
-					ID:       res.ID,
-					Provider: res.Provider,
-					Label:    res.Label,
-					AuthFile: res.AuthFile,
-				})
-				registered = true
-			}); cerr != nil {
-				s.logger.Error("login: register account in config", "error", cerr)
-				err = cerr
-			}
-			if registered {
-				s.auditLoginComplete(actor, requestID, res.ID)
+			var ferr error
+			reauthed, finalLabel, finalState, ferr = s.finishAccountAuth(actor, requestID, targetID, res)
+			if ferr != nil {
+				s.logger.Error("login: finish account auth", "error", ferr)
+				err = ferr
 			}
 		}
 		sess.mu.Lock()
 		sess.result, sess.err = res, err
+		sess.reauthenticated = reauthed
+		sess.accountLabel = finalLabel
+		sess.accountState = finalState
 		sess.done = true
 		sess.mu.Unlock()
 	}()
 	return sess, nil
 }
 
+// handleAdminAccountReauthStart begins a browser/device re-authentication flow
+// targeting one existing account by ID. The provider, label and auth file are
+// resolved from config.yaml so the caller only names the account.
+func (s *Server) handleAdminAccountReauthStart(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "account id is required", "invalid_request_error")
+		return
+	}
+	if s.providers == nil {
+		writeError(w, http.StatusServiceUnavailable, "no providers configured", "server_error")
+		return
+	}
+	acct, ok := s.cfg.Current().AccountByID(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown account %q", id), "invalid_request_error")
+		return
+	}
+	s.beginDeviceLogin(w, r, acct.Provider, acct.Label, acct.ID, s.resolveAccountAuthFileForWrite(acct))
+}
+
 // handleAdminLoginStart kicks off a provider login (device flow / OAuth) and
 // returns the code or URL the human must open. The login itself runs in the
-// background; the panel polls.
+// background; the panel polls. When account_id is given, the login targets
+// that existing account for re-authentication.
 func (s *Server) handleAdminLoginStart(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Provider string `json:"provider"`
-		Label    string `json:"label"`
+		Provider  string `json:"provider"`
+		Label     string `json:"label"`
+		AccountID string `json:"account_id"`
 	}
 	if err := decodeJSON(w, r, io.LimitReader(r.Body, 4<<10), &in); err != nil {
 		return
@@ -672,11 +844,41 @@ func (s *Server) handleAdminLoginStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provName := strings.ToLower(strings.TrimSpace(in.Provider))
+	label := strings.TrimSpace(in.Label)
+	targetID := strings.TrimSpace(in.AccountID)
+	targetAuthFile := ""
+	if targetID != "" {
+		acct, ok := s.cfg.Current().AccountByID(targetID)
+		if !ok {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("unknown account %q", targetID), "invalid_request_error")
+			return
+		}
+		if provName != "" && provName != acct.Provider {
+			writeError(w, http.StatusBadRequest,
+				fmt.Sprintf("account %q belongs to provider %q, not %q", acct.ID, acct.Provider, provName),
+				"invalid_request_error")
+			return
+		}
+		provName = acct.Provider
+		label = acct.Label
+		targetAuthFile = s.resolveAccountAuthFileForWrite(acct)
+	}
+	s.beginDeviceLogin(w, r, provName, label, targetID, targetAuthFile)
+}
+
+func (s *Server) beginDeviceLogin(w http.ResponseWriter, r *http.Request, provName, label, targetID, targetAuthFile string) {
 	if msg := s.providerLoginProblem(provName); msg != "" {
 		writeError(w, http.StatusBadRequest, msg, "invalid_request_error")
 		return
 	}
-	sess, err := s.startLogin(provName, strings.TrimSpace(in.Label),
+	cfg := s.cfg.Current()
+	if cfg.KnownProvider(provName) && s.providerLoginKind(cfg, provName) == "key" {
+		writeError(w, http.StatusBadRequest,
+			fmt.Sprintf("provider %q authenticates with an API key, not a browser sign-in", provName),
+			"invalid_request_error")
+		return
+	}
+	sess, err := s.startLogin(provName, label, targetID, targetAuthFile,
 		s.auditActor(r), requestIDFromContext(r.Context()))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
@@ -731,10 +933,10 @@ func (s *Server) handleAdminLoginStart(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAdminLoginPoll reports wizard progress: pending, complete (with the
-// registered account) or expired. The status spelling stays "complete" (the
-// client's existing contract, covered by tests); "message" and "error" are
-// always present so a client can render the provider's own text instead of a
-// generic toast.
+// registered or refreshed account) or expired. The status spelling stays
+// "complete" (the client's existing contract, covered by tests); "message"
+// and "error" are always present so a client can render the provider's own
+// text instead of a generic toast.
 func (s *Server) handleAdminLoginPoll(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		DeviceCode string `json:"device_code"`
@@ -755,6 +957,7 @@ func (s *Server) handleAdminLoginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	sess.mu.Lock()
 	done, err, res, progress := sess.done, sess.err, sess.result, sess.progress
+	reauthenticated, accountLabel, accountState, targetID := sess.reauthenticated, sess.accountLabel, sess.accountState, sess.targetID
 	sess.mu.Unlock()
 	if time.Now().After(sess.expires) && !done {
 		s.cancelLogin(in.DeviceCode)
@@ -775,28 +978,46 @@ func (s *Server) handleAdminLoginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.cancelLogin(in.DeviceCode)
+		msg := "login did not finish"
+		if targetID != "" {
+			msg = "re-authentication did not finish"
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":  "expired",
-			"message": "login did not finish",
+			"message": msg,
 			"error":   err.Error(),
 		})
 		return
 	}
+	if accountLabel == "" {
+		accountLabel = res.Label
+	}
+	if accountState == "" {
+		accountState = pool.StateActive
+	}
 	account := map[string]any{
 		"id":       res.ID,
 		"provider": res.Provider,
-		"label":    res.Label,
+		"label":    accountLabel,
 		"email":    res.Email,
 		"plan":     res.PlanType,
-		"state":    "active",
+		"state":    accountState,
 	}
 	s.cancelLogin(in.DeviceCode)
-	writeJSON(w, http.StatusOK, map[string]any{
+	msg := "account added"
+	if reauthenticated {
+		msg = "account re-authenticated"
+	}
+	reply := map[string]any{
 		"status":  "complete",
-		"message": "account added",
+		"message": msg,
 		"error":   "",
 		"account": account,
-	})
+	}
+	if reauthenticated {
+		reply["reauthenticated"] = true
+	}
+	writeJSON(w, http.StatusOK, reply)
 }
 
 // handleAdminLoginCancel aborts a running wizard login (dialog closed).
@@ -823,29 +1044,69 @@ func (noopLoginUI) DeviceCode(string, string) error {
 }
 
 // keyLoginProvider is the optional capability only paste-key providers
-// (zai, opencode-go) implement; OAuth providers are type-asserted away.
+// (zai, opencode-go, custom) implement; OAuth providers are type-asserted away.
 type keyLoginProvider interface {
 	LoginWithKey(ctx context.Context, ui provider.LoginUI, apiKey string, opts provider.LoginOptions) (*provider.LoginResult, error)
 }
 
-// handleAdminAccountKey adds an account from a pasted API key (zai,
-// opencode-go): the provider validates the key against its catalog, the
-// account registers in config.yaml (hot reload picks it up), and the reply
-// mirrors the login wizard's completion payload. Synchronous: the key
-// check is one upstream catalog fetch.
-func (s *Server) handleAdminAccountKey(w http.ResponseWriter, r *http.Request) {
+// handleAdminAccountReauthKey validates and replaces the stored API key for
+// one existing key-based account, preserving its ID, label and paused state.
+func (s *Server) handleAdminAccountReauthKey(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "account id is required", "invalid_request_error")
+		return
+	}
 	var in struct {
-		Provider string `json:"provider"`
-		Label    string `json:"label"`
-		Key      string `json:"key"`
+		Key string `json:"key"`
 	}
 	if err := decodeJSON(w, r, io.LimitReader(r.Body, 64<<10), &in); err != nil {
 		return
 	}
-	provName := strings.ToLower(strings.TrimSpace(in.Provider))
-	key := strings.TrimSpace(in.Key)
-	label := strings.TrimSpace(in.Label)
-	if provName == "" || key == "" {
+	s.submitAccountKey(w, r, id, "", "", in.Key)
+}
+
+// handleAdminAccountKey adds (or re-authenticates) an account from a pasted
+// API key (zai, opencode-go, custom): the provider validates the key against
+// its catalog, the account registers in config.yaml (or refreshes in place),
+// and the reply mirrors the login wizard's completion payload. Synchronous:
+// the key check is one upstream catalog fetch.
+func (s *Server) handleAdminAccountKey(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Provider  string `json:"provider"`
+		Label     string `json:"label"`
+		Key       string `json:"key"`
+		AccountID string `json:"account_id"`
+	}
+	if err := decodeJSON(w, r, io.LimitReader(r.Body, 64<<10), &in); err != nil {
+		return
+	}
+	s.submitAccountKey(w, r, strings.TrimSpace(in.AccountID), strings.ToLower(strings.TrimSpace(in.Provider)), strings.TrimSpace(in.Label), in.Key)
+}
+
+func (s *Server) submitAccountKey(w http.ResponseWriter, r *http.Request, targetID, provName, label, rawKey string) {
+	key := strings.TrimSpace(rawKey)
+	targetAuthFile := ""
+	if targetID != "" {
+		acct, ok := s.cfg.Current().AccountByID(targetID)
+		if !ok {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("unknown account %q", targetID), "invalid_request_error")
+			return
+		}
+		if provName != "" && provName != acct.Provider {
+			writeError(w, http.StatusBadRequest,
+				fmt.Sprintf("account %q belongs to provider %q, not %q", acct.ID, acct.Provider, provName),
+				"invalid_request_error")
+			return
+		}
+		provName = acct.Provider
+		label = acct.Label
+		targetAuthFile = s.resolveAccountAuthFileForWrite(acct)
+		if key == "" {
+			writeError(w, http.StatusBadRequest, "key is required", "invalid_request_error")
+			return
+		}
+	} else if provName == "" || key == "" {
 		writeError(w, http.StatusBadRequest, "provider and key are required", "invalid_request_error")
 		return
 	}
@@ -862,6 +1123,13 @@ func (s *Server) handleAdminAccountKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown provider %q", provName), "invalid_request_error")
 		return
 	}
+	cfg := s.cfg.Current()
+	if cfg.KnownProvider(provName) && s.providerLoginKind(cfg, provName) != "key" {
+		writeError(w, http.StatusBadRequest,
+			fmt.Sprintf("provider %q logs in through the browser, not a pasted key", provName),
+			"invalid_request_error")
+		return
+	}
 	keyLogin, ok := prov.(keyLoginProvider)
 	if !ok {
 		writeError(w, http.StatusBadRequest,
@@ -869,44 +1137,42 @@ func (s *Server) handleAdminAccountKey(w http.ResponseWriter, r *http.Request) {
 			"invalid_request_error")
 		return
 	}
-	res, err := keyLogin.LoginWithKey(r.Context(), noopLoginUI{}, key, provider.LoginOptions{Label: label})
+	res, err := keyLogin.LoginWithKey(r.Context(), noopLoginUI{}, key, provider.LoginOptions{
+		Label:     label,
+		AccountID: targetID,
+		AuthFile:  targetAuthFile,
+	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "upstream_error")
 		return
 	}
-	added := false
-	if _, cerr := s.cfg.Edit(func(c *config.Config) {
-		// a re-login refreshes the auth file only, same as the wizard
-		if _, exists := c.AccountByID(res.ID); exists {
-			return
-		}
-		c.Accounts = append(c.Accounts, config.Account{
-			ID:       res.ID,
-			Provider: res.Provider,
-			Label:    res.Label,
-			AuthFile: res.AuthFile,
-		})
-		added = true
-	}); cerr != nil {
-		writeError(w, http.StatusInternalServerError, cerr.Error(), "server_error")
+	reauthenticated, finalLabel, state, err := s.finishAccountAuth(
+		s.auditActor(r), requestIDFromContext(r.Context()), targetID, res)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 		return
 	}
-	if added {
-		s.auditAdminChange(r, auditObjectAccount, auditActionCreate, res.ID)
+	msg := "account added"
+	if reauthenticated {
+		msg = "account re-authenticated"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	reply := map[string]any{
 		"status":  "complete",
-		"message": "account added",
+		"message": msg,
 		"error":   "",
 		"account": map[string]any{
 			"id":       res.ID,
 			"provider": res.Provider,
-			"label":    res.Label,
+			"label":    finalLabel,
 			"email":    res.Email,
 			"plan":     res.PlanType,
-			"state":    "active",
+			"state":    state,
 		},
-	})
+	}
+	if reauthenticated {
+		reply["reauthenticated"] = true
+	}
+	writeJSON(w, http.StatusOK, reply)
 }
 
 func (s *Server) cancelLogin(id string) {
