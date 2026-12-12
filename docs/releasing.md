@@ -123,9 +123,10 @@ Pushing `v*` starts `.github/workflows/release.yml`:
    files, builds both Linux architectures with `make release`, checks the ELF
    machine type, runs `version` natively on amd64 and under QEMU on arm64,
    then copies the payload files and hashes them;
-3. **publish**: downloads the verified bundle, checks that exactly the
-   expected files are present and that the sums verify, then creates the
-   GitHub release with generated notes.
+3. **publish**: checks out the tagged commit's `docs/release-notes/<tag>.md`,
+   downloads the verified bundle, checks that exactly the expected files are
+   present and that the sums verify, then creates the GitHub release with that
+   file as its body.
 
 The release must contain exactly these files:
 
@@ -193,14 +194,14 @@ for a smoke test. Confirm:
 
 ## 7. Release notes
 
-Use GitHub-generated notes and add explicit sections for:
+Write `docs/release-notes/<tag>.md` for every release. The assets job refuses
+to build without it and the publish job uses it verbatim as the release body,
+so nothing auto-generated ships.
 
-- the migration from Tinygrad and any legacy provider block;
-- which providers are opt-in and which credential path is supported versus
-  accepted risk;
-- supported platforms and static architecture;
-- the upgrade/rollback path and the fact that config and data survive
-  uninstall unless purged.
+Keep it short and plain: what Hangar is, what it does, and what changed in
+this tag. Name any migration a reader must do, and say that the built-in
+providers are opt-in and that connecting a subscription account is the
+operator's own decision under the provider's terms.
 
 Do not promise shared subscription access, credential sharing or a use that
 the upstream terms do not permit.

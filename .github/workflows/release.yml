@@ -60,9 +60,11 @@ jobs:
           }
 
       - name: Require every release asset in the tree
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           set -eu
-          for f in install.sh LICENSE NOTICE THIRD-PARTY.md; do
+          for f in install.sh LICENSE NOTICE THIRD-PARTY.md "docs/release-notes/$TAG.md"; do
             if [ ! -s "$f" ]; then
               echo "::error file=$f::release asset $f is missing or empty; publication fails closed"
               exit 1
@@ -156,6 +158,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out the release notes for this tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          path: notes
+          persist-credentials: false
+          sparse-checkout: docs/release-notes
+          sparse-checkout-cone-mode: false
+
       - name: Download the verified bundle
         uses: actions/download-artifact@v4
         with:
@@ -183,12 +194,17 @@ jobs:
           sha256sum -c sha256sums
 
           # --verify-tag fails if the tag vanished; an existing release makes
-          # gh exit non-zero instead of silently replacing assets.
+          # gh exit non-zero instead of silently replacing assets. The notes
+          # are the tagged commit's own file: nothing auto-generated ships.
+          test -s "$GITHUB_WORKSPACE/notes/docs/release-notes/$TAG.md" || {
+            echo "::error::release notes docs/release-notes/$TAG.md are missing; refusing to publish"
+            exit 1
+          }
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "$TAG" \
-            --generate-notes \
+            --notes-file "$GITHUB_WORKSPACE/notes/docs/release-notes/$TAG.md" \
             "hangar_${TAG}_linux_amd64" \
             "hangar_${TAG}_linux_arm64" \
             install.sh \
