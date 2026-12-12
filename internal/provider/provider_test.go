@@ -245,16 +245,16 @@ func TestVerifyReauthIdentity(t *testing.T) {
 		wantErr         bool
 	}{
 		{"not targeted", "", "codex-other", "a@x.dev", "s1", "b@x.dev", "s2", false},
-		{"matching email case insensitive", "codex-a", "codex-a", "Anchit@Example.com", "s1", "anchit@example.com", "s2", false},
-		{"different email rejected", "codex-a", "codex-b", "anchit@example.com", "s1", "lucky@example.com", "s1", true},
+		{"matching email case insensitive", "codex-a", "codex-a", "Dana@Example.com", "s1", "dana@example.com", "s2", false},
+		{"different email rejected", "codex-a", "codex-b", "dana@example.com", "s1", "lee@example.com", "s1", true},
 		{"matching subject when email absent", "codex-a", "codex-a", "", "acct_1", "", "acct_1", false},
 		{"different subject when email absent", "codex-a", "codex-b", "", "acct_1", "", "acct_2", true},
-		{"missing prior file matching slug", "codex-anchit", "codex-anchit", "", "", "anchit@example.com", "acct_1", false},
-		{"missing prior file wrong slug", "codex-anchit", "codex-lucky", "", "", "lucky@example.com", "acct_2", true},
-		{"missing prior file custom non-prefixed id", "work", "codex-anchit", "", "", "anchit@example.com", "acct_1", false},
-		{"hand-named id matches existing email", "main", "codex-anchit", "anchit@example.com", "", "anchit@example.com", "", false},
-		{"hand-named id rejects wrong email", "main", "codex-lucky", "anchit@example.com", "", "lucky@example.com", "", true},
-		{"new login without identity claims allowed", "grok-lucky", "grok", "lucky@example.com", "u1", "", "", false},
+		{"missing prior file matching slug", "codex-dana", "codex-dana", "", "", "dana@example.com", "acct_1", false},
+		{"missing prior file wrong slug", "codex-dana", "codex-lee", "", "", "lee@example.com", "acct_2", true},
+		{"missing prior file custom non-prefixed id", "work", "codex-dana", "", "", "dana@example.com", "acct_1", false},
+		{"hand-named id matches existing email", "main", "codex-dana", "dana@example.com", "", "dana@example.com", "", false},
+		{"hand-named id rejects wrong email", "main", "codex-lee", "dana@example.com", "", "lee@example.com", "", true},
+		{"new login without identity claims allowed", "grok-lee", "grok", "lee@example.com", "u1", "", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

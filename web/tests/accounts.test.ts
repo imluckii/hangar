@@ -21,9 +21,9 @@ const directory: ProviderMeta[] = [
 ];
 
 const base = (over: Partial<Account> = {}): Account => ({
-  id: "codex-anchit",
+  id: "codex-dana",
   provider: "codex",
-  label: "Anchit",
+  label: "Dana",
   state: "active",
   ...over,
 });
@@ -47,7 +47,7 @@ test("isAuthStale detects auth cooldowns, credential errors and 401/403 quota po
     true,
   );
   // Missing auth file error is stale auth, while a pending restart is not.
-  assert.equal(isAuthStale(base({ state: "error", reason: "auth file missing: /data/codex-anchit.json" })), true);
+  assert.equal(isAuthStale(base({ state: "error", reason: "auth file missing: /data/codex-dana.json" })), true);
   assert.equal(
     isAuthStale(base({ id: "pending", provider: "pending", state: "error", reason: "provider not registered", activation: "restart_required" })),
     false,
@@ -59,7 +59,7 @@ test("isAuthStale detects auth cooldowns, credential errors and 401/403 quota po
         state: "paused",
         quota: {
           provider: "codex",
-          account_id: "codex-anchit",
+          account_id: "codex-dana",
           windows: [],
           stale: true,
           connected: false,
@@ -75,7 +75,7 @@ test("isAuthStale detects auth cooldowns, credential errors and 401/403 quota po
       base({
         quota: {
           provider: "codex",
-          account_id: "codex-anchit",
+          account_id: "codex-dana",
           windows: [],
           stale: true,
           connected: false,
@@ -97,9 +97,9 @@ test("canReauthAccount respects provider login mode and activation", () => {
 });
 
 test("staleAuthHint and staleAuthDetail phrase missing vs expired credentials honestly", () => {
-  const missing = base({ state: "error", reason: "auth file missing: /data/codex-anchit.json" });
+  const missing = base({ state: "error", reason: "auth file missing: /data/codex-dana.json" });
   assert.equal(staleAuthHint(missing, "device"), "Credentials missing · re-authenticate");
-  assert.equal(staleAuthDetail(missing, "device"), "auth file missing: /data/codex-anchit.json");
+  assert.equal(staleAuthDetail(missing, "device"), "auth file missing: /data/codex-dana.json");
 
   const expiredKey = base({
     provider: "acme",

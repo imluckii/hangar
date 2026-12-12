@@ -735,7 +735,7 @@ func TestAdminAccountReauthDeviceFlow(t *testing.T) {
 	cfg.Accounts = []config.Account{{
 		ID:       "fake-1",
 		Provider: "fake",
-		Label:    "Anchit (Work)",
+		Label:    "Dana (Work)",
 		AuthFile: authFile,
 	}}
 	cfgPath := filepath.Join(dir, "config.yaml")
@@ -754,7 +754,7 @@ func TestAdminAccountReauthDeviceFlow(t *testing.T) {
 			ID:       "fake-1",
 			Label:    "provider-default",
 			AuthFile: authFile,
-			Email:    "anchit@example.com",
+			Email:    "dana@example.com",
 			PlanType: "plus",
 		},
 	}
@@ -798,7 +798,7 @@ func TestAdminAccountReauthDeviceFlow(t *testing.T) {
 		t.Fatalf("reauth start: %d %s", code, body)
 	}
 	opts := <-fake.options
-	if !opts.NoReuse || opts.AccountID != "fake-1" || opts.AuthFile != authFile || opts.Label != "Anchit (Work)" {
+	if !opts.NoReuse || opts.AccountID != "fake-1" || opts.AuthFile != authFile || opts.Label != "Dana (Work)" {
 		t.Fatalf("reauth options = %+v", opts)
 	}
 
@@ -824,7 +824,7 @@ func TestAdminAccountReauthDeviceFlow(t *testing.T) {
 	if poll.Status != "complete" || !poll.Reauthenticated || poll.Message != "account re-authenticated" {
 		t.Fatalf("poll = %+v", poll)
 	}
-	if poll.Account == nil || poll.Account.ID != "fake-1" || poll.Account.Label != "Anchit (Work)" || poll.Account.State != "active" {
+	if poll.Account == nil || poll.Account.ID != "fake-1" || poll.Account.Label != "Dana (Work)" || poll.Account.State != "active" {
 		t.Fatalf("poll account = %+v, want preserved label and active state", poll.Account)
 	}
 	if got := fake.invalidatedPaths(); len(got) != 1 || got[0] != authFile {
@@ -837,7 +837,7 @@ func TestAdminAccountReauthDeviceFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(disk.Accounts) != 1 || disk.Accounts[0].Label != "Anchit (Work)" {
+	if len(disk.Accounts) != 1 || disk.Accounts[0].Label != "Dana (Work)" {
 		t.Errorf("config accounts after reauth = %+v", disk.Accounts)
 	}
 }
@@ -982,7 +982,7 @@ func TestAdminReauthEndToEndCodexCacheRecovery(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"access_token":  tok,
 			"refresh_token": "ref-new",
-			"id_token":      craftJWT("anchit@example.com", "acct_anchit"),
+			"id_token":      craftJWT("dana@example.com", "acct_dana"),
 			"token_type":    "bearer",
 			"expires_in":    3600,
 		})
@@ -1012,12 +1012,12 @@ func TestAdminReauthEndToEndCodexCacheRecovery(t *testing.T) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	authFile := filepath.Join(dataDir, "codex-anchit.json")
+	authFile := filepath.Join(dataDir, "codex-dana.json")
 	if err := codex.SaveToken(authFile, &codex.Token{
 		AccessToken:  "tok-dead",
 		RefreshToken: "ref-dead",
-		AccountID:    "acct_anchit",
-		Email:        "anchit@example.com",
+		AccountID:    "acct_dana",
+		Email:        "dana@example.com",
 		PlanType:     "plus",
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}); err != nil {
@@ -1031,9 +1031,9 @@ func TestAdminReauthEndToEndCodexCacheRecovery(t *testing.T) {
 	cfg.Providers.Codex.BaseURL = upstream.URL
 	cfg.Providers.Codex.AuthBaseURL = upstream.URL
 	cfg.Accounts = []config.Account{{
-		ID:       "codex-anchit",
+		ID:       "codex-dana",
 		Provider: "codex",
-		Label:    "Anchit",
+		Label:    "Dana",
 		AuthFile: authFile,
 	}}
 	cfgPath := filepath.Join(dir, "config.yaml")
@@ -1078,7 +1078,7 @@ func TestAdminReauthEndToEndCodexCacheRecovery(t *testing.T) {
 	var start struct {
 		DeviceCode string `json:"device_code"`
 	}
-	if code, body := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/codex-anchit/reauth/start", "", &start); code != 200 {
+	if code, body := doJSON(t, http.DefaultClient, "POST", hs.URL+"/api/admin/accounts/codex-dana/reauth/start", "", &start); code != 200 {
 		t.Fatalf("reauth start: %d %s", code, body)
 	}
 	var poll struct {
@@ -1114,8 +1114,8 @@ func TestAdminReauthEndToEndCodexCacheRecovery(t *testing.T) {
 	if err := codex.SaveToken(authFile, &codex.Token{
 		AccessToken:  "tok-fresh-2",
 		RefreshToken: "ref-new-2",
-		AccountID:    "acct_anchit",
-		Email:        "anchit@example.com",
+		AccountID:    "acct_dana",
+		Email:        "dana@example.com",
 		PlanType:     "plus",
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}); err != nil {
