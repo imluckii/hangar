@@ -333,19 +333,36 @@ func (c *Client) credential(ctx context.Context, authFile string, leeway time.Du
 // saveCredential writes a fresh login into the CLI store, creating the file
 // when it does not exist yet.
 func (c *Client) saveCredential(cred *Credential) error {
-	doc, err := readAuthDoc(c.authFile)
+	return c.saveCredentialTo(c.authFile, cred)
+}
+
+func (c *Client) saveCredentialTo(path string, cred *Credential) error {
+	if strings.TrimSpace(path) == "" {
+		path = c.authFile
+	}
+	doc, err := readAuthDoc(path)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return fmt.Errorf("grok: load auth file: %w", err)
 		}
-		doc = &authDoc{path: c.authFile, entries: map[string]json.RawMessage{}}
+		doc = &authDoc{path: path, entries: map[string]json.RawMessage{}}
 	}
 	return doc.writeBack(cred.StoreKey, cred)
 }
 
 // loginResult describes a usable login to the caller that registers it.
 func (c *Client) loginResult(cred *Credential, opts provider.LoginOptions) *provider.LoginResult {
+	return c.loginResultAt(cred, c.authFile, opts)
+}
+
+func (c *Client) loginResultAt(cred *Credential, authFile string, opts provider.LoginOptions) *provider.LoginResult {
 	id := accountID(cred.Email, cred.UserID)
+	if opts.AccountID != "" {
+		id = opts.AccountID
+	}
+	if strings.TrimSpace(authFile) == "" {
+		authFile = c.authFile
+	}
 	label := strings.TrimSpace(opts.Label)
 	if label == "" {
 		label = cred.Email
@@ -357,7 +374,7 @@ func (c *Client) loginResult(cred *Credential, opts provider.LoginOptions) *prov
 		Provider: ProviderName,
 		ID:       id,
 		Label:    label,
-		AuthFile: c.authFile,
+		AuthFile: authFile,
 		Email:    cred.Email,
 		PlanType: ProviderName,
 	}

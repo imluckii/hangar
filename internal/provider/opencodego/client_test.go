@@ -404,3 +404,28 @@ func TestZenModelsJoinCatalogAndRouteToPayPerTokenGate(t *testing.T) {
 		t.Errorf("Go gate body = %q", goSaw)
 	}
 }
+
+func TestLoginWithKeyReauthTargetsExistingAccount(t *testing.T) {
+	gw := newFakeGateway(t, `{"object":"list","data":[{"id":"glm-5.3"}]}`)
+	dir := t.TempDir()
+	authPath := filepath.Join(dir, "opencode-go-primary.json")
+	if err := SaveAuth(authPath, newAuth("oc_sk_old", "Tiny Corp LLM")); err != nil {
+		t.Fatal(err)
+	}
+	c := New(config.OpencodeGoSettings{BaseURL: gw.srv.URL}, dir)
+	res, err := c.LoginWithKey(context.Background(), &stubUI{}, "oc_sk_new", provider.LoginOptions{
+		Label:     "Tiny Corp LLM",
+		AccountID: "opencode-go-primary",
+		AuthFile:  authPath,
+	})
+	if err != nil {
+		t.Fatalf("re-auth: %v", err)
+	}
+	if res.ID != "opencode-go-primary" || res.AuthFile != authPath {
+		t.Fatalf("res = %+v", res)
+	}
+	auth, err := LoadAuth(authPath)
+	if err != nil || auth.APIKey != "oc_sk_new" {
+		t.Fatalf("persisted = %+v, err=%v", auth, err)
+	}
+}

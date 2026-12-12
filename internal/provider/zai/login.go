@@ -42,13 +42,23 @@ func (c *Client) LoginWithKey(ctx context.Context, ui provider.LoginUI, apiKey s
 	if label == "" {
 		label = ProviderName
 	}
-	authFile := filepath.Join(c.dataDir, accountID(label)+".json")
+	id := accountID(label)
+	authFile := filepath.Join(c.dataDir, id+".json")
+	if opts.AccountID != "" {
+		id = opts.AccountID
+		if strings.TrimSpace(opts.AuthFile) != "" {
+			authFile = opts.AuthFile
+		} else {
+			authFile = filepath.Join(c.dataDir, id+".json")
+		}
+	}
 	if err := SaveAuth(authFile, NewAuth(key, label)); err != nil {
 		return nil, fmt.Errorf("zai: persist credentials: %w", err)
 	}
+	c.InvalidateCredentials(authFile)
 	return &provider.LoginResult{
 		Provider: ProviderName,
-		ID:       accountID(label),
+		ID:       id,
 		Label:    label,
 		AuthFile: authFile,
 		PlanType: ProviderName,

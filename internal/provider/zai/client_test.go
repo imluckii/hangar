@@ -100,3 +100,41 @@ func TestCatalogReadsNativeModels(t *testing.T) {
 		t.Fatalf("unexpected catalog: %+v", models)
 	}
 }
+
+type noopUI struct{}
+
+func (noopUI) DeviceCode(string, string) error { return nil }
+func (noopUI) Progress(string)                 {}
+
+func TestLoginWithKeyReauthPreservesTargetAccount(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer zk-rotated" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"glm-5.3"}]}`)
+	}))
+	defer up.Close()
+
+	dir := t.TempDir()
+	authPath := dir + "/zai-orig.json"
+	if err := SaveAuth(authPath, NewAuth("zk-old", "Renamed Label")); err != nil {
+		t.Fatal(err)
+	}
+	c := New(config.ZaiSettings{BaseURL: up.URL}, dir)
+	res, err := c.LoginWithKey(context.Background(), noopUI{}, "zk-rotated", provider.LoginOptions{
+		Label:     "Renamed Label",
+		AccountID: "zai-orig",
+		AuthFile:  authPath,
+	})
+	if err != nil {
+		t.Fatalf("re-auth: %v", err)
+	}
+	if res.ID != "zai-orig" || res.AuthFile != authPath {
+		t.Fatalf("res = %+v, want id=zai-orig authFile=%s", res, authPath)
+	}
+	auth, err := LoadAuth(authPath)
+	if err != nil || auth.APIKey != "zk-rotated" {
+		t.Fatalf("persisted = %+v, err=%v", auth, err)
+	}
+}

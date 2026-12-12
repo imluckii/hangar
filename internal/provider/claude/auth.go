@@ -379,11 +379,36 @@ func (c *Client) Login(ctx context.Context, ui provider.LoginUI, opts provider.L
 	}
 	tok.PlanType = c.probePlan(ctx, tok.AccessToken)
 
-	id := accountSlug(tok.Email, tok.AccountUUID)
+	derivedID := accountSlug(tok.Email, tok.AccountUUID)
+	id := derivedID
 	authFile := filepath.Join(c.dataDir, id+".json")
-	if err := SaveToken(authFile, tok); err != nil {
+	if opts.AccountID != "" {
+		targetFile := opts.AuthFile
+		if targetFile == "" {
+			targetFile = filepath.Join(c.dataDir, opts.AccountID+".json")
+		}
+		var existingEmail, existingSubject string
+		if existing, err := LoadToken(targetFile); err == nil {
+			existingEmail = existing.Email
+			existingSubject = existing.AccountUUID
+		}
+		if err := provider.VerifyReauthIdentity("claude", opts.AccountID, derivedID, existingEmail, existingSubject, tok.Email, tok.AccountUUID); err != nil {
+			return nil, err
+		}
+		id = opts.AccountID
+		authFile = targetFile
+	}
+	digest, err := saveTokenWithDigest(authFile, tok)
+	if err != nil {
 		return nil, fmt.Errorf("claude: persist credentials: %w", err)
 	}
+	s := c.sess(authFile)
+	s.mu.Lock()
+	s.token = tok
+	s.diskDigest = digest
+	s.hasDigest = true
+	s.mu.Unlock()
+	c.authLog.Cleared(provider.AccountIDFromAuthFile(authFile), provider.AuthRefreshFailed, provider.AuthPersistFailed)
 
 	label := opts.Label
 	if label == "" {

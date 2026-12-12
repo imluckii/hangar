@@ -4,8 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
+
+	"github.com/imluckii/hangar/internal/provider"
 )
 
 // Auth is the persisted credential for one zai account.
@@ -16,17 +17,14 @@ type Auth struct {
 	Created string `json:"created"` // RFC3339
 }
 
-// SaveAuth persists the plan key as JSON with 0600 perms.
+// SaveAuth persists the plan key atomically as JSON with 0600 perms.
 func SaveAuth(path string, a *Auth) error {
 	a.Type = ProviderName
 	data, err := json.MarshalIndent(a, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o600)
+	return provider.WriteAuthFile(path, data)
 }
 
 // LoadAuth reads a persisted credential file.

@@ -598,3 +598,168 @@ func statusErrorOf(t *testing.T, err error) *provider.StatusError {
 	}
 	return nil
 }
+
+// TestAccessTokenReloadsOnDiskRewrite proves that rewriting an account's auth
+// file on disk (e.g. out-of-process `hangar login codex` or an atomic save)
+// invalidates the in-memory session cache immediately without a restart.
+func TestAccessTokenReloadsOnDiskRewrite(t *testing.T) {
+	fb := newFakeBackend(t)
+	client, dataDir := newTestClient(t, fb)
+
+	authFile := filepath.Join(dataDir, "codex-pilot.json")
+	if err := SaveToken(authFile, &Token{
+		AccessToken:  "access-dead-001",
+		RefreshToken: "refresh-dead",
+		AccountID:    "acct_123",
+		Email:        "pilot@hangar.dev",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	acct := provider.Account{ID: "codex-pilot", Provider: "codex", AuthFile: authFile}
+
+	tok, _, err := client.AccessToken(context.Background(), acct)
+	if err != nil || tok != "access-dead-001" {
+		t.Fatalf("initial token = %q, err=%v", tok, err)
+	}
+
+	// Simulate an out-of-process `hangar login` rewriting the auth file via
+	// SaveToken with fresh credentials.
+	if err := SaveToken(authFile, &Token{
+		AccessToken:  "access-live-002",
+		RefreshToken: "refresh-live",
+		AccountID:    "acct_123",
+		Email:        "pilot@hangar.dev",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err = client.AccessToken(context.Background(), acct)
+	if err != nil || tok != "access-live-002" {
+		t.Fatalf("reloaded token after SaveToken = %q, err=%v; want access-live-002", tok, err)
+	}
+
+	// Also prove an in-place same-length os.WriteFile within the same clock tick
+	// is detected by content digest.
+	raw, err := os.ReadFile(authFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaced := strings.Replace(string(raw), "access-live-002", "access-live-003", 1)
+	if err := os.WriteFile(authFile, []byte(replaced), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err = client.AccessToken(context.Background(), acct)
+	if err != nil || tok != "access-live-003" {
+		t.Fatalf("reloaded token after in-place write = %q, err=%v; want access-live-003", tok, err)
+	}
+}
+
+// TestAccessTokenKeepsInMemoryRefreshWhenDiskUnchanged verifies that if a
+// refresh succeeds in memory while disk persistence fails (so the file bytes
+// on disk stay unchanged), subsequent calls keep the refreshed in-memory token.
+func TestAccessTokenKeepsInMemoryRefreshWhenDiskUnchanged(t *testing.T) {
+	fb := newFakeBackend(t)
+	client, dataDir := newTestClient(t, fb)
+
+	authFile := filepath.Join(dataDir, "codex-ro.json")
+	if err := SaveToken(authFile, &Token{
+		AccessToken:  "access-old",
+		RefreshToken: "refresh-old",
+		AccountID:    "acct_123",
+		Email:        "pilot@hangar.dev",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	acct := provider.Account{ID: "codex-ro", Provider: "codex", AuthFile: authFile}
+	if _, _, err := client.AccessToken(context.Background(), acct); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an in-memory refresh whose SaveToken failed (diskDigest still
+	// matches the untouched old bytes on disk).
+	s := client.sess(authFile)
+	s.mu.Lock()
+	s.token = &Token{
+		AccessToken:  "access-mem-refreshed",
+		RefreshToken: "refresh-mem",
+		AccountID:    "acct_123",
+		Email:        "pilot@hangar.dev",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}
+	s.mu.Unlock()
+
+	tok, _, err := client.AccessToken(context.Background(), acct)
+	if err != nil || tok != "access-mem-refreshed" {
+		t.Fatalf("token = %q, err=%v; want in-memory refreshed token", tok, err)
+	}
+}
+
+// TestLoginReauthUpdatesSessionAndRejectsWrongAccount proves that targeting an
+// existing account overwrites its auth file and drops the stale cached token,
+// while signing in as a different account refuses before touching the file.
+func TestLoginReauthUpdatesSessionAndRejectsWrongAccount(t *testing.T) {
+	fb := newFakeBackend(t)
+	fb.mu.Lock()
+	fb.deviceApproved = true
+	fb.accessToken = "access-reauthed"
+	fb.refreshToken = "refresh-reauthed"
+	fb.mu.Unlock()
+
+	client, dataDir := newTestClient(t, fb)
+
+	// Target matching account (even with a hand-chosen ID and custom filename).
+	targetFile := filepath.Join(dataDir, "custom-pilot.json")
+	if err := SaveToken(targetFile, &Token{
+		AccessToken:  "access-dead",
+		RefreshToken: "refresh-dead",
+		AccountID:    "acct_123",
+		Email:        "pilot@hangar.dev",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	acct := provider.Account{ID: "pilot-main", Provider: "codex", AuthFile: targetFile}
+	if tok, _, err := client.AccessToken(context.Background(), acct); err != nil || tok != "access-dead" {
+		t.Fatalf("warm cache = %q, %v", tok, err)
+	}
+
+	res, err := client.Login(context.Background(), &captureUI{}, provider.LoginOptions{
+		Label:     "Pilot Main",
+		NoReuse:   true,
+		AccountID: "pilot-main",
+		AuthFile:  targetFile,
+	})
+	if err != nil {
+		t.Fatalf("targeted re-auth: %v", err)
+	}
+	if res.ID != "pilot-main" || res.AuthFile != targetFile {
+		t.Fatalf("re-auth result = %+v, want id=pilot-main authFile=%s", res, targetFile)
+	}
+	if tok, _, err := client.AccessToken(context.Background(), acct); err != nil || tok != "access-reauthed" {
+		t.Fatalf("post-reauth token = %q, %v; want access-reauthed", tok, err)
+	}
+
+	// Targeting a different account must fail and leave its file untouched.
+	otherFile := filepath.Join(dataDir, "codex-other.json")
+	if err := SaveToken(otherFile, &Token{
+		AccessToken:  "access-other-original",
+		RefreshToken: "refresh-other",
+		AccountID:    "acct_999",
+		Email:        "other@hangar.dev",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Login(context.Background(), &captureUI{}, provider.LoginOptions{
+		NoReuse:   true,
+		AccountID: "codex-other",
+		AuthFile:  otherFile,
+	}); err == nil {
+		t.Fatal("re-auth accepted a different account")
+	}
+	still, err := LoadToken(otherFile)
+	if err != nil || still.AccessToken != "access-other-original" {
+		t.Fatalf("mismatched re-auth modified target auth file: %+v, err=%v", still, err)
+	}
+}

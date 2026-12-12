@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/imluckii/hangar/internal/provider"
@@ -49,13 +50,23 @@ func (c *Client) LoginWithKey(ctx context.Context, _ provider.LoginUI, apiKey st
 	if label == "" {
 		label = c.settings.Label
 	}
+	id := c.accountID(label)
 	path := c.AuthPath(label)
+	if opts.AccountID != "" {
+		id = opts.AccountID
+		if strings.TrimSpace(opts.AuthFile) != "" {
+			path = opts.AuthFile
+		} else {
+			path = filepath.Join(c.dataDir, id+".json")
+		}
+	}
 	if err := SaveAuth(path, NewAuth(c.id, key, label)); err != nil {
 		return nil, fmt.Errorf("custom: persist credentials: %w", err)
 	}
+	c.InvalidateCredentials(path)
 	return &provider.LoginResult{
 		Provider: c.id,
-		ID:       c.accountID(label),
+		ID:       id,
 		Label:    label,
 		AuthFile: path,
 		PlanType: c.id,

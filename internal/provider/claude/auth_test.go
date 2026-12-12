@@ -492,3 +492,120 @@ func TestAuthorizeURLShape(t *testing.T) {
 		t.Errorf("verifier length = %d", len(pkce.Verifier))
 	}
 }
+
+func TestAccessTokenReloadsOnDiskRewrite(t *testing.T) {
+	oauth := newFakeOAuth(t)
+	c := testClient(t, oauth, nil, "http://localhost:54545/callback")
+	authFile := filepath.Join(t.TempDir(), "claude-pilot.json")
+	if err := SaveToken(authFile, &Token{
+		AccessToken:  "sk-ant-dead",
+		RefreshToken: "sk-ant-oar-dead",
+		Email:        "pilot@anthropic.test",
+		AccountUUID:  "acct-1",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	acct := provider.Account{ID: "claude-pilot", Provider: "claude", AuthFile: authFile}
+	if tok, _, err := c.AccessToken(context.Background(), acct); err != nil || tok != "sk-ant-dead" {
+		t.Fatalf("initial = %q, %v", tok, err)
+	}
+
+	if err := SaveToken(authFile, &Token{
+		AccessToken:  "sk-ant-fresh",
+		RefreshToken: "sk-ant-oar-fresh",
+		Email:        "pilot@anthropic.test",
+		AccountUUID:  "acct-1",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, _, err := c.AccessToken(context.Background(), acct); err != nil || tok != "sk-ant-fresh" {
+		t.Fatalf("reloaded = %q, %v; want sk-ant-fresh", tok, err)
+	}
+}
+
+func TestLoginReauthTargetsAccountAndRejectsMismatch(t *testing.T) {
+	oauth := newFakeOAuth(t)
+	port := freePort(t)
+	c := testClient(t, oauth, nil, fmt.Sprintf("http://localhost:%d/callback", port))
+	targetFile := filepath.Join(t.TempDir(), "custom-claude.json")
+	if err := SaveToken(targetFile, &Token{
+		AccessToken:  "sk-ant-dead",
+		RefreshToken: "sk-ant-oar-dead",
+		Email:        "pilot@anthropic.test",
+		AccountUUID:  "acct-1",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	acct := provider.Account{ID: "claude-main", Provider: "claude", AuthFile: targetFile}
+	if tok, _, err := c.AccessToken(context.Background(), acct); err != nil || tok != "sk-ant-dead" {
+		t.Fatalf("warm cache = %q, %v", tok, err)
+	}
+
+	runTargeted := func(accountID, file string) (*provider.LoginResult, error) {
+		ui := &recordingUI{}
+		type outcome struct {
+			res *provider.LoginResult
+			err error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			r, err := c.Login(context.Background(), ui, provider.LoginOptions{
+				Label:     "Claude Main",
+				NoReuse:   true,
+				AccountID: accountID,
+				AuthFile:  file,
+			})
+			done <- outcome{r, err}
+		}()
+		var authURL string
+		for i := 0; i < 100; i++ {
+			if authURL = ui.authorizeURL(); authURL != "" {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		u, _ := url.Parse(authURL)
+		state := u.Query().Get("state")
+		callback := "http://" + u.Query().Get("redirect_uri")[len("http://"):]
+		resp, err := http.Get(callback + "?code=authcode-reauth&state=" + url.QueryEscape(state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		out := <-done
+		return out.res, out.err
+	}
+
+	res, err := runTargeted("claude-main", targetFile)
+	if err != nil {
+		t.Fatalf("targeted re-auth: %v", err)
+	}
+	if res.ID != "claude-main" || res.AuthFile != targetFile {
+		t.Fatalf("res = %+v", res)
+	}
+	if tok, _, err := c.AccessToken(context.Background(), acct); err != nil || tok != "sk-ant-oat-live" {
+		t.Fatalf("post-reauth token = %q, %v", tok, err)
+	}
+
+	// Mismatched target must fail and leave target file untouched.
+	otherFile := filepath.Join(t.TempDir(), "claude-other.json")
+	if err := SaveToken(otherFile, &Token{
+		AccessToken:  "sk-ant-other",
+		RefreshToken: "sk-ant-oar-other",
+		Email:        "other@anthropic.test",
+		AccountUUID:  "acct-other",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTargeted("claude-other", otherFile); err == nil {
+		t.Fatal("mismatched re-auth succeeded")
+	}
+	still, err := LoadToken(otherFile)
+	if err != nil || still.AccessToken != "sk-ant-other" {
+		t.Fatalf("other auth file modified: %+v, %v", still, err)
+	}
+}

@@ -114,6 +114,26 @@ func (c *Client) Refresh(ctx context.Context, acct provider.Account) error {
 }
 
 var _ provider.TokenSource = (*Client)(nil)
+var _ provider.CredentialInvalidator = (*Client)(nil)
+
+// InvalidateCredentials drops cached catalog state (including cached auth
+// errors) for authFile so the next model lookup uses refreshed credentials.
+// Grok already reads tokens from disk per call.
+func (c *Client) InvalidateCredentials(authFile string) {
+	if strings.TrimSpace(authFile) == "" {
+		authFile = c.authFile
+	}
+	if strings.TrimSpace(authFile) == "" {
+		return
+	}
+	key, err := filepath.Abs(authFile)
+	if err != nil {
+		key = authFile
+	}
+	c.catMu.Lock()
+	delete(c.catalogs, key)
+	c.catMu.Unlock()
+}
 
 // AccessToken uses the same shared CLI store and refresh path as inference.
 // Grok has no codex workspace claim to supply to the management relay.

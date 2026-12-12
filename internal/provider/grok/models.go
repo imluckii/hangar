@@ -74,6 +74,12 @@ func (c *Client) catalogSnapshot(ctx context.Context, authFile string) (*catalog
 	if err != nil && cached.catalog != nil {
 		cat, err = cached.catalog, nil
 	}
+	// Never pin an auth failure in the 3-minute catalog cache: an out-of-process
+	// `hangar login grok` or CLI refresh must take effect on the next call.
+	if err != nil && provider.AuthFailure(err) {
+		delete(c.catalogs, key)
+		return nil, err
+	}
 	c.catalogs[key] = catalogCache{catalog: cat, at: time.Now(), err: err}
 	return cat, err
 }

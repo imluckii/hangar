@@ -128,6 +128,13 @@ type LoginOptions struct {
 	// store must not silently answer for it, the provider has to run its
 	// real interactive flow.
 	NoReuse bool
+	// AccountID and AuthFile, when set, target an existing account for
+	// re-authentication. Key-based providers overwrite AuthFile in place
+	// under AccountID instead of deriving a new id from Label; OAuth
+	// providers verify the signed-in account matches the target before
+	// overwriting AuthFile.
+	AccountID string
+	AuthFile  string
 }
 
 // LoginResult describes a freshly logged-in account so the caller can
@@ -180,6 +187,14 @@ type TokenSource interface {
 	// when the provider has no such notion), refreshing first when the
 	// stored token is near expiry.
 	AccessToken(ctx context.Context, acct Account) (token, accountID string, err error)
+}
+
+// CredentialInvalidator is an optional Provider capability for clients that
+// cache per-account credentials or auth-dependent catalog entries in memory.
+// The server invokes it after re-authenticating an account so subsequent
+// requests immediately use the refreshed credential.
+type CredentialInvalidator interface {
+	InvalidateCredentials(authFile string)
 }
 
 // StatusError is an upstream HTTP failure. Body is the upstream's raw reply

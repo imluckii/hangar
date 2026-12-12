@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -111,8 +112,10 @@ func (c *Client) rememberCatalog(slugs []string) {
 }
 
 type session struct {
-	mu    sync.Mutex
-	token *Token
+	mu         sync.Mutex
+	token      *Token
+	diskDigest [32]byte
+	hasDigest  bool
 }
 
 // New builds a codex client from config settings.
@@ -156,6 +159,23 @@ func (c *Client) sess(authFile string) *session {
 	return s
 }
 
+// InvalidateCredentials drops any cached in-memory token for authFile and
+// re-arms credential error throttling so the next request reloads from disk.
+// Implements provider.CredentialInvalidator.
+func (c *Client) InvalidateCredentials(authFile string) {
+	if strings.TrimSpace(authFile) == "" {
+		return
+	}
+	s := c.sess(authFile)
+	s.mu.Lock()
+	s.token = nil
+	s.hasDigest = false
+	s.mu.Unlock()
+	c.authLog.Cleared(provider.AccountIDFromAuthFile(authFile), provider.AuthRefreshFailed, provider.AuthPersistFailed)
+}
+
+var _ provider.CredentialInvalidator = (*Client)(nil)
+
 // accessToken returns a usable access token and account id, loading from the
 // auth file and refreshing (and persisting) when near expiry. Concurrent
 // callers for the same account share one refresh.
@@ -170,12 +190,30 @@ func (c *Client) accessTokenMargin(ctx context.Context, authFile string, leeway 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.token == nil {
-		tok, err := LoadToken(authFile)
+	// Check the auth file on disk so credentials rewritten by an in-panel
+	// re-auth or an out-of-process `hangar login` take effect without a
+	// restart. When a previous refresh succeeded in memory but failed to
+	// persist (read-only disk), the file bytes still match s.diskDigest so
+	// the refreshed in-memory token is kept.
+	raw, err := os.ReadFile(authFile)
+	if err != nil {
+		s.token = nil
+		s.hasDigest = false
+		return "", "", fmt.Errorf("codex: load credentials: %w", err)
+	}
+	digest := sha256.Sum256(raw)
+	if s.token == nil || !s.hasDigest || digest != s.diskDigest {
+		tok, err := parseToken(authFile, raw)
 		if err != nil {
 			return "", "", fmt.Errorf("codex: load credentials: %w", err)
 		}
+		if s.hasDigest && digest != s.diskDigest {
+			accountID := provider.AccountIDFromAuthFile(authFile)
+			c.authLog.Cleared(accountID, provider.AuthRefreshFailed, provider.AuthPersistFailed)
+		}
 		s.token = tok
+		s.diskDigest = digest
+		s.hasDigest = true
 	}
 	if s.token.Expired(leeway) {
 		accountID := provider.AccountIDFromAuthFile(authFile)
@@ -196,9 +234,11 @@ func (c *Client) accessTokenMargin(ctx context.Context, authFile string, leeway 
 		// in-memory token is good; the next refresh retries the write. The
 		// failure is still logged (throttled) so a read-only data dir or a
 		// full disk cannot hide (LOG-19).
-		if err := SaveToken(authFile, tok); err != nil {
+		if newDigest, err := saveTokenWithDigest(authFile, tok); err != nil {
 			c.authLog.Failed(nil, "codex", accountID, provider.AuthPersistFailed, provider.AuthWriteErrorCode)
 		} else {
+			s.diskDigest = newDigest
+			s.hasDigest = true
 			c.authLog.Cleared(accountID, provider.AuthPersistFailed)
 		}
 	}
@@ -251,11 +291,38 @@ func (c *Client) Login(ctx context.Context, ui provider.LoginUI, opts provider.L
 		return nil, err
 	}
 
-	id := accountSlug(tok.Email, tok.AccountID)
+	derivedID := accountSlug(tok.Email, tok.AccountID)
+	id := derivedID
 	authFile := filepath.Join(c.dataDir, id+".json")
-	if err := SaveToken(authFile, tok); err != nil {
+	if opts.AccountID != "" {
+		targetFile := opts.AuthFile
+		if targetFile == "" {
+			targetFile = filepath.Join(c.dataDir, opts.AccountID+".json")
+		}
+		var existingEmail, existingSubject string
+		if existing, err := LoadToken(targetFile); err == nil {
+			existingEmail = existing.Email
+			existingSubject = existing.AccountID
+		}
+		if err := provider.VerifyReauthIdentity("codex", opts.AccountID, derivedID, existingEmail, existingSubject, tok.Email, tok.AccountID); err != nil {
+			return nil, err
+		}
+		id = opts.AccountID
+		authFile = targetFile
+	}
+	digest, err := saveTokenWithDigest(authFile, tok)
+	if err != nil {
 		return nil, fmt.Errorf("codex: persist credentials: %w", err)
 	}
+	// Replace any cached in-memory session right away so concurrent/next calls
+	// use the refreshed credential immediately.
+	s := c.sess(authFile)
+	s.mu.Lock()
+	s.token = tok
+	s.diskDigest = digest
+	s.hasDigest = true
+	s.mu.Unlock()
+	c.authLog.Cleared(provider.AccountIDFromAuthFile(authFile), provider.AuthRefreshFailed, provider.AuthPersistFailed)
 
 	label := opts.Label
 	if label == "" {

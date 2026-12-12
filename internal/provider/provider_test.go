@@ -232,3 +232,39 @@ func TestAuthEventLogThrottlesPerAccount(t *testing.T) {
 		t.Fatalf("persist event after clear = %d, want 1", got)
 	}
 }
+
+func TestVerifyReauthIdentity(t *testing.T) {
+	cases := []struct {
+		name            string
+		targetID        string
+		derivedID       string
+		existingEmail   string
+		existingSubject string
+		newEmail        string
+		newSubject      string
+		wantErr         bool
+	}{
+		{"not targeted", "", "codex-other", "a@x.dev", "s1", "b@x.dev", "s2", false},
+		{"matching email case insensitive", "codex-a", "codex-a", "Anchit@Example.com", "s1", "anchit@example.com", "s2", false},
+		{"different email rejected", "codex-a", "codex-b", "anchit@example.com", "s1", "lucky@example.com", "s1", true},
+		{"matching subject when email absent", "codex-a", "codex-a", "", "acct_1", "", "acct_1", false},
+		{"different subject when email absent", "codex-a", "codex-b", "", "acct_1", "", "acct_2", true},
+		{"missing prior file matching slug", "codex-anchit", "codex-anchit", "", "", "anchit@example.com", "acct_1", false},
+		{"missing prior file wrong slug", "codex-anchit", "codex-lucky", "", "", "lucky@example.com", "acct_2", true},
+		{"missing prior file custom non-prefixed id", "work", "codex-anchit", "", "", "anchit@example.com", "acct_1", false},
+		{"hand-named id matches existing email", "main", "codex-anchit", "anchit@example.com", "", "anchit@example.com", "", false},
+		{"hand-named id rejects wrong email", "main", "codex-lucky", "anchit@example.com", "", "lucky@example.com", "", true},
+		{"new login without identity claims allowed", "grok-lucky", "grok", "lucky@example.com", "u1", "", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := VerifyReauthIdentity("codex", tc.targetID, tc.derivedID, tc.existingEmail, tc.existingSubject, tc.newEmail, tc.newSubject)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected mismatch error")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}

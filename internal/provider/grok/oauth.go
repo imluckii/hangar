@@ -183,10 +183,34 @@ func (c *Client) loginDevice(ctx context.Context, ui provider.LoginUI, opts prov
 			cred.UserID = claims.Subject
 		}
 	}
-	if err := c.saveCredential(cred); err != nil {
+	targetFile := c.authFile
+	if opts.AccountID != "" {
+		if strings.TrimSpace(opts.AuthFile) != "" {
+			targetFile = opts.AuthFile
+		}
+		var existingEmail, existingSubject string
+		if doc, err := readAuthDoc(targetFile); err == nil {
+			if _, raw, err := doc.selectEntry(c.authURL, c.clientID); err == nil {
+				existingEmail = credentialField(raw, "email")
+				existingSubject = credentialField(raw, "user_id")
+			}
+		}
+		derivedID := accountID(cred.Email, cred.UserID)
+		if err := provider.VerifyReauthIdentity(ProviderName, opts.AccountID, derivedID, existingEmail, existingSubject, cred.Email, cred.UserID); err != nil {
+			return nil, err
+		}
+		if cred.Email == "" {
+			cred.Email = existingEmail
+		}
+		if cred.UserID == "" {
+			cred.UserID = existingSubject
+		}
+	}
+	if err := c.saveCredentialTo(targetFile, cred); err != nil {
 		return nil, fmt.Errorf("grok: persist credentials: %w", err)
 	}
-	return c.loginResult(cred, opts), nil
+	c.InvalidateCredentials(targetFile)
+	return c.loginResultAt(cred, targetFile, opts), nil
 }
 
 // deviceCode asks the issuer for a short user code and the device id to

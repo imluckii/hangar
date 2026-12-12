@@ -304,3 +304,30 @@ func TestLoginWithKeyPrimaryLabel(t *testing.T) {
 		t.Fatalf("primary account = %+v", res)
 	}
 }
+
+func TestLoginWithKeyReauthTargetsExistingAccount(t *testing.T) {
+	up := loginUpstream(t, "k-new")
+	defer up.Close()
+
+	dir := t.TempDir()
+	authPath := filepath.Join(dir, "acme.json")
+	if err := SaveAuth(authPath, NewAuth("acme", "k-old", "Renamed Acme")); err != nil {
+		t.Fatal(err)
+	}
+	c := New("acme", testSettings(up.URL), dir)
+	res, err := c.LoginWithKey(context.Background(), &fakeUI{}, "k-new", provider.LoginOptions{
+		Label:     "Renamed Acme",
+		AccountID: "acme",
+		AuthFile:  authPath,
+	})
+	if err != nil {
+		t.Fatalf("re-auth: %v", err)
+	}
+	if res.ID != "acme" || res.AuthFile != authPath {
+		t.Fatalf("re-auth res = %+v", res)
+	}
+	auth, err := c.LoadAuth(authPath)
+	if err != nil || auth.APIKey != "k-new" {
+		t.Fatalf("persisted = %+v, err=%v", auth, err)
+	}
+}

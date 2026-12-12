@@ -31,6 +31,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,6 +80,22 @@ type Client struct {
 
 // Client is a provider.Provider (one runtime client per custom id).
 var _ provider.Provider = (*Client)(nil)
+var _ provider.CredentialInvalidator = (*Client)(nil)
+
+// InvalidateCredentials drops cached catalog entries for authFile so a
+// rotated key immediately triggers a fresh catalog probe.
+func (c *Client) InvalidateCredentials(authFile string) {
+	if strings.TrimSpace(authFile) == "" {
+		return
+	}
+	key, err := filepath.Abs(authFile)
+	if err != nil {
+		key = authFile
+	}
+	c.catMu.Lock()
+	delete(c.catalogs, key)
+	c.catMu.Unlock()
+}
 
 // New builds a client for one config-owned definition. The definition is
 // normalized here (label default, one trailing slash stripped, auth/quota

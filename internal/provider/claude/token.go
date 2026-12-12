@@ -5,11 +5,13 @@
 package claude
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
+
+	"github.com/imluckii/hangar/internal/provider"
 )
 
 // Token is the persisted credential set for one Claude account.
@@ -34,21 +36,23 @@ func (t *Token) Expired(leeway time.Duration) bool {
 	return time.Now().Add(leeway).After(t.ExpiresAt)
 }
 
-// SaveToken persists a token as JSON with 0600 perms, creating the directory.
+// SaveToken persists a token atomically as JSON with 0600 perms, creating the
+// directory if needed.
 func SaveToken(path string, t *Token) error {
+	_, err := saveTokenWithDigest(path, t)
+	return err
+}
+
+func saveTokenWithDigest(path string, t *Token) ([32]byte, error) {
 	t.Type = "claude"
 	data, err := json.MarshalIndent(t, "", "  ")
 	if err != nil {
-		return err
+		return [32]byte{}, err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+	if err := provider.WriteAuthFile(path, data); err != nil {
+		return [32]byte{}, err
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return err
-	}
-	return nil
+	return sha256.Sum256(data), nil
 }
 
 // LoadToken reads a persisted token.
@@ -57,6 +61,10 @@ func LoadToken(path string) (*Token, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseToken(path, data)
+}
+
+func parseToken(path string, data []byte) (*Token, error) {
 	var t Token
 	if err := json.Unmarshal(data, &t); err != nil {
 		return nil, fmt.Errorf("claude: parse auth file %s: %w", path, err)

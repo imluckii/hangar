@@ -495,3 +495,61 @@ func TestAccessTokenFailure(t *testing.T) {
 		t.Fatalf("missing store = %q, %q, %v", token, accountID, err)
 	}
 }
+
+func TestLoginReauthWritesTargetFileAndClearsCatalogError(t *testing.T) {
+	oauth := newFakeOAuth(t)
+	var mu sync.Mutex
+	allowToken := "access-device"
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		want := "Bearer " + allowToken
+		mu.Unlock()
+		if r.Header.Get("Authorization") != want {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"id": "grok-4.7"}}})
+	}))
+	defer proxy.Close()
+
+	defaultPath := filepath.Join(t.TempDir(), "default.json")
+	targetPath := filepath.Join(t.TempDir(), "grok-team.json")
+	storeKey := StoreKey(oauth.srv.URL, "client-1")
+	writeStore(t, targetPath, map[string]any{
+		storeKey: storeEntry(t, map[string]any{
+			"oidc_issuer": oauth.srv.URL,
+			"key":         "access-dead",
+			"email":       "team@example.com",
+		}),
+	})
+
+	c := New(config.GrokSettings{
+		BaseURL:  proxy.URL,
+		AuthURL:  oauth.srv.URL,
+		ClientID: "client-1",
+		AuthFile: defaultPath,
+	}, t.TempDir())
+
+	// Dead token fails Models with 401; auth errors must not poison the catalog cache.
+	if _, err := c.Models(context.Background(), provider.Account{AuthFile: targetPath}); err == nil {
+		t.Fatal("expected 401 before re-auth")
+	}
+
+	res, err := c.Login(context.Background(), &stubUI{}, provider.LoginOptions{
+		Label:     "Team Grok",
+		NoReuse:   true,
+		AccountID: "grok-team",
+		AuthFile:  targetPath,
+	})
+	if err != nil {
+		t.Fatalf("re-auth: %v", err)
+	}
+	if res.ID != "grok-team" || res.AuthFile != targetPath {
+		t.Fatalf("res = %+v", res)
+	}
+	models, err := c.Models(context.Background(), provider.Account{AuthFile: targetPath})
+	if err != nil || len(models) != 1 || models[0].ID != "grok-4.7" {
+		t.Fatalf("models after re-auth = %+v, err=%v", models, err)
+	}
+}

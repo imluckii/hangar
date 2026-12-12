@@ -9,8 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
+
+	"github.com/imluckii/hangar/internal/provider"
 )
 
 // Auth is the persisted credential set for one opencode-go account.
@@ -21,19 +22,15 @@ type Auth struct {
 	Created string `json:"created"` // RFC3339
 }
 
-// SaveAuth persists credentials as JSON with 0600 perms, creating the
-// directory (mirrors the codex auth-file convention).
+// SaveAuth persists credentials atomically as JSON with 0600 perms, creating
+// the directory (mirrors the codex auth-file convention).
 func SaveAuth(path string, a *Auth) error {
 	a.Type = ProviderName
 	data, err := json.MarshalIndent(a, "", "  ")
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o600)
+	return provider.WriteAuthFile(path, data)
 }
 
 // LoadAuth reads a persisted credential file.

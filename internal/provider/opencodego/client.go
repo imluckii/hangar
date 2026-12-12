@@ -124,6 +124,14 @@ func (c *Client) LoginWithKey(ctx context.Context, ui provider.LoginUI, apiKey s
 	}
 	id := accountID(label)
 	authFile := filepath.Join(c.dataDir, id+".json")
+	if opts.AccountID != "" {
+		id = opts.AccountID
+		if strings.TrimSpace(opts.AuthFile) != "" {
+			authFile = opts.AuthFile
+		} else {
+			authFile = filepath.Join(c.dataDir, id+".json")
+		}
+	}
 	if err := SaveAuth(authFile, newAuth(key, label)); err != nil {
 		return nil, fmt.Errorf("opencode-go: persist credentials: %w", err)
 	}

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -56,6 +57,23 @@ func (c *Client) Name() string { return ProviderName }
 
 // Refresh is a no-op: the plan key has no lifetime.
 func (c *Client) Refresh(context.Context, provider.Account) error { return nil }
+
+// InvalidateCredentials drops cached catalog state for authFile so the next
+// lookup uses the refreshed key. Implements provider.CredentialInvalidator.
+func (c *Client) InvalidateCredentials(authFile string) {
+	if strings.TrimSpace(authFile) == "" {
+		return
+	}
+	key, err := filepath.Abs(authFile)
+	if err != nil {
+		key = authFile
+	}
+	c.catMu.Lock()
+	delete(c.catalogs, key)
+	c.catMu.Unlock()
+}
+
+var _ provider.CredentialInvalidator = (*Client)(nil)
 
 // AccessToken exposes the static plan key to the usage relay.
 func (c *Client) AccessToken(_ context.Context, acct provider.Account) (string, string, error) {

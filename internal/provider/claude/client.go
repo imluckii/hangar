@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -47,8 +48,10 @@ type Client struct {
 }
 
 type session struct {
-	mu    sync.Mutex
-	token *Token
+	mu         sync.Mutex
+	token      *Token
+	diskDigest [32]byte
+	hasDigest  bool
 }
 
 // New builds a claude client from config settings.
@@ -96,6 +99,23 @@ func (c *Client) sess(authFile string) *session {
 	return s
 }
 
+// InvalidateCredentials drops any cached in-memory token for authFile and
+// re-arms credential error throttling so the next request reloads from disk.
+// Implements provider.CredentialInvalidator.
+func (c *Client) InvalidateCredentials(authFile string) {
+	if strings.TrimSpace(authFile) == "" {
+		return
+	}
+	s := c.sess(authFile)
+	s.mu.Lock()
+	s.token = nil
+	s.hasDigest = false
+	s.mu.Unlock()
+	c.authLog.Cleared(provider.AccountIDFromAuthFile(authFile), provider.AuthRefreshFailed, provider.AuthPersistFailed)
+}
+
+var _ provider.CredentialInvalidator = (*Client)(nil)
+
 // accessToken returns a usable access token, loading from the auth file and
 // refreshing (and persisting) when near expiry. Concurrent callers for the
 // same account share one refresh.
@@ -104,12 +124,25 @@ func (c *Client) accessToken(ctx context.Context, authFile string, leeway time.D
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.token == nil {
-		tok, err := LoadToken(authFile)
+	raw, err := os.ReadFile(authFile)
+	if err != nil {
+		s.token = nil
+		s.hasDigest = false
+		return "", fmt.Errorf("claude: load credentials: %w", err)
+	}
+	digest := sha256.Sum256(raw)
+	if s.token == nil || !s.hasDigest || digest != s.diskDigest {
+		tok, err := parseToken(authFile, raw)
 		if err != nil {
 			return "", fmt.Errorf("claude: load credentials: %w", err)
 		}
+		if s.hasDigest && digest != s.diskDigest {
+			accountID := provider.AccountIDFromAuthFile(authFile)
+			c.authLog.Cleared(accountID, provider.AuthRefreshFailed, provider.AuthPersistFailed)
+		}
 		s.token = tok
+		s.diskDigest = digest
+		s.hasDigest = true
 	}
 	if s.token.Expired(leeway) {
 		accountID := provider.AccountIDFromAuthFile(authFile)
@@ -139,9 +172,11 @@ func (c *Client) accessToken(ctx context.Context, authFile string, leeway time.D
 		// Persist failure is non-fatal: the in-memory token is good; the
 		// next refresh retries the write. It is still logged (throttled) so
 		// a read-only data dir or a full disk cannot hide (LOG-19).
-		if err := SaveToken(authFile, tok); err != nil {
+		if newDigest, err := saveTokenWithDigest(authFile, tok); err != nil {
 			c.authLog.Failed(nil, "claude", accountID, provider.AuthPersistFailed, provider.AuthWriteErrorCode)
 		} else {
+			s.diskDigest = newDigest
+			s.hasDigest = true
 			c.authLog.Cleared(accountID, provider.AuthPersistFailed)
 		}
 	}
