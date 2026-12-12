@@ -205,6 +205,11 @@ func (s *Server) finishQuotaReport(report *quotaReport, windows []provider.Usage
 		report.Windows = windows
 		report.CapturedAt = now
 		report.Connected = true
+		// A fresh poll can retire a quota bench whose window reset earlier
+		// than its 429 advertised.
+		if s.pool != nil {
+			s.pool.ObserveQuota(report.AccountID, windows)
+		}
 	}
 	s.logQuotaPollTransition(report, err, prev, now)
 	s.quotaMu.Lock()

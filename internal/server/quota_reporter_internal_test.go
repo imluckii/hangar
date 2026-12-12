@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -385,6 +386,40 @@ func TestQuotaPollerKeepsLastGoodOnFailure(t *testing.T) {
 	if !after.CapturedAt.Equal(before.CapturedAt) {
 		t.Errorf("captured_at moved on failure: %v -> %v", before.CapturedAt, after.CapturedAt)
 	}
+}
+
+func TestQuotaPollLiftsStaleQuotaBench(t *testing.T) {
+	now := time.Now().UTC()
+	body := fmt.Sprintf(`{"rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":%d},"secondary_window":{"used_percent":0,"limit_window_seconds":604800,"reset_at":%d}}}`,
+		now.Add(5*time.Hour).Unix(), now.Add(8*24*time.Hour).Unix())
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	defer ts.Close()
+	s := newQuotaTestServer(t, ts.URL)
+
+	// A spent weekly window whose 429 advertised a reset 67 hours out.
+	s.pool.Report("codex", &provider.StatusError{
+		Code: http.StatusTooManyRequests,
+		Body: fmt.Sprintf(`{"error":{"type":"usage_limit_reached","resets_at":%d}}`, now.Add(67*time.Hour).Unix()),
+	})
+	if got := poolStateOf(s, "codex"); got != pool.StateCooldown {
+		t.Fatalf("state before poll = %q, want cooldown", got)
+	}
+	// The poll sees a weekly period that began a day after the bench.
+	s.PollQuotaReports(context.Background(), now.Add(time.Minute))
+	if got := poolStateOf(s, "codex"); got != pool.StateActive {
+		t.Fatalf("state after poll = %q, want active", got)
+	}
+}
+
+func poolStateOf(s *Server, id string) string {
+	for _, st := range s.pool.Statuses() {
+		if st.ID == id {
+			return st.State
+		}
+	}
+	return ""
 }
 
 func TestCursorRetiredNoReporterDTOOrRemoteCall(t *testing.T) {

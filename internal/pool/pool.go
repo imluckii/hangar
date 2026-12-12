@@ -447,7 +447,7 @@ type warmRecord struct {
 	provider  string
 	class     provider.ErrorClass
 	cooledFor time.Duration
-	outcome   string // expired | cleared
+	outcome   string // expired | cleared | window_reset
 }
 
 // logWarm emits account_warm for every bench that stopped cooling. It is
@@ -1075,6 +1075,66 @@ func (p *Pool) ClearCooldown(accountID string) bool {
 	p.mu.Unlock()
 	p.logWarm(context.Background(), cfg, warmed)
 	return live
+}
+
+// quotaFullPercent is the polled usage share that counts as a spent
+// window. Upstreams round the figure, so anything that rounds to 100 is
+// treated as no room left.
+const quotaFullPercent = 99.5
+
+// ObserveQuota folds a fresh usage poll into routing state. A quota bench
+// waits for the reset the 429 advertised, but upstreams can reset a window
+// early (a renewed plan, a redeemed reset, a lifted limit). When the poll
+// shows that every window long enough to be the spent one has begun a new
+// period since the bench was entered, and none is still spent, the bench is
+// stale: it is lifted and logged once as account_warm with outcome
+// window_reset. Anything else changes nothing, so a window that is merely
+// throttled, still spent or unidentified keeps its bench.
+func (p *Pool) ObserveQuota(accountID string, windows []provider.UsageWindow) bool {
+	cfg := p.mgr.Current()
+	now := p.now()
+	p.mu.Lock()
+	b, live := p.cooldown[accountID]
+	if !live || b.class != provider.ClassQuota || !now.Before(b.until) || !benchWindowRolled(b, windows) {
+		p.mu.Unlock()
+		return false
+	}
+	delete(p.cooldown, accountID)
+	p.mu.Unlock()
+	p.logWarm(context.Background(), cfg, []warmRecord{{
+		accountID: accountID,
+		class:     b.class,
+		cooledFor: now.Sub(b.since),
+		outcome:   "window_reset",
+	}})
+	return true
+}
+
+// benchWindowRolled reports whether the window a quota bench waits on has
+// been replaced. The spent window is one at least as long as the wait the
+// 429 advertised; among those, a still-spent window is the one, and the
+// bench stands. Otherwise at least one of them must have started a new
+// period after the bench began. A minute of slack keeps a window that
+// opened around the 429 from counting as new.
+func benchWindowRolled(b bench, windows []provider.UsageWindow) bool {
+	wait := b.until.Sub(b.since)
+	if wait <= 0 {
+		return false
+	}
+	rolled := false
+	for _, w := range windows {
+		length := time.Duration(w.WindowSeconds) * time.Second
+		if length < wait || w.ResetsAt == nil {
+			continue
+		}
+		if w.PercentUsed >= quotaFullPercent {
+			return false
+		}
+		if w.ResetsAt.Add(-length).After(b.since.Add(time.Minute)) {
+			rolled = true
+		}
+	}
+	return rolled
 }
 
 // ---- session bindings ----

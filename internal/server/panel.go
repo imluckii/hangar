@@ -553,14 +553,14 @@ const (
 )
 
 type loginSession struct {
-	mu              sync.Mutex
-	id              string
-	targetID        string
-	cancel          context.CancelFunc
-	userCode        string
-	verifyURL       string
-	progress        string
-	ready           chan struct{}
+	mu        sync.Mutex
+	id        string
+	targetID  string
+	cancel    context.CancelFunc
+	userCode  string
+	verifyURL string
+	progress  string
+	ready     chan struct{}
 	// finished is closed when the provider's Login goroutine returns
 	// (success, failure or panic), so waiters wake on a pre-code failure
 	// instead of sitting out the prompt timeout.

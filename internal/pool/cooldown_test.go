@@ -239,6 +239,80 @@ func TestClearCooldownLogsClearedOnce(t *testing.T) {
 	}
 }
 
+// pollWindows is a codex usage poll: the 5-hour and Weekly pair with the
+// given used shares and period ends.
+func pollWindows(fiveUsed, weekUsed float64, fiveReset, weekReset time.Time) []provider.UsageWindow {
+	return []provider.UsageWindow{
+		{Key: "5-hour", PercentUsed: fiveUsed, WindowSeconds: 5 * 3600, ResetsAt: &fiveReset},
+		{Key: "weekly", PercentUsed: weekUsed, WindowSeconds: 7 * 24 * 3600, ResetsAt: &weekReset},
+	}
+}
+
+func TestObserveQuotaLiftsBenchWhenWindowResetEarly(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(cooldownEpoch)
+	logs := captureLogs(f)
+	week := 7 * 24 * time.Hour
+
+	// A spent weekly window whose 429 advertised a reset 67 hours out.
+	f.pool.Report("a", windowErr(cooldownEpoch.Add(67*time.Hour)))
+
+	// Still spent: the bench stands.
+	w := pollWindows(0, 100, cooldownEpoch.Add(3*time.Hour), cooldownEpoch.Add(67*time.Hour))
+	if f.pool.ObserveQuota("a", w) {
+		t.Fatal("lifted a bench while the weekly window is still spent")
+	}
+	// Only the 5-hour window rolled: the weekly one is still spent.
+	w = pollWindows(0, 100, cooldownEpoch.Add(6*time.Hour), cooldownEpoch.Add(67*time.Hour))
+	if f.pool.ObserveQuota("a", w) {
+		t.Fatal("lifted a weekly bench because the 5-hour window rolled")
+	}
+	// The weekly window reset early: a new period began a day later.
+	w = pollWindows(0, 0, cooldownEpoch.Add(3*time.Hour), cooldownEpoch.Add(week+24*time.Hour))
+	if !f.pool.ObserveQuota("a", w) {
+		t.Fatal("kept a bench whose weekly window reset early")
+	}
+	if pick, err := f.pool.Pick("m", "", nil); err != nil || pick.Account.ID != "a" {
+		t.Fatalf("pick after lift = %+v err = %v, want a", pick, err)
+	}
+	if got := strings.Count(logs.String(), "msg="+accountWarmEvent); got != 1 {
+		t.Fatalf("warm events = %d, want 1\n%s", got, logs.String())
+	}
+	if !strings.Contains(logs.String(), "outcome=window_reset") {
+		t.Fatalf("warm event missing outcome=window_reset: %s", logs.String())
+	}
+	if f.pool.ObserveQuota("a", w) {
+		t.Fatal("second poll reported a lift")
+	}
+
+	// A spent 5-hour window three hours from its reset.
+	f.pool.Report("b", windowErr(cooldownEpoch.Add(3*time.Hour)))
+	w = pollWindows(100, 0, cooldownEpoch.Add(3*time.Hour), cooldownEpoch.Add(100*time.Hour))
+	if f.pool.ObserveQuota("b", w) {
+		t.Fatal("lifted a bench while the 5-hour window is still spent")
+	}
+	// It reset early: a new 5-hour period began half an hour after the
+	// bench, and the weekly window is untouched.
+	w = pollWindows(0, 31, cooldownEpoch.Add(330*time.Minute), cooldownEpoch.Add(100*time.Hour))
+	if !f.pool.ObserveQuota("b", w) {
+		t.Fatal("kept a bench whose 5-hour window reset early")
+	}
+
+	// Other benches and windowless polls are left alone.
+	f.pool.Report("a", &provider.StatusError{Code: http.StatusUnauthorized, Body: `{"error":{"message":"token expired"}}`})
+	w = pollWindows(0, 0, cooldownEpoch.Add(3*time.Hour), cooldownEpoch.Add(week+24*time.Hour))
+	if f.pool.ObserveQuota("a", w) {
+		t.Fatal("lifted an auth bench")
+	}
+	f.pool.ClearCooldown("a")
+	f.pool.Report("a", windowErr(cooldownEpoch.Add(67*time.Hour)))
+	for _, none := range [][]provider.UsageWindow{nil, {}, {{Key: "weekly", PercentUsed: 0}}} {
+		if f.pool.ObserveQuota("a", none) {
+			t.Fatal("lifted a bench on a poll without window lengths")
+		}
+	}
+}
+
 func TestAccountCoolingIsWarnThenDebug(t *testing.T) {
 	f := newFixture(t, nil)
 	f.fakeClock(cooldownEpoch)
