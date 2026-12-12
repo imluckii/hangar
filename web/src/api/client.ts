@@ -574,6 +574,14 @@ export const api = {
    *  key is the directory's say (`api.providers`). */
   accountKey: (provider: string, label: string, key: string) =>
     post<DeviceLoginPoll>("/api/admin/accounts/key", { provider, label, key }),
+  /** Starts a browser sign-in flow targeting an existing account to refresh
+   *  its credentials in place. Polling and cancelling share `deviceLoginPoll`
+   *  and `deviceLoginCancel`. */
+  reauthDeviceStart: (id: string) =>
+    post<DeviceLoginStart>(`/api/admin/accounts/${encodeURIComponent(id)}/reauth/start`),
+  /** Validates and replaces the stored API key for an existing account. */
+  reauthAccountKey: (id: string, key: string) =>
+    post<DeviceLoginPoll>(`/api/admin/accounts/${encodeURIComponent(id)}/reauth/key`, { key }),
 
   /** The provider directory: every provider the engine knows, with its
    *  display name, how its accounts are added and whether it is serving.

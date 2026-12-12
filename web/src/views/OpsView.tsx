@@ -1,6 +1,7 @@
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { afterPaint } from "../lib/frame";
 import { ApiError, api } from "../api/client";
+import { canReauthAccount, formatAuthCompletion, isAuthStale, staleAuthDetail, staleAuthHint, type ReauthMode } from "../lib/accounts";
 import { displayAccountName, displayAccountScope, displayEnvironmentName, displayKeyName } from "../lib/identity";
 import type {
   Account,
@@ -297,10 +298,23 @@ function SectionHead({ title, action, sub }: { title: string; action?: ReactNode
 /** An account's state as one word and one lamp. A provider that is recorded
  *  but not serving yet reads "Restart required" whatever the pool says about
  *  it: before a restart the pool only knows that it is not registered. */
-function accountState(a: Account): { word: string; color: string; reason?: string } {
-  if (a.activation === "restart_required") return { word: "Restart required", color: "var(--color-warn)" };
-  const word = a.state === "cooldown" ? "Cooling down" : stateWord(a.state);
-  return { word, color: statusColor(a.state), reason: a.state === "error" ? a.reason : undefined };
+function accountState(a: Account): { word: string; color: string; reason?: string; authStale: boolean } {
+  if (a.activation === "restart_required") return { word: "Restart required", color: "var(--color-warn)", authStale: false };
+  const authStale = isAuthStale(a);
+  if (a.state === "cooldown") {
+    return {
+      word: authStale ? "Auth expired" : "Cooling down",
+      color: authStale ? "var(--color-bad)" : statusColor(a.state),
+      reason: a.reason,
+      authStale,
+    };
+  }
+  return {
+    word: stateWord(a.state),
+    color: statusColor(a.state),
+    reason: a.state === "error" ? a.reason : undefined,
+    authStale,
+  };
 }
 
 /** A custom provider's account: the engine says so on the row, or the
@@ -367,6 +381,33 @@ function RestartNote({ names = [] }: { names?: string[] }) {
   );
 }
 
+/** One or more accounts whose stored credentials failed auth or went missing:
+ *  one quiet banner above the list, with a direct way in when only one account
+ *  needs attention. */
+function AuthStaleNote({ accounts, onReauth }: { accounts: Account[]; onReauth: (a: Account) => void }) {
+  if (accounts.length === 0) return null;
+  const single = accounts.length === 1 ? accounts[0] : null;
+  const singleName = single ? displayAccountName(single.label, single.provider) : "";
+  return (
+    <div className="banner banner--bad items-center flex-wrap">
+      <Glyph name="alert" />
+      <span className="flex-1 min-w-0">
+        <span className="block">
+          {single ? `${singleName} needs re-authentication` : `${count(accounts.length, "account")} need re-authentication`}
+        </span>
+        <span className="block text-ink-2">
+          {single ? "Credentials expired or were rejected by the provider" : "Open an account below to refresh its credentials"}
+        </span>
+      </span>
+      {single && (
+        <button type="button" className="btn btn-secondary btn-sm shrink-0" onClick={() => onReauth(single)}>
+          Re-authenticate
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** The row the list holds for a provider that was just added, until the
  *  engine's own account row arrives with the reload. It carries no key. */
 function provisionalAccount(reply: CustomProviderCreated, sent: CustomProviderSent): Account {
@@ -406,7 +447,8 @@ function AccountsSection({
   const toast = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Account | null>(null);
-  const [detail, setDetail] = useState<Account | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [reauthing, setReauthing] = useState<Account | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
@@ -415,15 +457,18 @@ function AccountsSection({
    *  name saved (see Sheet's `closeRequest`). */
   const [renameClose, setRenameClose] = useState(0);
 
+  const list = res.data ?? [];
+  const detail = detailId ? (list.find((a) => a.id === detailId) ?? null) : null;
+
   const openRename = () => {
     setName(detail?.label ?? "");
     setRenameError(null);
     setRenaming(true);
   };
 
-  /** Saves the new name. On success the open detail sheet takes the name
-   *  at once (its title is a snapshot, not the reloaded list) and the list
-   *  refreshes behind it; a refusal stays here with the engine's reason. */
+  /** Saves the new name. On success the open detail sheet and list take the
+   *  name at once and the list refreshes behind them; a refusal stays here
+   *  with the engine's reason. */
   const saveRename = async () => {
     if (!detail) return;
     const next = name.trim();
@@ -434,7 +479,7 @@ function AccountsSection({
     setRenameBusy(true);
     try {
       await api.renameAccount(detail.id, next);
-      setDetail({ ...detail, label: next });
+      res.set(list.map((a) => (a.id === detail.id ? { ...a, label: next } : a)));
       toast("ok", "Account renamed");
       reload();
       setRenameClose((n) => n + 1);
@@ -474,8 +519,9 @@ function AccountsSection({
     toast("ok", reply.activation === "restart_required" ? `${sent.label} added. Restart required` : `${sent.label} added`);
   };
 
-  const list = res.data ?? [];
   const pending = list.filter((a) => a.activation === "restart_required").map((a) => displayAccountName(a.label, a.provider));
+  const staleAuth = list.filter((a) => isAuthStale(a) && canReauthAccount(a, directory) !== null);
+  const reauthMode = reauthing ? canReauthAccount(reauthing, directory) : null;
 
   return (
     <>
@@ -506,17 +552,24 @@ function AccountsSection({
               <RestartNote names={pending} />
             </div>
           )}
+          {staleAuth.length > 0 && (
+            <div className="mb-2">
+              <AuthStaleNote accounts={staleAuth} onReauth={(a) => setReauthing(a)} />
+            </div>
+          )}
           <div className="card">
             {list.map((a) => {
               const name = displayAccountName(a.label, a.provider);
               const state = accountState(a);
               const line = accountLine(a);
+              const mode = canReauthAccount(a, directory);
+              const staleHint = staleAuthHint(a, mode);
               return (
                 <button
                   key={a.id}
                   type="button"
                   className="row row-btn"
-                  onClick={() => setDetail(a)}
+                  onClick={() => setDetailId(a.id)}
                   aria-label={`Account ${name}`}
                 >
                   <span className="w-4 flex-none flex">
@@ -526,6 +579,7 @@ function AccountsSection({
                     <span className="row-title">{name}</span>
                     {line && <span className="row-sub">{line}</span>}
                     <span className="row-sub tnum">{activityLine(a)}</span>
+                    {staleHint && <span className="row-sub text-bad-ink">{staleHint}</span>}
                   </span>
                   <span className="chev flex flex-none" aria-hidden>
                     <Glyph name="chevron" />
@@ -540,7 +594,9 @@ function AccountsSection({
       {detail && (
         <AccountSheet
           account={detail}
+          reauthMode={canReauthAccount(detail, directory)}
           busy={busyId !== null}
+          onReauth={() => setReauthing(detail)}
           onRename={openRename}
           onPause={() =>
             act(detail.id, detail.state === "paused" ? "Resumed" : "Paused", () =>
@@ -548,7 +604,16 @@ function AccountsSection({
             )
           }
           onRemove={() => setConfirm(detail)}
-          onClose={() => setDetail(null)}
+          onClose={() => setDetailId(null)}
+        />
+      )}
+
+      {reauthing && reauthMode && (
+        <ReauthAccountSheet
+          account={reauthing}
+          mode={reauthMode}
+          onDone={reload}
+          onClose={() => setReauthing(null)}
         />
       )}
 
@@ -614,14 +679,18 @@ function AccountsSection({
  *  activity over a named period, and its quota or why there is none. */
 function AccountSheet({
   account,
+  reauthMode,
   busy,
+  onReauth,
   onRename,
   onPause,
   onRemove,
   onClose,
 }: {
   account: Account;
+  reauthMode: ReauthMode;
   busy: boolean;
+  onReauth: () => void;
   onRename: () => void;
   onPause: () => void;
   onRemove: () => void;
@@ -632,6 +701,7 @@ function AccountSheet({
   const custom = isCustomAccount(account);
   const windows = accountWindows(account);
   const note = quotaNote(account);
+  const reauthVerb = reauthMode === "key" ? "Update API key" : "Re-authenticate";
 
   return (
     <Sheet
@@ -660,7 +730,39 @@ function AccountSheet({
           <RestartNote />
         </div>
       )}
+      {state.authStale && (
+        <div className="mb-3">
+          <div className="banner banner--bad items-start">
+            <Glyph name="alert" />
+            <span className="flex-1 min-w-0">
+              <span className="block">Authentication expired</span>
+              <span className="block text-ink-2">{staleAuthDetail(account, reauthMode)}</span>
+            </span>
+          </div>
+        </div>
+      )}
       <div className="list">
+        {reauthMode && (
+          <button
+            type="button"
+            className="row row-btn"
+            disabled={busy}
+            onClick={onReauth}
+            aria-label={`${reauthVerb} ${name}`}
+          >
+            <span className="row-main">
+              <span className={state.authStale ? "row-title" : "row-sub"}>{reauthVerb}</span>
+              {state.authStale && (
+                <span className="row-sub">
+                  {reauthMode === "key" ? "Replace the rejected API key" : "Sign in again to refresh credentials"}
+                </span>
+              )}
+            </span>
+            <span className="chev flex flex-none" aria-hidden>
+              <Glyph name="chevron" />
+            </span>
+          </button>
+        )}
         <button
           type="button"
           className="row row-btn"
@@ -736,7 +838,308 @@ function AccountSheet({
           </div>
         ) : null}
       </div>
-      {state.reason && <p className="text-footnote text-ink-2 mt-2 break-words">{state.reason}</p>}
+      {!state.authStale && state.reason && <p className="text-footnote text-ink-2 mt-2 break-words">{state.reason}</p>}
+    </Sheet>
+  );
+}
+
+/** Re-authenticates one existing account in place: opens directly on its
+ *  browser sign-in code/link or masked API key field. Leaving or closing the
+ *  sheet aborts any in-flight sign-in and clears any typed key. */
+function ReauthAccountSheet({
+  account,
+  mode,
+  onDone,
+  onClose,
+}: {
+  account: Account;
+  mode: "device" | "key";
+  onDone: () => void;
+  onClose: () => void;
+}) {
+  const toast = useToast();
+  const name = displayAccountName(account.label, account.provider);
+  const [phase, setPhase] = useState<"idle" | "starting" | "waiting">(mode === "device" ? "starting" : "idle");
+  const [key, setKey] = useState("");
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [prompt, setPrompt] = useState<{ url: string; code: string } | null>(null);
+  const [progress, setProgress] = useState("");
+  const [failure, setFailure] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [done, setDone] = useState(0);
+
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const codeRef = useRef<string | null>(null);
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const deadlineRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const runRef = useRef(0);
+  const stepRef = useRef<HTMLDivElement>(null);
+  const keyInputRef = useRef<HTMLInputElement>(null);
+  const shown = useRef(false);
+
+  const stop = useCallback(() => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+    if (deadlineRef.current) {
+      clearTimeout(deadlineRef.current);
+      deadlineRef.current = null;
+    }
+  }, []);
+
+  const finish = useCallback(
+    (text: string) => {
+      stop();
+      runRef.current += 1;
+      codeRef.current = null;
+      setPrompt(null);
+      setProgress("");
+      setFailure(text);
+      setPhase("idle");
+    },
+    [stop],
+  );
+
+  const poll = useCallback(
+    async (deviceCode: string) => {
+      try {
+        const p = await api.deviceLoginPoll(deviceCode);
+        if (codeRef.current !== deviceCode) return;
+        if (p.status === "complete") {
+          stop();
+          runRef.current += 1;
+          codeRef.current = null;
+          setPrompt(null);
+          setProgress("");
+          setFailure("");
+          setPhase("idle");
+          toast("ok", formatAuthCompletion(p.message, p.reauthenticated ?? true));
+          onDone();
+          setDone((n) => n + 1);
+          return;
+        }
+        if (p.status === "expired") {
+          finish(p.error || p.message || "Re-authentication did not finish");
+          return;
+        }
+        setProgress(p.message ?? "");
+      } catch (e) {
+        setProgress(errText(e, "Still waiting for the provider…"));
+      }
+    },
+    [finish, onDone, stop, toast],
+  );
+
+  const retry = () => {
+    setFailure("");
+    setProgress("");
+    setPrompt(null);
+    setPhase("starting");
+    setAttempt((n) => n + 1);
+  };
+
+  useEffect(() => {
+    if (mode !== "device") return;
+    stop();
+    const run = ++runRef.current;
+    let active = true;
+    api
+      .reauthDeviceStart(account.id)
+      .then((d) => {
+        if (!active || runRef.current !== run) {
+          void api.deviceLoginCancel(d.device_code).catch(() => undefined);
+          return;
+        }
+        codeRef.current = d.device_code;
+        setPrompt({ url: d.verification_url ?? "", code: d.user_code ?? "" });
+        setPhase("waiting");
+        pollRef.current = setInterval(() => void poll(d.device_code), (d.interval_sec ?? 5) * 1000);
+        const win = msUntil(d.expires_at);
+        if (win > 0) {
+          deadlineRef.current = setTimeout(
+            () => finish("The sign-in window closed"),
+            Math.min(win + 2000, 15 * 60_000),
+          );
+        }
+      })
+      .catch((e: unknown) => {
+        if (!active || runRef.current !== run) return;
+        setPhase("idle");
+        setFailure(errText(e, "Could not start re-authentication"));
+      });
+    return () => {
+      active = false;
+      stop();
+      runRef.current += 1;
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      const deviceCode = codeRef.current;
+      codeRef.current = null;
+      if (deviceCode) void api.deviceLoginCancel(deviceCode).catch(() => undefined);
+    };
+  }, [account.id, attempt, finish, mode, poll, stop]);
+
+  useEffect(() => {
+    if (mode === "key") {
+      keyInputRef.current?.focus({ preventScroll: true });
+    }
+  }, [mode]);
+
+  useEffect(() => {
+    if (!shown.current) {
+      shown.current = true;
+      return;
+    }
+    const el = stepRef.current;
+    if (!el || el.querySelector("input")) return;
+    (el.querySelector<HTMLElement>('[role="alert"]') ?? el).focus({ preventScroll: true });
+  }, [phase, failure]);
+
+  const submitKey = async () => {
+    const trimmed = key.trim();
+    if (!trimmed || keyBusy) return;
+    setKeyBusy(true);
+    setFailure("");
+    try {
+      const p = await api.reauthAccountKey(account.id, trimmed);
+      toast("ok", formatAuthCompletion(p.message, p.reauthenticated ?? true));
+      setKey("");
+      onDone();
+      setDone((n) => n + 1);
+    } catch (e) {
+      setFailure(errText(e, "The provider rejected that key"));
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    if (!prompt?.code) return;
+    try {
+      await navigator.clipboard.writeText(prompt.code);
+      setCopied(true);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 1500);
+    } catch {
+      toast("err", "Clipboard blocked. Select the code and copy it by hand");
+    }
+  };
+
+  const host = prompt?.url ? prompt.url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "";
+  const title = mode === "key" ? "Update API key" : "Re-authenticate";
+  let footer: ReactNode = null;
+  if (mode === "key") {
+    footer = (
+      <button type="button" className="btn btn-primary btn-full" onClick={() => void submitKey()} disabled={!key.trim() || keyBusy}>
+        {keyBusy ? "Updating…" : "Update key"}
+      </button>
+    );
+  } else {
+    footer = (
+      <>
+        {phase === "waiting" && prompt?.url ? (
+          <a className="btn btn-primary btn-full" href={prompt.url} target="_blank" rel="noreferrer">
+            Open {host}
+            <Glyph name="external" />
+          </a>
+        ) : phase === "starting" ? (
+          <div className="btn btn-full skeleton" aria-hidden="true" />
+        ) : failure ? (
+          <button type="button" className="btn btn-primary btn-full" onClick={retry}>
+            Try again
+          </button>
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <Sheet
+      title={title}
+      sub={name}
+      onClose={onClose}
+      closeRequest={done}
+      dismissible={!keyBusy}
+      label={`${title} ${name}`}
+      footer={footer}
+    >
+      <div ref={stepRef} tabIndex={-1} className="flex flex-col gap-4">
+        <div className="row">
+          <span className="w-4 flex-none flex">
+            <Mark color={providerColor(account.provider)} />
+          </span>
+          <span className="row-main">
+            <span className="row-title">{name}</span>
+            <span className="row-sub">
+              {providerLabel(account.provider)} · {mode === "key" ? "API key" : "Browser sign-in"}
+            </span>
+          </span>
+        </div>
+        {mode === "device" ? (
+          <div key={phase} className={`step-in sign-in${failure ? " sign-in--failed" : ""}`}>
+            {!(phase === "idle" && failure) && (
+              phase === "waiting" && !prompt?.code ? (
+                <p className="text-footnote text-ink-2">
+                  Open the link below and sign in with the same account to refresh its credentials
+                </p>
+              ) : (
+                <div className="code-tile">
+                  {prompt?.code ? (
+                    <>
+                      <code aria-label="Sign-in code">{prompt.code}</code>
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copy()}>
+                        <Glyph name={copied ? "check" : "copy"} />
+                        {copied ? "Copied" : "Copy"}
+                      </button>
+                    </>
+                  ) : (
+                    <div className="w-1/2" aria-hidden>
+                      <Skeleton h={28} />
+                    </div>
+                  )}
+                </div>
+              )
+            )}
+            {failure ? (
+              <p className="text-footnote text-bad-ink" role="alert" tabIndex={-1}>
+                {failure}
+              </p>
+            ) : (
+              <p className="text-footnote text-ink-3">
+                {progress || (phase === "waiting" && prompt?.code ? "Sign in with the same account in your browser" : "")}
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="step-in flex flex-col gap-2">
+            <input
+              ref={keyInputRef}
+              type="password"
+              autoFocus
+              value={key}
+              onChange={(e) => {
+                setKey(e.target.value);
+                if (failure) setFailure("");
+              }}
+              placeholder="New API key"
+              aria-label="API key"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={keyBusy}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void submitKey();
+              }}
+              className={`field w-full${failure ? " field--bad" : ""}`}
+            />
+            {failure && (
+              <p className="text-footnote text-bad-ink" role="alert" tabIndex={-1}>
+                {failure}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </Sheet>
   );
 }
@@ -975,7 +1378,7 @@ function AddAccountSheet({
         setProgress("");
         setFailure("");
         setPhase("idle");
-        toast("ok", p.message || "Account added");
+        toast("ok", formatAuthCompletion(p.message, p.reauthenticated));
         setDone((n) => n + 1);
         return;
       }
@@ -1047,7 +1450,7 @@ function AddAccountSheet({
     setFailure("");
     try {
       const p = await api.accountKey(provider ?? "", "", trimmed);
-      toast("ok", p.message || "Account added");
+      toast("ok", formatAuthCompletion(p.message, p.reauthenticated));
       setKey("");
       setDone((n) => n + 1);
     } catch (e) {
@@ -1178,21 +1581,27 @@ function AddAccountSheet({
                   block keeps its height either way (see .sign-in), so the
                   sheet does not move again while this step runs */}
               {!(phase === "idle" && failure) && (
-                <div className="code-tile">
-                  {prompt?.code ? (
-                    <>
-                      <code aria-label="Sign-in code">{prompt.code}</code>
-                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copy()}>
-                        <Glyph name={copied ? "check" : "copy"} />
-                        {copied ? "Copied" : "Copy"}
-                      </button>
-                    </>
-                  ) : (
-                    <div className="w-1/2" aria-hidden>
-                      <Skeleton h={28} />
-                    </div>
-                  )}
-                </div>
+                phase === "waiting" && !prompt?.code ? (
+                  <p className="text-footnote text-ink-2">
+                    Open the link below to authorize this account in your browser
+                  </p>
+                ) : (
+                  <div className="code-tile">
+                    {prompt?.code ? (
+                      <>
+                        <code aria-label="Sign-in code">{prompt.code}</code>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copy()}>
+                          <Glyph name={copied ? "check" : "copy"} />
+                          {copied ? "Copied" : "Copy"}
+                        </button>
+                      </>
+                    ) : (
+                      <div className="w-1/2" aria-hidden>
+                        <Skeleton h={28} />
+                      </div>
+                    )}
+                  </div>
+                )
               )}
               {failure ? (
                 <p className="text-footnote text-bad-ink" role="alert" tabIndex={-1}>

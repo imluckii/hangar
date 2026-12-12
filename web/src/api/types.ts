@@ -141,6 +141,10 @@ export interface Account {
   state: string;
   /** Why the pool is in a non-active state (absent when active). */
   reason?: string;
+  /** Cooldown failure class (`auth` | `quota`), present when `state === "cooldown"`. */
+  cooldown_class?: string;
+  /** RFC3339: when a cooldown ends, present when `state === "cooldown"`. */
+  cooldown_until?: string;
   email?: string;
   plan?: string;
   /** RFC3339: the last request served by this account. */
@@ -887,5 +891,7 @@ export interface DeviceLoginPoll {
   status: "pending" | "complete" | "expired";
   message?: string;
   error?: string;
+  /** True when the login refreshed credentials for an existing account. */
+  reauthenticated?: boolean;
   account?: Account;
 }

@@ -35,7 +35,11 @@ from playwright.async_api import async_playwright, expect
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DIST = ROOT / "web" / "dist"
-OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/hangar-custom-provider-smoke")
+OUT = pathlib.Path(
+    sys.argv[1]
+    if len(sys.argv) > 1
+    else (__import__("os").environ.get("HANGAR_TEST_OUTPUT") or "/tmp/hangar-custom-provider-smoke")
+)
 OUT.mkdir(parents=True, exist_ok=True)
 CHROME = pathlib.Path(
     __import__("os").environ.get("HANGAR_TEST_CHROME", "")
@@ -68,6 +72,7 @@ class Engine:
         self.hits: list[dict] = []
         self.directory_down = False
         self.create_delay = 0.0
+        self.reauth_ready = False
         now = datetime.now(timezone.utc)
         self.now = now
         self.providers = [
@@ -279,8 +284,39 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"device_code": "p4-device", "user_code": "P4-CODE",
                                "verification_url": "https://example.invalid/device", "expires_at": iso(e.now + 14 * MIN),
                                "interval_sec": 10})
+        if key == "POST /api/admin/accounts/login/cancel":
+            return self._json({"ok": True})
         if key == "POST /api/admin/accounts/login/poll":
+            payload = json.loads(body or "{}")
+            if payload.get("device_code") == "reauth-device" and e.reauth_ready:
+                acct = next((a for a in e.accounts if a["id"] == "codex-desk"), None)
+                if acct is not None:
+                    acct["state"] = "active"
+                    acct.pop("cooldown_class", None)
+                    acct.pop("reason", None)
+                return self._json({"status": "complete", "message": "account re-authenticated", "reauthenticated": True,
+                                   "error": "", "account": {"id": "codex-desk", "provider": "codex", "label": "Codex-desk", "state": "active"}})
             return self._json({"status": "pending", "message": "Waiting for the sign-in", "error": ""})
+        m_reauth_start = re.fullmatch(r"POST /api/admin/accounts/([^/]+)/reauth/start", key)
+        if m_reauth_start:
+            return self._json({"device_code": "reauth-device", "user_code": "REAUTH-77",
+                               "verification_url": "https://auth.openai.com/codex/device", "expires_at": iso(e.now + 14 * MIN),
+                               "interval_sec": 1})
+        m_reauth_key = re.fullmatch(r"POST /api/admin/accounts/([^/]+)/reauth/key", key)
+        if m_reauth_key:
+            aid = m_reauth_key.group(1)
+            payload = json.loads(body or "{}")
+            k = str(payload.get("key", ""))
+            if k.startswith("bad-"):
+                return self._json(error(400, "The provider rejected that key (HTTP 401)", "upstream_error"))
+            acct = next((a for a in e.accounts if a["id"] == aid), None)
+            if acct is None:
+                return self._json(error(404, f'unknown account "{aid}"', "invalid_request_error"))
+            acct["state"] = "active"
+            acct.pop("cooldown_class", None)
+            acct.pop("reason", None)
+            return self._json({"status": "complete", "message": "account re-authenticated", "reauthenticated": True,
+                               "error": "", "account": {"id": acct["id"], "provider": acct["provider"], "label": acct["label"], "state": "active"}})
         if key == "GET /api/admin/keys":
             return self._json({"keys": [
                 {"name": "grok-t3", "key_hash": "a" * 64, "disabled": False, "last_used": iso(e.now - 6 * 24 * H - 3 * H)},
@@ -971,6 +1007,76 @@ async def main():
                 await close_sheet()
             await step("when the engine does not list its providers the picker shows the built-ins, says so, and Try again reads the "
                        "directory", directory_down)
+
+            # ---------- account re-authentication (device + API key) ----------
+            async def reauth_flows():
+                codex_acct = next(a for a in ENGINE.accounts if a["id"] == "codex-desk")
+                codex_acct["state"] = "cooldown"
+                codex_acct["cooldown_class"] = "auth"
+                codex_acct["reason"] = "authentication failed (401), retry after 5m0s"
+                ENGINE.reauth_ready = False
+
+                await open_settings(page, fresh=True)
+                stale_banner = section(page, "Accounts").locator(".banner--bad")
+                await expect(stale_banner).to_be_visible()
+                check("Codex-desk needs re-authentication" in await stale_banner.inner_text(),
+                      f"stale banner missing account name: {await stale_banner.inner_text()!r}")
+                row = account_row("Codex-desk")
+                check("Authentication expired · re-authenticate" in await row.inner_text(),
+                      f"stale row hint missing: {await row.inner_text()!r}")
+                await a11y(section(page, "Accounts"), "Accounts (stale auth)")
+                small = await page.locator("main section").evaluate_all(SECTION_TARGETS)
+                check(not small, f"targets under 44px with stale banner: {small}")
+                check(await overflow(page) == 0, "Accounts overflows sideways with stale banner")
+
+                # Open account sheet -> verify stale banner & Re-authenticate action -> complete device re-auth.
+                await press(page, row)
+                d = dialog(page)
+                check(await d.locator(".sheet-sub").inner_text() == "Auth expired",
+                      f"stale account sheet sub = {await d.locator('.sheet-sub').inner_text()!r}")
+                check("authentication failed (401)" in await d.inner_text(), "stale account sheet missing auth reason")
+                await a11y(d, "AccountSheet (stale auth)")
+                await press(page, d.get_by_role("button", name="Re-authenticate Codex-desk", exact=True))
+                rd = dialog(page)
+                await expect(rd.locator(".sheet-title")).to_have_text("Re-authenticate")
+                await expect(rd.get_by_label("Sign-in code")).to_have_text("REAUTH-77")
+                await expect(rd.get_by_role("link", name="Open auth.openai.com/codex/device", exact=True)).to_be_visible()
+                await a11y(rd, "ReauthAccountSheet (device)")
+                check(not await rd.evaluate(SMALL_TARGETS), f"device reauth targets under 44px: {await rd.evaluate(SMALL_TARGETS)}")
+                ENGINE.reauth_ready = True
+                await expect(page.get_by_text("Account re-authenticated", exact=True)).to_be_visible(timeout=8_000)
+                await expect(page.locator(".sheet-panel")).to_have_count(1, timeout=8_000)
+                await expect(dialog(page).locator(".sheet-sub")).to_have_text("Active", timeout=8_000)
+                await close_sheet()
+                await expect(section(page, "Accounts").locator(".banner--bad")).to_have_count(0)
+
+                # Key-based re-auth on a renamed account: rejects bad key, updates in place on good key, never leaks secret.
+                await press(page, account_row("Tiny Corp LLM"))
+                await press(page, dialog(page).get_by_role("button", name="Update API key Tiny Corp LLM", exact=True))
+                kd = dialog(page)
+                await expect(kd.locator(".sheet-title")).to_have_text("Update API key")
+                key_input = kd.get_by_label("API key", exact=True)
+                await expect(key_input).to_be_focused()
+                await key_input.fill("bad-" + SENTINEL)
+                await press(page, kd.get_by_role("button", name="Update key", exact=True))
+                await expect(kd.get_by_role("alert")).to_have_text("The provider rejected that key (HTTP 401)")
+                check(not await page.evaluate(SECRET_ELSEWHERE, SENTINEL), "rejected reauth key leaked outside masked input")
+                await key_input.fill("good-" + SENTINEL)
+                ENGINE.hits.clear()
+                await press(page, kd.get_by_role("button", name="Update key", exact=True))
+                await expect(page.locator(".sheet-panel")).to_have_count(1, timeout=8_000)
+                reauth_posts = [h for h in ENGINE.hits if h["path"] == "/api/admin/accounts/opencode-go-primary/reauth/key"]
+                check(len(reauth_posts) == 1, f"expected one reauth key POST, got {reauth_posts}")
+                check(SENTINEL not in await page.content(), "reauth key stayed in page DOM after update")
+                await close_sheet()
+
+                # Pending custom account must not offer re-authentication before restart.
+                await press(page, account_row("Example Gateway"))
+                check(await dialog(page).get_by_role("button", name=re.compile("^(Re-authenticate|Update API key)")).count() == 0,
+                      "pending account offered re-authentication before restart")
+                await close_sheet()
+            await step("stale accounts show a banner and row hint, re-authenticate in place via browser code or masked API key without "
+                       "leaking secrets, and pending accounts do not offer re-auth before restart", reauth_flows)
 
             check(not errors, f"page errors: {errors}")
             await phone.close()
