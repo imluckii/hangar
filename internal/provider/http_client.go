@@ -18,8 +18,12 @@ const (
 	// UpstreamTLSHandshakeTimeout bounds the TLS handshake after the dial.
 	UpstreamTLSHandshakeTimeout = 10 * time.Second
 	// UpstreamResponseHeaderTimeout bounds the wait between a written
-	// request and the first response byte of its head.
-	UpstreamResponseHeaderTimeout = 60 * time.Second
+	// request and the first response byte of its head. A max-reasoning
+	// model on a large context (GLM 5.4 through the coding plan) can think
+	// for well over a minute before its first byte; at 60s those requests
+	// died as "timeout awaiting response headers" and took the client's
+	// whole turn with them.
+	UpstreamResponseHeaderTimeout = 300 * time.Second
 	// upstreamIdleConnTimeout reaps idle keep-alive connections.
 	upstreamIdleConnTimeout = 90 * time.Second
 )

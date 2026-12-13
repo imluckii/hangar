@@ -14,7 +14,7 @@ func TestNewTransportCarriesUpstreamDeadlines(t *testing.T) {
 	if tr.TLSHandshakeTimeout != 10*time.Second {
 		t.Errorf("TLS handshake timeout = %v", tr.TLSHandshakeTimeout)
 	}
-	if tr.ResponseHeaderTimeout != 60*time.Second {
+	if tr.ResponseHeaderTimeout != 300*time.Second {
 		t.Errorf("response header timeout = %v", tr.ResponseHeaderTimeout)
 	}
 	if tr.IdleConnTimeout != 90*time.Second {
