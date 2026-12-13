@@ -627,6 +627,7 @@ export const api = {
       strategy: r.strategy,
       session_affinity: r.session_affinity,
       affinity_ttl: r.affinity_ttl,
+      ...(r.earliest_limit_reset === undefined ? {} : { earliest_limit_reset: r.earliest_limit_reset }),
       account_order: r.account_order ?? [],
       failover: r.failover,
     }),

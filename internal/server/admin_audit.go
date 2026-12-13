@@ -194,6 +194,7 @@ func routingAuditFields(before, after config.Routing) []string {
 		auditPairOf("strategy", before.Strategy, after.Strategy),
 		auditPairOf("session_affinity", before.SessionAffinity, after.SessionAffinity),
 		auditPairOf("affinity_ttl", before.AffinityTTL.D(), after.AffinityTTL.D()),
+		auditPairOf("earliest_limit_reset", before.ReportsEarliestReset(), after.ReportsEarliestReset()),
 		auditPair{name: "account_order", changed: !auditSlicesEqual(before.AccountOrder, after.AccountOrder)},
 		auditPairOf("failover.max_attempts", before.Failover.MaxAttempts, after.Failover.MaxAttempts),
 		auditPairOf("failover.cooldown", before.Failover.Cooldown.D(), after.Failover.Cooldown.D()),

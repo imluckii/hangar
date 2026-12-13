@@ -129,11 +129,21 @@ type Routing struct {
 	Strategy        string   `yaml:"strategy"` // fill-first | round-robin
 	SessionAffinity bool     `yaml:"session_affinity"`
 	AffinityTTL     Duration `yaml:"affinity_ttl"`
-	Failover        Failover `yaml:"failover"`
+	// EarliestLimitReset makes a limited request report when any eligible
+	// account is free again instead of when the failing account's own
+	// window resets. Nil means on.
+	EarliestLimitReset *bool    `yaml:"earliest_limit_reset,omitempty" json:"earliest_limit_reset,omitempty"`
+	Failover           Failover `yaml:"failover"`
 	// AccountOrder is the fill-first order by account id, as arranged by
 	// hand in the panel (drag and drop). Accounts it does not name follow
 	// in name order, so an account added later still has a place.
 	AccountOrder []string `yaml:"account_order,omitempty" json:"account_order"`
+}
+
+// ReportsEarliestReset reports whether a quota failure advertises the
+// pool's earliest free instant rather than the failing account's own reset.
+func (r Routing) ReportsEarliestReset() bool {
+	return r.EarliestLimitReset == nil || *r.EarliestLimitReset
 }
 
 // HoldThrottle holds a request that tripped a short-lived per-minute

@@ -41,11 +41,32 @@ func TestParseDefaults(t *testing.T) {
 	if got := cfg.Routing.Failover.Cooldown.D(); got != 5*time.Minute {
 		t.Errorf("cooldown default = %v, want 5m", got)
 	}
+	if !cfg.Routing.ReportsEarliestReset() {
+		t.Error("earliest_limit_reset default = off, want on")
+	}
 	if got := cfg.Usage.Retention.D(); got != 30*24*time.Hour {
 		t.Errorf("usage.retention default = %v, want 720h", got)
 	}
 	if !strings.HasPrefix(cfg.Providers.Codex.BaseURL, "https://chatgpt.com/backend-api/codex") {
 		t.Errorf("codex base_url default = %q", cfg.Providers.Codex.BaseURL)
+	}
+}
+
+func TestEarliestLimitResetSwitch(t *testing.T) {
+	cfg := mustParse(t, "routing:\n  earliest_limit_reset: false\n")
+	if cfg.Routing.ReportsEarliestReset() {
+		t.Error("earliest_limit_reset: false parsed as on")
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	back, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Routing.ReportsEarliestReset() {
+		t.Error("earliest_limit_reset: false did not survive a save and load")
 	}
 }
 

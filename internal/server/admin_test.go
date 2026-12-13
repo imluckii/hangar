@@ -297,6 +297,39 @@ func TestAdminRoutingRoundTrip(t *testing.T) {
 	}
 }
 
+func TestAdminRoutingEarliestLimitReset(t *testing.T) {
+	h := newHarness(t, nil)
+	base := h.srv.URL
+
+	var got struct {
+		EarliestLimitReset bool `json:"earliest_limit_reset"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/routing", "", &got); code != 200 || !got.EarliestLimitReset {
+		t.Fatalf("default earliest_limit_reset = %+v (code %d), want on", got, code)
+	}
+
+	off := `{"strategy":"fill-first","session_affinity":true,"affinity_ttl":"24h0m0s","earliest_limit_reset":false,"failover":{"max_attempts":2,"cooldown":"5m0s"}}`
+	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing", off, &got); code != 200 || got.EarliestLimitReset {
+		t.Fatalf("PUT off = %d %+v", code, got)
+	}
+	disk, err := config.Load(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk.Routing.ReportsEarliestReset() {
+		t.Fatal("earliest_limit_reset: false did not persist")
+	}
+
+	// A client that leaves the toggle out keeps what is stored.
+	without := `{"strategy":"fill-first","session_affinity":true,"affinity_ttl":"24h0m0s","failover":{"max_attempts":2,"cooldown":"5m0s"}}`
+	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing", without, &got); code != 200 {
+		t.Fatalf("PUT without the toggle = %d", code)
+	}
+	if disk, _ = config.Load(h.cfgMgr.Path()); disk.Routing.ReportsEarliestReset() {
+		t.Fatal("a PUT that omitted the toggle switched it back on")
+	}
+}
+
 func TestAdminKeysLifecycle(t *testing.T) {
 	h := newHarness(t, nil)
 	base := h.srv.URL

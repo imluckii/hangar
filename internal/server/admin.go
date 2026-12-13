@@ -537,6 +537,9 @@ type routingDTO struct {
 	SessionAffinity bool        `json:"session_affinity"`
 	AffinityTTL     string      `json:"affinity_ttl"`
 	Failover        failoverDTO `json:"failover"`
+	// EarliestLimitReset is the effective setting on the way out (never
+	// nil) and optional on the way in: left out keeps the stored value.
+	EarliestLimitReset *bool `json:"earliest_limit_reset,omitempty"`
 	// AccountOrder is the fill-first order by account id, as dragged in the
 	// panel. Always a list (never null) so the panel can move through it.
 	AccountOrder []string `json:"account_order"`
@@ -547,8 +550,10 @@ func routingToDTO(rt config.Routing) routingDTO {
 	if order == nil {
 		order = []string{}
 	}
+	earliest := rt.ReportsEarliestReset()
 	return routingDTO{
-		AccountOrder:    order,
+		AccountOrder:         order,
+		EarliestLimitReset:   &earliest,
 		Strategy:        rt.Strategy,
 		SessionAffinity: rt.SessionAffinity,
 		AffinityTTL:     rt.AffinityTTL.D().String(),
@@ -608,6 +613,11 @@ func (s *Server) handleAdminRoutingPut(w http.ResponseWriter, r *http.Request) {
 	}
 	// Edit validates before saving: a bad strategy never reaches the file.
 	beforeRouting := s.cfg.Current().Routing
+	// An older client that leaves the toggle out keeps what is stored.
+	rt.EarliestLimitReset = beforeRouting.EarliestLimitReset
+	if in.EarliestLimitReset != nil {
+		rt.EarliestLimitReset = in.EarliestLimitReset
+	}
 	cfg, err := s.cfg.Edit(func(c *config.Config) {
 		c.Routing = rt
 	})

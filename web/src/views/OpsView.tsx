@@ -2870,6 +2870,17 @@ function RoutingSection({
           }
         />
         <Setting
+          title="Report the earliest reset"
+          sub="On a usage limit"
+          control={
+            <Switch
+              label="Report the earliest reset"
+              checked={routing.earliest_limit_reset ?? true}
+              onChange={(v) => res.set({ ...routing, earliest_limit_reset: v })}
+            />
+          }
+        />
+        <Setting
           title="Cooldown"
           htmlFor="fo-cooldown"
           sub={

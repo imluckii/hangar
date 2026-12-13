@@ -30,9 +30,10 @@ var ErrNoAccounts = errors.New("pool: no enabled accounts available")
 
 // CoolingError reports that every eligible account is sitting out a
 // cooldown, so the request was refused before any execution. RetryAt is the
-// earliest reset across those accounts; Quota is true when at least one of
-// them is cooling on a rate-limit class rather than an auth failure (the
-// HTTP faces answer 429 for quota, 503 for auth-only).
+// earliest moment the pool can serve again: the soonest quota reset when an
+// account sits out a rate-limit window, else the soonest bench; Quota is true
+// when at least one of them is cooling on a rate-limit class rather than an
+// auth failure (the HTTP faces answer 429 for quota, 503 for auth-only).
 type CoolingError struct {
 	RetryAt time.Time
 	Quota   bool
@@ -362,12 +363,7 @@ func (p *Pool) pickFromContext(ctx context.Context, cfg *config.Config, reg *reg
 			if logAllCooling {
 				p.lastCool = now
 			}
-			for i, a := range candidates {
-				b := p.cooldown[a.ID]
-				if i == 0 || b.until.Before(coolingUntil) {
-					coolingFrom, coolingUntil = a, b.until
-				}
-			}
+			coolingFrom, coolingUntil = p.earliestBenchLocked(candidates)
 			cooling = &CoolingError{RetryAt: coolingUntil, Quota: p.quotaCoolingLocked(candidates, now)}
 			if !logAllCooling {
 				coolingFrom = provider.Account{} // suppress only the duplicate log
@@ -387,6 +383,30 @@ func (p *Pool) pickFromContext(ctx context.Context, cfg *config.Config, reg *reg
 		return Pick{}, ErrNoAccounts
 	}
 	return p.result(reg, chosen)
+}
+
+// earliestBenchLocked picks the bench a refused request should wait for: the
+// soonest quota reset when a candidate sits out a quota window, else the
+// soonest bench of any class. An auth bench ending is not a window opening,
+// and a hold bench is another request's coordination. p.mu is held.
+func (p *Pool) earliestBenchLocked(candidates []provider.Account) (provider.Account, time.Time) {
+	var (
+		quotaFrom, anyFrom   provider.Account
+		quotaUntil, anyUntil time.Time
+	)
+	for _, a := range candidates {
+		b := p.cooldown[a.ID]
+		if anyUntil.IsZero() || b.until.Before(anyUntil) {
+			anyFrom, anyUntil = a, b.until
+		}
+		if b.class == provider.ClassQuota && b.token == 0 && (quotaUntil.IsZero() || b.until.Before(quotaUntil)) {
+			quotaFrom, quotaUntil = a, b.until
+		}
+	}
+	if quotaUntil.IsZero() {
+		return anyFrom, anyUntil
+	}
+	return quotaFrom, quotaUntil
 }
 
 func (p *Pool) result(reg *registry, accountID string) (Pick, error) {
@@ -657,7 +677,57 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 	if lastErr == nil {
 		lastErr = ErrNoAccounts
 	}
-	return failure(), lastErr
+	return failure(), p.quotaResetError(cfg, reg, allowedIDs, lastErr)
+}
+
+// quotaResetError points a quota failure at the earliest instant any account
+// eligible for the request is free again (routing.earliest_limit_reset). The
+// failing account's own reset can sit days out while a benched sibling opens
+// in an hour, and a client that waits for the failing one idles meanwhile.
+// Only the advertised instant moves; the status and everything else the
+// upstream said stay as they were.
+func (p *Pool) quotaResetError(cfg *config.Config, reg *registry, allowedIDs []string, err error) error {
+	if !cfg.Routing.ReportsEarliestReset() || classify(cfg, err) != provider.ClassQuota {
+		return err
+	}
+	var se *provider.StatusError
+	if !errors.As(err, &se) {
+		return err
+	}
+	at, ok := p.earliestQuotaReset(reg, allowedIDs)
+	if !ok {
+		return err
+	}
+	out, changed := provider.RewriteQuotaReset(se, at, p.now())
+	if !changed {
+		return err
+	}
+	return out
+}
+
+// earliestQuotaReset is the soonest an account eligible for the request can
+// serve again: now for a free one, the bench end for one sitting out a quota
+// window. An auth bench ending is not a window opening, so it never answers;
+// a hold bench is another request's coordination, not availability.
+func (p *Pool) earliestQuotaReset(reg *registry, allowedIDs []string) (time.Time, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
+	p.gcLocked(now)
+	var earliest time.Time
+	for _, e := range reg.entries {
+		if !e.enabled || e.problem != "" || !allowed(e.account.ID, allowedIDs) {
+			continue
+		}
+		b, benched := p.cooldown[e.account.ID]
+		if !benched {
+			return now, true
+		}
+		if b.class == provider.ClassQuota && b.token == 0 && (earliest.IsZero() || b.until.Before(earliest)) {
+			earliest = b.until
+		}
+	}
+	return earliest, !earliest.IsZero()
 }
 
 // bindSuccess applies the session-affinity rule for a served request.

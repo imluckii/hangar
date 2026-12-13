@@ -244,6 +244,9 @@ export interface Routing {
   strategy: string;
   session_affinity: boolean;
   affinity_ttl: string;
+  /** A limited request reports when any account is free again, not when
+   *  the failing account's own window resets. On unless config says off. */
+  earliest_limit_reset?: boolean;
   /** The fill-first order by account id, as dragged in the panel. Accounts
    *  it does not name follow in name order. */
   account_order?: string[];

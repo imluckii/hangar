@@ -90,6 +90,7 @@ account is unavailable. A typo does not take the whole config down.
 | `routing.account_order` | list | `[]` | fill-first order by account id, as arranged in the panel's Fill order sheet; accounts it does not name follow by label, auth file, then id |
 | `routing.session_affinity` | bool | `true` | pin a conversation to one account (survives failover rebinding) |
 | `routing.affinity_ttl` | duration | `24h` | how long an affinity anchor is remembered (`30m`, `1h30m`, …) |
+| `routing.earliest_limit_reset` | bool | `true` | a usage-limit 429 reports when any eligible account is free again, not when the failing account's own window resets |
 | `routing.failover.max_attempts` | int | `2` | total attempts per client request (at least 1) |
 | `routing.failover.cooldown` | duration | `5m` | how long an account sits out after a quota/auth error (429/401) |
 | `routing.failover.transient_statuses` | list | `[408, 500, 502, 503, 504]` | upstream statuses that fail over per request without cooldown (plus empty 200 streams) |
@@ -383,6 +384,7 @@ routing:
   strategy: fill-first
   session_affinity: true
   affinity_ttl: 24h
+  earliest_limit_reset: true
   failover:
     max_attempts: 2
     cooldown: 5m
