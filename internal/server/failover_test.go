@@ -2,7 +2,11 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +14,7 @@ import (
 	"github.com/imluckii/hangar/internal/auth"
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/pool"
+	"github.com/imluckii/hangar/internal/provider"
 	"github.com/imluckii/hangar/internal/usage"
 )
 
@@ -203,6 +208,54 @@ func TestCoolingRefusalEndToEnd(t *testing.T) {
 	}
 	if h.fake.attemptsFor("tok-a") != beforeA || h.fake.attemptsFor("tok-b") != beforeB {
 		t.Fatal("a cooling refusal reached an account")
+	}
+}
+
+// TestQuotaFailureReportsEarliestResetEndToEnd: a is already out of limit
+// and opens in ten minutes; the thread runs on b, which then hits a limit
+// seventy minutes out. The client is told ten minutes, the first moment the
+// pool can serve again, in the body and in Retry-After.
+func TestQuotaFailureReportsEarliestResetEndToEnd(t *testing.T) {
+	h := twoAccounts(t, nil)
+	h.pool.Report("a", &provider.StatusError{
+		Code: http.StatusTooManyRequests,
+		Body: fmt.Sprintf(`{"error":{"type":"usage_limit_reached","resets_at":%d}}`, time.Now().Add(10*time.Minute).Unix()),
+	})
+	h.fake.setBehavior("tok-b", behave429)
+
+	resp, err := http.Post(h.srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(chatBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("code = %d, want the upstream 429", resp.StatusCode)
+	}
+	if got := h.fake.attemptsFor("tok-a"); got != 0 {
+		t.Fatalf("the limited account was tried %d times", got)
+	}
+	if !strings.Contains(string(body), `"type":"usage_limit_reached"`) || !strings.Contains(string(body), `"reset_after_seconds":`) {
+		t.Fatalf("body = %s, want the upstream 429 with a reset", body)
+	}
+	// Ten minutes, less however long the test took to get here.
+	var doc struct {
+		Error struct {
+			RateLimits struct {
+				Primary struct {
+					ResetAfter int `json:"reset_after_seconds"`
+				} `json:"primary_window"`
+			} `json:"rate_limits"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if n := doc.Error.RateLimits.Primary.ResetAfter; n < 570 || n > 600 {
+		t.Fatalf("reset_after_seconds = %d, want the earliest reset (about 600s), not b's own 4210s", n)
+	}
+	if retry := resp.Header.Get("Retry-After"); retry != strconv.Itoa(doc.Error.RateLimits.Primary.ResetAfter) {
+		t.Fatalf("Retry-After = %q, want %d like the body", retry, doc.Error.RateLimits.Primary.ResetAfter)
 	}
 }
 

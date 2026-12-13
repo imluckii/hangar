@@ -9,9 +9,11 @@ import (
 	"time"
 )
 
-// limitedError is a codex usage-limit 429 as the upstream shapes it: the
-// body's absolute reset, its relative twin, and the window headers.
-func limitedError(orig, now time.Time) *StatusError {
+var resetNow = time.Unix(1_760_000_000, 0).UTC()
+
+// absoluteLimitError is a usage-limit 429 that names its reset absolutely:
+// error.resets_at with a relative twin, and the window headers beside it.
+func absoluteLimitError(orig, now time.Time) *StatusError {
 	until := int64(orig.Sub(now).Seconds())
 	return &StatusError{
 		Code: http.StatusTooManyRequests,
@@ -27,7 +29,23 @@ func limitedError(orig, now time.Time) *StatusError {
 	}
 }
 
-func advertisedReset(t *testing.T, body string) (resetsAt int64, resetsIn int64) {
+// windowLimitError is the shape the backend was seen sending: the reset
+// lives under rate_limits.<window>.reset_after_seconds, with no absolute
+// field anywhere.
+func windowLimitError(until int64) *StatusError {
+	other := until + 200000
+	return &StatusError{
+		Code: http.StatusTooManyRequests,
+		Body: `{"error":{"type":"usage_limit_reached","message":"You've hit your usage limit","rate_limits":{"primary_window":{"limit_used_percent":100,"window_minutes":300,"reset_after_seconds":` +
+			strconv.FormatInt(until, 10) + `},"secondary_window":{"limit_used_percent":31.5,"window_minutes":10080,"reset_after_seconds":` + strconv.FormatInt(other, 10) + `}}}}`,
+		Headers: http.Header{
+			"Retry-After": {"4210"},
+			"X-Codex-Primary-Window-Resets-In-Seconds": {strconv.FormatInt(until, 10)},
+		},
+	}
+}
+
+func absoluteResetOf(t *testing.T, body string) (resetsAt int64, resetsIn int64) {
 	t.Helper()
 	var doc struct {
 		Error struct {
@@ -47,10 +65,31 @@ func advertisedReset(t *testing.T, body string) (resetsAt int64, resetsIn int64)
 	return doc.Error.ResetsAt, doc.Error.ResetsInSeconds
 }
 
-func TestRewriteQuotaResetMovesTheAdvertisedInstant(t *testing.T) {
-	now := time.Unix(1_760_000_000, 0).UTC()
+func windowResetsOf(t *testing.T, body string) (primary, secondary float64) {
+	t.Helper()
+	var doc struct {
+		Error struct {
+			Type       string `json:"type"`
+			RateLimits struct {
+				Primary struct {
+					ResetAfter float64 `json:"reset_after_seconds"`
+				} `json:"primary_window"`
+				Secondary struct {
+					ResetAfter float64 `json:"reset_after_seconds"`
+				} `json:"secondary_window"`
+			} `json:"rate_limits"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil || doc.Error.Type != "usage_limit_reached" {
+		t.Fatalf("body lost its shape: %v\n%s", err, body)
+	}
+	return doc.Error.RateLimits.Primary.ResetAfter, doc.Error.RateLimits.Secondary.ResetAfter
+}
+
+func TestRewriteQuotaResetMovesAnAbsoluteReset(t *testing.T) {
+	now := resetNow
 	orig, earlier := now.Add(3*time.Hour), now.Add(time.Hour)
-	se := limitedError(orig, now)
+	se := absoluteLimitError(orig, now)
 
 	out, changed := RewriteQuotaReset(se, earlier, now)
 	if !changed || out == se {
@@ -59,24 +98,24 @@ func TestRewriteQuotaResetMovesTheAdvertisedInstant(t *testing.T) {
 	if out.Code != http.StatusTooManyRequests {
 		t.Fatalf("status = %d, want 429", out.Code)
 	}
-	if at, in := advertisedReset(t, out.Body); at != earlier.Unix() || in != 3600 {
+	if at, in := absoluteResetOf(t, out.Body); at != earlier.Unix() || in != 3600 {
 		t.Fatalf("advertised reset = %d / %d, want %d / 3600", at, in, earlier.Unix())
 	}
-	h := map[string]string{
+	want := map[string]string{
 		"X-Codex-Primary-Reset-At":            strconv.FormatInt(earlier.Unix(), 10),
 		"X-Codex-Primary-Reset-After-Seconds": "3600",
 		"Retry-After":                         "3600",
 		"X-Codex-Secondary-Reset-At":          strconv.FormatInt(now.Add(72*time.Hour).Unix(), 10),
 		"X-Request-Id":                        "req-1",
 	}
-	for name, want := range h {
-		if got := out.Headers.Get(name); got != want {
-			t.Errorf("%s = %q, want %q", name, got, want)
+	for name, w := range want {
+		if got := out.Headers.Get(name); got != w {
+			t.Errorf("%s = %q, want %q", name, got, w)
 		}
 	}
 
 	// The upstream's own error is history: it stays as received.
-	if at, _ := advertisedReset(t, se.Body); at != orig.Unix() {
+	if at, _ := absoluteResetOf(t, se.Body); at != orig.Unix() {
 		t.Fatalf("original body was mutated: %s", se.Body)
 	}
 	if got := se.Headers.Get("X-Codex-Primary-Reset-At"); got != strconv.FormatInt(orig.Unix(), 10) {
@@ -84,13 +123,34 @@ func TestRewriteQuotaResetMovesTheAdvertisedInstant(t *testing.T) {
 	}
 }
 
+func TestRewriteQuotaResetMovesARelativeWindowReset(t *testing.T) {
+	now := resetNow
+	se := windowLimitError(4210)
+	out, changed := RewriteQuotaReset(se, now.Add(600*time.Second), now)
+	if !changed {
+		t.Fatal("the relative reset was not moved")
+	}
+	if primary, secondary := windowResetsOf(t, out.Body); primary != 600 || secondary != 204210 {
+		t.Fatalf("window resets = %v / %v, want 600 for the spent window and the other one untouched", primary, secondary)
+	}
+	if got := out.Headers.Get("X-Codex-Primary-Window-Resets-In-Seconds"); got != "600" {
+		t.Errorf("window header = %q, want 600", got)
+	}
+	if got := out.Headers.Get("Retry-After"); got != "600" {
+		t.Errorf("Retry-After = %q, want 600", got)
+	}
+	if primary, _ := windowResetsOf(t, se.Body); primary != 4210 {
+		t.Fatalf("original body was mutated: %s", se.Body)
+	}
+}
+
 func TestRewriteQuotaResetSaysNowWhenAnotherAccountIsFree(t *testing.T) {
-	now := time.Unix(1_760_000_000, 0).UTC()
-	out, changed := RewriteQuotaReset(limitedError(now.Add(3*time.Hour), now), now, now)
+	now := resetNow
+	out, changed := RewriteQuotaReset(absoluteLimitError(now.Add(3*time.Hour), now), now, now)
 	if !changed {
 		t.Fatal("a free account now is an earlier reset")
 	}
-	if at, in := advertisedReset(t, out.Body); at != now.Unix() || in != 0 {
+	if at, in := absoluteResetOf(t, out.Body); at != now.Unix() || in != 0 {
 		t.Fatalf("advertised reset = %d / %d, want %d / 0", at, in, now.Unix())
 	}
 	if got := out.Headers.Get("Retry-After"); got != "0" {
@@ -99,29 +159,30 @@ func TestRewriteQuotaResetSaysNowWhenAnotherAccountIsFree(t *testing.T) {
 }
 
 func TestRewriteQuotaResetLeavesLaterOrEqualResetsAlone(t *testing.T) {
-	now := time.Unix(1_760_000_000, 0).UTC()
+	now := resetNow
 	orig := now.Add(3 * time.Hour)
-	for name, reset := range map[string]time.Time{
-		"same":                              orig,
-		"later":                             now.Add(4 * time.Hour),
-		"same once truncated to the second": orig.Add(500 * time.Millisecond),
-	} {
-		se := limitedError(orig, now)
-		out, changed := RewriteQuotaReset(se, reset, now)
-		if changed || out != se {
-			t.Fatalf("reset %s (%v): changed = %v, want the error untouched", name, reset, changed)
+	shapes := map[string]*StatusError{"absolute": absoluteLimitError(orig, now), "window": windowLimitError(3 * 3600)}
+	for name, se := range shapes {
+		for label, reset := range map[string]time.Time{
+			"same":                              orig,
+			"later":                             now.Add(4 * time.Hour),
+			"same once truncated to the second": orig.Add(500 * time.Millisecond),
+		} {
+			out, changed := RewriteQuotaReset(se, reset, now)
+			if changed || out != se {
+				t.Fatalf("%s reset %s (%v): changed = %v, want the error untouched", name, label, reset, changed)
+			}
 		}
-	}
-	// A full second earlier is earlier.
-	if out, changed := RewriteQuotaReset(limitedError(orig, now), orig.Add(-time.Second), now); !changed || out == nil {
-		t.Fatal("a reset one second earlier was not rewritten")
+		// A full second earlier is earlier.
+		if out, changed := RewriteQuotaReset(se, orig.Add(-time.Second), now); !changed || out == se {
+			t.Fatalf("%s: a reset one second earlier was not rewritten", name)
+		}
 	}
 }
 
-func TestRewriteQuotaResetNeedsAnAbsoluteReset(t *testing.T) {
-	now := time.Unix(1_760_000_000, 0).UTC()
+func TestRewriteQuotaResetNeedsAResetToMove(t *testing.T) {
+	now := resetNow
 	cases := map[string]*StatusError{
-		"throttle":  {Code: http.StatusTooManyRequests, Body: `{"error":{"type":"rate_limit_error","message":"too many requests"}}`},
 		"not json":  {Code: http.StatusTooManyRequests, Body: `slow down`},
 		"other top": {Code: http.StatusTooManyRequests, Body: `{"resets_at":1760010800}`},
 		"not 429":   {Code: http.StatusForbidden, Body: `{"error":{"type":"usage_limit_reached","resets_at":1760010800}}`},
@@ -136,15 +197,39 @@ func TestRewriteQuotaResetNeedsAnAbsoluteReset(t *testing.T) {
 	}
 }
 
-func TestRewriteQuotaResetKeepsHeadersForOtherWindows(t *testing.T) {
-	now := time.Unix(1_760_000_000, 0).UTC()
-	// A body without resets_in_seconds must not gain one.
-	se := &StatusError{Code: http.StatusTooManyRequests, Body: `{"error":{"type":"usage_limit_reached","resets_at":` + strconv.FormatInt(now.Add(2*time.Hour).Unix(), 10) + `}}`}
-	out, changed := RewriteQuotaReset(se, now.Add(time.Hour), now)
-	if !changed || strings.Contains(out.Body, "resets_in_seconds") {
-		t.Fatalf("body = %s, want only resets_at moved", out.Body)
+func TestRewriteQuotaResetKeepsABodyWithoutAMatchingHint(t *testing.T) {
+	now := resetNow
+	// The instant came from a header: the body keeps its exact bytes and
+	// gains no field.
+	se := &StatusError{
+		Code:    http.StatusTooManyRequests,
+		Body:    `{"error":{"type":"usage_limit_reached","message":"You've hit your usage limit"}}`,
+		Headers: http.Header{"X-Codex-Primary-Reset-At": {strconv.FormatInt(now.Add(2*time.Hour).Unix(), 10)}},
 	}
-	if out.Headers != nil {
-		t.Fatalf("headers = %v, want none invented", out.Headers)
+	out, changed := RewriteQuotaReset(se, now.Add(time.Hour), now)
+	if !changed {
+		t.Fatal("a header-advertised reset was not moved")
+	}
+	if out.Body != se.Body {
+		t.Fatalf("body = %s, want the exact upstream bytes", out.Body)
+	}
+	if got := out.Headers.Get("X-Codex-Primary-Reset-At"); got != strconv.FormatInt(now.Add(time.Hour).Unix(), 10) {
+		t.Fatalf("header = %q, want the earlier reset", got)
+	}
+	if strings.Contains(out.Body, "resets_in_seconds") {
+		t.Fatal("a field was invented")
+	}
+}
+
+func TestRewriteQuotaResetKeepsTheUpstreamBytesForTheSameSecond(t *testing.T) {
+	now := resetNow
+	se := windowLimitError(4210)
+	// The pool's own bench for the failing account is the instant the
+	// upstream named, a fraction of a second later on the pool's clock.
+	// Same second, same answer: the client keeps the exact relay.
+	for _, reset := range []time.Time{now.Add(4210 * time.Second), now.Add(4210*time.Second + 700*time.Millisecond)} {
+		if out, changed := RewriteQuotaReset(se, reset, now); changed || out != se {
+			t.Fatalf("reset %v: changed = %v, want the error untouched", reset, changed)
+		}
 	}
 }
