@@ -552,11 +552,11 @@ func routingToDTO(rt config.Routing) routingDTO {
 	}
 	earliest := rt.ReportsEarliestReset()
 	return routingDTO{
-		AccountOrder:         order,
-		EarliestLimitReset:   &earliest,
-		Strategy:        rt.Strategy,
-		SessionAffinity: rt.SessionAffinity,
-		AffinityTTL:     rt.AffinityTTL.D().String(),
+		AccountOrder:       order,
+		EarliestLimitReset: &earliest,
+		Strategy:           rt.Strategy,
+		SessionAffinity:    rt.SessionAffinity,
+		AffinityTTL:        rt.AffinityTTL.D().String(),
 		Failover: failoverDTO{
 			MaxAttempts:       rt.Failover.MaxAttempts,
 			Cooldown:          rt.Failover.Cooldown.D().String(),
