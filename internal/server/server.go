@@ -1946,10 +1946,9 @@ func (s *Server) writeUpstreamError(w http.ResponseWriter, r *http.Request, err 
 		return
 	}
 	if status, retry, ok := coolingResponse(err); ok {
-		if retry > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(retry))
-		}
-		writeError(w, status, coolingMessage(status, retry), "server_error")
+		var cause *pool.CoolingError
+		errors.As(err, &cause)
+		writeCoolingRefusal(w, cause, status, retry)
 		return
 	}
 	var se *provider.StatusError
@@ -1988,6 +1987,39 @@ func coolingResponse(err error) (status int, retryAfter int, ok bool) {
 		}
 	}
 	return status, retryAfter, true
+}
+
+// writeCoolingRefusal answers a pool cooling refusal. A quota refusal speaks
+// the usage-limit dialect clients already parse: the x-codex window headers
+// and a body of type usage_limit_reached with resets_at and
+// reset_after_seconds. Answering with a plain server_error makes the codex
+// driver treat the reply as an ordinary 429, retry until its own limit, and
+// then resume on a stale window of the account that happened to fail, which
+// is how a thread idled hours past the moment the pool could serve again.
+// The instant is the pool's earliest reset, the same one quotaResetError
+// advertises on an upstream 429. An auth bench keeps the plain server_error:
+// no quota window opens there.
+func writeCoolingRefusal(w http.ResponseWriter, cause *pool.CoolingError, status, retry int) {
+	if retry > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+	}
+	msg := coolingMessage(status, retry)
+	if cause == nil || !cause.Quota || cause.RetryAt.IsZero() {
+		writeError(w, status, msg, "server_error")
+		return
+	}
+	at := cause.RetryAt.Unix()
+	h := w.Header()
+	h.Set("X-Codex-Primary-Used-Percent", "100")
+	h.Set("X-Codex-Primary-Reset-At", strconv.FormatInt(at, 10))
+	if retry > 0 {
+		h.Set("X-Codex-Primary-Reset-After-Seconds", strconv.Itoa(retry))
+	}
+	out := map[string]any{"message": msg, "type": "usage_limit_reached", "resets_at": at}
+	if retry > 0 {
+		out["reset_after_seconds"] = retry
+	}
+	writeJSON(w, status, map[string]any{"error": out})
 }
 
 // coolingMessage is the bounded caller-facing text for a cooling refusal.

@@ -203,11 +203,48 @@ func TestCoolingRefusalEndToEnd(t *testing.T) {
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("cooling code = %d, want 429", resp.StatusCode)
 	}
-	if retry := resp.Header.Get("Retry-After"); retry == "" || retry == "0" {
+	retry := resp.Header.Get("Retry-After")
+	if retry == "" || retry == "0" {
 		t.Fatalf("Retry-After = %q, want a positive delay", retry)
 	}
 	if h.fake.attemptsFor("tok-a") != beforeA || h.fake.attemptsFor("tok-b") != beforeB {
 		t.Fatal("a cooling refusal reached an account")
+	}
+	// The refusal speaks the usage-limit dialect a driver already parses, so
+	// it resumes at the pool's earliest reset instead of retrying a plain 429
+	// and then falling back to the window of the account that failed.
+	body, _ := io.ReadAll(resp.Body)
+	var doc struct {
+		Error struct {
+			Type           string `json:"type"`
+			ResetsAt       int64  `json:"resets_at"`
+			ResetAfterSecs int    `json:"reset_after_seconds"`
+			PlanType       string `json:"plan_type"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("cooling body = %s: %v", body, err)
+	}
+	if doc.Error.Type != "usage_limit_reached" || doc.Error.ResetsAt == 0 {
+		t.Fatalf("cooling body = %s, want a usage limit with a reset", body)
+	}
+	if want := strconv.Itoa(doc.Error.ResetAfterSecs); retry != want {
+		t.Fatalf("Retry-After = %q, want the body's reset_after_seconds %q", retry, want)
+	}
+	if wait := time.Until(time.Unix(doc.Error.ResetsAt, 0)); wait < 0 || wait > time.Duration(doc.Error.ResetAfterSecs+1)*time.Second {
+		t.Fatalf("resets_at is %v away but the body says %ds", wait, doc.Error.ResetAfterSecs)
+	}
+	if got := resp.Header.Get("X-Codex-Primary-Reset-At"); got != strconv.FormatInt(doc.Error.ResetsAt, 10) {
+		t.Fatalf("X-Codex-Primary-Reset-At = %q, want %d", got, doc.Error.ResetsAt)
+	}
+	if resp.Header.Get("X-Codex-Primary-Used-Percent") != "100" || resp.Header.Get("X-Codex-Primary-Reset-After-Seconds") != retry {
+		t.Fatalf("window headers = %v", resp.Header)
+	}
+	// The pool's own hint parser reads the same instant back, so what a
+	// client is told and what the pool will do cannot drift apart.
+	parsed := provider.ParseQuotaHint(&provider.StatusError{Code: resp.StatusCode, Headers: resp.Header, Body: string(body)}, time.Now()).RetryAt
+	if !parsed.Equal(time.Unix(doc.Error.ResetsAt, 0)) {
+		t.Fatalf("parsed reset = %v, want %v", parsed, time.Unix(doc.Error.ResetsAt, 0))
 	}
 }
 
