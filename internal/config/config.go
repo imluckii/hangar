@@ -7,9 +7,12 @@ package config
 import (
 	"fmt"
 	"net"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/imluckii/hangar/internal/release"
 )
 
 // Strategy names for routing between accounts.
@@ -51,8 +54,76 @@ type Config struct {
 	// EffectiveCustomProviders.
 	CustomProviders map[string]CustomProvider `yaml:"custom_providers,omitempty"`
 	Models          *Models                   `yaml:"models,omitempty"`
+	// Updates configures the panel's update check. Nil (no block in
+	// config.yaml) means the defaults: the check is on and the repository
+	// is imluckii/hangar. The block stays out of a saved config until an
+	// operator writes one.
+	Updates *Updates `yaml:"updates,omitempty"`
 
 	T3 T3 `yaml:"t3"`
+}
+
+// Updates is the `updates` block: whether the engine asks GitHub whether a
+// newer release exists, and of which repository. One anonymous read of the
+// release list, every six hours, cached; nothing about this install goes
+// with it. The update itself (what the panel's Update button installs) is
+// not set here: the root helper reads its release from its own unit file.
+type Updates struct {
+	// Check turns the release check off when false. Nil or true is on.
+	Check *bool `yaml:"check,omitempty"`
+	// Repo is the GitHub repository the release list is read from
+	// (owner/name). Empty is DefaultUpdateRepo.
+	Repo string `yaml:"repo,omitempty"`
+}
+
+// DefaultUpdateRepo is the repository releases are read from.
+const DefaultUpdateRepo = release.DefaultRepo
+
+var repoSlugRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// UpdateCheckEnabled reports whether the engine asks GitHub about newer
+// releases: on unless updates.check is false.
+func (c *Config) UpdateCheckEnabled() bool {
+	return c == nil || c.Updates == nil || c.Updates.Check == nil || *c.Updates.Check
+}
+
+// UpdateRepo is the repository the release check reads.
+func (c *Config) UpdateRepo() string {
+	if c != nil && c.Updates != nil && c.Updates.Repo != "" {
+		return c.Updates.Repo
+	}
+	return DefaultUpdateRepo
+}
+
+// SetUpdateCheck turns the release check on or off. Turning it on drops the
+// key again (absent is on), and the block with it when nothing else is in
+// it, so a config nobody customized never gains one.
+func (c *Config) SetUpdateCheck(enabled bool) {
+	if enabled {
+		if c.Updates == nil {
+			return
+		}
+		c.Updates.Check = nil
+		if c.Updates.Repo == "" {
+			c.Updates = nil
+		}
+		return
+	}
+	v := false
+	if c.Updates == nil {
+		c.Updates = &Updates{}
+	}
+	c.Updates.Check = &v
+}
+
+func sameUpdates(a, b *Updates) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if (a.Check == nil) != (b.Check == nil) {
+		return false
+	}
+	return (a.Check == nil || *a.Check == *b.Check) && a.Repo == b.Repo
 }
 
 // T3 configures the optional settings and OpenCode catalog mirrors for T3 Code.
@@ -570,6 +641,9 @@ func (c *Config) Validate() error {
 		if window <= 0 {
 			return fmt.Errorf("models.context_windows[%s]: must be a positive number of tokens", key)
 		}
+	}
+	if c.Updates != nil && c.Updates.Repo != "" && !repoSlugRe.MatchString(c.Updates.Repo) {
+		return fmt.Errorf("updates.repo: %q is not a GitHub repository (owner/name)", c.Updates.Repo)
 	}
 
 	customIDs := make([]string, 0, len(c.CustomProviders))

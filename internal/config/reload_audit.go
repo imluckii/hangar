@@ -119,6 +119,9 @@ func DiffReloads(before, after *Config) ReloadDiff {
 	if !reflect.DeepEqual(before.Models, after.Models) {
 		out.ChangedSections = append(out.ChangedSections, "models")
 	}
+	if !sameUpdates(before.Updates, after.Updates) {
+		out.ChangedSections = append(out.ChangedSections, "updates")
+	}
 	if !reflect.DeepEqual(before.T3, after.T3) {
 		out.ChangedSections = append(out.ChangedSections, "t3")
 	}
