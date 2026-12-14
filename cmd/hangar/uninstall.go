@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/imluckii/hangar/internal/config"
+	"github.com/imluckii/hangar/internal/release"
 )
 
 func cmdUninstall(args []string) error {
@@ -55,10 +56,12 @@ func cmdUninstall(args []string) error {
 			}
 			fmt.Printf("   removed %s\n", frag)
 		}
+		removeUpdateHelper(unit, os.Stdout)
 		if err := systemctl("daemon-reload"); err != nil {
 			return err
 		}
 		_ = systemctl("reset-failed", unit)
+		_ = systemctl("reset-failed", release.HelperService(unit))
 		fmt.Println("   service stopped, disabled and removed")
 		cfgPath = configPathForUnit(content)
 	}
@@ -122,6 +125,10 @@ func deleteData(cfgPath, dataDir string) {
 	}
 	if err := os.Remove(cfgPath); err != nil {
 		fmt.Printf("   could not delete %s: %v\n", cfgPath, err)
+	}
+	// the update helper's record and the updater's lock live beside the config
+	for _, extra := range []string{release.StatusPath(cfgPath), updateLockPath(release.StatusPath(cfgPath))} {
+		_ = os.Remove(extra)
 	}
 	fmt.Println("   gone")
 }

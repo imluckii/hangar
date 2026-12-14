@@ -37,7 +37,8 @@ Usage:
 Lifecycle:
   hangar update [--force]      download the newest release, swap the binary
                                atomically, restart the service and roll
-                               back automatically if /health fails
+                               back automatically if /health fails; also
+                               installs what the panel's Update button uses
   hangar status [--health-url-only] [--config PATH]
                                service, version, uptime, panel URL,
                                accounts and health on one screen

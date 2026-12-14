@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/imluckii/hangar/internal/config"
+	"github.com/imluckii/hangar/internal/release"
 	"github.com/imluckii/hangar/internal/server"
 )
 
@@ -34,6 +35,11 @@ import (
 // The unit name derives from the file name, so a custom --unit-path
 // /etc/systemd/system/hangar-test.service manages an independent instance
 // (handy for running more than one hangar, and for testing).
+//
+// Beside the main unit it writes the panel's update helper
+// (hangar-update.path and hangar-update.service; see update_helper.go):
+// the dashboard's Update button writes a flag in the service's runtime
+// directory and systemd, not the service, starts the root update.
 
 const (
 	// defaultUnitPath is where the managed unit lives.
@@ -49,6 +55,9 @@ const (
 // unitSpec is everything renderUnit needs. It is a struct so tests and
 // future flags do not have to keep a seven-argument signature in sync.
 type unitSpec struct {
+	// Unit is the unit's own name (hangar.service): the service learns it
+	// through the environment, to find its update helper and request flag.
+	Unit           string
 	Bin            string
 	ConfigPath     string
 	User           string
@@ -160,13 +169,20 @@ func serviceInstall(args []string) error {
 	}
 	rw := writablePaths(stateDir, cfg)
 
-	if err := writeUnit(*unitPath, unitSpecFor(bin, cfgAbs, rw), *force); err != nil {
+	name := unitName(*unitPath)
+	if err := writeUnit(*unitPath, unitSpecFor(name, bin, cfgAbs, rw), *force); err != nil {
 		return err
 	}
-
-	name := unitName(*unitPath)
 	if err := systemctl("daemon-reload"); err != nil {
 		return err
+	}
+	// The panel's Update button: two more units beside this one, started
+	// now (the watcher) and written before the service starts, so an
+	// install is complete in one go. An older or hand-written main unit
+	// gets a drop-in with the runtime directory instead of a rewrite.
+	fmt.Println("  update      the panel's Update button (hangar-update.path + hangar-update.service)")
+	if _, err := ensureUpdateHelper(name, mustSysctl("cat", name), os.Stdout); err != nil {
+		return fmt.Errorf("install the update helper: %w\n(the service itself is installed; run `hangar update` as root to retry the helper)", err)
 	}
 	if systemctlIsActive(name) {
 		if err := systemctl("restart", name); err != nil {
@@ -476,6 +492,7 @@ func serviceUninstall(args []string) error {
 	if err := os.Remove(*unitPath); err != nil {
 		return fmt.Errorf("remove unit: %w", err)
 	}
+	removeUpdateHelper(name, os.Stdout)
 	if err := systemctl("daemon-reload"); err != nil {
 		return err
 	}
@@ -485,8 +502,9 @@ func serviceUninstall(args []string) error {
 }
 
 // unitSpecFor builds the render spec for a config path.
-func unitSpecFor(bin, configPath string, readWrite []string) unitSpec {
+func unitSpecFor(unit, bin, configPath string, readWrite []string) unitSpec {
 	return unitSpec{
+		Unit:           unit,
 		Bin:            bin,
 		ConfigPath:     configPath,
 		User:           serviceUser,
@@ -532,6 +550,18 @@ func renderUnit(spec unitSpec) string {
 		}
 		fmt.Fprintf(&b, "ReadWritePaths=%s\n", strings.Join(escaped, " "))
 	}
+	// The panel's Update button writes <runtime dir>/update-request; this
+	// is the one directory under /run the service may write to. systemd
+	// creates it for the service user on start and keeps it across
+	// restarts, so a request is never lost to one. The unit's own name
+	// tells the service where its helper and flag live.
+	unit := spec.Unit
+	if unit == "" {
+		unit = "hangar.service"
+	}
+	fmt.Fprintf(&b, "RuntimeDirectory=%s\n", release.UnitBase(unit))
+	b.WriteString("RuntimeDirectoryPreserve=yes\n")
+	fmt.Fprintf(&b, "Environment=HANGAR_UNIT=%s\n", unit)
 	b.WriteString("\n[Install]\n")
 	b.WriteString("WantedBy=multi-user.target\n")
 	return b.String()

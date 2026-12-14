@@ -12,6 +12,7 @@ import (
 
 func testUnitSpec() unitSpec {
 	return unitSpec{
+		Unit:           "hangar.service",
 		Bin:            "/usr/local/bin/hangar",
 		ConfigPath:     "/var/lib/hangar/config.yaml",
 		User:           serviceUser,
@@ -42,6 +43,10 @@ func TestRenderUnitRunsUnprivileged(t *testing.T) {
 		"CapabilityBoundingSet=\n",
 		"AmbientCapabilities=\n",
 		"ReadWritePaths=/var/lib/hangar /srv/hangar-data",
+		// the panel's Update button writes its flag there (update_helper.go)
+		"RuntimeDirectory=hangar\n",
+		"RuntimeDirectoryPreserve=yes\n",
+		"Environment=HANGAR_UNIT=hangar.service\n",
 		"WantedBy=multi-user.target",
 	} {
 		if !strings.Contains(unit, want) {
@@ -229,8 +234,8 @@ func TestCheckExistingConfigReadability(t *testing.T) {
 }
 
 func TestUnitSpecFor(t *testing.T) {
-	spec := unitSpecFor("/usr/local/bin/hangar", "/srv/hangar/config.yaml", []string{"/srv/hangar"})
-	if spec.User != "hangar" || spec.Group != "hangar" {
+	spec := unitSpecFor("hangar.service", "/usr/local/bin/hangar", "/srv/hangar/config.yaml", []string{"/srv/hangar"})
+	if spec.Unit != "hangar.service" || spec.User != "hangar" || spec.Group != "hangar" {
 		t.Errorf("spec user/group = %s:%s", spec.User, spec.Group)
 	}
 	if spec.Home != "/srv/hangar" || spec.WorkDir != "/srv/hangar" {

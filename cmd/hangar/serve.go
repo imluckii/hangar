@@ -220,6 +220,9 @@ func cmdServe(args []string) error {
 
 	// Quota history sampler: one goroutine, dies with the server's ctx.
 	go srv.SampleQuotaSnapshots(ctx, 5*time.Minute)
+	// The panel's release check, and the admin session carried across an
+	// update's restart (read once, here, before the listener opens).
+	srv.StartUpdateChecks(ctx)
 	// Background usage reporters: bounded, cached provider usage checks
 	// (OpenCode Go, Z.AI, Grok; optional Cursor). One goroutine, no
 	// inference calls, dies with ctx.

@@ -231,6 +231,7 @@ type ghFixture struct {
 
 	mu       sync.Mutex
 	authSeen []string
+	paths    []string // every request's path, in order
 	server   *httptest.Server
 }
 
@@ -302,7 +303,21 @@ func (f *ghFixture) start() *httptest.Server {
 func (f *ghFixture) recordAuth(r *http.Request) {
 	f.mu.Lock()
 	f.authSeen = append(f.authSeen, r.Header.Get("Authorization"))
+	f.paths = append(f.paths, r.URL.Path)
 	f.mu.Unlock()
+}
+
+// hitsOn counts the requests that reached one path.
+func (f *ghFixture) hitsOn(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, p := range f.paths {
+		if p == path {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *ghFixture) serverURL() string {

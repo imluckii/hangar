@@ -407,6 +407,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   say "  config + data: $HANGAR_DIR (bind 127.0.0.1:$PORT)"
   say "  service user : hangar:hangar (unprivileged)"
   say "  systemd unit : $UNIT_PATH (rendered by hangar service install)"
+  say "  update helper: hangar-update.path + hangar-update.service (the panel's Update button)"
   say "  then         : enable + start, wait for /health, print the ssh tunnel"
   exit 0
 fi
@@ -456,6 +457,7 @@ else
   say "   unit     $UNIT_PATH — preserved unless FORCE=1"
 fi
 say "   service  $UNIT_NAME — started/restarted"
+say "   updates  hangar-update.path + hangar-update.service: the panel's Update button"
 
 # --- 7. health + next steps in plain words ----------------------------------
 HEALTH_URL=""
@@ -516,4 +518,4 @@ say "  3. create a consumer key, then run the first client call."
 say "  4. for remote access beyond the tunnel, put an authenticated TLS"
 say "     reverse proxy in front of 127.0.0.1:$PORTPART."
 say ""
-say "  status: hangar status    logs: hangar logs 50    update: hangar update"
+say "  status: hangar status    logs: hangar logs 50    update: hangar update (or the panel's Update button)"
