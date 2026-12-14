@@ -2,108 +2,91 @@
 
 **One local endpoint for every AI account you operate.**
 
-Hangar is a self-hosted proxy. Sign in to your AI accounts once, then point
-your tools at one address. It sends each request to an account that has
-quota left and records what every call used.
+Hangar is a self-hosted proxy. Sign in to your AI accounts once, then point your tools at one address. It routes each request to an account with quota left and records what every call used.
 
-This is the first public release.
+> **Tested on real daily use.** I have run Hangar on my own subscriptions for about six weeks. Bugs get fixed and rough edges get smoothed out as real work turns them up.
 
-> **Heavily tested on my own subscriptions.** I run Hangar on my own
-> subscriptions every day, and have for about six weeks. It gets better the
-> more I use it: bugs get fixed and features get added as real work shows
-> what is missing.
-
-> **Everything stays local.** Credentials, usage history and settings live on
-> your machine, and there is no telemetry. The only thing Hangar sends
-> anywhere is your request to the AI provider you connected.
-
-## What it does
-
-- **One endpoint** for `/v1/chat/completions`, `/v1/responses`,
-  `/v1/messages` and `/v1/models`.
-- **Accounts with failover.** Pool several accounts per provider. A request
-  that hits a limit moves to the next account with quota left.
-- **A panel** for accounts and quota windows, keys, routing, model visibility,
-  a live request feed, and usage and speed views.
-- **A key per machine.** Mint one for each machine or tool and revoke it in
-  one place.
-- **Custom providers.** Any OpenAI-compatible API, with its own login and
-  quota read.
+> **Everything stays on your machine.** Credentials, usage history and settings stay local, with no telemetry. From v1.2.0, the panel checks GitHub's release list for a newer version (one anonymous request; set `updates.check: false` to turn it off). Everything else goes only to the AI providers you connect.
 
 ## Quick start
 
-Linux with systemd (x86_64 or arm64), `curl` and `sudo`. No Go or Node.
+Needs Linux with systemd (`x86_64` or `arm64`), `curl`, `jq` and `sudo`. No Go or Node.
 
-```sh
-TAG=v1.0.0
-curl -fsSLO "https://github.com/imluckii/hangar/releases/download/$TAG/install.sh"
-curl -fsSLO "https://github.com/imluckii/hangar/releases/download/$TAG/sha256sums"
-grep ' install.sh$' sha256sums | sha256sum -c -
-sudo sh install.sh --version "$TAG"
-```
+1. **Install Hangar**
 
-The installer verifies the download, installs `/usr/local/bin/hangar` as a
-hardened systemd service, and starts it on `http://127.0.0.1:8080`. Over SSH:
+   ```sh
+   curl -fsSL https://github.com/imluckii/hangar/releases/latest/download/install.sh | sudo sh
+   ```
 
-```sh
-ssh -N -L 8080:127.0.0.1:8080 <ssh-user>@<server>
-```
+   This installs the latest release, verifies the binary's SHA-256 itself, and starts the service on `http://127.0.0.1:8080`. Want to verify the script first or pin a version? See [docs/operations.md](docs/operations.md#installer-options).
 
-Open that address and set the admin password. Enable a provider in
-`/var/lib/hangar/config.yaml` (see [Providers](#providers)) and restart with
-`sudo systemctl restart hangar`, then add an account:
+2. **Set up in the panel**
 
-```sh
-sudo -u hangar -H hangar login --config /var/lib/hangar/config.yaml codex
-```
+   Open `http://127.0.0.1:8080`. On a remote server, forward the port over SSH first:
 
-Create a key under **API keys**, then point a tool at `http://127.0.0.1:8080/v1`.
+   ```sh
+   ssh -N -L 8080:127.0.0.1:8080 <user>@<server>
+   ```
+
+   Set your admin password, add an account under **Settings -> Accounts**, and create a key under **Settings -> API keys**. If you prefer the terminal, `hangar login` is documented in [docs/providers.md](docs/providers.md).
+
+3. **Point your tool at Hangar**
+
+   Use `http://127.0.0.1:8080/v1` as the base URL with the key you just created.
+
+## What it does
+
+- **One endpoint** for `/v1/chat/completions`, `/v1/responses`, `/v1/messages` and `/v1/models`.
+- **Pooled accounts with failover.** When an account hits a limit, requests move to another account with quota left.
+- **Built-in panel** for usage, insights, a live request feed, accounts and quota windows, keys, routing and model visibility.
+- **Scoped API keys.** Mint a key per tool or machine, limit it to specific accounts, and revoke it in one place.
+- **Custom providers.** Connect any OpenAI-compatible API.
 
 ## Providers
 
-| Provider | Sign in with |
-|---|---|
-| Codex (`codex`) | ChatGPT plan |
-| Claude (`claude`) | Claude subscription |
-| Grok (`grok`) | Grok subscription |
-| OpenCode Go (`opencode-go`) | API key |
-| Z.ai (`zai`) | Coding plan key |
-| Custom | Any OpenAI-compatible API key |
+| Provider | Sign in with | Default |
+|---|---|---|
+| Codex (`codex`) | ChatGPT plan | On |
+| Claude (`claude`) | Claude subscription | On |
+| Grok (`grok`) | Grok subscription | Off |
+| OpenCode Go (`opencode-go`) | API key | Off |
+| Z.ai (`zai`) | Coding plan key | Off |
+| Custom | Any OpenAI-compatible API key | Add in Settings |
 
-**All built-in providers are off by default.** Enable one and restart:
+Codex and Claude are on by default since v1.2.0; set `enabled: false` under either to turn it off. Grok, OpenCode Go and Z.ai stay off until you enable them in `/var/lib/hangar/config.yaml` and restart:
 
 ```yaml
 providers:
-  codex:
+  grok:
     enabled: true
 ```
 
-Hangar does not grant access to an upstream service. Connecting a
-subscription account is your own decision: every provider's terms are
-different, and [docs/providers.md](docs/providers.md) lists the restrictions
-and the API-key alternative for each.
+Hangar does not grant access to an upstream service. Connecting a subscription account is your own decision under that provider's terms. [docs/providers.md](docs/providers.md) lists each provider's restrictions and API-key alternative.
 
 ## Stays on your machine
 
 - Credentials live in files under `data_dir`, never in `config.yaml`.
-- Usage history is a local SQLite file. Requests are kept 30 days.
-- Keys are stored hashed and can be limited to specific accounts.
-- The panel listens on loopback until an admin password is set. Put TLS in
-  front before reaching it from another network.
+- Usage history is a local SQLite file (30-day default retention).
+- Consumer keys are stored as SHA-256 hashes and can be scoped to specific accounts.
+- The panel listens only on loopback until an admin password is set. Put TLS in front before reaching it from another network.
 
 More in [docs/security.md](docs/security.md).
 
-## Operating it
+## Updates and operating it
+
+From v1.2.0, the panel shows when a newer version is available and updates with one button under **Settings** (`updates.check: false` disables update checks; `updates.repo` points at a fork).
+
+From the terminal:
 
 ```sh
 hangar status       # service, version, accounts, health
 hangar logs -f      # follow the journal
-sudo hangar update  # newest release, verified, with automatic rollback
+sudo hangar update  # update from the terminal, verified with rollback
 ```
 
-Other machines, backups and the T3 Code sync: [docs/operations.md](docs/operations.md).
+See [Releases](https://github.com/imluckii/hangar/releases) for what changed in each version, and [docs/operations.md](docs/operations.md) for connecting other machines, backups and T3 Code sync.
 
-## Build
+## Build from source
 
 Go 1.27.5+ and Node `^20.19 || >=22.12`.
 
@@ -112,12 +95,15 @@ make build       # panel + binary
 make test vet fmt
 ```
 
-Releases are built by CI from a tag: [docs/releasing.md](docs/releasing.md).
+Releases are built by CI from a tag; see [docs/releasing.md](docs/releasing.md).
 
 ## Docs
 
-[Configuration](docs/configuration.md), [Providers](docs/providers.md),
-[Operations](docs/operations.md), [Security](docs/security.md),
-[Observability](docs/observability.md), [Releasing](docs/releasing.md),
-[Design system](docs/design-system.md), [Third-party notices](THIRD-PARTY.md),
-[Security policy](SECURITY.md).
+- [Configuration](docs/configuration.md): `config.yaml` reference
+- [Providers](docs/providers.md): sign-in, restrictions and API-key alternatives
+- [Operations](docs/operations.md): verified installs, other machines, updates, backups and T3 Code
+- [Security](docs/security.md): trust boundaries, TLS, keys and rotation
+- [Observability](docs/observability.md): structured logs, request IDs and journal queries
+- [Releasing](docs/releasing.md): maintainer release process
+- [Design system](docs/design-system.md): panel styling guide for contributors
+- [Third-party notices](THIRD-PARTY.md), [Security policy](SECURITY.md)
