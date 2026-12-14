@@ -83,6 +83,10 @@ type Options struct {
 	ModelSync interface {
 		SyncModels(facts []usage.ModelFact, now time.Time)
 	}
+	// Updates points the panel's release check and Update button somewhere
+	// other than an installed system. Nil is the installed layout (see
+	// update.go); StartUpdateChecks runs the check.
+	Updates *UpdateOptions
 }
 
 // Server is the Hangar HTTP handler plus lifecycle helpers.
@@ -168,6 +172,9 @@ type Server struct {
 
 	// wsWG joins websocket handlers before the usage store closes.
 	wsWG sync.WaitGroup
+
+	// updates is the panel's release check and Update button (update.go).
+	updates *updateFlow
 }
 
 // New builds the server (an http.Handler).
@@ -212,6 +219,7 @@ func New(opts Options) *Server {
 		loginLimit:     auth.NewLoginLimiter(),
 		sseDone:        make(chan struct{}),
 		opencodeWake:   make(chan string, 1),
+		updates:        newUpdateFlow(opts, opts.Version, opts.Logger),
 	}
 	s.rootCtx, s.cancelRoot = context.WithCancelCause(context.Background())
 	// One store subscription feeds every feed connection (sequence ids +

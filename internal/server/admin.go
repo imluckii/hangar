@@ -66,6 +66,8 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	s.registerInsightSections(mux, wrap)
 	mux.Handle("GET /api/admin/events/recent", wrap(s.handleAdminEventsRecent))
 	mux.Handle("GET /api/admin/events/stream", wrap(s.handleAdminEventsStream))
+	// The panel's release check and Update button (update.go).
+	s.registerUpdateRoutes(mux, wrap)
 	mux.Handle("/api/admin/", wrap(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "unknown admin endpoint", "invalid_request_error")
 	}))

@@ -42,18 +42,20 @@ const (
 	auditObjectEnrollToken     = "enroll_token"
 	auditObjectEnvironment     = "environment"
 	auditObjectCooldown        = "cooldown"
+	auditObjectUpdate          = "update"
 )
 
 // Audit actions.
 const (
-	auditActionCreate = "create"
-	auditActionUpdate = "update"
-	auditActionDelete = "delete"
-	auditActionPause  = "pause"
-	auditActionResume = "resume"
-	auditActionRotate = "rotate"
-	auditActionClear  = "clear"
-	auditActionEnroll = "enroll"
+	auditActionCreate  = "create"
+	auditActionUpdate  = "update"
+	auditActionDelete  = "delete"
+	auditActionPause   = "pause"
+	auditActionResume  = "resume"
+	auditActionRotate  = "rotate"
+	auditActionClear   = "clear"
+	auditActionEnroll  = "enroll"
+	auditActionRequest = "request"
 )
 
 // maxAuditFields bounds changed_fields; anything past it is dropped.
@@ -227,4 +229,3 @@ func auditSlicesEqual[T comparable](a, b []T) bool {
 	}
 	return true
 }
-
