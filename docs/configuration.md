@@ -23,8 +23,8 @@ Facts that apply to every key below:
   the whole `providers` block (endpoint overrides, eligibility flags and
   custom provider definitions) are read at boot. Everything else hot-reloads,
   including `log_level` (applied live through the running logger), the admin
-  password, gateway secret and consumer keys. The panel and the reload audit
-  report which fields need a restart.
+  password, gateway secret, consumer keys and `updates`. The panel and the
+  reload audit report which fields need a restart.
 
 ## Top level
 
@@ -41,6 +41,7 @@ Facts that apply to every key below:
 | `providers` | object | — | built-in provider endpoints and release eligibility |
 | `custom_providers` | map | `{}` | operator-defined OpenAI-compatible gateways |
 | `models` | object | *(unset)* | model visibility and context windows (unset = everything visible) |
+| `updates` | object | *(unset)* | the panel's release check (unset = on, `imluckii/hangar`) |
 | `t3` | object | — | optional T3 Code / OpenCode catalog mirrors |
 
 ## `server`
@@ -362,6 +363,41 @@ OpenCode uses its static model maps for custom providers. With
 reload, and when its catalog cache discovers new IDs. Hiding a model removes
 its entry from the mapped provider block if it has neither a `status` nor a
 `disabled` field.
+
+## `updates`
+
+Whether the panel asks GitHub whether a newer release exists. The check is
+one anonymous read of the repository's release list, at most every six hours
+and at most once in any two-minute span (also across restarts), with the
+reply's validator sent back as `If-None-Match` so an unchanged list costs
+nothing against GitHub's hourly limit. The answer is cached in
+`data_dir/update-check.json`. Nothing about the install goes with the
+request: no version, no address, no name.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `updates.check` | bool | `true` | `false` turns the release check off. The panel then shows no update notice and the **Check for updates** switch in Settings reads off |
+| `updates.repo` | string | `imluckii/hangar` | the GitHub repository (owner/name) whose latest release is compared with the running version. Only stable `vX.Y.Z` tags are offered |
+
+The block is left out of a saved config until one of its keys is set; absent
+means the defaults. Both keys hot-reload. A failed or rate-limited check is
+recorded for the Settings page and shown nowhere else: the panel works the
+same whether or not it learned the newest release.
+
+The check and the update are two things. `updates.repo` says what the panel
+*checks*; what an update *installs* is decided by the root helper behind the
+Update button, from `HANGAR_REPO` and `HANGAR_API` in its own unit file (the
+defaults when they are not pinned there). To run a fork or a mirror, set
+`updates.repo` and run `sudo HANGAR_REPO=owner/name hangar update` once, as
+root, so the helper is pinned to the same repository. While the two differ,
+the panel says so instead of offering the button. See
+[security](security.md) for why the helper reads nothing from this file.
+
+```yaml
+updates:
+  check: true
+  repo: imluckii/hangar
+```
 
 ## Example
 

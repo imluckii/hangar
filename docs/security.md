@@ -113,7 +113,11 @@ Switching back to `password` mode clears it automatically.
 
 - Single admin, bcrypt-hashed password, 24-hour session cookie
   (`hangar_admin_session`, `HttpOnly`, `SameSite=Lax`, `Secure` when the
-  client leg is HTTPS). Failed logins are rate-limited as above.
+  client leg is HTTPS). Failed logins are rate-limited as above. Sessions
+  live in memory and a restart ends them, with one exception: the session
+  that asked for an update from the panel is carried across that single
+  restart (see "The panel's Update button"), until the expiry it already
+  had.
 - Everything under `/api/admin/*` requires the session once a password
   exists; while it does not, the group is open **and the bind is
   loopback-locked** (the two rules close the same hole together).
@@ -170,7 +174,10 @@ in a different client identity.
   config is `0600`, the binary and unit are root-owned.
 - The unit sets `NoNewPrivileges=yes`, `PrivateTmp=yes`,
   `ProtectSystem=strict`, `ProtectHome=yes`, `UMask=0077`, an empty
-  capability bounding set and explicit writable state directories.
+  capability bounding set and explicit writable state directories. Under
+  `/run`, which is read-only for the service, it owns exactly one directory:
+  `RuntimeDirectory=hangar` (`/run/hangar`), where its update request flag
+  goes.
 - A custom source install must use a system path the hardened unit can read
   and write. `hangar service install` rejects home-only locations and
   group/world-writable state directories with a specific error.
@@ -210,7 +217,80 @@ The updater authenticates only to the configured API origin and does not
 forward the token to another origin. It backs up the old binary and rolls
 back if restart or `/health` fails. The checksum verifies the bytes came from
 that release origin; it does not identify the publisher. Detached publisher
-signatures are deferred.
+signatures are deferred. Only one updater runs at a time: `hangar update`
+holds an advisory lock beside the unit's config, so the terminal and the
+panel cannot swap the same binary at once.
+
+## The panel's Update button
+
+The dashboard can ask for an update to the newest release. The service
+itself stays unprivileged and cannot swap its binary or restart its unit;
+what it can do is write one file:
+
+- **The request flag.** `POST /api/admin/update` writes
+  `/run/hangar/update-request`, inside the runtime directory systemd gives
+  the service. The file names only an id and what the panel saw when it
+  asked; nothing in it decides what gets installed.
+- **The path unit.** `hangar-update.path` (`PathExists=/run/hangar/update-request`)
+  starts `hangar-update.service` the moment the flag exists. systemd does
+  the watching and the starting: no polkit, no sudo, no setuid.
+- **The helper.** `hangar-update.service` is a root oneshot that runs the
+  binary the main unit's `ExecStart` names, as `hangar update --requested`:
+  the same checksum-verified, health-checked, rolling-back update the
+  terminal runs. It is sandboxed like the service where that costs nothing
+  (`ProtectSystem=strict` with exactly three writable directories: beside
+  the binary, beside the config, and the flag's directory; `ProtectHome`,
+  `PrivateTmp`, `NoNewPrivileges`, one architecture, no namespaces).
+- **The status file.** The helper records each run in
+  `update-status.json` beside the unit's config, which the service reads
+  back (`GET /api/admin/update`): the release it aimed for, what `/health`
+  answers now, and why it failed if it did. Only root writes that file,
+  world-readable, into the service's directory by an atomic rename that
+  never follows a planted symlink; the service only reads it.
+
+The trust boundary is the helper's unit file. The service user can write the
+flag and `config.yaml`, so the helper takes the API origin and the repository
+from its own `Environment=` lines (`HANGAR_REPO`, `HANGAR_API`, set by
+`hangar service install` or `hangar update` from the root shell that runs
+them) or from the built-in defaults, never from the flag or the config. A
+compromise of the service can ask for "the newest release of the configured
+repository" and nothing else. A private repository's read token goes, if
+anywhere, in `/etc/hangar/update.env` (root-owned, `0600`), which the helper
+reads as an optional `EnvironmentFile`; it is never written by the installer.
+
+`hangar service install` writes the two helper units and enables the path
+unit; `hangar update`, run as root, writes them for an install that predates
+them and gives an older main unit the runtime directory through a drop-in
+(`hangar.service.d/hangar-update.conf`) rather than a rewrite. Both commands
+restart the unit anyway. Until then, or on a host without systemd, the panel
+says in one sentence what to run instead of offering the button.
+
+`sh scripts/update-rehearsal.sh --old <build> --new <build> --yes` walks the
+whole path on a throwaway Linux machine running systemd (it refuses one that
+has a hangar on it): install, a panel-requested update through the restart,
+a rollback, a request nothing picks up, and the uninstall.
+
+Three failure modes are answered rather than left to hang: a request nothing
+comes for (no path unit running) is dropped after 30 seconds and reported as
+never picked up; a run recorded as started and never finished is reported as
+such after 15 minutes; and a request filed twice within a minute is dropped
+by the helper, with the reason written under the second request's id.
+
+An update restarts the service, which ends every admin session. So that the
+page that clicked can also be the page that sees the outcome, the session
+that made the request is written to `data_dir/update-session.json`
+(`0600`, with the expiry it already had), the next start admits that one
+session back and deletes the file. Any other restart still signs everyone
+out. The page itself re-reads the status every two seconds while a request
+is pending and treats the failed reads of the restart as expected.
+
+The release check is separate and outbound only in one direction:
+`updates.check` (on unless `false`) has the service read the repository's
+release list from GitHub anonymously, at most every six hours and never
+twice within two minutes, sending back the reply's `ETag` as
+`If-None-Match`. The request carries no version, name or address of this
+install. Its result is cached in `data_dir/update-check.json`; a failure is
+recorded and shown on the Settings page, never raised.
 
 ## Reporting
 
