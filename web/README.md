@@ -207,8 +207,8 @@ flips and never cross-fades, which passes through grey on grey.
 
 Lineage: the panel before this one ran the Cloudflare-analytics language
 (true near-black, one blue accent, Inter, five KPI cards); its design lead's
-record and the unslop passes that shaped it are in `docs/design-system.md`
-and the git history. `scripts/responsive-check.mjs` was written against it
+record and the unslop passes that shaped it are in the git history;
+`docs/design-system.md` is the current styling guide. `scripts/responsive-check.mjs` was written against it
 (the tab strip, an 88px KPI card, a 40px ledger row) and reads its session
 from a proxy outside this repository, so it is superseded:
 `python3 web/scripts/design-audit.py` serves the build through the mock
