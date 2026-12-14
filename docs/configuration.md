@@ -168,9 +168,10 @@ the configured retention alone.
 ## `providers`
 
 Built-in provider endpoint overrides plus the release eligibility flag. All
-keys are optional. The five built-in subscription providers are **off by
-default**; set the `enabled` flag to `true` to make one available. This is a
-boot-time registry decision.
+keys are optional. Codex and Claude are **on by default**. Grok, OpenCode Go
+and Z.ai are **off by default** until you set their `enabled` flag to `true`.
+An explicit `enabled: false` turns any of them off. This is a boot-time
+registry decision.
 
 | Provider | Flag | Default endpoint |
 |---|---|---|
@@ -188,7 +189,7 @@ that the upstream service authorizes the flow; see
 
 | Key | Default |
 |---|---|
-| `enabled` | `false` |
+| `enabled` | `true` |
 | `base_url` | `https://chatgpt.com/backend-api/codex` |
 | `auth_base_url` | `https://auth.openai.com` |
 | `client_id` | `app_EMoamEEZ73f0CkXaXp7hrann` (codex CLI public id) |
@@ -198,7 +199,7 @@ that the upstream service authorizes the flow; see
 
 | Key | Default |
 |---|---|
-| `enabled` | `false` |
+| `enabled` | `true` |
 | `base_url` | `https://api.anthropic.com` |
 | `authorize_url` | `https://claude.ai/oauth/authorize` |
 | `token_url` | `https://platform.claude.com/v1/oauth/token` |
@@ -369,10 +370,6 @@ server:
   bind: 127.0.0.1:8080     # ':8080' once you want LAN clients, behind TLS
 data_dir: data
 log_level: info
-
-providers:
-  codex:
-    enabled: true
 
 accounts:
   - id: codex-abc123

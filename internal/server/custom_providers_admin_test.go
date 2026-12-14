@@ -142,7 +142,9 @@ func decodeCreateReply(t *testing.T, body string) customProviderCreated {
 func TestProviderDirectoryOrderLoginAndActivation(t *testing.T) {
 	h := newCustomAdminHarness(t, func(c *config.Config) {
 		enabled := true
-		c.Providers.Codex.Enabled = &enabled             // pending: enabled, no client
+		c.Providers.Codex.Enabled = &enabled // pending: enabled, no client
+		disabled := false
+		c.Providers.Claude.Enabled = &disabled // on by default, turned off here
 		c.CustomProviders = map[string]config.CustomProvider{
 			"zeta":  {Label: "Zeta", BaseURL: "https://zeta.example/v1"},
 			"alpha": {Label: "Alpha", BaseURL: "https://alpha.example/v1"},
@@ -177,7 +179,7 @@ func TestProviderDirectoryOrderLoginAndActivation(t *testing.T) {
 		got.Login != "disabled" || got.Activation != "restart_required" {
 		t.Errorf("codex row = %+v", got)
 	}
-	// Claude is off in the default eligibility matrix.
+	// Claude is on by default; switched off here, so it is unavailable.
 	if got := byID["claude"]; got.Login != "disabled" || got.Activation != "unavailable" {
 		t.Errorf("claude row = %+v", got)
 	}
@@ -675,6 +677,8 @@ func TestManagementAuthFilesIncludeCustomAccount(t *testing.T) {
 
 func TestLoginUnavailableProviderIsRefused(t *testing.T) {
 	h := newCustomAdminHarness(t, func(c *config.Config) {
+		disabled := false
+		c.Providers.Claude.Enabled = &disabled // on by default; off makes it unavailable
 		c.CustomProviders = map[string]config.CustomProvider{
 			"pending": {Label: "Pending", BaseURL: "https://pending.example/v1"},
 		}

@@ -65,8 +65,8 @@ func TestDocumentationConfigs(t *testing.T) {
 		t.Fatalf("found only %d yaml blocks; the documentation lost its runnable examples", blocks)
 	}
 
-	// The opt-in setting itself must be accepted, and the default must stay
-	// off so an old config cannot acquire an eligible provider by accident.
+	// An explicit value must be accepted and must beat the default: codex
+	// and claude run unless turned off, the other three wait for an opt-in.
 	enabled, err := Parse([]byte("providers:\n  codex:\n    enabled: true\n"))
 	if err != nil {
 		t.Fatalf("opt-in example: %v", err)
@@ -74,11 +74,11 @@ func TestDocumentationConfigs(t *testing.T) {
 	if !enabled.ProviderEnabled("codex") {
 		t.Error("providers.codex.enabled: true did not enable codex")
 	}
-	if got := enabled.DisabledProviders(); len(got) != 4 {
-		t.Errorf("enabling codex left disabled providers %v, want four", got)
+	if got := enabled.DisabledProviders(); len(got) != 3 {
+		t.Errorf("enabling codex left disabled providers %v, want three", got)
 	}
-	if def := Default(); def.ProviderEnabled("codex") || len(def.DisabledProviders()) != 5 {
-		t.Error("the default config must leave all five built-in providers off")
+	if def := Default(); !def.ProviderEnabled("codex") || !def.ProviderEnabled("claude") || len(def.DisabledProviders()) != 3 {
+		t.Errorf("the default config must leave codex and claude on and the other three off: %v", def.DisabledProviders())
 	}
 
 	migrationLegacy := `providers:

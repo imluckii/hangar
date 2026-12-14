@@ -148,8 +148,9 @@ Provider tokens live in auth files under `data_dir`, not in `config.yaml`.
 They are written with restrictive permissions by the engine, and the unit's
 `UMask=0077` keeps runtime-created files owner-only.
 
-All five built-in subscription providers are off by default in this release;
-see [providers](providers.md) for the credential posture of each. The
+Codex and Claude are on by default in this release; Grok, OpenCode Go and
+Z.ai stay off until the operator enables them. See
+[providers](providers.md) for the credential posture of each. The
 `providers.<id>.enabled` flag is an operator compliance decision, not proof
 that the upstream terms permit the flow. Claude's subscription OAuth path is
 kept under an accepted-risk decision; the official Console API key is the

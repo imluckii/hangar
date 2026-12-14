@@ -15,21 +15,23 @@ func hasString(list []string, want string) bool {
 	return false
 }
 
-func TestProviderEligibilityDefaultsOff(t *testing.T) {
+func TestProviderEligibilityDefaults(t *testing.T) {
 	cfg := mustParse(t, "{}")
-	for _, id := range builtinEligibility {
-		if cfg.ProviderEnabled(id) {
-			t.Errorf("%s is enabled without an explicit flag", id)
+	// Codex and Claude run unless the operator turns them off.
+	for _, id := range []string{"codex", "claude"} {
+		if !cfg.ProviderEnabled(id) {
+			t.Errorf("%s is off without a flag, want on by default", id)
 		}
 	}
+	// The rest wait for an explicit opt-in.
 	got := cfg.DisabledProviders()
-	want := []string{"claude", "codex", "grok", "opencode-go", "zai"}
+	want := []string{"grok", "opencode-go", "zai"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("DisabledProviders = %v, want %v", got, want)
 	}
 
-	// An old YAML that mentions provider settings but no enabled key stays
-	// fully off.
+	// An old YAML that mentions provider settings but no enabled key
+	// follows the same defaults.
 	legacy := mustParse(t, `
 providers:
   codex:
@@ -37,10 +39,17 @@ providers:
   zai:
     base_url: "https://zai.example.com"
 `)
-	for _, id := range builtinEligibility {
-		if legacy.ProviderEnabled(id) {
-			t.Errorf("%s enabled by a legacy config", id)
-		}
+	if !legacy.ProviderEnabled("codex") {
+		t.Error("codex is off in a legacy config, want on by default")
+	}
+	if legacy.ProviderEnabled("zai") {
+		t.Error("zai enabled by a legacy config")
+	}
+
+	// An explicit false is still the word that turns a default-on provider off.
+	off := mustParse(t, "providers:\n  codex:\n    enabled: false\n  claude:\n    enabled: false\n")
+	if off.ProviderEnabled("codex") || off.ProviderEnabled("claude") {
+		t.Errorf("enabled: false ignored: DisabledProviders = %v", off.DisabledProviders())
 	}
 }
 
@@ -51,7 +60,7 @@ func TestProviderEligibilityMatrix(t *testing.T) {
 			yaml string
 			want bool
 		}{
-			{"missing", "providers:\n  " + id + ":\n    base_url: \"https://example.com\"\n", false},
+			{"missing", "providers:\n  " + id + ":\n    base_url: \"https://example.com\"\n", defaultOnProviders[id]},
 			{"false", "providers:\n  " + id + ":\n    enabled: false\n", false},
 			{"true", "providers:\n  " + id + ":\n    enabled: true\n", true},
 		} {
