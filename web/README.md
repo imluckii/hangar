@@ -45,6 +45,13 @@ verdict, a stale reading, a removed account, the 20-tool cap, both spellings
 of a change kind, a failed first read and a failed refresh. Build first,
 then run `python3 web/tests/tracking_depth_smoke.py` from the repo root.
 
+`tests/update_smoke.py` covers the Update strip: the offer and its one
+button, the engine's refusal, a click followed through the restart to its
+outcome, a failure with the helper's reason, and the Settings switch. Like
+the tracking suite it needs no engine: `mock_panel.py` answers
+`/api/admin/update` from fixtures it rewrites step by step. Build first, then
+run `python3 web/tests/update_smoke.py` from the repo root.
+
 `browser_smoke.py`, `usability_regressions.py` and `panel_layout.py` were
 written for the pre-rebuild routes (`/accounts`, `/catalog`, a "Dashboard"
 heading) and stop at their first expectation on today's panel.
@@ -75,6 +82,7 @@ field-for-field:
 | `routing.get` / `save` | `GET` / `PUT /api/admin/routing` |
 | `keys.*` | `GET`/`POST`/`PATCH`/`DELETE /api/admin/keys…` |
 | `settings.get` / `save` | `GET` / `PUT /api/admin/settings` |
+| `updateStatus` / `requestUpdate` / `setUpdateCheck` | `GET` / `POST /api/admin/update` · `PUT /api/admin/update/settings` — the release check and the Update button (`lib/update.ts`, `lib/useUpdate.ts`, `components/UpdateStrip.tsx`) |
 
 Errors come back as `{"error":{"message":…}}`. Loads show a persistent retry
 state; mutations show error feedback. Requests time out after 20 seconds. Any 401

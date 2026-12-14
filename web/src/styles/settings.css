@@ -152,9 +152,14 @@
     color: var(--color-bad-ink);
   }
 
-  /* Access: its panel, and under it the session's way out, one gap below */
+  /* Access: its panel, under it the release check's switch, and under that
+     the session's way out, one gap between each */
+  .access-col > .update-check,
   .access-col > .signout {
     margin-top: 12px;
+  }
+  .update-check .setting-desc + .setting-desc {
+    margin-top: 4px;
   }
 
   /* the config file */

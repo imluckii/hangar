@@ -204,6 +204,7 @@
   .plot-labels--draw,
   .skeleton,
   .live-lamp[data-live] .dot,
+  .strip--update > .dot,
   .chart-cursor-dot {
     animation: none !important;
     transform: none !important;

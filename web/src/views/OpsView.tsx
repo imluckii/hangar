@@ -1,6 +1,8 @@
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { afterPaint } from "../lib/frame";
 import { ApiError, api } from "../api/client";
+import { checkLine } from "../lib/update";
+import { refreshUpdateStatus, useUpdateStatus } from "../lib/useUpdate";
 import { canReauthAccount, formatAuthCompletion, isAuthStale, staleAuthDetail, staleAuthHint, type ReauthMode } from "../lib/accounts";
 import { displayAccountName, displayAccountScope, displayEnvironmentName, displayKeyName } from "../lib/identity";
 import type {
@@ -163,6 +165,7 @@ const OpsView = memo(function OpsView() {
         </section>
         <section className="sec span-5 access-col">
           <MemoAccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
+          <MemoUpdateCheck />
           {/* the session's way out stands with the panel that says how it was
               opened, one gap under it: never at the foot of the whole page */}
           <div className="signout">
@@ -3293,6 +3296,57 @@ function AccessSection({
   );
 }
 
+/* ---------- the release check ---------- */
+
+/**
+ * The switch for updates.check, under the panel that names the version: the
+ * one place the check is configured from the panel, with one line saying
+ * how its last read went. The strip above the views says when a release is
+ * available; this says only whether the asking is on.
+ */
+function UpdateCheck() {
+  const toast = useToast();
+  // the shell's own read of the status: the strip and this line never disagree
+  const status = useUpdateStatus();
+  const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const flip = async (on: boolean) => {
+    setBusy(true);
+    try {
+      await api.setUpdateCheck(on);
+    } catch (e) {
+      toast("err", e instanceof ApiError ? e.message : "Could not change the update check");
+    } finally {
+      setBusy(false);
+    }
+    // the shell reads the engine's answer; the strip follows it
+    refreshUpdateStatus();
+  };
+
+  const line = checkLine(status, now);
+  return (
+    <div className="card update-check">
+      <div className="setting">
+        <div className="setting-head">
+          <span className="row-title">Check for updates</span>
+          <div className="setting-ctrl">
+            <Switch checked={status?.check_enabled ?? true} onChange={(on) => void flip(on)} disabled={busy || status === null} label="Check for updates" />
+          </div>
+        </div>
+        <p className={`setting-desc${line.warn ? " text-warn" : ""}`} role="status">
+          {line.text}
+        </p>
+        <p className="setting-desc">Asks GitHub whether a newer release exists. Nothing about this install goes with it.</p>
+      </div>
+    </div>
+  );
+}
+
 /* ---------- raw config ---------- */
 
 function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () => void }) {
@@ -3428,5 +3482,6 @@ const MemoKeysSection = memo(KeysSection);
 const MemoModelsSection = memo(ModelsSection);
 const MemoRoutingSection = memo(RoutingSection);
 const MemoAccessSection = memo(AccessSection);
+const MemoUpdateCheck = memo(UpdateCheck);
 const MemoConfigSection = memo(ConfigSection);
 const MemoEnvironmentsSection = memo(EnvironmentsSection);

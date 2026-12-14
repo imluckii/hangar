@@ -357,6 +357,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(e.usage_reply(url.query))
         if key == "GET /api/admin/events/recent":
             return self._json({"events": []})
+        if key == "GET /api/admin/update":
+            # the shell's release check: nothing newer on a scripted engine
+            return self._json({"current": "fake", "latest": "", "has_update": False, "check_enabled": True,
+                               "checking": False, "checked_at": iso(datetime.now(timezone.utc) - 2 * H), "can_update": False,
+                               "pending": False, "last": None})
         # anything the script does not know is refused: never applied
         return self._json(error(404, f"no route for {key}", "invalid_request_error"))
 

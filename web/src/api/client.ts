@@ -37,6 +37,7 @@ import type {
   StreamsReply,
   Summary,
   ToolsReply,
+  UpdateStatus,
   UsageReply,
   VisibilityUpdate,
 } from "./types";
@@ -639,6 +640,21 @@ export const api = {
    *  than the live file is refused (409) instead of overwriting it. */
   saveConfig: (config_yaml: string, config_rev?: string) =>
     put<SettingsSaveReply>("/api/admin/settings", { config_yaml, config_rev }),
+
+  /** The engine's release check and Update button. Quiet: the 401 a
+   *  restart costs would otherwise sign the shell out while the page is
+   *  waiting for that very restart to end. */
+  updateStatus: (opts?: RequestOptions) =>
+    req<UpdateStatus>("/api/admin/update", { signal: opts?.signal, timeoutMs: opts?.timeoutMs, quiet: true }),
+
+  /** Ask for an update to the newest release. The 202 carries the request's
+   *  id; the engine then restarts, and GET /api/admin/update reports the
+   *  outcome under that id. */
+  requestUpdate: () => req<{ ok: true; id: string; state: "requested"; to: string }>("/api/admin/update", { method: "POST" }),
+
+  /** Turn the release check on or off (updates.check). */
+  setUpdateCheck: (check: boolean) =>
+    req<{ check: boolean }>("/api/admin/update/settings", { method: "PUT", body: JSON.stringify({ check }) }),
 
   /** Mint/rotate reply carries the new secret exactly once. */
   updateAuth: (auth_mode: string, regenerate_secret: boolean, password?: string) =>

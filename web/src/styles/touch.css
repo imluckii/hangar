@@ -109,6 +109,7 @@
     .rcal-nav,
     .toast-dismiss,
     .strip-retry,
+    .strip-more > summary,
     .ledger-copy {
       min-height: 44px;
       min-width: 44px;

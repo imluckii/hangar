@@ -3,6 +3,7 @@ import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
 import { afterPaint } from "./lib/frame";
 import { ToastHost } from "./components/Toast";
+import { UpdateStrip } from "./components/UpdateStrip";
 import { Brand, BrandMark, Glyph, KebabMenu, Switch, type IconName } from "./components/ui";
 import { RangePicker } from "./components/RangePicker";
 import { InsightsSkeleton, LiveSkeleton, SettingsSkeleton, UsageSkeleton } from "./components/Boot";
@@ -490,6 +491,8 @@ export default function App() {
         <div className="main">
           <TopBar view={shell} navigate={navigate} tools={tools} feed={rail ? undefined : feed} pending={analytics && rangePending} />
           {strip.mounted && <StaleStrip setNode={strip.setNode} onRetry={retry} />}
+          {/* only once authed: the gate screens have no engine to ask */}
+          {authed && <UpdateStrip onRecovered={() => check(true)} />}
           {/* all four views stay mounted — a tab switch back never refetches
               or re-skeletons what is already on the client. Insights reads its
               sections the first time it is shown, and aborts them whenever it

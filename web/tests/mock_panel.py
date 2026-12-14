@@ -374,6 +374,19 @@ def section_reply(body: dict, query: str, now: datetime) -> dict:
             "data_start": int((now - 29 * DAY).timestamp() * 1000), "server_ms": 8}
 
 
+def update_fixture(**over) -> dict:
+    """The engine's update answer as the mock gives it: no newer release, and
+    nothing to update from a mock. `over` replaces fields (update_smoke.py)."""
+    out = {"current": "mock", "latest": "", "has_update": False, "check_enabled": True,
+           "checking": False, "checked_at": iso(datetime.now(timezone.utc) - 2 * H),
+           "can_update": False,
+           "cant_update": "Hangar isn't running as a systemd service here, so it can't update itself. "
+                          "Run `hangar update` in a terminal instead.",
+           "pending": False, "last": None}
+    out.update(over)
+    return out
+
+
 def fixtures(now: datetime) -> dict:
     """Every read the panel performs, keyed "METHOD path" (no query)."""
     return {
@@ -396,6 +409,7 @@ def fixtures(now: datetime) -> dict:
                                               "tokens_out": 61000000, "cached": 120000000}},
         "GET /api/admin/usage": {"rows": [], "truncated": False, "data_start": 0},
         "GET /api/admin/events/recent": {"events": []},
+        "GET /api/admin/update": update_fixture(),
         "GET /api/admin/forecast": forecast_fixture(now),
         "GET /api/admin/insights/plan-limits": plan_limits_fixture(now),
     }
@@ -408,11 +422,15 @@ class MockPanel:
     callable hands that request back to the fixtures. `remove(path)` drops
     an override; `fail(path)` answers an error in the engine's shape;
     `slow(path, seconds)` answers with the fixtures after a delay;
-    `stall(path)` holds the request open past any client deadline.
+    `stall(path)` holds the request open past any client deadline. POST and
+    PUT go through the same overrides (a `(status, body)` tuple answers
+    with that status), and their bodies are kept in `bodies`.
     """
 
     def __init__(self, port: int = 8198):
         self.hits: list[str] = []
+        # every POST and PUT body, as "METHOD path" and its text
+        self.bodies: list[tuple[str, str]] = []
         self._overrides: dict[str, object] = {}
         self._lock = threading.Lock()
         # the instant the fixtures were built at: a check computes the
@@ -447,6 +465,7 @@ class MockPanel:
             self.now = datetime.now(timezone.utc)
             self._fixtures = fixtures(self.now)
             self.hits.clear()
+            self.bodies.clear()
 
     # -- scripting --
     def override(self, method: str, path: str, reply) -> None:
@@ -547,17 +566,31 @@ class MockPanel:
                     typ += "; charset=utf-8"
                 self._send(200, target.read_bytes(), typ)
 
-            def do_POST(self):
+            def _body(self) -> str:
                 # the body is drained before the reply: on a keep-alive
                 # connection bytes left unread would be parsed as the start
                 # of the next request on it
                 length = int(self.headers.get("Content-Length") or 0)
+                data = bytearray()
                 while length > 0:
                     chunk = self.rfile.read(min(length, 65536))
                     if not chunk:
                         break
                     length -= len(chunk)
+                    data.extend(chunk)
+                return data.decode("utf-8", "replace")
+
+            def do_POST(self):
+                body = self._body()
+                with panel._lock:
+                    panel.bodies.append(("POST " + urlparse(self.path).path, body))
                 return self._api("POST", urlparse(self.path))
+
+            def do_PUT(self):
+                body = self._body()
+                with panel._lock:
+                    panel.bodies.append(("PUT " + urlparse(self.path).path, body))
+                return self._api("PUT", urlparse(self.path))
 
             def _api(self, method: str, url) -> None:
                 key = f"{method} {url.path}"

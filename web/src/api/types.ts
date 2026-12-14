@@ -303,6 +303,52 @@ export interface AuthStatus {
   version: string;
 }
 
+/** One attempt to update, as the root helper recorded it (or as the engine
+ *  answered for one that never ran). `error` is the updater's own words. */
+export interface UpdateOutcome {
+  id: string;
+  state: "done" | "failed";
+  started_at: string;
+  finished_at?: string;
+  from?: string;
+  to?: string;
+  /** What /health answered once the run was over. */
+  version?: string;
+  /** A failed run put the previous binary back. */
+  rolled_back?: boolean;
+  error?: string;
+  /** The tail of the updater's output. */
+  log?: string;
+}
+
+/** GET /api/admin/update: the engine's release check, whether this install
+ *  can take an update from the panel, the request in flight if one is, and
+ *  the last attempt's outcome. The engine checks GitHub itself (at most one
+ *  anonymous read every few hours); the panel only reads this. */
+export interface UpdateStatus {
+  current: string;
+  /** The newest stable release, when newer than `current`; else empty. */
+  latest: string;
+  has_update: boolean;
+  /** updates.check: the release check is on. */
+  check_enabled: boolean;
+  /** A read of the release list is in flight. */
+  checking: boolean;
+  checked_at?: string;
+  /** The last check failed; `latest` is then the last good answer. */
+  check_error?: string;
+  /** The panel's Update button works on this install. */
+  can_update: boolean;
+  /** One plain sentence saying why not, when it does not. */
+  cant_update?: string;
+  /** A request is waiting for the helper, or the helper is running it. */
+  pending: boolean;
+  pending_id?: string;
+  pending_state?: "requested" | "running";
+  pending_to?: string;
+  last: UpdateOutcome | null;
+}
+
 /** What a request ended as. Absent or empty means a row stored before
  *  outcomes were recorded (legacy); read those by status and error_kind. */
 export type RequestOutcome = "ok" | "error" | "cancelled" | "rejected" | "interrupted";

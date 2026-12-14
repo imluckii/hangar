@@ -251,6 +251,10 @@ def base_fixtures(now: datetime) -> dict:
                                     "first_run": False, "config_yaml": "providers: {}\n", "config_rev": "r1"},
         "GET /api/admin/summary": summary_fixture(),
         "GET /api/admin/forecast": {"from": "", "to": "", "forecast": []},
+        # the shell's release check (web/src/lib/update.ts): nothing newer here
+        "GET /api/admin/update": {"current": "fake", "latest": "", "has_update": False, "check_enabled": True,
+                                  "checking": False, "checked_at": iso(now - 2 * H), "can_update": False,
+                                  "pending": False, "last": None},
     }
 
 
