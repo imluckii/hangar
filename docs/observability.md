@@ -1,35 +1,20 @@
 # Observability
 
-Hangar writes structured events to stderr. Under systemd they land in the
-unit's journal; in a foreground shell they are plain text lines. The same
-request ID appears on the wire, in the panel's Live feed, in usage history and
-in every log line for that request, so one ID joins the client, the proxy, the
-provider attempt and the stored row.
+For operators reading Hangar logs, tracing a failed request or setting journal retention.
+
+Hangar writes structured events to stderr. Under systemd they land in the unit's journal; in a foreground shell they print as plain text lines. One request ID appears on the wire, in the panel's Live feed, in usage history and on every log line for that request.
 
 ## Request IDs
 
-- The engine mints `req_` plus 32 lowercase hex characters from 128 bits of
-  server-side randomness at the outer middleware, before authentication or
-  routing.
-- The ID is carried in the request context through pool selection, every
-  execute attempt (including throttle retries), the relay outcome, logs and
-  the stored `request_id`.
-- A caller-supplied `X-Request-Id` is ignored for correlation and stripped
-  before a provider request. Do not use it to join Hangar's events.
-- Every application response carries `X-Request-Id`, including early failures
-  and WebSocket upgrades. A vendor `X-Request-Id` is preserved separately as
-  `X-Upstream-Request-Id` when the upstream sends one.
-- The Live feed exposes the same value as `request_id`; each event also has
-  `event_id`, equal to `request_id` for new rows or `db_<rowid>` for legacy
-  rows. The SSE sequence stays a process-local reconnect cursor: a cursor past
-  the last sequence produces the gap frame with `reason="server_restarted"`,
-  the cursor resets, and the panel reconciles recent rows.
+- The engine mints `req_` plus 32 lowercase hex characters (128 bits of server-side randomness) at the outer middleware, before authentication or routing.
+- That ID travels through pool selection, every upstream attempt (including throttle retries), the relay outcome, logs and the stored `request_id`.
+- Caller-supplied `X-Request-Id` headers are ignored for correlation and stripped before forwarding upstream.
+- Every application response carries `X-Request-Id`, including early failures and WebSocket upgrades. An upstream `X-Request-Id` is preserved separately as `X-Upstream-Request-Id`.
+- The Live feed exposes the same value as `request_id`. Each event also carries `event_id` (`request_id` for new rows, `db_<rowid>` for legacy rows). The SSE cursor is process-local: a cursor past the current sequence emits a gap frame with `reason="server_restarted"`, resets the cursor and reconciles recent rows.
 
 ## Event shape
 
-Every line is one slog record. The message is the event name; fields are
-literal keys. Timestamps come from the handler. Durations ending in `_ms` are
-integer milliseconds, and identifiers are bounded.
+Every line is one `slog` record whose message is the event name and whose fields use literal keys. Timestamps come from the handler, `_ms` durations are integer milliseconds, and identifiers are length-bounded.
 
 | Event | Level | Fields |
 |---|---|---|
@@ -57,50 +42,24 @@ integer milliseconds, and identifiers are bounded.
 | `server_stopped` | INFO clean drain; WARN forced but completed drain | `outcome, duration_ms` |
 | `server_stop_failed` | ERROR | `outcome, duration_ms` |
 
-Notes that matter when reading a journal:
+Field notes:
 
-- `request_completed` is logged once per inference, including pre-pool
-  rejections. Rejections carry empty `provider`, `account_id` and
-  `attempt_count=0`; `key_name` appears only after key resolution and `model`
-  only after it was parsed.
-- `status` is the recorded status, using 499 for a client cancel before the
-  response head. `http_status` is the committed response head and is absent
-  when no head was written. A quiet normal handler with no header records 200.
-- `outcome` is one of `ok`, `error`, `cancelled`, `rejected` or `interrupted`.
-  `interrupted` is an operator or server drain (`error_kind=shutdown`,
-  `error_code=server_shutdown`). `error_code` is a bounded fixed code, never a
-  provider body or Go error string.
-- `http_request` covers admin, connect, asset, catalog and model-preference
-  traffic. Normal `/health` polls and SSE completion do not produce it, and
-  routine admin polling never logs body bytes.
-- `relay_bytes` counts body bytes read from the client and written to the
-  client; an unknown direction is omitted.
-- `upstream_attempt.class` is `ok`, `transient`, `quota`, `auth`, `client`,
-  `unknown`, `cancel` or `shutdown`. A same-account hold retry is an
-  `upstream_attempt`; `routing_failover` is emitted only when a different
-  account begins execution.
-- `admin_change` is recorded once, after a durable state change or a completed
-  cooldown clear. `actor` is the actual guard path: `session`, `gateway`,
-  `bootstrap`, `consumer_key` or `enroll_token`. `changed_fields` is sorted,
-  capped at 32 and contains approved field names only.
-- `config_reload` never includes config values or parse excerpts. Key
-  last-used churn is excluded. `restart_required` lists the restart-only
-  fields the panel would report.
-- Auth failures are throttled to one event per account every five minutes;
-  a successful persist or refresh resets that.
-- `sse_gap` always sends the wire gap frame; the log line itself is throttled
-  for a slow consumer.
+- `request_completed` logs once per inference, including pre-pool rejections (empty `provider` and `account_id`, `attempt_count=0`; `key_name` and `model` appear once resolved).
+- `status` is the recorded status (`499` for a client cancel before the response head). `http_status` is the committed response head and is absent if none was written; a normal handler with no explicit header records `200`.
+- `outcome` is `ok`, `error`, `cancelled`, `rejected` or `interrupted`. `interrupted` marks a server drain (`error_kind=shutdown`, `error_code=server_shutdown`). `error_code` is always a fixed code, never a provider body or Go error string.
+- `http_request` covers admin, connect, asset, catalog and model-preference routes. Routine `/health` polls and SSE completions do not log it, and admin polling never logs body bytes.
+- `relay_bytes` counts body bytes read from and written to the client; an unknown direction is omitted.
+- `upstream_attempt.class` is `ok`, `transient`, `quota`, `auth`, `client`, `unknown`, `cancel` or `shutdown`. A same-account hold retry emits another `upstream_attempt`; `routing_failover` logs only when a different account runs.
+- `admin_change` logs once after a durable state change or completed cooldown clear. `actor` is `session`, `gateway`, `bootstrap`, `consumer_key` or `enroll_token`. `changed_fields` is sorted, capped at 32 and limited to approved field names.
+- `config_reload` omits config values, parse excerpts and key last-used churn. `restart_required` lists the boot-only fields that changed.
+- Auth failures are throttled to one log line per account every five minutes; a successful persist or refresh clears the throttle.
+- `sse_gap` always sends the wire gap frame; only the log line is throttled for a slow consumer.
 
 ## What is never logged
 
-Provider names, key names and account IDs are operator metadata and do appear.
-Everything below is excluded from events, including error paths: prompt or
-response bodies, system or provider error strings, cookies, authorization
-headers, tokens, raw URLs with credentials, source addresses, full user
-agents, raw session or affinity strings, and tool arguments. Bounded model,
-tool and finish names are capped at 128 UTF-8 bytes; labels that look like
-credentials are withheld. Use `hangar notices` and `docs/security.md` for
-licence and credential handling, not the journal.
+Provider names, key names and account IDs are operator metadata and do appear. Never logged, even on errors: prompt or response bodies, system or provider error text, cookies, authorization headers, tokens, URLs with credentials, source addresses, full user agents, raw session or affinity strings, and tool arguments.
+
+Model, tool and finish names are capped at 128 UTF-8 bytes; values that look like credentials are withheld. See `hangar notices` and [security.md](security.md) for licence and credential handling.
 
 ## Reading the journal
 
@@ -112,36 +71,22 @@ sudo hangar logs -p warning   # warning, err, crit, alert or emerg
 sudo hangar logs -p err --since -1h
 ```
 
-The full grammar is:
+Grammar:
 
 ```text
 hangar logs [n] [-f|--follow] [-p|--priority LEVEL] [--since TIME]
 ```
 
-`-p` accepts `debug`, `info`, `notice`, `warning`/`warn`, `err`/`error`,
-`crit`, `alert` and `emerg`; aliases are canonicalised before forwarding. The
-count must be 1 to 100000 and defaults to 50. `--since` takes any
-`journalctl` time expression and is passed as one argv element, never through
-a shell. A non-default unit name is discovered from the installed unit; pass
-`--config` only to `status`, not to `logs`.
+- Count `n` defaults to 50 (range `1..100000`).
+- `-p` accepts `debug`, `info`, `notice`, `warning`/`warn`, `err`/`error`, `crit`, `alert` and `emerg`.
+- `--since` accepts any `journalctl` time expression and is passed as one argv element without a shell.
+- Unit names are discovered from the installed service; `--config` belongs to `hangar status`, not `hangar logs`. If Hangar was not installed as a systemd unit, `hangar logs` exits and tells you to read process output where you started it.
 
-Under the installed unit the four slog levels map to syslog priorities
-`DEBUG=7`, `INFO=6`, `WARN=4`, `ERROR=3`. That mapping is what makes
-`hangar logs -p warning` meaningful. Plain foreground output stays plain text.
-Verify the result on a disposable staging host with
-`journalctl -u hangar.service -o json | jq -r '.PRIORITY' | sort | uniq -c`;
-do not assume ordinary stderr output is already split by priority.
-
-For a service that is not installed through the unit, `hangar logs` says so
-and exits instead of guessing a unit. Read the process output where you
-started it.
+Under the installed unit, slog levels map to syslog priorities (`DEBUG=7`, `INFO=6`, `WARN=4`, `ERROR=3`), which makes `-p warning` work. Foreground stderr stays plain text. Verify priority mapping on a staging host with `journalctl -u hangar.service -o json | jq -r '.PRIORITY' | sort | uniq -c`.
 
 ## Retention and disk use
 
-The installed unit does not set a journal size or time limit, so the host's
-`systemd-journald` policy applies (by default, 10% of the filesystem, capped
-at 4 GiB, with rotation). Hangar does not prune the journal; `usage.retention`
-removes usage rows, not log lines.
+The unit sets no journal limit, so the host's `systemd-journald` policy applies (by default 10% of the filesystem, capped at 4 GiB). Hangar does not prune the journal; `usage.retention` removes SQLite usage rows, not logs.
 
 ```sh
 journalctl --disk-usage
@@ -149,31 +94,16 @@ sudo journalctl --vacuum-time=30d        # keep one month
 sudo journalctl --vacuum-size=1G
 ```
 
-To make a policy persistent, set `SystemMaxUse=` or `MaxRetentionSec=` in
-`/etc/systemd/journald.conf` and restart `systemd-journald`. A volatile
-`/run/log/journal` loses logs on reboot; enable persistent storage if the
-operator needs history across restarts. Do not copy journal files into a
-backup that is less protected than the data directory: they contain account
-IDs, key names and model names even though they contain no credentials.
+For persistent retention, set `SystemMaxUse=` or `MaxRetentionSec=` in `/etc/systemd/journald.conf` and restart `systemd-journald`. Volatile `/run/log/journal` drops logs on reboot. Keep any exported journal as private as `data_dir`: it holds account IDs, key names and model names even though it carries no credentials.
 
 ## Correlating one request
 
-Given a failed call, the panel's Live row or the response's `X-Request-Id`
-gives the ID. Follow it in order:
+Copy the `X-Request-Id` header or the Live row's request ID and filter the journal:
 
 ```sh
 sudo hangar logs 500 | grep 'req_01J...'
 ```
 
-A typical sequence is `http_request` (if the route is not ordinary
-inference), `upstream_attempt` for each execute, `routing_failover` when the
-pool moves to another account, `account_cooling` when one is benched,
-`relay_bytes` after a relay, and one `request_completed` with the final
-`outcome`, `error_code` and `attempt_count`. A request rejected before the
-pool has no `upstream_attempt` and `attempt_count=0`.
+A normal trace runs in order: `http_request` (non-inference routes), `upstream_attempt` per attempt, `routing_failover` when the pool switches accounts, `account_cooling` when an account is benched, `relay_bytes`, and `request_completed` with the final `outcome`, `error_code` and `attempt_count`. Pre-pool rejections have no `upstream_attempt` and `attempt_count=0`.
 
-`first_token_ms` is measured from middleware entry to the first recognised
-generated text, reasoning or tool-argument write. It is absent for non-stream,
-WebSocket and unrecognised streaming dialects, and it is not a provider-reported
-number. Use the Usage/Insights TTFT only for streams that produced a verified
-sample; `ttft_count=0` means no sample, not zero milliseconds.
+`first_token_ms` measures middleware entry to the first recognised generated text, reasoning or tool-argument write. It is absent for non-streaming calls, WebSockets and unrecognised streaming dialects, and is not provider-reported. In Usage and Insights, `ttft_count=0` means no verified sample, not zero milliseconds.
