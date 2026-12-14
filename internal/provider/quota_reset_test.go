@@ -144,6 +144,53 @@ func TestRewriteQuotaResetMovesARelativeWindowReset(t *testing.T) {
 	}
 }
 
+// A weekly-capped account answered with both spellings: the top-level
+// resets_at in seconds and the spent window's resets_at in milliseconds.
+// Moving only the seconds left a driver that reads the window five days
+// out, so it snoozed a thread until then while the pool opened hours
+// earlier.
+func TestRewriteQuotaResetMovesAMillisecondWindowReset(t *testing.T) {
+	now := resetNow
+	orig := now.Add(5 * 24 * time.Hour)
+	free := now.Add(2 * time.Hour)
+	other := now.Add(72 * time.Hour).Unix()*1000 + 7
+	se := &StatusError{
+		Code: http.StatusTooManyRequests,
+		Body: `{"error":{"type":"usage_limit_reached","plan_type":"plus","resets_at":` + strconv.FormatInt(orig.Unix(), 10) +
+			`,"rate_limits":{"primary_window":{"used_percent":12,"resets_at":` + strconv.FormatInt(other, 10) +
+			`},"secondary_window":{"used_percent":100,"resets_at":` + strconv.FormatInt(orig.Unix()*1000+250, 10) + `}}}}`,
+	}
+	out, changed := RewriteQuotaReset(se, free, now)
+	if !changed {
+		t.Fatal("the millisecond reset was not moved")
+	}
+	var doc struct {
+		Error struct {
+			ResetsAt int64 `json:"resets_at"`
+			Limits   struct {
+				Primary   struct {
+					ResetsAt int64 `json:"resets_at"`
+				} `json:"primary_window"`
+				Secondary struct {
+					ResetsAt int64 `json:"resets_at"`
+				} `json:"secondary_window"`
+			} `json:"rate_limits"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(out.Body), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Error.ResetsAt != free.Unix() {
+		t.Errorf("resets_at = %d, want %d", doc.Error.ResetsAt, free.Unix())
+	}
+	if got, want := doc.Error.Limits.Secondary.ResetsAt, free.Unix()*1000+250; got != want {
+		t.Errorf("spent window resets_at = %d, want %d", got, want)
+	}
+	if got := doc.Error.Limits.Primary.ResetsAt; got != other {
+		t.Errorf("the other window moved: %d, want %d", got, other)
+	}
+}
+
 func TestRewriteQuotaResetSaysNowWhenAnotherAccountIsFree(t *testing.T) {
 	now := resetNow
 	out, changed := RewriteQuotaReset(absoluteLimitError(now.Add(3*time.Hour), now), now, now)

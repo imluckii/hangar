@@ -96,6 +96,12 @@ func rewriteResetHints(v any, origUnix, waited, newUnix, wait int64) bool {
 			case ok && absoluteHintNames[name] && abs64(n-origUnix) <= 2:
 				value[key] = json.Number(strconv.FormatInt(newUnix, 10))
 				moved = true
+			case ok && absoluteHintNames[name] && millisEpoch(n) && abs64(n/1000-origUnix) <= 2:
+				// Codex repeats a window reset in milliseconds under
+				// rate_limits.<window>.resets_at. A driver reads that copy
+				// to schedule its resume, so it moves with the seconds.
+				value[key] = json.Number(strconv.FormatInt(newUnix*1000+n%1000, 10))
+				moved = true
 			case ok && relativeHintNames[name] && abs64(n-waited) <= int64(resetMatchSlack/time.Second):
 				value[key] = json.Number(strconv.FormatInt(wait, 10))
 				moved = true
@@ -128,6 +134,13 @@ func wholeNumber(v any) (int64, bool) {
 		return 0, false
 	}
 	return int64(f), true
+}
+
+// millisEpoch reports whether a reset value counts milliseconds since the
+// epoch instead of seconds: a seconds epoch only reaches 1e11 in the year
+// 5138, far past any window a provider advertises.
+func millisEpoch(n int64) bool {
+	return n >= 100_000_000_000
 }
 
 // rewriteResetHeaders moves each reset header that named the advertised
