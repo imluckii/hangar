@@ -317,7 +317,8 @@ type Classification struct {
 	// RejectCode is the local rejection code (invalid_key, key_rate_limited,
 	// model_hidden, model_out_of_scope, invalid_request, no_accounts).
 	RejectCode string
-	// Cancelled marks a client abort and Shutdown a server drain.
+	// Cancelled marks a client hang-up and Shutdown a server drain. A hang-up
+	// after a delivered terminal frame is not an abort (see Classify).
 	Cancelled bool
 	Shutdown  bool
 	// WS marks an accepted WebSocket connection event.
@@ -343,6 +344,13 @@ type Classification struct {
 	UsageReported bool
 }
 
+// deliveredTerminal reports a stream whose complete terminal frame reached
+// the client under a 2xx head: the answer was delivered in full, so what the
+// client does with the connection afterwards does not change the outcome.
+func (c Classification) deliveredTerminal() bool {
+	return c.Terminal && !c.TerminalFailed && c.HTTPStatus >= 200 && c.HTTPStatus < 300
+}
+
 // Telemetry is the derived v7 classification of one finished request.
 type Telemetry struct {
 	Status     int
@@ -354,8 +362,10 @@ type Telemetry struct {
 }
 
 // Classify derives outcome, usage state, error class and code from the
-// evidence the worker observed. Precedence: server drain, client cancel, local
-// rejection, explicit stream failure, missing terminal, other errors, ok.
+// evidence the worker observed. Precedence: server drain, client cancel
+// before the terminal frame, local rejection, explicit stream failure,
+// missing terminal, other errors, ok. A client hang-up after the complete
+// terminal frame was written to it changes nothing: the answer was delivered.
 func Classify(c Classification) Telemetry {
 	t := Telemetry{Status: c.Status, Outcome: string(OutcomeOK)}
 	switch {
@@ -377,11 +387,19 @@ func Classify(c Classification) Telemetry {
 		t.Outcome = string(OutcomeInterrupted)
 		t.ErrorKind = "shutdown"
 		t.ErrorCode = CodeServerShutdown
-	case c.Cancelled:
+	case c.Cancelled && !c.deliveredTerminal():
 		t.Outcome = string(OutcomeCancelled)
 		t.Status = 499
 		t.ErrorKind = "cancel"
 		t.ErrorCode = CodeClientCancelled
+	case c.Cancelled:
+		// The client dropped the connection only after the complete terminal
+		// frame had been written to it. Codex and similar clients close the
+		// stream the moment they read response.completed instead of waiting
+		// for the upstream EOF, so this is how a successful request normally
+		// ends for them, not an abort: keep the committed head and record the
+		// delivered answer.
+		t.Status = c.HTTPStatus
 	case c.Rejected:
 		t.Outcome = string(OutcomeRejected)
 		t.ErrorKind = "client"

@@ -324,7 +324,9 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
         (e.key_name ?? "").toLowerCase().includes(search.toLowerCase()) ||
         accountLabel(e.account_id, e.provider).toLowerCase().includes(search.toLowerCase())),
   );
-  const shown = (errorsOnly ? filtered.filter(isFailureOrCancel) : filtered).slice(0, CAP);
+  // Errors lists server-side failures only: a client cancel is not an error
+  // and gets its own count in the summary line.
+  const shown = (errorsOnly ? filtered.filter(isFailure) : filtered).slice(0, CAP);
   const providersInFeed = [...new Set(merged.map((e) => e.provider).filter(Boolean))];
   const envsInFeed = [...new Set(merged.map((e) => e.key_name).filter(Boolean))].sort();
   const modelsInFeed = [...new Set(merged.map((e) => e.model).filter(Boolean))].sort();

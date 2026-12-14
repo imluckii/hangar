@@ -437,6 +437,19 @@ func TestClassifyPrecedence(t *testing.T) {
 				ErrorKind: "cancel", ErrorCode: CodeClientCancelled, Error: ErrorMessage(CodeClientCancelled)},
 		},
 		{
+			name: "hang-up after the delivered terminal frame is a delivered answer",
+			in: Classification{Cancelled: true, Streamed: true, Dialect: DialectResponses, Observed: true,
+				Terminal: true, HTTPStatus: 200, Status: 499, ErrorKind: "cancel", UsageReported: true},
+			want: Telemetry{Status: 200, Outcome: string(OutcomeOK), UsageState: string(UsageStateReported)},
+		},
+		{
+			name: "hang-up before the terminal frame is still a cancel",
+			in: Classification{Cancelled: true, Streamed: true, Dialect: DialectResponses, Observed: true,
+				HTTPStatus: 200, Status: 499, ErrorKind: "cancel", UsageReported: true},
+			want: Telemetry{Status: 499, Outcome: string(OutcomeCancelled), UsageState: string(UsageStateReported),
+				ErrorKind: "cancel", ErrorCode: CodeClientCancelled, Error: ErrorMessage(CodeClientCancelled)},
+		},
+		{
 			name: "local reject",
 			in:   Classification{Rejected: true, RejectCode: CodeModelHidden, Status: 404},
 			want: Telemetry{Status: 404, Outcome: string(OutcomeRejected), UsageState: string(UsageStateNotApplicable),

@@ -104,6 +104,35 @@ func TestTelemetryFinalizeClassification(t *testing.T) {
 		}
 	})
 
+	t.Run("hang-up after the delivered terminal frame is ok", func(t *testing.T) {
+		tel := newRequestTelemetry("req_x", "responses", true)
+		tel.prepare("m", true, "")
+		tel.observeWrite([]byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"usage\":{\"input_tokens\":12,\"output_tokens\":3}}}\n\n"), time.Now())
+		tel.markCancelled()
+		tel.record(usage.Event{Provider: "codex", AccountID: "a", Status: statusClientClosed, ErrorKind: "cancel",
+			InputTok: 12, OutputTok: 3}, true)
+		tel.setAttempts(1)
+		ev, out, record := tel.finalize(http.StatusOK)
+		if !record || out.Outcome != string(usage.OutcomeOK) || ev.Status != http.StatusOK ||
+			ev.ErrorCode != "" || ev.ErrorKind != "" || ev.InputTok != 12 || ev.OutputTok != 3 {
+			t.Fatalf("delivered-then-hang-up finalize = %+v %+v record=%v", ev, out, record)
+		}
+	})
+
+	t.Run("hang-up before the terminal frame stays cancelled", func(t *testing.T) {
+		tel := newRequestTelemetry("req_x", "responses", true)
+		tel.prepare("m", true, "")
+		tel.observeWrite([]byte("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n"), time.Now())
+		tel.markCancelled()
+		tel.record(usage.Event{Provider: "codex", AccountID: "a", Status: statusClientClosed, ErrorKind: "cancel"}, true)
+		tel.setAttempts(1)
+		ev, out, _ := tel.finalize(http.StatusOK)
+		if out.Outcome != string(usage.OutcomeCancelled) || ev.Status != statusClientClosed ||
+			ev.ErrorCode != usage.CodeClientCancelled {
+			t.Fatalf("mid-stream hang-up finalize = %+v %+v", ev, out)
+		}
+	})
+
 	t.Run("drain is interrupted, not cancelled", func(t *testing.T) {
 		tel := newRequestTelemetry("req_x", "responses", true)
 		tel.markShutdown()
