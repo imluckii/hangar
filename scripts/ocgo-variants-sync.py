@@ -197,14 +197,17 @@ def variants(mid, model):
     if model.get('reasoning') is False:
         return {}, 'reasoning:false; no explicit variants'
     if 'deepseek-v4' in mid:
-        # Legacy openai-compatible conversion TI moves unknown keys into request body.
-        # Do NOT wrap chat_template_kwargs in body: body is a reserved settings key
-        # and is silently ignored on the wire in 2.2.6.
-        # Native zen-go nO family defaults; deliberately prefer none over catalog low.
-        return {effort: {'chat_template_kwargs': (
-            {'thinking': False} if effort == 'none' else
-            {'thinking': True, 'reasoning_effort': effort})}
-            for effort in ('none', 'high', 'max')}, 'native zen-go deepseek-v4 map'
+        # The relay block speaks the Responses face. OpenCode Go "portable-routes"
+        # a Responses request for this chat-only catalog model to chat and there
+        # REFUSES chat_template_kwargs with a 400 ("requires a native Responses
+        # target; portable routing requires the full conversation in input").
+        # It surfaced once opencode 2.6.1 began putting variant keys on the wire
+        # (2026-12-17); chat_template_kwargs still works on /v1/chat/completions.
+        # reasoning.effort is accepted and honoured on the Responses face
+        # (none -> zero reasoning tokens), so use the same shape as the other
+        # effort models. Deliberately prefer none over the catalog's low.
+        return {effort: {'reasoningEffort': effort} for effort in ('none', 'high', 'max')}, (
+            'responses-face reasoningEffort; none over catalog low')
     options = model.get('reasoning_options', [])
     if not options:
         return {}, 'native uh(model, []) => []; explicit empty map suppresses generic injection'
