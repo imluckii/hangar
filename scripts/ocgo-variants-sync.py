@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""Sync panel-visible OpenCode Go reasoning metadata without rewriting JSONC.
+"""Sync panel-visible OpenCode Go reasoning variants and catalog limits without rewriting JSONC.
 
-Only variants of existing visible relay models are changed; missing visible
+Only the variants and the limit of existing visible relay models are changed. The
+limit (context/output tokens) comes from the models.dev catalog: an entry with no
+limit, or a stale one, gets the catalog's, because opencode otherwise compacts on
+its fallback window (measured 2026-12-25: deepseek-v4.1-flash auto-compacted at
+170k tokens while the catalog published 1,000,000); an entry whose catalog row has
+no limit is left alone. Missing visible
 models require --add-missing. Every other byte stays as written, other providers
 included, with one exception: --prune-hidden deletes the relay entries whose
 model hangar hides (hidden catalog rows plus models.hidden entries, qualified
@@ -219,6 +224,18 @@ def variants(mid, model):
     raise ValueError('Unreviewed wire family for visible model: ' + mid)
 
 
+def limits(model):
+    """Catalog context/output limit for a relay entry, or None when the catalog publishes none."""
+    limit = model.get('limit') or {}
+    context, output = limit.get('context'), limit.get('output')
+    if not isinstance(context, int) or context <= 0:
+        return None
+    block = {'context': context}
+    if isinstance(output, int) and output > 0:
+        block['output'] = output
+    return block
+
+
 def sync(path, panel, catalog, add_missing=False, dry_run=False, prune_hidden=False, hidden=frozenset()):
     original = path.read_text()
     root = ('provider', RELAY, 'models')
@@ -243,28 +260,51 @@ def sync(path, panel, catalog, add_missing=False, dry_run=False, prune_hidden=Fa
     summary = {}
     for mid in visible:
         if prune_hidden and mid in hidden: continue  # a conflicting id is hidden: never re-add it
-        source = catalog['opencode-go']['models'][mid]
-        block, reason = variants(mid, source)
-        summary[mid] = {'variants': list(block), 'source': reason}
+        source = catalog['opencode-go']['models'].get(mid)
+        if source is None:
+            # The Go catalog rotates faster than models.dev; a visible id with no
+            # catalog row has nothing to sync from, so its entry stays as written.
+            summary[mid] = {'skipped': 'visible in hangar, absent from the catalog; entry left as written'}
+            continue
+        fields = {}
+        try:
+            block, reason = variants(mid, source)
+        except ValueError as e:
+            # An unreviewed wire family keeps its written variants (the gate exists so
+            # no reasoning shape is guessed), but the catalog limit does not depend
+            # on the wire shape, so it still syncs.
+            if mid not in models:
+                summary[mid] = {'skipped': '%s; not added' % e}
+                continue
+            summary[mid] = {'variants': list(models[mid].get('variants', {})),
+                            'source': '%s; variants left as written' % e}
+        else:
+            fields['variants'] = block
+            summary[mid] = {'variants': list(block), 'source': reason}
+        limit = limits(source)
+        if limit:
+            fields['limit'] = limit
+            summary[mid]['limit'] = limit
         if mid not in models:
             if not add_missing: raise ValueError('Missing visible model (use --add-missing): ' + mid)
             entry = {'name': source['name']}
             if source.get('cost'): entry['cost'] = source['cost']
-            entry['variants'] = block
+            entry.update(fields)
             additions[mid] = entry
             target[mid] = entry
             continue
         old = models[mid]
-        key = root + (mid, 'variants')
-        if old.get('variants') == block: continue
-        target[mid]['variants'] = block
-        rendered = json.dumps(block, indent=2)
-        if key in doc.spans:
-            a, b = doc.spans[key]
-            indent = re.match(r'[ \t]*', base[base.rfind('\n', 0, a)+1:a])[0]
-            changes.append((a, b, rendered.replace('\n', '\n'+indent)))
-        else:
-            changes.append(insert_members(doc, root + (mid,), {'variants': block}))
+        for field, wanted in fields.items():
+            if old.get(field) == wanted: continue
+            target[mid][field] = wanted
+            key = root + (mid, field)
+            rendered = json.dumps(wanted, indent=2)
+            if key in doc.spans:
+                a, b = doc.spans[key]
+                indent = re.match(r'[ \t]*', base[base.rfind('\n', 0, a)+1:a])[0]
+                changes.append((a, b, rendered.replace('\n', '\n'+indent)))
+            else:
+                changes.append(insert_members(doc, root + (mid,), {field: wanted}))
     if additions:
         changes.append(insert_members(doc, root, additions))
     updated = base

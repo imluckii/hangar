@@ -195,6 +195,66 @@ class SyncTests(unittest.TestCase):
         self.assertEqual((report['pruned'], report['changed']), ([], False))
         self.assertEqual(len(self.backups()), count)
 
+    def test_limit_inserted_from_catalog_and_comments_kept(self):
+        catalog = {'opencode-go': {'models': {
+            'keep-visible': {'name': 'Keep Visible', 'reasoning': False,
+                             'limit': {'context': 1000000, 'output': 384000}},
+            'shared-id': {'name': 'Shared Id', 'reasoning': False},
+        }}}
+        stdout, _ = self.sync(catalog=catalog, prune_hidden=True)
+        models = relay(self.config.read_text())
+        self.assertEqual(models['keep-visible']['limit'], {'context': 1000000, 'output': 384000})
+        self.assertNotIn('limit', models['shared-id'])
+        self.assertIn('// comments must survive a sync untouched', self.config.read_text())
+        self.assertEqual(self.report(stdout)['models']['keep-visible']['limit'],
+                         {'context': 1000000, 'output': 384000})
+
+    def test_stale_limit_follows_the_catalog(self):
+        catalog = {'opencode-go': {'models': {
+            'keep-visible': {'name': 'Keep Visible', 'reasoning': False, 'limit': {'context': 262144}},
+            'shared-id': {'name': 'Shared Id', 'reasoning': False},
+        }}}
+        self.config.write_text(FIXTURE.replace(
+            '"keep-visible": {\n          "name": "Keep Visible",',
+            '"keep-visible": {\n          "limit": { "context": 131072, "output": 32000 },\n          "name": "Keep Visible",'))
+        stdout, _ = self.sync(catalog=catalog, prune_hidden=True)
+        self.assertEqual(relay(self.config.read_text())['keep-visible']['limit'], {'context': 262144})
+        self.assertNotIn('output', relay(self.config.read_text())['keep-visible']['limit'])
+
+    def test_entry_without_catalog_limit_is_untouched(self):
+        catalog = {'opencode-go': {'models': {
+            'keep-visible': {'name': 'Keep Visible', 'reasoning': False},  # no limit published
+            'shared-id': {'name': 'Shared Id', 'reasoning': False},
+        }}}
+        self.config.write_text(FIXTURE.replace(
+            '"keep-visible": {\n          "name": "Keep Visible",',
+            '"keep-visible": {\n          "limit": { "context": 131072 },\n          "name": "Keep Visible",'))
+        stdout, _ = self.sync(catalog=catalog, prune_hidden=True)
+        self.assertEqual(relay(self.config.read_text())['keep-visible']['limit'], {'context': 131072})
+
+    def test_visible_model_absent_from_catalog_is_skipped(self):
+        catalog = {'opencode-go': {'models': {
+            'keep-visible': {'name': 'Keep Visible', 'reasoning': False},
+        }}}  # shared-id is visible in the panel but the catalog rotated past it
+        self.sync(prune_hidden=True)  # settle the hidden entries first, so only the skip is under test
+        stdout, _ = self.sync(catalog=catalog, prune_hidden=True)
+        self.assertFalse(self.report(stdout)['changed'])
+        self.assertIn('skipped', self.report(stdout)['models']['shared-id'])
+        self.assertEqual(relay(self.config.read_text())['shared-id'], {'name': 'Shared Id', 'variants': {}})
+
+    def test_unreviewed_wire_family_keeps_variants_but_syncs_limit(self):
+        catalog = {'opencode-go': {'models': {
+            'keep-visible': {'name': 'Keep Visible', 'reasoning': False},
+            'shared-id': {'name': 'Shared Id', 'reasoning_options': [{'type': 'effort', 'values': ['low']}],
+                          'limit': {'context': 1000000, 'output': 131072}},  # not a reviewed family
+        }}}
+        self.sync(prune_hidden=True)
+        stdout, _ = self.sync(catalog=catalog, prune_hidden=True)
+        entry = relay(self.config.read_text())['shared-id']
+        self.assertEqual(entry['variants'], {})  # as written, not guessed
+        self.assertEqual(entry['limit'], {'context': 1000000, 'output': 131072})
+        self.assertIn('variants left as written', self.report(stdout)['models']['shared-id']['source'])
+
     def test_conflicting_id_is_hidden_and_never_re_added(self):
         panel = json.loads(json.dumps(PANEL))
         panel['models'][1]['visible'] = True  # a stale panel snapshot still lists ember as visible
