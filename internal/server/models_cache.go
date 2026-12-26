@@ -41,8 +41,12 @@ const modelsCatalogTTL = 90 * time.Second
 const catalogsDir = "catalogs"
 
 type catalogEntry struct {
-	models  []provider.Model
-	fetched time.Time // zero for a snapshot read from disk: stale until the first live read replaces it
+	models []provider.Model
+	// fetched is when the catalog was last read live (also for a snapshot
+	// read back from disk); persisted marks such a snapshot, which is
+	// stale until the first live read replaces it whatever its age.
+	fetched   time.Time
+	persisted bool
 }
 
 type modelsCatalogCache struct {
@@ -90,10 +94,18 @@ func (c *modelsCatalogCache) get(name string, now time.Time) ([]provider.Model, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.byProv[name]
-	if !ok || now.Sub(e.fetched) > modelsCatalogTTL {
+	if !ok || e.persisted || now.Sub(e.fetched) > modelsCatalogTTL {
 		return nil, false
 	}
 	return e.models, true
+}
+
+// fetchedAt is when the provider's catalog was last read live, zero when
+// it never was. It survives a restart through the persisted snapshot.
+func (c *modelsCatalogCache) fetchedAt(name string) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.byProv[name].fetched
 }
 
 // put stores a non-empty listing and reports whether it added or removed a
@@ -186,7 +198,7 @@ func (c *modelsCatalogCache) load() map[string][]provider.Model {
 		if c.byProv == nil {
 			c.byProv = make(map[string]catalogEntry)
 		}
-		c.byProv[name] = catalogEntry{models: models}
+		c.byProv[name] = catalogEntry{models: models, fetched: snap.FetchedAt, persisted: true}
 		loaded[name] = models
 	}
 	return loaded

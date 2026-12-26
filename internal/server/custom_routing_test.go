@@ -1290,6 +1290,13 @@ func TestCatalogSnapshotPersistsAndReloadsAtBoot(t *testing.T) {
 	if _, fresh := second.modelsCache.get("codex", time.Now()); fresh {
 		t.Fatal("a snapshot loaded at boot counts as fresh")
 	}
+	// The read's own time survives the restart for whoever reports age.
+	if at := second.modelsCache.fetchedAt("codex"); at.Before(time.Now().Add(-time.Minute)) || at.After(time.Now()) {
+		t.Fatalf("fetchedAt after boot = %v, want the original read time", at)
+	}
+	if at := second.modelsCache.fetchedAt("grok"); !at.IsZero() {
+		t.Fatalf("fetchedAt for a provider never read = %v, want zero", at)
+	}
 	// The seed does not know gpt-5.5; the restored catalog does.
 	if !codexClient.ServesModel("gpt-5.5") || codexClient.ServesModel("gpt-6.1-sol") {
 		t.Fatalf("codex ownership after boot = seed, want the restored catalog")
