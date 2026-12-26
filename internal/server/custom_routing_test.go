@@ -1375,3 +1375,162 @@ func TestCatalogRemovalWakesRelaySync(t *testing.T) {
 		t.Fatalf("a default-fronted provider did not wake the sync: %v", reasons)
 	}
 }
+
+// flakyCatalogProvider is a stand-in whose catalog read can be switched to
+// failing while it keeps a last-good listing in the server cache.
+type flakyCatalogProvider struct {
+	relayProvider
+	mu   sync.Mutex
+	ids  []string
+	down bool
+}
+
+func (p *flakyCatalogProvider) Models(context.Context, provider.Account) ([]provider.Model, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.down {
+		return nil, &provider.StatusError{Code: http.StatusBadGateway, Body: `{"error":"catalog down"}`}
+	}
+	out := make([]provider.Model, 0, len(p.ids))
+	for _, id := range p.ids {
+		out = append(out, provider.Model{ID: id})
+	}
+	return out, nil
+}
+
+func (p *flakyCatalogProvider) setDown(down bool) {
+	p.mu.Lock()
+	p.down = down
+	p.mu.Unlock()
+}
+
+// TestMergedListingAnnouncesLastGood: the merged listing answers a failed
+// refresh the way the native one does, with the provider's last-good rows
+// and the stale warning, and stops announcing once the read is live again.
+func TestMergedListingAnnouncesLastGood(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataDir = dir
+	codexP := &flakyCatalogProvider{relayProvider: relayProvider{name: "codex"}, ids: []string{"gpt-5.5"}}
+	goP := &flakyCatalogProvider{relayProvider: relayProvider{name: "opencode-go"}, ids: []string{"glm-5.3"}}
+	provs := map[string]provider.Provider{"codex": codexP, "opencode-go": goP}
+	for _, prov := range []string{"codex", "opencode-go"} {
+		file := filepath.Join(dir, prov+".json")
+		if err := os.WriteFile(file, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg.Accounts = append(cfg.Accounts, config.Account{ID: prov + "-1", Provider: prov, AuthFile: file})
+	}
+	path := filepath.Join(dir, "config.yaml")
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := config.NewManager(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(Options{Config: mgr, Pool: pool.New(mgr, provs, nil), Providers: provs})
+	get := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("GET", "/v1/models", nil))
+		return w
+	}
+	w := get()
+	if w.Code != http.StatusOK || w.Header().Get("Warning") != "" || !strings.Contains(w.Body.String(), `"gpt-5.5"`) || !strings.Contains(w.Body.String(), `"glm-5.3"`) {
+		t.Fatalf("live listing = %d warning=%q %s", w.Code, w.Header().Get("Warning"), w.Body.String())
+	}
+
+	// The relay's listing ages out of the cache and its next read fails:
+	// its last-good rows are served and announced, codex's live ones are not.
+	s.modelsCache.put("opencode-go", []provider.Model{{ID: "glm-5.3"}}, time.Now().Add(-2*modelsCatalogTTL))
+	goP.setDown(true)
+	w = get()
+	if w.Code != http.StatusOK || w.Header().Get("Warning") != staleCatalogWarning {
+		t.Fatalf("listing during the outage = %d warning=%q", w.Code, w.Header().Get("Warning"))
+	}
+	if body := w.Body.String(); !strings.Contains(body, `"glm-5.3"`) || !strings.Contains(body, `"gpt-5.5"`) {
+		t.Fatalf("listing during the outage lost a provider: %s", body)
+	}
+
+	// Live again: nothing is announced.
+	goP.setDown(false)
+	w = get()
+	if w.Code != http.StatusOK || w.Header().Get("Warning") != "" || !strings.Contains(w.Body.String(), `"glm-5.3"`) {
+		t.Fatalf("listing after recovery = %d warning=%q %s", w.Code, w.Header().Get("Warning"), w.Body.String())
+	}
+}
+
+// TestParseRequestModel reads the request's model through the shared
+// selector grammar: a known provider qualifies, an unknown first segment
+// belongs to the id, the explicit global form names a bare id.
+func TestParseRequestModel(t *testing.T) {
+	s, _ := relayHarness(t, "codex", nil)
+	for _, tc := range []struct {
+		raw, id, provider string
+		wantErr           bool
+	}{
+		{raw: "", id: "", provider: ""},
+		{raw: "gpt-5.5", id: "gpt-5.5", provider: ""},
+		{raw: "codex/gpt-5.5", id: "gpt-5.5", provider: "codex"},
+		{raw: "opencode-go/glm-5.3", id: "glm-5.3", provider: "opencode-go"},
+		{raw: "zai-org/GLM-5.3-Flash", id: "zai-org/GLM-5.3-Flash", provider: ""},
+		// tinygrad stays a known qualifier (the legacy identity) even before
+		// it is configured: the named provider decides, not the catalogs.
+		{raw: "tinygrad/zai-org/GLM-5.3-Flash", id: "zai-org/GLM-5.3-Flash", provider: "tinygrad"},
+		{raw: "*/gpt-5.5", id: "gpt-5.5", provider: ""},
+		{raw: " gpt-5.5 ", id: "gpt-5.5", provider: ""},
+		{raw: "codex/", wantErr: true},
+		{raw: "codex//x", wantErr: true},
+		{raw: "/x", wantErr: true},
+	} {
+		asked, err := s.parseRequestModel(tc.raw)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("%q parsed as %+v, want an error", tc.raw, asked)
+			}
+			continue
+		}
+		if err != nil || asked.raw != tc.raw || asked.id != tc.id || asked.provider != tc.provider {
+			t.Errorf("%q = %+v, %v; want id %q provider %q", tc.raw, asked, err, tc.id, tc.provider)
+		}
+	}
+}
+
+// TestRewriteModelField replaces only the top-level model value: member
+// order, spacing, escapes, nested "model" members and every other byte
+// stay as the client wrote them.
+func TestRewriteModelField(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"compact", `{"model":"zai/glm-4.5","messages":[]}`, `{"model":"glm-4.5","messages":[]}`},
+		{"spaced", `{ "stream":true , "model" : "zai/glm-4.5" , "x":1 }`, `{ "stream":true , "model" : "glm-4.5" , "x":1 }`},
+		{"not first", `{"a":{"model":"zai/glm-4.5","deep":[{"model":"zai/glm-4.5"}]},"model":"zai/glm-4.5","b":"zai/glm-4.5"}`,
+			`{"a":{"model":"zai/glm-4.5","deep":[{"model":"zai/glm-4.5"}]},"model":"glm-4.5","b":"zai/glm-4.5"}`},
+		{"escaped key", `{"\u006dodel":"zai/glm-4.5"}`, `{"\u006dodel":"glm-4.5"}`},
+		{"escaped value", `{"model":"zai/glm\u002d4.5"}`, `{"model":"glm-4.5"` + `}`},
+		{"padded value", `{"model":  "zai/glm-4.5"}`, `{"model":  "glm-4.5"` + `}`},
+		{"escaped braces in strings", `{"model":"zai/glm-4.5","s":"}\",: { [","n":-1.5e3}`, `{"model":"glm-4.5","s":"}\",: { [","n":-1.5e3}`},
+		{"duplicate keys", `{"model":"zai/glm-4.5","model":"zai/glm-4.5"}`, `{"model":"glm-4.5","model":"glm-4.5"` + `}`},
+		{"newline whitespace", "{\n\t\"model\" : \"zai/glm-4.5\"\n}", "{\n\t\"model\" : \"glm-4.5\"\n}"},
+	} {
+		got, err := rewriteModelField([]byte(tc.body), "glm-4.5")
+		if err != nil || string(got) != tc.want {
+			t.Errorf("%s: got %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+	}
+	// A non-string model has nothing to rewrite and stays as written.
+	if got, err := rewriteModelField([]byte(`{"model":1}`), "x"); err != nil || string(got) != `{"model":1}` {
+		t.Fatalf("non-string model = %q, %v", got, err)
+	}
+	// A body that is not a complete JSON object is an error, never a
+	// silently mis-rewritten request.
+	for _, body := range []string{`[{"model":"x"}]`, `{"model":"a"`, ``, `{"model`} {
+		if _, err := rewriteModelField([]byte(body), "x"); err == nil {
+			t.Errorf("%q rewritten without error", body)
+		}
+	}
+	// A model id that needs escaping is quoted as JSON, never spliced raw.
+	got, err := rewriteModelField([]byte(`{"model":"a/b\"c"}`), "b\"c")
+	if err != nil || string(got) != `{"model":"b\"c"}` {
+		t.Fatalf("escaping id = %q, %v", got, err)
+	}
+}

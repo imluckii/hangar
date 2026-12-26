@@ -549,7 +549,8 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	merged, err := s.mergedModels(r.Context(), auth.KeyScope(r))
+	listings := s.fetchProviderModels(r.Context(), auth.KeyScope(r))
+	merged, err := s.mergeModels(r.Context(), listings)
 	if err != nil {
 		s.writeUpstreamError(w, r, err)
 		return
@@ -557,12 +558,16 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	// Visibility was applied before dedupe so another visible provider can
 	// still contribute a colliding id.
 	hidden := s.modelVisibility()
+	stale := false
 	var body bytes.Buffer
 	body.WriteString(`{"object":"list","data":[`)
 	first := true
 	for _, m := range merged {
 		if hidden.rowHidden(m.Provider, m.ID) {
 			continue
+		}
+		if listingStale(listings, m.Provider) {
+			stale = true
 		}
 		if !first {
 			body.WriteByte(',')
@@ -584,6 +589,11 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	body.WriteString(`]}`)
+	// A row served from last-good is announced, never silently passed off
+	// as the provider's current catalog.
+	if stale {
+		w.Header().Set("Warning", staleCatalogWarning)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body.Bytes())
@@ -794,6 +804,17 @@ func listingClaims(l providerListing, model string) bool {
 	for _, m := range l.models {
 		if m.ID == model {
 			return true
+		}
+	}
+	return false
+}
+
+// listingStale reports whether a provider contributed from its last-good
+// catalog rather than a live read.
+func listingStale(listings []providerListing, provider string) bool {
+	for _, l := range listings {
+		if l.provider == provider {
+			return l.stale
 		}
 	}
 	return false
