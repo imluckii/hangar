@@ -65,7 +65,9 @@ func parseContextLimit(body []byte) int64 {
 }
 
 // nativeContextWindow reads the window a catalog entry publishes itself,
-// under any of the names vendors use; 0 when it publishes none.
+// under any of the names vendors use; 0 when it publishes none. The
+// OpenAI-compatible catalogs (opencode-go) name it limit.context, the same
+// figure their relay entries carry.
 func nativeContextWindow(raw json.RawMessage) int64 {
 	if len(raw) == 0 {
 		return 0
@@ -74,11 +76,14 @@ func nativeContextWindow(raw json.RawMessage) int64 {
 		ContextWindow  int64 `json:"context_window"`
 		ContextLength  int64 `json:"context_length"`
 		MaxInputTokens int64 `json:"max_input_tokens"`
+		Limit          struct {
+			Context int64 `json:"context"`
+		} `json:"limit"`
 	}
 	if json.Unmarshal(raw, &m) != nil {
 		return 0
 	}
-	for _, n := range []int64{m.ContextWindow, m.ContextLength, m.MaxInputTokens} {
+	for _, n := range []int64{m.ContextWindow, m.ContextLength, m.MaxInputTokens, m.Limit.Context} {
 		if n > 0 {
 			return n
 		}
@@ -285,4 +290,7 @@ func (s *Server) learnContextWindow(providerName, id string, body []byte) {
 	}
 	s.learnedContext.Store(key, n)
 	s.logger.Info("learned model context window", "provider", providerName, "model", id, "context_window", n)
+	// A relay entry the sync wrote without a window gains it now rather than
+	// at the next catalog cadence.
+	s.queueOpencodeSync("learned context window")
 }

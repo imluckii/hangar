@@ -37,17 +37,28 @@ func getModels(t *testing.T, base string) (int, string) {
 	return resp.StatusCode, string(buf)
 }
 
-// hideViaAPI PUTs a full hidden set through the admin API.
-func hideViaAPI(t *testing.T, base string, hidden ...string) (int, string) {
+// modelsRev reads the config revision GET /api/admin/models replies with.
+func modelsRev(t *testing.T, base string) string {
 	t.Helper()
-	body := `{"hidden":[]}`
-	if len(hidden) > 0 {
-		quoted := make([]string, len(hidden))
-		for i, h := range hidden {
-			quoted[i] = `"` + h + `"`
-		}
-		body = `{"hidden":[` + strings.Join(quoted, ",") + `]}`
+	code, raw := doAuth(t, base, "GET", "/api/admin/models", "", gatewayTestSecret, "")
+	var reply struct {
+		ConfigRev string `json:"config_rev"`
 	}
+	if code != 200 || json.Unmarshal([]byte(raw), &reply) != nil || reply.ConfigRev == "" {
+		t.Fatalf("GET models rev = %d %s", code, raw)
+	}
+	return reply.ConfigRev
+}
+
+// replaceViaAPI PUTs a full hidden set through the admin API, guarded by
+// the live revision (the shape a full replace must carry).
+func replaceViaAPI(t *testing.T, base string, hidden ...string) (int, string) {
+	t.Helper()
+	quoted := make([]string, len(hidden))
+	for i, h := range hidden {
+		quoted[i] = `"` + h + `"`
+	}
+	body := `{"hidden":[` + strings.Join(quoted, ",") + `],"config_rev":"` + modelsRev(t, base) + `"}`
 	return doAuth(t, base, "PUT", "/api/admin/models/visibility", "", gatewayTestSecret, body)
 }
 
@@ -267,7 +278,7 @@ func TestAdminModelsVisibilityLifecycle(t *testing.T) {
 
 	// Hide it: full-set replace, config.yaml carries the entry, the
 	// listing drops the model, requests 404.
-	if code, raw := hideViaAPI(t, base, "codex/gpt-5.5"); code != 200 {
+	if code, raw := replaceViaAPI(t, base, "codex/gpt-5.5"); code != 200 {
 		t.Fatalf("PUT hide = %d %s", code, raw)
 	}
 	disk, err := config.Load(h.cfgMgr.Path())
@@ -286,7 +297,7 @@ func TestAdminModelsVisibilityLifecycle(t *testing.T) {
 
 	// Unknown-but-qualified ids are kept and flagged, not dropped: the
 	// catalog rotates and hidden state must survive that.
-	code, raw = hideViaAPI(t, base, "codex/rotated-away")
+	code, raw = replaceViaAPI(t, base, "codex/rotated-away")
 	if code != 200 {
 		t.Fatalf("PUT unknown id = %d %s", code, raw)
 	}
@@ -305,7 +316,7 @@ func TestAdminModelsVisibilityLifecycle(t *testing.T) {
 	}
 
 	// A bare id hides the row on its serving provider.
-	if code, _ := hideViaAPI(t, base, "gpt-5.5"); code != 200 {
+	if code, _ := replaceViaAPI(t, base, "gpt-5.5"); code != 200 {
 		t.Fatalf("PUT bare id failed")
 	}
 	code, raw = doAuth(t, base, "GET", "/api/admin/models", "", gatewayTestSecret, "")
@@ -320,7 +331,7 @@ func TestAdminModelsVisibilityLifecycle(t *testing.T) {
 	}
 
 	// Restore: empty set drops the models block from config.yaml.
-	if code, _ := hideViaAPI(t, base); code != 200 {
+	if code, _ := replaceViaAPI(t, base); code != 200 {
 		t.Fatalf("PUT restore failed")
 	}
 	disk, _ = config.Load(h.cfgMgr.Path())
@@ -339,24 +350,26 @@ func TestAdminModelsVisibilityRejectsBadEntries(t *testing.T) {
 	// The shared selector grammar accepts a slashed bare id whose first
 	// segment is not a provider (CP-11): it is stored and hides that id
 	// globally.
-	if code, body := doAuth(t, base, "PUT", "/api/admin/models/visibility", "", gatewayTestSecret, `{"hidden":["anthropic/claude-4"]}`); code != 200 {
+	if code, body := replaceViaAPI(t, base, "anthropic/claude-4"); code != 200 {
 		t.Fatalf("bare slashed id = %d %s", code, body)
 	}
 	disk, _ := config.Load(h.cfgMgr.Path())
 	if disk.Models == nil || len(disk.Models.Hidden) != 1 || disk.Models.Hidden[0] != "anthropic/claude-4" {
 		t.Fatalf("bare slashed id not persisted: %+v", disk.Models)
 	}
-	if code, body := doAuth(t, base, "PUT", "/api/admin/models/visibility", "", gatewayTestSecret, `{"hidden":[]}`); code != 200 {
+	if code, body := replaceViaAPI(t, base); code != 200 {
 		t.Fatalf("restore = %d %s", code, body)
 	}
 
-	for _, body := range []string{
-		`{"hidden":["codex/"]}`, // known qualifier, missing model id
-		`{"hidden":["*/"]}`,     // global marker, missing model id
-		`{"hidden":["  "]}`,     // blank
+	rev := modelsRev(t, base)
+	for _, entries := range []string{
+		`"codex/"`, // known qualifier, missing model id
+		`"*/"`,     // global marker, missing model id
+		`"  "`,     // blank
 	} {
-		if code, _ := doAuth(t, base, "PUT", "/api/admin/models/visibility", "", gatewayTestSecret, body); code != 400 {
-			t.Errorf("PUT %s = 400, got %d", body, code)
+		body := `{"hidden":[` + entries + `],"config_rev":"` + rev + `"}`
+		if code, got := doAuth(t, base, "PUT", "/api/admin/models/visibility", "", gatewayTestSecret, body); code != 400 {
+			t.Errorf("PUT %s = 400, got %d %s", body, code, got)
 		}
 	}
 	if got := h.cfgMgr.Current().Models; got != nil && len(got.Hidden) != 0 {
@@ -524,7 +537,7 @@ func TestAdminModelsVisibilityPreservesContextPins(t *testing.T) {
 	}
 
 	// A full-set replace keeps the pin too and drops the hidden list.
-	if code, body := put(`{"hidden":[]}`); code != 200 {
+	if code, body := replaceViaAPI(t, h.srv.URL); code != 200 {
 		t.Fatalf("replace = %d %s", code, body)
 	}
 	models = h.cfgMgr.Current().Models
@@ -533,5 +546,111 @@ func TestAdminModelsVisibilityPreservesContextPins(t *testing.T) {
 	}
 	if len(models.Hidden) != 0 {
 		t.Fatalf("full replace left hidden entries: %v", models.Hidden)
+	}
+}
+
+// TestAdminModelsVisibilityReplaceGuard pins C3: the merge shape is
+// unchanged, the full-replace shape needs config_rev (400 when missing) and
+// is refused with 409 when the live config moved since (nothing written).
+func TestAdminModelsVisibilityReplaceGuard(t *testing.T) {
+	h := gatewayMode(t)
+	base := h.srv.URL
+	put := func(body string) (int, string) {
+		return doAuth(t, base, "PUT", "/api/admin/models/visibility", "", gatewayTestSecret, body)
+	}
+
+	// The merge shape needs no revision.
+	if code, body := put(`{"hide":["codex/gpt-5.5"]}`); code != 200 {
+		t.Fatalf("merge = %d %s", code, body)
+	}
+	// A replace without one is refused before anything is written.
+	for _, body := range []string{`{"hidden":[]}`, `{"hidden":[],"config_rev":""}`} {
+		if code, got := put(body); code != 400 || !strings.Contains(got, "config_rev") {
+			t.Errorf("PUT %s = %d %s, want 400 naming config_rev", body, code, got)
+		}
+	}
+	if hidden := h.cfgMgr.Current().HiddenModels(); len(hidden) != 1 || hidden[0] != "codex/gpt-5.5" {
+		t.Fatalf("a refused replace wrote the config: %v", hidden)
+	}
+
+	// A replace read before another save landed is stale: 409, nothing written.
+	stale := modelsRev(t, base)
+	if code, body := put(`{"hide":["codex/gpt-6-luna"]}`); code != 200 {
+		t.Fatalf("intervening merge = %d %s", code, body)
+	}
+	code, body := put(`{"hidden":[],"config_rev":"` + stale + `"}`)
+	var refusal struct {
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if code != 409 || json.Unmarshal([]byte(body), &refusal) != nil || refusal.Error.Type != "conflict_error" ||
+		!strings.Contains(refusal.Error.Message, "config.yaml changed") {
+		t.Fatalf("stale replace = %d %s, want 409 conflict_error", code, body)
+	}
+	if hidden := h.cfgMgr.Current().HiddenModels(); len(hidden) != 2 {
+		t.Fatalf("a stale replace wrote the config: %v", hidden)
+	}
+
+	// The live revision carries it through, and the reply carries the
+	// revision of what it wrote.
+	code, body = replaceViaAPI(t, base, "codex/gpt-5.5")
+	var reply struct {
+		ConfigRev string           `json:"config_rev"`
+		Unknown   []string         `json:"unknown_hidden"`
+		Models    []map[string]any `json:"models"`
+	}
+	if code != 200 || json.Unmarshal([]byte(body), &reply) != nil || reply.ConfigRev != config.Revision(h.cfgMgr.Current()) {
+		t.Fatalf("replace = %d %s", code, body)
+	}
+	if hidden := h.cfgMgr.Current().HiddenModels(); len(hidden) != 1 || hidden[0] != "codex/gpt-5.5" {
+		t.Fatalf("replace did not drop the unnamed entry: %v", hidden)
+	}
+	if reply.Unknown == nil || len(reply.Unknown) != 0 {
+		t.Errorf("an empty unknown_hidden must be [], got %v", reply.Unknown)
+	}
+	for _, row := range reply.Models {
+		for _, field := range []string{"kind", "pickable", "relay", "catalog_stale"} {
+			if _, ok := row[field]; !ok {
+				t.Errorf("row %v lacks %s", row, field)
+			}
+		}
+	}
+}
+
+// TestAdminModelsReplyShape pins the GET reply the panel reads: the
+// revision, empty lists as [], and a provider graded fresh with its fetch
+// time.
+func TestAdminModelsReplyShape(t *testing.T) {
+	h := gatewayMode(t)
+	code, raw := doAuth(t, h.srv.URL, "GET", "/api/admin/models", "", gatewayTestSecret, "")
+	var reply struct {
+		Providers []struct {
+			Provider   string  `json:"provider"`
+			State      string  `json:"state"`
+			FetchedAt  *string `json:"fetched_at"`
+			AgeSeconds *int64  `json:"age_s"`
+			ModelCount int     `json:"model_count"`
+		} `json:"providers"`
+		Unknown    []string            `json:"unknown_hidden"`
+		Unverified []string            `json:"unverified_hidden"`
+		Strays     map[string][]string `json:"relay_strays"`
+		Pickers    map[string]any      `json:"pickers"`
+		Sync       map[string]any      `json:"sync"`
+		ConfigRev  string              `json:"config_rev"`
+	}
+	if code != 200 || json.Unmarshal([]byte(raw), &reply) != nil {
+		t.Fatalf("GET = %d %s", code, raw)
+	}
+	if reply.ConfigRev == "" || reply.Unknown == nil || reply.Unverified == nil || reply.Strays == nil || reply.Pickers == nil || reply.Sync == nil {
+		t.Fatalf("reply shape = %s", raw)
+	}
+	if len(reply.Providers) != 1 || reply.Providers[0].Provider != "codex" || reply.Providers[0].State != "ok" ||
+		reply.Providers[0].FetchedAt == nil || reply.Providers[0].AgeSeconds == nil || reply.Providers[0].ModelCount != 1 {
+		t.Errorf("providers = %+v", reply.Providers)
+	}
+	if !strings.Contains(raw, `"relay":"no_block"`) || !strings.Contains(raw, `"kind":"chat"`) || !strings.Contains(raw, `"pickable":false`) {
+		t.Errorf("row fields missing: %s", raw)
 	}
 }

@@ -8,31 +8,50 @@ import (
 	"github.com/imluckii/hangar/internal/config"
 )
 
+// Model kinds, read from the catalog entry's `type`.
+const (
+	modelKindChat      = "chat"
+	modelKindEmbedding = "embedding"
+	modelKindDecision  = "decision"
+	modelKindOther     = "other"
+)
+
 type modelDetails struct {
 	DisplayName     string   `json:"display_name,omitempty"`
 	ContextWindow   int64    `json:"context_window,omitempty"`
 	ReasoningLevels []string `json:"reasoning_levels,omitempty"`
 }
 
-// detailsFromCatalog projects the panel's facts. gateCapabilities suppresses
-// reasoning levels for a provider whose Responses face is the legacy chat
-// translation, because that path refuses reasoning controls; the context
-// figure still follows the shared precedence.
+// detailsFromCatalog projects the panel's facts. It reads both catalog
+// dialects Hangar serves: the codex native entry (display_name,
+// supported_reasoning_levels, context_window) and the OpenAI-compatible one
+// (name, capabilities.reasoning.effort, limit.context), so every row carries
+// the name a picker shows and the figures the relay already publishes.
+// gateCapabilities suppresses reasoning levels for a provider whose Responses
+// face is the legacy chat translation, because that path refuses reasoning
+// controls; the context figure still follows the shared precedence.
 func detailsFromCatalog(raw json.RawMessage, gateCapabilities bool) modelDetails {
 	var source struct {
-		DisplayName   string `json:"display_name"`
-		ContextWindow int64  `json:"context_window"`
-		Reasoning     []struct {
+		DisplayName string `json:"display_name"`
+		Name        string `json:"name"`
+		Reasoning   []struct {
 			Effort string `json:"effort"`
 		} `json:"supported_reasoning_levels"`
+		Capabilities *struct {
+			Reasoning struct {
+				Supported *bool    `json:"supported"`
+				Effort    []string `json:"effort"`
+			} `json:"reasoning"`
+		} `json:"capabilities"`
 	}
 	if json.Unmarshal(raw, &source) != nil {
 		return modelDetails{}
 	}
 	details := modelDetails{DisplayName: source.DisplayName}
-	if source.ContextWindow > 0 {
-		details.ContextWindow = source.ContextWindow
+	if details.DisplayName == "" {
+		details.DisplayName = source.Name
 	}
+	details.ContextWindow = nativeContextWindow(raw)
 	if gateCapabilities {
 		return details
 	}
@@ -43,7 +62,47 @@ func detailsFromCatalog(raw json.RawMessage, gateCapabilities bool) modelDetails
 			seen[level.Effort] = true
 		}
 	}
+	if len(details.ReasoningLevels) > 0 || source.Capabilities == nil {
+		return details
+	}
+	// The OpenAI-compatible catalogs publish the efforts under capabilities.
+	// An explicit "supported": false wins over a leftover effort list.
+	if source.Capabilities.Reasoning.Supported != nil && !*source.Capabilities.Reasoning.Supported {
+		return details
+	}
+	for _, effort := range source.Capabilities.Reasoning.Effort {
+		if effort != "" && !seen[effort] {
+			details.ReasoningLevels = append(details.ReasoningLevels, effort)
+			seen[effort] = true
+		}
+	}
 	return details
+}
+
+// catalogKind reads what a catalog entry is: chat, embedding, decision, or
+// other for anything else. An entry that publishes no type is a chat model
+// (every provider that predates the field); an empty, null or unknown type
+// is not, which is the same line the relay sync draws: only a chat row is
+// ever offered to a picker.
+func catalogKind(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return modelKindChat
+	}
+	var source struct {
+		Type json.RawMessage `json:"type"`
+	}
+	if json.Unmarshal(raw, &source) != nil || len(source.Type) == 0 {
+		return modelKindChat
+	}
+	var kind string
+	if json.Unmarshal(source.Type, &kind) != nil || kind == "" {
+		return modelKindOther
+	}
+	switch kind {
+	case modelKindChat, modelKindEmbedding, modelKindDecision:
+		return kind
+	}
+	return modelKindOther
 }
 
 // Provider directory facts for admin model rows. This is the projection of

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,11 +15,16 @@ import (
 
 func t3TestServer(t *testing.T, yaml string, providers ...string) *Server {
 	t.Helper()
+	return t3TestServerLogged(t, slog.New(slog.NewTextHandler(os.Stderr, nil)), yaml, providers...)
+}
+
+// t3TestServerLogged is t3TestServer with a caller-owned log sink.
+func t3TestServerLogged(t *testing.T, logger *slog.Logger, yaml string, providers ...string) *Server {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	mgr, err := config.NewManager(path, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -378,6 +384,244 @@ t3:
 			t.Fatalf("fresh record: %v", rec)
 		}
 	})
+}
+
+// TestOpencodePassthroughBlocks reads the operator's wiring: a block with a
+// package or a base URL is passed through unless disabled_providers switches
+// it off; a block that only curates model entries is not wiring.
+func TestOpencodePassthroughBlocks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "opencode.jsonc")
+	const config = `{
+  // the operator's own providers
+  "provider": {
+    "openhands": {"npm": "@ai-sdk/openai", "options": {"baseURL": "https://proxy.test", "apiKey": "fixture"}, "models": {}},
+    "local": {"options": {"baseURL": "http://127.0.0.1:11434/v1"}},
+    "sdk-only": {"npm": "@ai-sdk/openai-compatible"},
+    "zai-coding-plan": {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "http://127.0.0.1:8080/v1"}},
+    "opencode": {"models": {"zen-free": {"status": "deprecated"}}},
+    "empty-npm": {"npm": "", "options": {"baseURL": " "}},
+    "xai": {"npm": "@ai-sdk/xai", "options": {"baseURL": "https://x.test"}}
+  },
+  "disabled_providers": ["xai"]
+}
+`
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := opencodePassthroughBlocks(path); !jsonEq(got, []string{"local", "openhands", "sdk-only", "zai-coding-plan"}) {
+		t.Fatalf("wired blocks = %v", got)
+	}
+	for name, content := range map[string]string{
+		"absent":                   "",
+		"malformed":                `{"provider": @}`,
+		"no provider block":        `{"disabled_providers": []}`,
+		"unreadable disabled list": `{"provider":{"a":{"npm":"x"}},"disabled_providers":["a", 7]}`,
+		"no provider object":       `{"provider": 7}`,
+	} {
+		if name == "absent" {
+			if opencodePassthroughBlocks(filepath.Join(dir, "missing.jsonc")) != nil {
+				t.Errorf("a missing config implied passthrough blocks")
+			}
+			continue
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := opencodePassthroughBlocks(path); got != nil {
+			t.Errorf("%s: implied %v", name, got)
+		}
+	}
+	if opencodePassthroughBlocks("") != nil {
+		t.Error("no path implied passthrough blocks")
+	}
+}
+
+// TestSyncT3PreferencesImplicitPassthrough pins F1's root cause: a block the
+// operator wired into the OpenCode config is passed through (not hidden)
+// even though hangar does not front it, a keyless models.dev provider is
+// still hidden and the hide is logged per block, and wiring a block later
+// un-hides it with no edit to config.yaml - on the cache path and on the
+// fallback path alike.
+func TestSyncT3PreferencesImplicitPassthrough(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "userdata", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// openhands/coder was hidden by an earlier hangar (before the wiring
+	// was trusted); opencode/zen-free is a keyless leak a previous sync hid.
+	writeSettings := func(hidden string) {
+		t.Helper()
+		if err := os.WriteFile(settings, []byte(`{"providerInstances":{"opencode":{"driver":"opencode"}},"providerModelPreferences":{"opencode":{"hiddenModels":[`+hidden+`],"modelOrder":[]}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSettings(`"openhands/coder","opencode/zen-free","local/llama3"`)
+	caches := filepath.Join(dir, "caches")
+	if err := os.MkdirAll(caches, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const cache = `{"status":"ready","checkedAt":"2026-12-26T10:00:00Z","models":[{"slug":"openhands/coder"},{"slug":"opencode/zen-free"},{"slug":"zai-coding-plan/glm-5.4"},{"slug":"local/llama3"}]}`
+	if err := os.WriteFile(filepath.Join(caches, "opencode.json"), []byte(cache), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opencode := filepath.Join(dir, "opencode.jsonc")
+	// local is listed by t3 but not wired yet; openhands is wired.
+	writeConfig := func(localWired bool) {
+		t.Helper()
+		local := `"local": {"models": {"llama3": {}}},`
+		if localWired {
+			local = `"local": {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "http://127.0.0.1:11434/v1"}},`
+		}
+		raw := `{
+  "provider": {
+    "openhands": {"npm": "@ai-sdk/openai", "options": {"baseURL": "https://proxy.test", "apiKey": "fixture"}, "models": {}},
+    ` + local + `
+    "zai-coding-plan": {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "http://127.0.0.1:8080/v1"}, "models": {}},
+    "opencode": {"models": {"zen-free": {"status": "deprecated"}}}
+  }
+}
+`
+		if err := os.WriteFile(opencode, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig(false)
+	logs := &syncBuffer{}
+	s := t3TestServerLogged(t, slog.New(slog.NewTextHandler(logs, nil)), "\nmodels:\n  hidden: [zai/glm-5.3]\nt3:\n  settings: "+settings+"\n  cache_dir: "+caches+"\n  opencode_config: "+opencode+"\n", "zai")
+	s.syncT3Preferences("test")
+	hidden := readT3Hidden(t, settings)
+	// openhands is wired: passed through. opencode is keyless: hidden. local
+	// is listed but not wired: hidden. zai's own block follows the hidden list.
+	if !jsonEq(hidden, []any{"local/llama3", "opencode/zen-free", "zai-coding-plan/glm-5.3"}) {
+		t.Fatalf("hiddenModels = %v", hidden)
+	}
+	logged := logs.String()
+	for _, want := range []string{
+		`msg="t3 picker: hid 1 slugs under unmanaged block opencode" block=opencode hidden=1`,
+		`msg="t3 picker: hid 1 slugs under unmanaged block local" block=local hidden=1`,
+	} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("missing %q in:\n%s", want, logged)
+		}
+	}
+	if strings.Contains(logged, "unmanaged block openhands") || strings.Contains(logged, "unmanaged block zai-coding-plan") {
+		t.Errorf("a wired or fronted block was reported as unmanaged:\n%s", logged)
+	}
+
+	// An unchanged sync says nothing more and writes nothing.
+	st, err := os.Stat(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.syncT3Preferences("config reload")
+	if again := logs.String(); strings.Count(again, "t3 picker:") != 2 {
+		t.Errorf("an unchanged sync logged hides again:\n%s", again)
+	}
+	if next, _ := os.Stat(settings); !st.ModTime().Equal(next.ModTime()) {
+		t.Error("an unchanged sync rewrote the settings file")
+	}
+
+	// The operator wires local: its slug is un-hidden on the next sync, with
+	// no edit to config.yaml (the fingerprint covers the wiring).
+	writeConfig(true)
+	s.syncT3Preferences("t3 catalog changed")
+	if hidden = readT3Hidden(t, settings); !jsonEq(hidden, []any{"opencode/zen-free", "zai-coding-plan/glm-5.3"}) {
+		t.Fatalf("after wiring local, hiddenModels = %v", hidden)
+	}
+
+	// The fallback path (no readable cache) honors a passthrough too: a
+	// slug under a passed-through block is un-hidden instead of keeping the
+	// earlier verdict.
+	writeSettings(`"ollama/llama3","opencode/zen-free"`)
+	if err := os.Remove(filepath.Join(caches, "opencode.json")); err != nil {
+		t.Fatal(err)
+	}
+	s.syncT3Preferences("test")
+	if hidden = readT3Hidden(t, settings); !jsonEq(hidden, []any{"ollama/llama3", "opencode/zen-free", "zai-coding-plan/glm-5.3"}) {
+		t.Fatalf("fallback before the passthrough = %v", hidden)
+	}
+	if _, err := s.cfg.Edit(func(c *config.Config) { c.T3.OpencodePassthrough = []string{"ollama"} }); err != nil {
+		t.Fatal(err)
+	}
+	s.syncT3Preferences("config reload")
+	if hidden = readT3Hidden(t, settings); !jsonEq(hidden, []any{"opencode/zen-free", "zai-coding-plan/glm-5.3"}) {
+		t.Fatalf("fallback after the passthrough = %v, want ollama/llama3 un-hidden", hidden)
+	}
+}
+
+func readT3Hidden(t *testing.T, path string) []any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Prefs map[string]struct {
+			Hidden []any `json:"hiddenModels"`
+		} `json:"providerModelPreferences"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("not valid JSON: %v\n%s", err, raw)
+	}
+	if len(got.Prefs) == 0 {
+		return []any{}
+	}
+	for _, rec := range got.Prefs {
+		return rec.Hidden
+	}
+	return nil
+}
+
+func TestApplyT3HiddenFallbackPassthrough(t *testing.T) {
+	want := t3InstancePreferences{Blocks: []t3Block{{Prefix: "zai-coding-plan/", Hidden: []string{"glm-5.3"}}}, Passthrough: []string{"ollama/"}}
+	current := []string{"ollama/llama3", "opencode-go/leak", "zai-coding-plan/glm-5.3", "zai-coding-plan/glm-5.4"}
+	if got := applyT3HiddenFallback(current, want); !jsonEq(got, []string{"opencode-go/leak", "zai-coding-plan/glm-5.3"}) {
+		t.Fatalf("got %v, want the passed-through slug un-hidden and the rest kept", got)
+	}
+	// A bare-id driver is hangar's wholesale; passthrough does not apply.
+	codex := t3InstancePreferences{Blocks: []t3Block{{Hidden: []string{"gpt-6.1-sol"}}}, Passthrough: []string{"ollama/"}}
+	if got := applyT3HiddenFallback([]string{"gpt-user-hid", "ollama/x"}, codex); !jsonEq(got, []string{"gpt-6.1-sol"}) {
+		t.Fatalf("bare-id driver = %v", got)
+	}
+}
+
+func TestT3CacheCheckedAt(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "userdata", "settings.json")
+	s := t3TestServer(t, "t3:\n  settings: "+settings+"\n  cache_dir: "+filepath.Join(dir, "caches")+"\n")
+	cfg := s.cfg.Current()
+	if !s.t3CacheCheckedAt(cfg).IsZero() {
+		t.Fatal("no cache must read as never checked")
+	}
+	caches := s.t3CacheDir(cfg)
+	if err := os.MkdirAll(caches, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(caches, "opencode.json")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(cache, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"status":"ready","checkedAt":"2026-12-26T10:00:00Z","models":[]}`)
+	if got := s.t3CacheCheckedAt(cfg); !got.Equal(time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("checkedAt = %v", got)
+	}
+	write(`{"status":"ready","checkedAt":1793632800000,"models":[]}`)
+	if got := s.t3CacheCheckedAt(cfg); !got.Equal(time.Unix(1793632800, 0)) {
+		t.Fatalf("epoch milliseconds = %v", got)
+	}
+	write(`{"status":"ready","models":[]}`)
+	info, err := os.Stat(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.t3CacheCheckedAt(cfg); !got.Equal(info.ModTime()) {
+		t.Fatalf("without checkedAt = %v, want the file's mtime %v", got, info.ModTime())
+	}
 }
 
 func TestT3SameSet(t *testing.T) {
