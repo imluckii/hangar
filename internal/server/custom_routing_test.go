@@ -1534,3 +1534,142 @@ func TestRewriteModelField(t *testing.T) {
 		t.Fatalf("escaping id = %q, %v", got, err)
 	}
 }
+
+// TestRoutingReadsCachedListings: a routing decision rides the shared
+// cache. The first request lists a provider in line (nothing else can
+// route for it); the next ones cost no catalog read, and once the listing
+// ages out the request still routes on the last-good catalog without
+// waiting for the refresh, which lands in the background.
+func TestRoutingReadsCachedListings(t *testing.T) {
+	codexP := &countingCatalogProvider{relayProvider: relayProvider{name: "codex", exec: func(provider.Account, *provider.Request) (*provider.Response, error) {
+		return &provider.Response{StatusCode: 200, ContentType: "application/json",
+			Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"ok"}}]}`))}, nil
+	}}, ids: []string{"gpt-5.5"}}
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataDir = dir
+	authPath := filepath.Join(dir, "codex-a.json")
+	if err := os.WriteFile(authPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Accounts = []config.Account{{ID: "codex-a", Provider: "codex", AuthFile: authPath}}
+	path := filepath.Join(dir, "config.yaml")
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := config.NewManager(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provs := map[string]provider.Provider{"codex": codexP}
+	sink := usage.NewMemorySink(10)
+	s := New(Options{Config: mgr, Pool: pool.New(mgr, provs, nil), Providers: provs, Usage: sink,
+		CodexServesModel: func(string) bool { return false }})
+	chat := func(model string) int {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"`+model+`","messages":[{"role":"user","content":"hi"}]}`)))
+		return w.Code
+	}
+	if chat("gpt-5.5") != 200 {
+		t.Fatal("first request failed")
+	}
+	if reads := codexP.reads(); reads != 1 {
+		t.Fatalf("catalog reads after the first request = %d, want 1", reads)
+	}
+	for i := 0; i < 5; i++ {
+		if chat("gpt-5.5") != 200 {
+			t.Fatal("cached request failed")
+		}
+	}
+	if reads := codexP.reads(); reads != 1 {
+		t.Fatalf("a request inside the TTL read the catalog: %d reads", reads)
+	}
+	// An unknown id is refused on the fresh listing, still without a read.
+	if chat("mystery-9") != 404 || codexP.reads() != 1 {
+		t.Fatalf("unknown id inside the TTL: reads=%d", codexP.reads())
+	}
+
+	// The listing ages out and the upstream is slow: the request must
+	// answer on last-good without waiting for the read it triggers.
+	s.modelsCache.put("codex", []provider.Model{{ID: "gpt-5.5"}}, time.Now().Add(-2*modelsCatalogTTL))
+	codexP.setIDs("gpt-5.5", "gpt-5.6")
+	release := codexP.hold()
+	done := make(chan int, 1)
+	go func() { done <- chat("gpt-5.5") }()
+	select {
+	case code := <-done:
+		if code != 200 {
+			t.Fatalf("stale routing = %d, want 200 on the last-good catalog", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request waited on the catalog refresh")
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for codexP.reads() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if reads := codexP.reads(); reads != 2 {
+		t.Fatalf("background refresh never ran: reads=%d", reads)
+	}
+	// The refreshed listing is what the next request routes on.
+	if chat("gpt-5.6") != 200 {
+		t.Fatal("request after the refresh did not route on the new listing")
+	}
+	if events := sink.Snapshot(); events[len(events)-1].Provider != "codex" || events[len(events)-1].Model != "gpt-5.6" {
+		t.Fatalf("request after the refresh = %+v", events[len(events)-1])
+	}
+}
+
+// countingCatalogProvider lists a switchable catalog, counts reads and
+// can hold them on a gate.
+type countingCatalogProvider struct {
+	relayProvider
+	mu    sync.Mutex
+	ids   []string
+	count int
+	gate  chan struct{}
+}
+
+func (p *countingCatalogProvider) Models(ctx context.Context, _ provider.Account) ([]provider.Model, error) {
+	p.mu.Lock()
+	ids, gate := p.ids, p.gate
+	p.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.count++
+	out := make([]provider.Model, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, provider.Model{ID: id})
+	}
+	return out, nil
+}
+
+// hold makes the next catalog reads wait until the returned gate closes.
+func (p *countingCatalogProvider) hold() chan struct{} {
+	gate := make(chan struct{})
+	p.mu.Lock()
+	p.gate = gate
+	p.mu.Unlock()
+	return gate
+}
+
+func (p *countingCatalogProvider) setIDs(ids ...string) {
+	p.mu.Lock()
+	p.ids = ids
+	p.mu.Unlock()
+}
+
+// reads is how many catalog reads the provider has served.
+func (p *countingCatalogProvider) reads() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.count
+}

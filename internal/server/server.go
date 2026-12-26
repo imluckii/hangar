@@ -151,6 +151,10 @@ type Server struct {
 	// The OpenCode worker serializes writes and coalesces catalog/reload events.
 	opencodeWake chan string
 
+	// listingRefresh holds the key scopes whose cached catalogs a
+	// background refresh is updating, one at a time per scope.
+	listingRefresh sync.Map
+
 	// Rejection log throttle: the first invalid-key/key-throttle refusal in
 	// each one-second interval is a WARN, repeats are DEBUG with a
 	// suppression count on the next WARN (logging contract).
@@ -1496,10 +1500,7 @@ type catalogEvidence struct {
 // that provider's listing is a live read.
 func (s *Server) chatOwner(ctx context.Context, face provider.Face, model string, keyScope []string) (string, catalogEvidence) {
 	vis := s.modelVisibility()
-	listings := make(map[string]providerListing)
-	for _, l := range s.fetchProviderModels(ctx, keyScope) {
-		listings[l.provider] = l
-	}
+	listings := s.routingListings(ctx, keyScope)
 	var evidence catalogEvidence
 	for _, name := range s.completionPreference(face) {
 		accounts := s.enabledAccounts(name, keyScope)
@@ -1560,6 +1561,77 @@ func (s *Server) chatOwner(ctx context.Context, face provider.Face, model string
 		}
 	}
 	return "", evidence
+}
+
+// routingListings returns the listings a routing decision reads, without
+// a network round-trip when the cache can answer: a provider's fresh
+// listing, else its last-good catalog marked stale. A provider never
+// listed is the exception, fetched in line, because nothing else can
+// route on its behalf; a stale entry is refreshed in the background so
+// the next request, not this one, waits on the upstream.
+func (s *Server) routingListings(ctx context.Context, keyScope []string) map[string]providerListing {
+	listings := make(map[string]providerListing)
+	stale, cold := false, false
+	for _, name := range s.providersInScope(keyScope) {
+		last := s.modelsCache.lastGood(name)
+		switch models, ok := s.modelsCache.get(name, time.Now()); {
+		case ok:
+			listings[name] = providerListing{provider: name, models: models}
+		case len(last) > 0:
+			listings[name] = providerListing{provider: name, models: last, stale: true}
+			stale = true
+		default:
+			cold = true
+		}
+	}
+	if cold {
+		listings = make(map[string]providerListing, len(listings))
+		for _, l := range s.fetchProviderModels(ctx, keyScope) {
+			listings[l.provider] = l
+		}
+	} else if stale {
+		s.refreshListings(ctx, keyScope)
+	}
+	return listings
+}
+
+// refreshListings refreshes the cached listings for one key scope in the
+// background, one refresh at a time per scope.
+func (s *Server) refreshListings(ctx context.Context, keyScope []string) {
+	key := strings.Join(keyScope, "\x00")
+	if _, busy := s.listingRefresh.LoadOrStore(key, struct{}{}); busy {
+		return
+	}
+	go func() {
+		defer s.listingRefresh.Delete(key)
+		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		s.fetchProviderModels(bg, keyScope)
+	}()
+}
+
+// providersInScope lists the providers that hold an enabled, registered,
+// routable account inside the key's scope.
+func (s *Server) providersInScope(keyScope []string) []string {
+	cfg := s.cfg.Current()
+	seen := make(map[string]bool)
+	var names []string
+	for _, a := range cfg.EnabledAccounts() {
+		if !providerRoutable(cfg, a.Provider) {
+			continue
+		}
+		if _, registered := s.providers[a.Provider]; !registered {
+			continue
+		}
+		if len(keyScope) > 0 && !slices.Contains(keyScope, a.ID) {
+			continue
+		}
+		if !seen[a.Provider] {
+			seen[a.Provider] = true
+			names = append(names, a.Provider)
+		}
+	}
+	return names
 }
 
 // customNames reports whether any of a custom provider's accounts serves
