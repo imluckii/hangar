@@ -248,6 +248,35 @@ class StrayTests(unittest.TestCase):
         self.assertIn('"hand-placed":{"name":"Hand"}', updated)
 
 
+class LimitTests(unittest.TestCase):
+    """F7 in the remote sync: an entry's limit follows the window the payload
+    resolved for its row, and a row with no window leaves its entry alone."""
+
+    CONFIG = '''{"provider":{"relay":{"models":{
+      "gained": {"name": "Gained"},
+      "drifted": {"name": "Drifted", "limit": {"context": 131072, "output": 32000}},
+      "untouched": {"name": "Untouched", "limit": {"context": 1000}}
+    }}}}'''
+
+    def test_limits_follow_the_payload(self):
+        want = {"blocks": [{"prefix": "relay/", "hidden": [], "catalog": ["gained", "drifted", "untouched"], "models": [
+            {"id": "gained", "name": "Gained", "limit": {"context": 524288, "output": 8192}},
+            {"id": "drifted", "name": "Drifted", "limit": {"context": 1000000, "output": 384000}},
+            {"id": "untouched", "name": "Untouched"},
+        ]}]}
+        updated, changes, _ = sync.edit_opencode_models(self.CONFIG, want)
+        models = sync.Document(updated).value["provider"]["relay"]["models"]
+        self.assertEqual(models["gained"]["limit"], {"context": 524288, "output": 8192})
+        self.assertEqual(models["drifted"]["limit"], {"context": 1000000, "output": 384000})
+        self.assertEqual(models["untouched"]["limit"], {"context": 1000})
+        self.assertEqual(sorted(changes[0]["sized"]), ["drifted", "gained"])
+        # the rest of the entry is byte for byte
+        self.assertIn('"drifted": {"name": "Drifted", "limit": {"context": 1000000, "output": 384000}}', updated)
+        # second run: nothing left to do
+        again, changes, _ = sync.edit_opencode_models(updated, want)
+        self.assertEqual((again, changes), (updated, []))
+
+
 class PassthroughTests(unittest.TestCase):
     """F1 in the remote sync: a block the operator wired is passed through, a
     keyless provider is still hidden and the hide is logged per block."""

@@ -226,25 +226,38 @@ def edit_opencode_models(original, want):
             mid = model["id"]
             if mid and mid not in hidden and mid not in models:
                 add[mid] = {field: model[field] for field in MODEL_FIELDS if field in model}
-        # An entry written before a window was known gets the limit the
-        # payload resolved for its row; one that already carries a context
-        # limit is left alone.
+        # The block's map is hangar's, so an entry's limit follows the window
+        # the payload resolved for its row: an entry written before a window
+        # was known gains one, and one that drifted is brought back. A row
+        # with no known window leaves its entry alone.
         sized, size_edits = [], []
         for model in block["models"]:
             mid, limit = model["id"], model.get("limit") or {}
             entry = models.get(mid)
             if not limit.get("context") or mid in hidden or not plain(entry):
                 continue
-            if (entry.get("limit") or {}).get("context"):
-                continue
-            root = ("provider", name, "models", mid)
-            if isinstance(entry.get("limit"), dict):
-                size_edits += doc.insert_members(root + ("limit",), {"context": limit["context"]})
-            elif "limit" not in entry:
-                size_edits += doc.insert_members(root, {"limit": {k: v for k, v in limit.items() if k in ("context", "output")}})
-            else:
+            current = entry.get("limit")
+            if current is not None and not isinstance(current, dict):
                 continue  # a non-object limit belongs to the operator
-            sized.append(mid)
+            root = ("provider", name, "models", mid)
+            if current is None:
+                edits = doc.insert_members(root, {"limit": {k: v for k, v in limit.items() if k in ("context", "output")}})
+            else:
+                limit_path = root + ("limit",)
+                edits, absent = [], {}
+                for key in ("context", "output"):
+                    if key not in limit:
+                        continue
+                    if key not in current:
+                        absent[key] = limit[key]
+                    elif current[key] != limit[key]:
+                        a, b = doc.spans[limit_path + (key,)]
+                        edits.append((a, b, json.dumps(limit[key])))
+                if absent:
+                    edits += doc.insert_members(limit_path, absent)
+            if edits:
+                size_edits += edits
+                sized.append(mid)
         if size_edits:
             text = apply_edits(text, size_edits)
             doc = Document(text)

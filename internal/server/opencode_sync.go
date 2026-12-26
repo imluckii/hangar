@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -502,22 +503,45 @@ func plainRelayEntry(entry *jsoncValue) bool {
 	return entry != nil && entry.kind == '{' && entry.field("status") == nil && entry.field("disabled") == nil
 }
 
-// relayContextLimit reads the context limit an entry already publishes; 0
-// when it publishes none.
-func relayContextLimit(raw []byte, entry *jsoncValue) int64 {
+// limitEdits brings an entry's limit up to the one hangar resolved for its
+// row: context always, output when the row publishes one. A limit the entry
+// carries under another name, or an output it alone publishes, stays.
+func limitEdits(raw []byte, entry *jsoncValue, want *opencodeLimit) ([]jsoncEdit, error) {
 	limit := entry.field("limit")
-	if limit == nil || limit.kind != '{' {
-		return 0
+	if limit == nil {
+		return entry.insert(raw, map[string]any{"limit": want})
 	}
-	context := limit.field("context")
-	if context == nil {
-		return 0
+	wanted := map[string]int64{"context": *want.Context}
+	if want.Output != nil {
+		wanted["output"] = *want.Output
 	}
-	var n int64
-	if json.Unmarshal(raw[context.start:context.end], &n) != nil || n < 0 {
-		return 0
+	var edits []jsoncEdit
+	missing := map[string]any{}
+	for _, key := range []string{"context", "output"} {
+		n, ok := wanted[key]
+		if !ok {
+			continue
+		}
+		field := limit.field(key)
+		if field == nil {
+			missing[key] = n
+			continue
+		}
+		var current int64
+		if json.Unmarshal(raw[field.start:field.end], &current) == nil && current == n {
+			continue
+		}
+		edits = append(edits, jsoncEdit{start: field.start, end: field.end, text: []byte(strconv.FormatInt(n, 10))})
 	}
-	return n
+	if len(missing) > 0 {
+		// One insert for every missing field keeps the object's commas right.
+		insert, err := limit.insert(raw, missing)
+		if err != nil {
+			return nil, err
+		}
+		edits = append(edits, insert...)
+	}
+	return edits, nil
 }
 
 // editOpencodeModels brings each hangar-fronted block in line with want:
@@ -639,30 +663,29 @@ func editOpencodeModels(raw []byte, blocks []t3Block) ([]byte, []opencodeBlockEd
 				return nil, nil, err
 			}
 		}
-		// An entry written before a window was known (or by hand) gets its
-		// limit now; one that already carries a context limit is left alone.
+		// The block's map is hangar's, so an entry's limit follows the
+		// window hangar resolved for its row: an entry written before a
+		// window was known gains one, and one that drifted from the catalog,
+		// a pin or a learned window is brought back. A row with no known
+		// window leaves its entry alone.
 		var sizeEdits []jsoncEdit
 		for _, m := range want.Models {
 			entry := models.field(m.ID)
-			if hidden[m.ID] || m.Limit == nil || m.Limit.Context == nil || !plainRelayEntry(entry) ||
-				relayContextLimit(raw, entry) > 0 {
+			if hidden[m.ID] || m.Limit == nil || m.Limit.Context == nil || !plainRelayEntry(entry) {
 				continue
 			}
 			limit := entry.field("limit")
-			var insert []jsoncEdit
-			switch {
-			case limit == nil:
-				insert, err = entry.insert(raw, map[string]any{"limit": m.Limit})
-			case limit.kind == '{':
-				insert, err = limit.insert(raw, map[string]any{"context": *m.Limit.Context})
-			default:
+			if limit != nil && limit.kind != '{' {
 				continue // a non-object limit belongs to the operator
 			}
+			insert, err := limitEdits(raw, entry, m.Limit)
 			if err != nil {
 				return nil, nil, fmt.Errorf("sizing %s/%s: %w", name, m.ID, err)
 			}
-			sizeEdits = append(sizeEdits, insert...)
-			res.sized = append(res.sized, m.ID)
+			if len(insert) > 0 {
+				sizeEdits = append(sizeEdits, insert...)
+				res.sized = append(res.sized, m.ID)
+			}
 		}
 		if len(sizeEdits) > 0 {
 			raw = applyJSONCEdits(raw, sizeEdits)

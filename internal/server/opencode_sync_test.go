@@ -656,14 +656,31 @@ func TestOpencodeSyncSizesEntries(t *testing.T) {
 	const original = `{"provider":{"opencode-go-relay":{"models":{
   "beam": {"name": "Beam"},
   "bare": {"name": "Bare", "limit": {"output": 4096}},
-  "pinned": {"name": "Pinned", "limit": {"context": 1000}}
+  "pinned": {"name": "Pinned", "limit": {"context": 1000}},
+  "drifted": {"name": "Drifted", "limit": {"context": 131072, "output": 32000}}
 }}}}`
 	s, scripts, logs, path := newRelayEnv(t, original, nil, "opencode-go")
-	// The catalog publishes no window for any of them.
-	scripts["opencode-go"].set([]provider.Model{{ID: "beam"}, {ID: "bare"}, {ID: "pinned"}}, false, false)
+	// The catalog publishes a window for drifted only (the figure the entry
+	// predates) and none for the others.
+	scripts["opencode-go"].set([]provider.Model{
+		{ID: "beam"}, {ID: "bare"}, {ID: "pinned"},
+		{ID: "drifted", Raw: json.RawMessage(`{"id":"drifted","limit":{"context":1000000,"output":384000}}`)},
+	}, false, false)
 	s.syncOpencodeModels(t.Context(), "test")
-	if raw, _ := os.ReadFile(path); string(raw) != original {
-		t.Fatalf("nothing is known, yet the config changed:\n%s", raw)
+	raw, _ := os.ReadFile(path)
+	// The map is hangar's: the drifted entry follows the catalog's current
+	// figure; the rows with no known window are left exactly as written.
+	wantDrift := `{"provider":{"opencode-go-relay":{"models":{
+  "beam": {"name": "Beam"},
+  "bare": {"name": "Bare", "limit": {"output": 4096}},
+  "pinned": {"name": "Pinned", "limit": {"context": 1000}},
+  "drifted": {"name": "Drifted", "limit": {"context": 1000000, "output": 384000}}
+}}}}`
+	if string(raw) != wantDrift {
+		t.Fatalf("first sync:\n%s\nwant:\n%s", raw, wantDrift)
+	}
+	if logged := logs.String(); !strings.Contains(logged, `sized=[drifted]`) {
+		t.Errorf("the refreshed limit was not logged:\n%s", logged)
 	}
 	// A pin for beam, a learned window for bare, nothing for pinned.
 	if _, err := s.cfg.Edit(func(c *config.Config) {
@@ -673,11 +690,12 @@ func TestOpencodeSyncSizesEntries(t *testing.T) {
 	}
 	s.learnedContext.Store("opencode-go/bare", int64(131072))
 	s.syncOpencodeModels(t.Context(), "test")
-	raw, _ := os.ReadFile(path)
+	raw, _ = os.ReadFile(path)
 	want := `{"provider":{"opencode-go-relay":{"models":{
   "beam": {"name": "Beam","limit":{"context":524288}},
   "bare": {"name": "Bare", "limit": {"output": 4096,"context":131072}},
-  "pinned": {"name": "Pinned", "limit": {"context": 1000}}
+  "pinned": {"name": "Pinned", "limit": {"context": 1000}},
+  "drifted": {"name": "Drifted", "limit": {"context": 1000000, "output": 384000}}
 }}}}`
 	if string(raw) != want {
 		t.Fatalf("sized config:\n%s\nwant:\n%s", raw, want)
@@ -688,6 +706,7 @@ func TestOpencodeSyncSizesEntries(t *testing.T) {
 	// The catalog's own figure reaches a new entry with no pin at all.
 	s.cacheProviderModels("opencode-go", []provider.Model{
 		{ID: "beam"}, {ID: "bare"}, {ID: "pinned"},
+		{ID: "drifted", Raw: json.RawMessage(`{"id":"drifted","limit":{"context":1000000,"output":384000}}`)},
 		{ID: "hy4-flash", Raw: json.RawMessage(hy4FlashRaw)},
 	})
 	s.syncOpencodeModels(t.Context(), "test")
