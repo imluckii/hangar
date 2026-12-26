@@ -25,7 +25,9 @@ Every line is one `slog` record whose message is the event name and whose fields
 | `routing_failover` | INFO | `request_id, from_account_id, to_account_id, attempt, class` |
 | `account_cooling` | WARN on entry; DEBUG for repeat bench extensions | `request_id, account_id, provider, class, cooldown_ms` |
 | `account_warm` | INFO | `request_id, account_id, provider, class, cooled_for_ms, outcome` |
-| `all_candidates_cooling` | WARN, at most once per 60 s per pool | `request_id, account_id, provider, retry_in_ms, eligible_accounts` |
+| `all_candidates_cooling` | WARN for inference, at most once per 60 s per pool; DEBUG with `purpose=catalog` when a catalog read met the cooling | `request_id, account_id, provider, retry_in_ms, eligible_accounts` |
+| `hold_skipped` | WARN, at most once per 60 s per pool | `request_id, account_id, provider, retry_in_ms, max_wait_ms` (the advertised reset is longer than `hold_throttle.max_wait`) |
+| `quota_poll_skipped` | DEBUG | `account_id, provider, reason` (`interval` or `auth_backoff`), `retry_in_ms` |
 | `quota_poll_failed` | WARN on first failure or class change; DEBUG for consecutive same-class failures | `account_id, provider, class, upstream_status, since, stale_ms` |
 | `quota_poll_recovered` | INFO | `account_id, provider, class, upstream_status, since, stale_ms` |
 | `admin_change` | INFO | `request_id, actor, object, action, object_id, changed_fields` |

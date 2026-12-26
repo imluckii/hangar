@@ -2769,6 +2769,9 @@ function RoutingSection({
       toast("ok", "Routing saved");
     } catch (e) {
       setSaveError(errText(e, "Could not save routing"));
+      // A refused save (409: routing changed since it was loaded) means this
+      // form's base is stale: refresh it so the next save carries the live rev.
+      void res.load();
     } finally {
       setSaving(false);
     }

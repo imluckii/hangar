@@ -241,6 +241,9 @@ export interface ModelsReply {
 export type VisibilityUpdate = { hidden: string[] } | { hide: string[]; show: string[] };
 
 export interface Routing {
+  /** The config revision this document was read at (config.Revision). Every
+   *  PUT sends it back; a stale one answers 409 and the panel reloads. */
+  rev?: string;
   strategy: string;
   session_affinity: boolean;
   affinity_ttl: string;

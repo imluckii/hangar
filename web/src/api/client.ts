@@ -622,9 +622,11 @@ export const api = {
 
   routing: () => get<Routing>("/api/admin/routing"),
   /** The whole routing at once: a save that leaves account_order out would
-   *  drop the drag order, so every caller sends it back. */
+   *  drop the drag order, so every caller sends it back, together with the
+   *  `rev` the document was read at (the engine refuses a stale one with 409). */
   updateRouting: (r: Routing) =>
     put<Routing>("/api/admin/routing", {
+      ...(r.rev === undefined ? {} : { rev: r.rev }),
       strategy: r.strategy,
       session_affinity: r.session_affinity,
       affinity_ttl: r.affinity_ttl,

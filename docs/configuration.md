@@ -116,7 +116,7 @@ Consumer keys for the `/v1` faces, minted via the panel or
 | `accounts` | list | `[]` | account ids the key may use; empty = all |
 | `disabled` | bool | `false` | off-switch without deleting |
 | `rpm` | int | `0` | max requests/minute; `0` = unlimited |
-| `last_used` | time | *(unset)* | maintained by the engine (debounced write-back) |
+| `last_used` | time | *(unset)* | accepted when an older file carries it, never written: the engine keeps each key's last use in `data_dir/key-state.json` and reports it through the admin API, so recording traffic is no longer a config edit |
 | `created` | time | *(unset)* | set at mint time |
 
 Environment keys (`env-<name>`) are minted only by enrolling a machine
