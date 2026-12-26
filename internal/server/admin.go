@@ -647,10 +647,12 @@ type keyDTO struct {
 	Environment string `json:"environment,omitempty"`
 }
 
-func keyToDTO(k config.APIKey) keyDTO {
+// keyToDTO renders one key. lastUsed is the key store's stamp for it: the
+// time is runtime state and lives there, not in the config entry.
+func keyToDTO(k config.APIKey, lastUsed time.Time) keyDTO {
 	var last, created *string
-	if !k.LastUsed.IsZero() {
-		v := k.LastUsed.UTC().Format(time.RFC3339)
+	if !lastUsed.IsZero() {
+		v := lastUsed.UTC().Format(time.RFC3339)
 		last = &v
 	}
 	if !k.Created.IsZero() {
@@ -701,7 +703,7 @@ func (s *Server) handleAdminKeysList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]keyDTO, 0, len(keys))
 	for _, k := range keys {
-		dto := keyToDTO(k)
+		dto := keyToDTO(k, s.keys.LastUsed(k.Name))
 		dto.Environment = owners[k.Name]
 		out = append(out, dto)
 	}
@@ -761,7 +763,10 @@ func (s *Server) handleAdminKeysCreate(w http.ResponseWriter, r *http.Request) {
 			stored = k
 		}
 	}
-	dto := keyToDTO(stored)
+	// A fresh key has never been used, whatever a retired key of the same
+	// name did.
+	s.keys.Forget(in.Name)
+	dto := keyToDTO(stored, time.Time{})
 	s.auditAdminChange(r, auditObjectKey, auditActionCreate, in.Name, "name", "rpm", "accounts")
 	// The raw key is shown exactly once, on creation.
 	writeJSONWithRawKey(w, http.StatusCreated, dto, raw)
@@ -838,7 +843,7 @@ func (s *Server) handleAdminKeysPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, k := range cfg.APIKeys {
 		if k.Name == name {
-			dto := keyToDTO(k)
+			dto := keyToDTO(k, s.keys.LastUsed(k.Name))
 			dto.Environment = owners[k.Name]
 			s.auditAdminChange(r, auditObjectKey, auditActionUpdate, name, keyAuditFields(beforeKey, k)...)
 			writeJSON(w, http.StatusOK, dto)

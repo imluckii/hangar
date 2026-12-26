@@ -1,11 +1,15 @@
 package auth
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -340,10 +344,24 @@ func TestKeyStoreRateLimit(t *testing.T) {
 	}
 }
 
-func TestKeyStoreFlushLastUsed(t *testing.T) {
+// A key's last use is the key store's state, not the config's: a use and its
+// flush leave config.yaml exactly as it was (same bytes, inode and mtime, no
+// backup written) while the stamp lands in key-state.json and is read back
+// from there after a restart.
+func TestKeyStoreLastUsedNeverTouchesTheConfig(t *testing.T) {
 	raw, hash, _ := GenerateKey()
 	mgr := newMgr(t, keyConfig(t, config.APIKey{Name: "fleet", KeyHash: hash}))
-	ks := NewKeyStore(mgr, nil)
+	statePath := filepath.Join(t.TempDir(), "data", KeyStateFile)
+	ks := NewKeyStoreWithState(mgr, nil, statePath)
+
+	before, err := os.ReadFile(mgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat, err := os.Stat(mgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	key, ok := ks.Authenticate(raw)
 	if !ok {
@@ -352,20 +370,168 @@ func TestKeyStoreFlushLastUsed(t *testing.T) {
 	if !ks.Allow(key) {
 		t.Fatal("allow refused")
 	}
+	used := ks.LastUsed("fleet")
+	if used.IsZero() {
+		t.Fatal("Allow did not record the use")
+	}
+	if !ks.LastUsed("never-used").IsZero() {
+		t.Error("a key that never passed Allow has a last_used stamp")
+	}
 	if err := ks.FlushNow(); err != nil {
 		t.Fatal(err)
 	}
 
-	loaded, err := config.Load(mgr.Path())
+	after, err := os.ReadFile(mgr.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.APIKeys[0].LastUsed.IsZero() {
-		t.Error("last_used not persisted to config.yaml")
+	if !bytes.Equal(before, after) {
+		t.Errorf("a last_used flush rewrote config.yaml:\n--- before ---\n%s\n--- after ---\n%s", before, after)
 	}
-	// A second flush with no new uses writes nothing and succeeds.
+	if bytes.Contains(after, []byte("last_used")) {
+		t.Error("config.yaml carries a last_used line")
+	}
+	stat2, err := os.Stat(mgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// os.SameFile compares inode and device: a temp-and-rename rewrite
+	// would be a different file.
+	if !os.SameFile(stat, stat2) || stat.ModTime() != stat2.ModTime() {
+		t.Errorf("config.yaml was rewritten: mtime %v -> %v (same inode: %v)",
+			stat.ModTime(), stat2.ModTime(), os.SameFile(stat, stat2))
+	}
+	if _, err := os.Stat(mgr.Path() + ".bak"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a last_used flush wrote config.yaml.bak: %v", err)
+	}
+
+	// The stamp is in the state file, readable by whoever runs the service.
+	written, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(written, []byte(`"fleet"`)) || bytes.Contains(written, []byte(hash)) {
+		t.Errorf("state file = %s, want fleet's stamp and no key material", written)
+	}
+	if info, err := os.Stat(statePath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("state file mode = %v (%v), want 0600", info.Mode().Perm(), err)
+	}
+
+	// Nothing new to flush: the state file is left alone too.
+	stateStat, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
 	if err := ks.FlushNow(); err != nil {
 		t.Fatal(err)
+	}
+	if stateStat2, err := os.Stat(statePath); err != nil || stateStat.ModTime() != stateStat2.ModTime() {
+		t.Error("a flush with nothing to write touched the state file")
+	}
+
+	// A restart reads the stamp back from the state file.
+	again := NewKeyStoreWithState(mgr, nil, statePath)
+	if got := again.LastUsed("fleet"); !got.Equal(used) {
+		t.Errorf("last_used after restart = %v, want %v", got, used)
+	}
+	if !again.LastUsed("never-used").IsZero() {
+		t.Error("restart invented a stamp for a key that was never used")
+	}
+}
+
+// A stamp dies with its key: a key removed from the config loses its entry
+// on the next flush, and one minted afresh under a used name (Forget) never
+// shows the old key's last use.
+func TestKeyStoreForgetsRetiredKeys(t *testing.T) {
+	_, aHash, _ := GenerateKey()
+	_, bHash, _ := GenerateKey()
+	mgr := newMgr(t, keyConfig(t,
+		config.APIKey{Name: "a", KeyHash: aHash},
+		config.APIKey{Name: "b", KeyHash: bHash},
+	))
+	statePath := filepath.Join(t.TempDir(), "data", KeyStateFile)
+	ks := NewKeyStoreWithState(mgr, nil, statePath)
+	for _, k := range mgr.Current().APIKeys {
+		if !ks.Allow(k) {
+			t.Fatal("allow refused")
+		}
+	}
+	if err := ks.FlushNow(); err != nil {
+		t.Fatal(err)
+	}
+
+	// b leaves the config the way the panel removes it.
+	if _, err := mgr.Edit(func(c *config.Config) {
+		c.APIKeys = c.APIKeys[:1]
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.FlushNow(); err != nil {
+		t.Fatal(err)
+	}
+	if !ks.LastUsed("b").IsZero() {
+		t.Error("a removed key kept its last_used stamp")
+	}
+	written, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(written, []byte(`"b"`)) || !bytes.Contains(written, []byte(`"a"`)) {
+		t.Errorf("state file after the key left = %s, want only a", written)
+	}
+
+	// Forget clears a name at once, in memory and then on disk.
+	ks.Forget("a")
+	if !ks.LastUsed("a").IsZero() {
+		t.Error("Forget left the stamp in memory")
+	}
+	if err := ks.FlushNow(); err != nil {
+		t.Fatal(err)
+	}
+	if written, _ = os.ReadFile(statePath); bytes.Contains(written, []byte(`"a"`)) {
+		t.Errorf("Forget left the stamp on disk: %s", written)
+	}
+}
+
+// The state file is display state: an unreadable one is logged and starts
+// clean, and entries for keys the config no longer holds are not loaded.
+func TestKeyStoreStateNeverBlocksABoot(t *testing.T) {
+	_, aHash, _ := GenerateKey()
+	mgr := newMgr(t, keyConfig(t, config.APIKey{Name: "a", KeyHash: aHash}))
+	statePath := filepath.Join(t.TempDir(), "data", KeyStateFile)
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs bytes.Buffer
+	ks := NewKeyStoreWithState(mgr, slog.New(slog.NewTextHandler(&logs, nil)), statePath)
+	if !ks.LastUsed("a").IsZero() {
+		t.Error("a corrupt state file produced a stamp")
+	}
+	if !strings.Contains(logs.String(), "api key state unreadable") {
+		t.Errorf("a corrupt state file was not logged: %q", logs.String())
+	}
+
+	// A valid file naming keys that are gone loads nothing for them.
+	old := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	raw, err := json.Marshal(keyState{LastUsed: map[string]time.Time{"retired": old}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs.Reset()
+	ks = NewKeyStoreWithState(mgr, slog.New(slog.NewTextHandler(&logs, nil)), statePath)
+	if !ks.LastUsed("retired").IsZero() || !ks.LastUsed("a").IsZero() {
+		t.Error("a stamp for a key outside the config was loaded")
+	}
+	if logs.String() != "" {
+		t.Errorf("a valid state file was logged as a problem: %q", logs.String())
 	}
 }
 

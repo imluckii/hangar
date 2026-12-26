@@ -249,8 +249,39 @@ type APIKey struct {
 	Accounts []string  `yaml:"accounts"` // account IDs this key may use; empty = all
 	Disabled bool      `yaml:"disabled,omitempty"`
 	RPM      int       `yaml:"rpm,omitempty"` // max requests per minute; 0 = unlimited
-	LastUsed time.Time `yaml:"last_used,omitempty"`
 	Created  time.Time `yaml:"created,omitempty"`
+
+	// LastUsed is parse-only. A key's last accepted use is runtime state and
+	// lives in the key store (internal/auth), never in config.yaml: a config
+	// write has to mean a config change. An older config.yaml still carries
+	// the line, so the strict decoder keeps accepting it; decode drops the
+	// value on read and MarshalYAML never emits it. Remove the field with the
+	// next release, once live configs no longer carry the line.
+	LastUsed time.Time `yaml:"last_used,omitempty"`
+}
+
+// apiKeyYAML is the stored shape of APIKey. Field order and tags mirror
+// APIKey, so the file is unchanged apart from the line that is gone for good.
+type apiKeyYAML struct {
+	Name     string    `yaml:"name"`
+	KeyHash  string    `yaml:"key_hash"`
+	Accounts []string  `yaml:"accounts"`
+	Disabled bool      `yaml:"disabled,omitempty"`
+	RPM      int       `yaml:"rpm,omitempty"`
+	Created  time.Time `yaml:"created,omitempty"`
+}
+
+// MarshalYAML implements yaml.Marshaler: last_used is never written, whatever
+// the field holds.
+func (k APIKey) MarshalYAML() (any, error) {
+	return apiKeyYAML{
+		Name:     k.Name,
+		KeyHash:  k.KeyHash,
+		Accounts: k.Accounts,
+		Disabled: k.Disabled,
+		RPM:      k.RPM,
+		Created:  k.Created,
+	}, nil
 }
 
 // Usage configures the usage event store.

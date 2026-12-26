@@ -192,10 +192,16 @@ func cmdServe(args []string) error {
 		}
 	}()
 
-	// Consumer keys: rate limits + last_used bookkeeping with debounced
-	// write-back to config.yaml.
-	keys := auth.NewKeyStore(cfgMgr, logger)
-	go keys.Run(ctx, 30*time.Second)
+	// Consumer keys: rate limits and each key's last use, persisted beside
+	// the usage store. Nothing here writes config.yaml, so a config write is
+	// always a real edit. The final flush is joined below, after the server
+	// drains, so it lands before the process exits.
+	keys := auth.NewKeyStoreWithState(cfgMgr, logger, filepath.Join(current.DataDir, auth.KeyStateFile))
+	keysDone := make(chan struct{})
+	go func() {
+		defer close(keysDone)
+		keys.Run(ctx, 30*time.Second)
+	}()
 
 	srv := server.New(server.Options{
 		Config:     cfgMgr,
@@ -248,7 +254,9 @@ func cmdServe(args []string) error {
 		}
 	}
 
-	return srv.Run(ctx, effectiveBind)
+	err = srv.Run(ctx, effectiveBind)
+	<-keysDone
+	return err
 }
 
 // boolStr renders a bool for log lines.
