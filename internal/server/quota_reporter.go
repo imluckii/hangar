@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +46,16 @@ import (
 const (
 	// quotaPollEvery is the cache interval for OpenCode Go, Grok and Codex.
 	quotaPollEvery = 5 * time.Minute
+	// quotaAuthPollEvery is the interval for an account whose last check
+	// failed on its credentials. Polling a dead key every five minutes
+	// bought nothing for four days; the account is looked at again when
+	// its auth file changes, or after this long.
+	quotaAuthPollEvery = 30 * time.Minute
+	// quotaPollSlack is how short of a full interval a pass may be and
+	// still count as due. A pass is scheduled a whole interval after the
+	// last one; anything less is clock capture or scheduling jitter, not
+	// an early poll.
+	quotaPollSlack = time.Second
 	// quotaCheckTimeout bounds one upstream usage call.
 	quotaCheckTimeout = 10 * time.Second
 )
@@ -69,6 +80,9 @@ type quotaReport struct {
 	// is empty after a successful check.
 	pollClass        string
 	pollFailureSince time.Time
+	// pollAuthInfo is the auth file as it was when an auth-class failure
+	// was last recorded: the backoff ends once the file changes.
+	pollAuthInfo os.FileInfo
 }
 
 // quotaReportDTO is the wire shape under account.quota and the
@@ -109,6 +123,12 @@ func (r *quotaReport) dto() quotaReportDTO {
 // StartQuotaPollers runs the usage reporters until ctx is done: one pass
 // shortly after boot, then every quotaPollEvery. Per-account checks are
 // interval-cached and sequential, so a slow upstream never stacks calls.
+//
+// Each pass is stamped with the tick's own time. A tick carries the
+// instant it was scheduled for, so consecutive passes are exactly one
+// interval apart however late the runtime delivers them; capturing
+// time.Now() after each delivery instead measured the deliveries, and a
+// pass that landed a few microseconds early was skipped whole.
 func (s *Server) StartQuotaPollers(ctx context.Context) {
 	boot := time.NewTimer(5 * time.Second)
 	defer boot.Stop()
@@ -118,19 +138,20 @@ func (s *Server) StartQuotaPollers(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-boot.C:
-			s.PollQuotaReports(ctx, time.Now())
-		case <-ticker.C:
-			s.PollQuotaReports(ctx, time.Now())
+		case now := <-boot.C:
+			s.PollQuotaReports(ctx, now)
+		case now := <-ticker.C:
+			s.PollQuotaReports(ctx, now)
 		}
 	}
 }
 
 // PollQuotaReports places one bounded check for every pool account whose
 // provider has a reporter and is eligible in the live snapshot, skipping
-// accounts checked inside the cache interval. An unavailable provider makes
-// no outbound call at all. Exposed for tests; production calls it from
-// StartQuotaPollers.
+// accounts checked inside the cache interval (or, after an auth failure,
+// backed off until their credentials change). An unavailable provider
+// makes no outbound call at all. Exposed for tests; production calls it
+// from StartQuotaPollers.
 func (s *Server) PollQuotaReports(ctx context.Context, now time.Time) {
 	cfg := s.cfg.Current()
 	for _, st := range s.pool.Statuses() {
@@ -142,11 +163,65 @@ func (s *Server) PollQuotaReports(ctx context.Context, now time.Time) {
 		default:
 			continue
 		}
-		if s.quotaCheckedRecently(st.ID, now, quotaPollEvery) {
+		if reason, retryIn := s.quotaPollSkipped(st, now); reason != "" {
+			s.logger.Debug("quota_poll_skipped",
+				"account_id", st.ID,
+				"provider", st.Provider,
+				"reason", reason,
+				"retry_in_ms", retryIn.Milliseconds())
 			continue
 		}
 		s.pollQuotaAccount(ctx, st, now)
 	}
+}
+
+// quotaPollSkipped reports why account st is not checked at now: "interval"
+// inside the cache window, "auth_backoff" while its credentials stand
+// unchanged since an auth-class failure. An empty reason means it is due.
+func (s *Server) quotaPollSkipped(st pool.AccountStatus, now time.Time) (reason string, retryIn time.Duration) {
+	s.quotaMu.Lock()
+	last, attempted := s.quotaAttempts[st.ID]
+	var report *quotaReport
+	if r, ok := s.quotaReports[st.ID]; ok {
+		report = r
+	}
+	s.quotaMu.Unlock()
+	if !attempted {
+		return "", 0
+	}
+	interval := quotaPollEvery
+	if report != nil && report.Stale && report.pollClass == "auth" {
+		if !s.quotaAuthChanged(st, report) {
+			// The credential that failed is still there: wait for it to
+			// change or for the backoff to run out.
+			interval, reason = quotaAuthPollEvery, "auth_backoff"
+		} else {
+			return "", 0
+		}
+	}
+	due := last.Add(interval)
+	if delay := due.Sub(now); delay > quotaPollSlack {
+		if reason == "" {
+			reason = "interval"
+		}
+		return reason, delay
+	}
+	return "", 0
+}
+
+// quotaAuthChanged reports whether the account's auth file is no longer
+// the one its auth failure was recorded against: a re-login (the panel or
+// an out-of-process `hangar login`) rewrites the file, and the account is
+// worth polling again at once.
+func (s *Server) quotaAuthChanged(st pool.AccountStatus, report *quotaReport) bool {
+	cur, err := os.Stat(st.AuthFile)
+	if err != nil {
+		return false // nothing to compare against; the interval decides
+	}
+	return report.pollAuthInfo == nil ||
+		!os.SameFile(report.pollAuthInfo, cur) ||
+		cur.Size() != report.pollAuthInfo.Size() ||
+		!cur.ModTime().Equal(report.pollAuthInfo.ModTime())
 }
 
 // ---- one account ----
@@ -179,6 +254,11 @@ func (s *Server) pollQuotaAccount(ctx context.Context, st pool.AccountStatus, no
 	// must not leave a bogus transition behind.
 	if err != nil && errors.Is(err, context.Canceled) && ctx.Err() != nil {
 		return
+	}
+	if err != nil && quotaPollClass(err) == "auth" {
+		// The credential as it stands is what failed: remember the file,
+		// so its next change ends the backoff.
+		report.pollAuthInfo, _ = os.Stat(st.AuthFile)
 	}
 	s.finishQuotaReport(report, windows, err, now)
 }
@@ -240,16 +320,10 @@ func quotaErrorText(err error) string {
 	return "usage check failed"
 }
 
-func (s *Server) quotaCheckedRecently(id string, now time.Time, interval time.Duration) bool {
-	s.quotaMu.Lock()
-	defer s.quotaMu.Unlock()
-	last, ok := s.quotaAttempts[id]
-	return ok && now.Sub(last) < interval
-}
-
 // resetQuotaReport drops a stale quota report and clears the poll throttle for
 // account id after its credentials were refreshed, so stale 401 errors vanish
-// immediately and the next poll runs without waiting out the cache interval.
+// immediately and the next poll runs without waiting out the cache interval
+// or the auth backoff.
 func (s *Server) resetQuotaReport(id string) {
 	if id == "" {
 		return
@@ -276,6 +350,8 @@ func (s *Server) quotaReportFor(id string) *quotaReport {
 
 // quotaPollClass maps one failed usage check to the logging contract's
 // class. Only the status or the transport kind is used, never a body.
+// A credential failure that never reached HTTP (a token refresh rejected
+// with invalid_grant) is an auth failure like a 401 is.
 func quotaPollClass(err error) string {
 	var se *provider.StatusError
 	if errors.As(err, &se) {
@@ -289,6 +365,9 @@ func quotaPollClass(err error) string {
 		default:
 			return "unknown"
 		}
+	}
+	if provider.Classify(err) == provider.ClassAuth {
+		return "auth"
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
