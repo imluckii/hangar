@@ -214,6 +214,7 @@ accounts:
 		{"bad auth mode", "admin:\n  auth_mode: sso\n", "admin.auth_mode"},
 		{"gateway without secret", "admin:\n  auth_mode: gateway\n", "admin.gateway_secret"},
 		{"gateway short secret", "admin:\n  auth_mode: gateway\n  gateway_secret: tooshort\n", "admin.gateway_secret"},
+		{"bad codex client_version", "providers:\n  codex:\n    client_version: 0.177.10.159.0\n", "providers.codex.client_version"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -437,6 +438,59 @@ func TestAPIKeyLastUsedIsParseOnly(t *testing.T) {
 	}
 	if _, err = Parse([]byte(fmt.Sprintf("api_keys:\n  - {name: fleet, key_hash: %s, last_used: someday}\n", hashA))); err == nil {
 		t.Error("a malformed last_used was accepted")
+	}
+}
+
+// providers.codex.client_version shapes the backend's catalog read, and a
+// pin the backend refuses leaves codex out of every listing. It is checked
+// where the config loads: the version the codex CLI reports, three numeric
+// parts with the pre-release and build suffixes a CLI build may carry.
+func TestCodexClientVersionIsValidated(t *testing.T) {
+	for _, ok := range []string{"0.177.3", "0.159.0", "1.2.3", "10.20.30", "0.178.0-alpha.3", "0.178.0-alpha.3+build.7"} {
+		cfg, err := Parse([]byte(fmt.Sprintf("providers:\n  codex:\n    client_version: %q\n", ok)))
+		if err != nil {
+			t.Errorf("client_version %q refused: %v", ok, err)
+			continue
+		}
+		if cfg.Providers.Codex.ClientVersion != ok {
+			t.Errorf("client_version = %q, want %q", cfg.Providers.Codex.ClientVersion, ok)
+		}
+	}
+	// An empty pin is the default, as before.
+	empty, err := Parse([]byte("providers:\n  codex:\n    client_version: \"\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.Providers.Codex.ClientVersion != Default().Providers.Codex.ClientVersion {
+		t.Errorf("empty client_version = %q, want the default", empty.Providers.Codex.ClientVersion)
+	}
+
+	for _, bad := range []string{"0.177.10.159.0", "0.177", "v0.177.3", "0.177.3 ", "latest", "0.177.03", "0.178.0-alpha..3"} {
+		_, err := Parse([]byte(fmt.Sprintf("providers:\n  codex:\n    client_version: %q\n", bad)))
+		if err == nil {
+			t.Errorf("client_version %q accepted", bad)
+			continue
+		}
+		if !strings.Contains(err.Error(), "providers.codex.client_version") || !strings.Contains(err.Error(), fmt.Sprintf("%q", bad)) {
+			t.Errorf("client_version %q: error %q does not name the field and the value", bad, err)
+		}
+	}
+
+	// A bad pin never reaches the disk: Save refuses it like any invalid
+	// config, and an Edit that would write it is refused the same way.
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := Save(path, mustParse(t, "providers:\n  codex:\n    client_version: 0.177.3\n")); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewManager(path, newTestLogger(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Edit(func(c *Config) { c.Providers.Codex.ClientVersion = "0.177.10.159.0" }); err == nil {
+		t.Fatal("an Edit with a bad client_version was saved")
+	}
+	if disk, err := Load(path); err != nil || disk.Providers.Codex.ClientVersion != "0.177.3" {
+		t.Errorf("a refused Edit changed the file: %q (%v)", disk.Providers.Codex.ClientVersion, err)
 	}
 }
 

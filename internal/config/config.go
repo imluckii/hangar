@@ -409,7 +409,10 @@ type CodexSettings struct {
 	AuthBaseURL string `yaml:"auth_base_url"`
 	// ClientID overrides the OAuth client id (default: codex CLI's public id).
 	ClientID string `yaml:"client_id"`
-	// ClientVersion is sent as ?client_version= when listing models.
+	// ClientVersion is sent as ?client_version= when listing models. It
+	// must be a version the codex backend accepts (see clientVersionRe);
+	// Validate refuses anything else, because the backend answers a bad pin
+	// with 400 and the catalog comes up empty.
 	ClientVersion string `yaml:"client_version"`
 	// Enabled opts this provider into the release's eligibility matrix.
 	// Missing or false leaves it unavailable; true is an operator
@@ -608,6 +611,23 @@ func Default() *Config {
 	}
 }
 
+// semverPart is one dot-separated identifier of a pre-release or build
+// suffix (the codex CLI ships alpha builds as 0.178.0-alpha.3).
+const semverPart = `[0-9A-Za-z-]+`
+
+// clientVersionRe is the shape the codex backend accepts for
+// providers.codex.client_version: the version the codex CLI reports,
+// major.minor.patch with an optional pre-release and build suffix. The
+// backend answers anything else with 400 "Invalid client_version format",
+// and an empty or failed catalog read leaves codex out of every picker.
+// Four parts (0.177.10.159.0, a rewrite that appended the old pin to the
+// new one) and non-numeric parts are the shapes that shipped that way.
+var clientVersionRe = regexp.MustCompile(
+	`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)` + // major.minor.patch
+		`(-` + semverPart + `(\.` + semverPart + `)*)?` + // -pre.release
+		`(\+` + semverPart + `(\.` + semverPart + `)*)?$`, // +build.metadata
+)
+
 // Validate checks semantic constraints and returns a useful error naming the
 // offending field. ApplyDefaults must have run first (Load does it).
 func (c *Config) Validate() error {
@@ -616,6 +636,9 @@ func (c *Config) Validate() error {
 	}
 	if _, err := net.ResolveTCPAddr("tcp", c.Server.Bind); err != nil {
 		return fmt.Errorf("server.bind: invalid listen address %q: %w", c.Server.Bind, err)
+	}
+	if !clientVersionRe.MatchString(c.Providers.Codex.ClientVersion) {
+		return fmt.Errorf("providers.codex.client_version: %q is not a version the codex backend accepts; use the codex CLI's version (major.minor.patch, e.g. 0.177.3)", c.Providers.Codex.ClientVersion)
 	}
 
 	switch c.Routing.Strategy {
