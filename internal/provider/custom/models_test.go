@@ -137,7 +137,7 @@ func TestModelsCacheTTL(t *testing.T) {
 }
 
 // TestModelsRetainsLastGoodWhenRefreshFails keeps a stale listing for the
-// same credential, reports it as stale, and refuses to route on it.
+// same credential and reports it as stale to display consumers.
 func TestModelsRetainsLastGoodWhenRefreshFails(t *testing.T) {
 	var calls int32
 	var fail atomic.Bool
@@ -171,8 +171,73 @@ func TestModelsRetainsLastGoodWhenRefreshFails(t *testing.T) {
 	if models, err := c.Models(context.Background(), acct); err != nil || len(models) != 1 {
 		t.Fatalf("Models dropped the last-good listing: %+v err=%v", models, err)
 	}
-	if ok, err := c.ServesModel(context.Background(), acct, "a"); ok || err == nil {
-		t.Fatalf("ServesModel on stale evidence = %v, %v; want false plus error", ok, err)
+	// The display fallback is unbounded: a stale listing is still listed.
+	clock = clock.Add(defaultOwnershipGrace)
+	if models, fresh, err := c.ModelsWithFreshness(context.Background(), acct); err != nil || fresh || len(models) != 1 {
+		t.Fatalf("display fallback ended at the grace: %+v fresh=%v err=%v", models, fresh, err)
+	}
+}
+
+// TestServesModelOwnershipGrace pins the three ownership answers after a
+// refresh fails: inside the grace the last good listing still speaks in
+// both directions (it authorizes its own models and clears the rest), past
+// it the catalog fails with what it remembers, and a cold failure is the
+// refresh error itself.
+func TestServesModelOwnershipGrace(t *testing.T) {
+	var fail atomic.Bool
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `upstream down`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"a"}]}`)
+	}))
+	defer up.Close()
+
+	dir := t.TempDir()
+	c := New("acme", testSettings(up.URL), dir)
+	clock := time.Now()
+	c.now = func() time.Time { return clock }
+	acct := provider.Account{ID: "acme-1", AuthFile: testAuth(t, dir, "acme", "k", "acme")}
+	ctx := context.Background()
+
+	if ok, err := c.ServesModel(ctx, acct, "a"); !ok || err != nil {
+		t.Fatalf("fresh listing: %v, %v; want true, nil", ok, err)
+	}
+	if ok, err := c.ServesModel(ctx, acct, "zzz"); ok || err != nil {
+		t.Fatalf("fresh listing, absent model: %v, %v; want false, nil", ok, err)
+	}
+
+	// Inside the grace: the last good listing answers for itself.
+	fail.Store(true)
+	clock = clock.Add(c.catalogTTL + time.Second)
+	if ok, err := c.ServesModel(ctx, acct, "a"); !ok || err != nil {
+		t.Fatalf("inside grace: %v, %v; want true, nil (routing must not move on a blip)", ok, err)
+	}
+	if ok, err := c.ServesModel(ctx, acct, "zzz"); ok || err != nil {
+		t.Fatalf("inside grace, absent model: %v, %v; want false, nil", ok, err)
+	}
+
+	// Past the grace the listing can no longer vouch either way, and the
+	// error says what it remembered.
+	clock = clock.Add(defaultOwnershipGrace + time.Second)
+	ok, err := c.ServesModel(ctx, acct, "a")
+	var stale *StaleCatalogError
+	if ok || !errors.As(err, &stale) || !stale.Serves || stale.Provider != "acme" || stale.Account != "acme-1" {
+		t.Fatalf("past grace, listed model: %v, %v; want false plus a remembering StaleCatalogError", ok, err)
+	}
+	if ok, err := c.ServesModel(ctx, acct, "zzz"); ok || !errors.As(err, &stale) || stale.Serves {
+		t.Fatalf("past grace, absent model: %v, %v; want false plus a clearing StaleCatalogError", ok, err)
+	}
+
+	// A rotated credential never inherits the memory: its first read is cold.
+	if err := SaveAuth(acct.AuthFile, NewAuth("acme", "rotated", "acme")); err != nil {
+		t.Fatal(err)
+	}
+	c.InvalidateCredentials(acct.AuthFile)
+	if ok, err := c.ServesModel(ctx, acct, "a"); ok || err == nil || errors.As(err, &stale) {
+		t.Fatalf("rotated credential: %v, %v; want the refresh error", ok, err)
 	}
 }
 

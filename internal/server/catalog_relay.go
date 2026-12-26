@@ -52,6 +52,13 @@ func (s *Server) nativeModels(w http.ResponseWriter, r *http.Request) bool {
 		return p.(provider.NativeModelLister).ListModels(ctx, a, r.URL.RawQuery, r.Header)
 	})
 	if err != nil {
+		// The read failed (upstream error, every account cooling, no
+		// account usable): the last-good catalog answers instead of
+		// relaying a failure that empties the client's picker. A cold
+		// failure, with nothing to serve, still relays the error verbatim.
+		if s.serveLastGoodCatalog(w, name) {
+			return true
+		}
 		s.writeUpstreamError(w, r, err)
 		return true
 	}
@@ -60,6 +67,9 @@ func (s *Server) nativeModels(w http.ResponseWriter, r *http.Request) bool {
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		resp.Body.Close()
 		if err != nil {
+			if s.serveLastGoodCatalog(w, name) {
+				return true
+			}
 			s.writeUpstreamError(w, r, err)
 			return true
 		}
@@ -107,6 +117,56 @@ func (s *Server) nativeModels(w http.ResponseWriter, r *http.Request) bool {
 		resp.Body = io.NopCloser(bytes.NewReader(filtered))
 	}
 	s.copyResponse(w, r, res.Value)
+	return true
+}
+
+// serveLastGoodCatalog answers a native model listing from the provider's
+// last successful catalog, in that provider's own envelope, with
+// visibility and context windows applied exactly as a live read gets them.
+// It reports false when the provider has no last-good catalog. The reply
+// carries Hangar's stale-content warning and no entity tag: the listing is
+// not the vendor's current document and must not be cached as one.
+func (s *Server) serveLastGoodCatalog(w http.ResponseWriter, name string) bool {
+	last := s.modelsCache.lastGood(name)
+	if len(last) == 0 {
+		return false
+	}
+	vis := s.modelVisibility()
+	entries := make([]json.RawMessage, 0, len(last))
+	for _, m := range last {
+		if vis.rowHidden(name, m.ID) {
+			continue
+		}
+		entry := m.Raw
+		if len(entry) == 0 {
+			// An in-process provider without native entries (test doubles)
+			// gets the same synthesized row the merged listing gives it.
+			row := map[string]any{"slug": m.ID}
+			if name != "codex" {
+				row = map[string]any{"id": m.ID, "object": "model", "owned_by": "hangar/" + name}
+			}
+			raw, _ := json.Marshal(row)
+			entry = raw
+		}
+		entries = append(entries, withContextWindow(entry, s.effectiveContextWindow(name, m.ID, nativeContextWindow(entry))))
+	}
+	list, err := json.Marshal(entries)
+	if err != nil {
+		return false
+	}
+	var body bytes.Buffer
+	if name == "codex" {
+		body.WriteString(`{"models":`)
+	} else {
+		body.WriteString(`{"object":"list","data":`)
+	}
+	body.Write(list)
+	body.WriteString(`}`)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Warning", staleCatalogWarning)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body.Bytes())
 	return true
 }
 

@@ -56,10 +56,10 @@ type Client struct {
 	catalog map[string]bool // model slugs this backend serves (live ∪ seed)
 }
 
-// seedCatalogSlugs is the fallback codex catalog for model-ownership
-// checks (routing a chat request away from codex), observed live
-// 2026-11-03. Every successful Models() call refreshes the live set on
-// top of it, so the seed only matters before the first listing.
+// seedCatalogSlugs bootstraps codex ownership before any catalog has been
+// read (a fresh install's first request, with no persisted snapshot). The
+// first live listing, or a snapshot restored at boot, replaces it: the
+// seed is a bootstrap, never a claim a stale list keeps making.
 var seedCatalogSlugs = []string{
 	"codex-auto-review",
 	"gpt-5.6-luna",
@@ -74,8 +74,8 @@ var seedCatalogSlugs = []string{
 }
 
 // ServesModel reports whether the codex backend catalog lists a model
-// slug — the union of the seed list above and every slug seen in live
-// Models() listings. Routing uses it to keep models both codex and the
+// slug: the most recent listing seen (live or restored), else the seed
+// list above. Routing uses it to keep models both codex and the
 // opencode-go gateway serve on the codex pool; it never dials upstream.
 func (c *Client) ServesModel(model string) bool {
 	if model == "" {
@@ -95,15 +95,24 @@ func (c *Client) ServesModel(model string) bool {
 	return false
 }
 
-// rememberCatalog folds one live listing into the cached ownership set.
-// The seed stays merged in: a stale live listing must never drop a codex
-// claim and silently hand a codex model to another provider.
+// RestoreCatalog installs a persisted last-good listing as the ownership
+// set until the next live read replaces it. The server calls it at boot so
+// a restart against an unreadable backend keeps routing on the catalog it
+// last served instead of the built-in seed.
+func (c *Client) RestoreCatalog(slugs []string) { c.rememberCatalog(slugs) }
+
+// rememberCatalog replaces the cached ownership set with one live listing.
+// Once any listing has been seen the set is exactly that listing: the
+// seed stops adding ids the backend does not serve, and a later listing
+// supersedes an earlier one. An empty answer keeps the previous set (the
+// backend gates its catalog by client_version and returns [] for a version
+// it does not know; that is not a catalog).
 func (c *Client) rememberCatalog(slugs []string) {
-	set := make(map[string]bool, len(slugs)+len(seedCatalogSlugs))
-	for _, s := range slugs {
-		set[s] = true
+	if len(slugs) == 0 {
+		return
 	}
-	for _, s := range seedCatalogSlugs {
+	set := make(map[string]bool, len(slugs))
+	for _, s := range slugs {
 		set[s] = true
 	}
 	c.catMu.Lock()

@@ -386,6 +386,61 @@ func TestModels(t *testing.T) {
 	}
 }
 
+// TestServesModelSeedIsBootstrapOnly pins the ownership rule: the built-in
+// seed answers only until a listing has been seen. A live listing (or a
+// snapshot restored at boot) is then exactly the ownership set, so a seed
+// id the backend no longer serves stops claiming traffic, and a failed or
+// empty read never drops the previous set.
+func TestServesModelSeedIsBootstrapOnly(t *testing.T) {
+	c := New(config.CodexSettings{}, t.TempDir())
+
+	// Bootstrap: the seed answers, nothing else does.
+	if !c.ServesModel("gpt-6.1-sol") || c.ServesModel("gpt-5.5") {
+		t.Fatal("a fresh client does not answer from the seed")
+	}
+
+	// A restored snapshot supersedes the seed.
+	c.RestoreCatalog([]string{"gpt-5.5", "gpt-6.3-astra"})
+	if !c.ServesModel("gpt-5.5") || !c.ServesModel("gpt-6.3-astra") || c.ServesModel("gpt-6.1-sol") {
+		t.Fatal("a restored catalog did not replace the seed")
+	}
+
+	// An empty live answer is not a catalog: the previous set stands.
+	c.rememberCatalog(nil)
+	if !c.ServesModel("gpt-5.5") {
+		t.Fatal("an empty listing dropped the ownership set")
+	}
+
+	// A live listing replaces the set wholesale.
+	c.rememberCatalog([]string{"gpt-5.5"})
+	if !c.ServesModel("gpt-5.5") || c.ServesModel("gpt-6.3-astra") {
+		t.Fatal("a live listing did not become the ownership set")
+	}
+	if c.ServesModel("") {
+		t.Fatal("the empty model is owned")
+	}
+}
+
+// TestModelsRefreshOwnershipSet drives the same rule through a live read.
+func TestModelsRefreshOwnershipSet(t *testing.T) {
+	fb := newFakeBackend(t)
+	client, dataDir := newTestClient(t, fb)
+	acct := provider.Account{Provider: "codex", AuthFile: seedFreshToken(t, dataDir)}
+
+	if _, err := client.Models(context.Background(), acct); err != nil {
+		t.Fatal(err)
+	}
+	for _, slug := range []string{"gpt-5.5", "gpt-5.5-codex"} {
+		if !client.ServesModel(slug) {
+			t.Errorf("live listing slug %q is not owned", slug)
+		}
+	}
+	// The seed ids are absent from the live catalog: they stop claiming.
+	if client.ServesModel("gpt-6.1-sol") || client.ServesModel("gpt-reserve") {
+		t.Error("a seed id the live catalog does not list still claims ownership")
+	}
+}
+
 func TestExecuteUpstreamHeaders(t *testing.T) {
 	fb := newFakeBackend(t)
 	client, dataDir := newTestClient(t, fb)

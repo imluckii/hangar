@@ -71,6 +71,7 @@ type Client struct {
 	// Test seams: production always uses the defaults above.
 	catalogTTL     time.Duration
 	catalogTimeout time.Duration
+	ownershipGrace time.Duration
 	now            func() time.Time
 
 	// quotaHeaders mirrors settings.Quota so the hot path compares one
@@ -110,6 +111,7 @@ func New(id string, settings config.CustomProvider, dataDir string) *Client {
 		catalogs:       make(map[string]catalogCacheEntry),
 		catalogTTL:     defaultCatalogTTL,
 		catalogTimeout: defaultCatalogTimeout,
+		ownershipGrace: defaultOwnershipGrace,
 		now:            time.Now,
 		quotaHeaders:   def.Quota == config.CustomProviderQuotaHeaders,
 	}
@@ -127,6 +129,11 @@ func (c *Client) Name() string { return c.id }
 // Settings returns the effective definition the client serves. It carries
 // the label, base host and quota mode the admin and account metadata need.
 func (c *Client) Settings() config.CustomProvider { return c.settings }
+
+// SetClock redirects the clock the catalog TTL and the ownership grace
+// read. A test crosses the grace with it; production never calls it, and
+// it must not run concurrently with a request.
+func (c *Client) SetClock(now func() time.Time) { c.now = now }
 
 // BaseHost renders the provider's host for display: host alone on the
 // scheme's default port, host:port otherwise.

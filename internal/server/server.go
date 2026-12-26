@@ -30,6 +30,7 @@ import (
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/pool"
 	"github.com/imluckii/hangar/internal/provider"
+	"github.com/imluckii/hangar/internal/provider/custom"
 	"github.com/imluckii/hangar/internal/usage"
 )
 
@@ -40,27 +41,20 @@ type Options struct {
 	// Providers backs the in-panel login wizard (provider login flows).
 	// Nil disables the wizard endpoints.
 	Providers map[string]provider.Provider
-	// CodexServesModel reports whether the codex backend catalog lists a
-	// model id (cached in-process; the pool never dials upstream for it).
-	// Nil means codex claims nothing — catalog-based chat routing off.
-	CodexServesModel func(model string) bool
-	// GrokServesModel reports whether the Grok CLI proxy catalog lists a
-	// model id (live listing cached in-process). A non-nil error is a
-	// catalog-fetch failure: treat the model as not owned. Nil means the
-	// proxy claims nothing.
-	GrokServesModel func(ctx context.Context, model string) (bool, error)
-	// OpencodeGoServesModel reports whether the opencode-go gateway
-	// catalog lists a model id (live listing cached in-process). A
-	// non-nil error is a catalog-fetch failure: treat the model as not
-	// owned. Nil means the gateway claims nothing.
+	// The ownership hooks report whether a built-in provider's in-process
+	// catalog lists a model id (cached; the pool never dials upstream for
+	// them). Routing credits a provider's cached listing first and the hook
+	// on top, for an unrestricted request. A wired hook also marks the
+	// provider as an ownership catalog: once its listing is a live read, "not
+	// listed" is evidence that refuses an unknown model locally. A hook that
+	// errors could not answer and claims nothing. Nil leaves the provider on
+	// its listing alone, as before catalog-based routing.
+	CodexServesModel      func(model string) bool
+	GrokServesModel       func(ctx context.Context, model string) (bool, error)
 	OpencodeGoServesModel func(ctx context.Context, model string) (bool, error)
-	// ZaiServesModel reports whether the zai coding plan's native
-	// catalog lists a model id (live listing cached in-process). A
-	// non-nil error is a catalog-fetch failure: treat the model as not
-	// owned. Nil means the plan claims nothing.
-	ZaiServesModel func(ctx context.Context, model string) (bool, error)
-	// TinygradServesModel reports whether the tiny corp LLM gateway's
-	// native catalog lists a model id (tinygrad chat ownership).
+	ZaiServesModel        func(ctx context.Context, model string) (bool, error)
+	// TinygradServesModel is kept for the legacy tinygrad identity; a
+	// configured tinygrad custom provider is proven per account instead.
 	TinygradServesModel func(ctx context.Context, model string) (bool, error)
 	// Keys owns consumer-key state (rate limits, last_used). Nil builds a
 	// default store over Config.
@@ -157,6 +151,10 @@ type Server struct {
 	// The OpenCode worker serializes writes and coalesces catalog/reload events.
 	opencodeWake chan string
 
+	// listingRefresh holds the key scopes whose cached catalogs a
+	// background refresh is updating, one at a time per scope.
+	listingRefresh sync.Map
+
 	// Rejection log throttle: the first invalid-key/key-throttle refusal in
 	// each one-second interval is a WARN, repeats are DEBUG with a
 	// suppression count on the next WARN (logging contract).
@@ -222,6 +220,21 @@ func New(opts Options) *Server {
 		updates:        newUpdateFlow(opts, opts.Version, opts.Logger),
 	}
 	s.rootCtx, s.cancelRoot = context.WithCancelCause(context.Background())
+	// Last-good catalogs live under the data dir and load at boot as stale,
+	// so a restart against an unreadable upstream still lists and routes on
+	// the catalog Hangar last served. A provider whose ownership is its own
+	// in-process set adopts the snapshot until the next live read.
+	if cfg := opts.Config.Current(); cfg != nil && cfg.DataDir != "" {
+		for name, models := range s.modelsCache.enablePersistence(cfg.DataDir, opts.Logger) {
+			if restorer, ok := s.providers[name].(catalogRestorer); ok {
+				ids := make([]string, len(models))
+				for i, m := range models {
+					ids[i] = m.ID
+				}
+				restorer.RestoreCatalog(ids)
+			}
+		}
+	}
 	// One store subscription feeds every feed connection (sequence ids +
 	// Last-Event-ID replay live in the hub).
 	if opts.UsageQuery != nil {
@@ -486,12 +499,23 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// staleCatalogWarning announces a listing served from a provider's last-good
+// catalog instead of a live read (RFC 9111 warning code 199, "miscellaneous
+// persistent warning", is the one a cache may add to a stale representation).
+const staleCatalogWarning = `199 hangar "model catalog stale; serving last good"`
+
 // handleModels serves the model list in the dialect the client expects:
 // codex CLI (client_version query or codex originator) gets the codex
 // {models:[...]} shape from a codex account, everyone else gets the
 // OpenAI list shape merged across every provider with a healthy account.
 // Model listing routes through the pool's failover rules like any request.
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	// The one account a key is scoped to may be paused: that is a 503 on
+	// every face, never an empty or refused listing.
+	if msg := s.pausedScopeMessage(r); msg != "" {
+		writeError(w, http.StatusServiceUnavailable, msg, "server_error")
+		return
+	}
 	if s.nativeModels(w, r) {
 		return
 	}
@@ -506,10 +530,13 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		// through the shared catalog cache: an upstream that answers empty
 		// (it gates its catalog by client_version) or times out serves the
 		// last-good list instead of emptying the client's picker
-		models, err := s.codexCatalog(r.Context(), auth.KeyScope(r))
+		models, stale, err := s.codexCatalog(r.Context(), auth.KeyScope(r))
 		if err != nil {
 			s.writeUpstreamError(w, r, err)
 			return
+		}
+		if stale {
+			w.Header().Set("Warning", staleCatalogWarning)
 		}
 		// Visibility applies here too: hidden codex models vanish from
 		// the codex CLI's list the same way they vanish from the merged
@@ -526,7 +553,8 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	merged, err := s.mergedModels(r.Context(), auth.KeyScope(r))
+	listings := s.fetchProviderModels(r.Context(), auth.KeyScope(r))
+	merged, err := s.mergeModels(r.Context(), listings)
 	if err != nil {
 		s.writeUpstreamError(w, r, err)
 		return
@@ -534,12 +562,16 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	// Visibility was applied before dedupe so another visible provider can
 	// still contribute a colliding id.
 	hidden := s.modelVisibility()
+	stale := false
 	var body bytes.Buffer
 	body.WriteString(`{"object":"list","data":[`)
 	first := true
 	for _, m := range merged {
 		if hidden.rowHidden(m.Provider, m.ID) {
 			continue
+		}
+		if listingStale(listings, m.Provider) {
+			stale = true
 		}
 		if !first {
 			body.WriteByte(',')
@@ -561,6 +593,11 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	body.WriteString(`]}`)
+	// A row served from last-good is announced, never silently passed off
+	// as the provider's current catalog.
+	if stale {
+		w.Header().Set("Warning", staleCatalogWarning)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body.Bytes())
@@ -574,52 +611,77 @@ type mergedModel struct {
 	Provider string
 }
 
-// modelsMergeRank is the collision precedence for the merged listing:
-// codex wins over claude, claude over grok, grok over opencode-go, then
-// zai. Configured custom providers follow in sorted id order, so the order is
-// stable without compiling one provider identity into the ranking.
-var modelsMergeRank = map[string]int{"codex": 0, "claude": 1, "grok": 2, "opencode-go": 3, "zai": 4}
+// chatOwnershipPrecedence is the one ordered chat-ownership precedence. A
+// bare id belongs to the first provider here whose catalog names it: codex
+// keeps its own models, then claude, the native Grok subscription and the
+// zai plan; every configured custom provider (tinygrad among them) follows
+// in sorted id order, and the opencode-go relay takes what is left. The
+// merged listing's rank, request routing and scoped-key admission all read
+// this one order, so the provider a listing shows and the provider a
+// request runs on cannot disagree.
+var chatOwnershipPrecedence = []string{"codex", "claude", "grok", "zai"}
 
-// modelsRank returns the merge precedence for provider under the current
-// config. Native providers keep their fixed order; custom providers sort
-// after them by id.
-func (s *Server) modelsRank(provider string) int {
-	if r, ok := modelsMergeRank[provider]; ok {
-		return r
+// messagesNative names the providers that speak the anthropic wire
+// themselves. On the messages face they come first, in ownership order;
+// the rest serve that face through translation.
+var messagesNative = map[string]bool{"claude": true, "grok": true, "opencode-go": true}
+
+// completionPreference is the ownership precedence for one face, custom
+// providers included at their sorted place. Face capability is the
+// caller's check: a provider that cannot serve the face is skipped.
+func (s *Server) completionPreference(face provider.Face) []string {
+	order := make([]string, 0, len(chatOwnershipPrecedence)+4)
+	order = append(order, chatOwnershipPrecedence...)
+	order = append(order, s.customProviderOrder()...)
+	order = append(order, "opencode-go")
+	if face != provider.FaceMessages {
+		return order
 	}
-	base := len(modelsMergeRank)
-	if cfg := s.cfg.Current(); cfg != nil {
-		custom := cfg.EffectiveCustomProviders()
-		if _, ok := custom[provider]; ok {
-			ids := make([]string, 0, len(custom))
-			for id := range custom {
-				ids = append(ids, id)
-			}
-			sort.Strings(ids)
-			for i, id := range ids {
-				if id == provider {
-					return base + i
-				}
-			}
+	// The anthropic wire's own speakers first, everyone else after, each
+	// group in ownership order.
+	native := make([]string, 0, len(order))
+	translated := make([]string, 0, len(order))
+	for _, name := range order {
+		if messagesNative[name] {
+			native = append(native, name)
+		} else {
+			translated = append(translated, name)
 		}
 	}
-	return base + 64 // unknown / unregistered: after every configured provider
+	return append(native, translated...)
+}
+
+// modelsRank returns the merge precedence for provider under the current
+// config: its position in the ownership order, after every configured
+// provider when the name is unknown.
+func (s *Server) modelsRank(name string) int {
+	for i, candidate := range s.completionPreference(provider.FaceChatCompletions) {
+		if candidate == name {
+			return i
+		}
+	}
+	return len(chatOwnershipPrecedence) + 64 // unknown / unregistered: after every configured provider
 }
 
 // mergedModels lists models across every provider that has an account in
 // scope: one Models() call per provider (in parallel, 5s timeout each,
 // routed through the pool's failover rules), failures skipped, ids
-// deduped with codex > claude > grok > opencode-go precedence on
-// collisions. The consumer key's account scope restricts which accounts —
-// and therefore which providers — contribute.
+// deduped by ownership precedence on collisions. The consumer key's
+// account scope restricts which accounts, and therefore which providers,
+// contribute.
 func (s *Server) mergedModels(ctx context.Context, keyScope []string) ([]mergedModel, error) {
-	listings := s.fetchProviderModels(ctx, keyScope)
+	return s.mergeModels(ctx, s.fetchProviderModels(ctx, keyScope))
+}
+
+// mergeModels dedupes one set of provider listings into the merged
+// /v1/models rows.
+func (s *Server) mergeModels(ctx context.Context, listings []providerListing) ([]mergedModel, error) {
 	vis := s.modelVisibility()
 
 	// Catalog ownership follows chat ownership: a colliding id belongs to
 	// the provider preferredChatProvider would execute it on, so the
 	// listing and routing can never disagree. Ids nobody claims keep the
-	// static modelsMergeRank tiebreak below.
+	// ownership-precedence tiebreak below.
 	type contrib struct {
 		provider string
 		rank     int
@@ -732,6 +794,36 @@ type providerListing struct {
 	stale    bool // a failed refresh served last-good data to existing catalog consumers
 }
 
+// listingFresh reports whether a listing is a live, non-empty read: the
+// only state in which "not listed" is evidence about a provider's catalog.
+func listingFresh(l providerListing) bool {
+	return l.err == nil && !l.stale && len(l.models) > 0
+}
+
+// listingClaims reports whether a listing names model, whatever its age.
+func listingClaims(l providerListing, model string) bool {
+	if len(l.models) == 0 {
+		return false
+	}
+	for _, m := range l.models {
+		if m.ID == model {
+			return true
+		}
+	}
+	return false
+}
+
+// listingStale reports whether a provider contributed from its last-good
+// catalog rather than a live read.
+func listingStale(listings []providerListing, provider string) bool {
+	for _, l := range listings {
+		if l.provider == provider {
+			return l.stale
+		}
+	}
+	return false
+}
+
 // fetchProviderModels runs one Models() call per provider that has an
 // enabled registered account, in parallel (5s timeout each, riding the
 // pool's failover rules), and returns the listings in merge-rank order.
@@ -822,13 +914,27 @@ func (s *Server) fetchModelCatalogs(ctx context.Context, cfg *config.Config, key
 	return listings
 }
 
+// cacheProviderModels stores one fresh listing. A model the listing added
+// or dropped is news for the OpenCode relay sync, which wakes at once
+// instead of waiting for its next tick; only a provider fronted by a
+// block in the OpenCode config can change that file.
 func (s *Server) cacheProviderModels(name string, models []provider.Model) {
-	if s.modelsCache.put(name, models, time.Now()) {
-		cfg := s.cfg.Current()
-		if cfg.T3.OpencodeConfig != "" && opencodeBlockFor(cfg, name) != "" {
-			s.queueOpencodeSync("provider catalog changed")
-		}
+	added, removed := s.modelsCache.put(name, models, time.Now())
+	if !added && !removed {
+		return
 	}
+	cfg := s.cfg.Current()
+	if cfg.T3.OpencodeConfig != "" && opencodeBlockFor(cfg, name) != "" {
+		s.queueOpencodeSync("provider catalog changed")
+	}
+}
+
+// catalogRestorer is a provider whose ownership is an in-process catalog
+// set (the codex client). The server hands it the persisted last-good
+// listing at boot so the set is that catalog, not the built-in seed, until
+// the next live read replaces it.
+type catalogRestorer interface {
+	RestoreCatalog(ids []string)
 }
 
 // modelVisibility is the request-time view of models.hidden from the live
@@ -903,8 +1009,28 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	}
 	probe := probeBody(body)
 	model, stream := probe.Model, probe.Stream
+
+	// The request names its model through the one selector grammar every
+	// surface shares: "provider/id" is that provider's row, anything else
+	// is a bare id. A qualified request is routed to the named provider and
+	// forwarded with the bare id in place, so the upstream never sees a
+	// Hangar-side prefix, and the usage row names the model that ran.
+	asked, err := s.parseRequestModel(model)
+	if err != nil {
+		s.rejectRequest(r, usage.CodeInvalidRequest)
+		writeErrorCode(w, http.StatusNotFound, notServedMessage(model), "invalid_request_error", codeModelNotServed)
+		return
+	}
+	forward := body
+	if asked.id != model {
+		if forward, err = rewriteModelField(body, asked.id); err != nil {
+			s.rejectRequest(r, usage.CodeInvalidRequest)
+			writeError(w, http.StatusInternalServerError, "failed to rewrite the request model", "internal_error")
+			return
+		}
+	}
 	if t := telemetryFrom(r.Context()); t != nil {
-		t.prepare(model, stream, auth.KeyName(r))
+		t.prepare(asked.id, stream, auth.KeyName(r))
 	}
 	if !stream {
 		// Upstream execution plus reading the body share one 120s deadline;
@@ -917,36 +1043,25 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 
 	req := &provider.Request{
 		Face:   face,
-		Model:  model,
+		Model:  asked.id,
 		Stream: stream,
-		Body:   body,
+		Body:   forward,
 		Header: r.Header,
 	}
 
 	sessionKey := probe.sessionKey(r)
-	scope, scopeErr := s.completionScope(r, face, model)
-	if scopeErr != "" {
-		if len(auth.KeyScope(r)) > 0 {
-			if s.writeModelScopeError(w, r, model) {
-				s.rejectRequest(r, usage.CodeModelOutOfScope)
-				return
-			}
-			s.rejectRequest(r, usage.CodeModelOutOfScope)
-			writeError(w, http.StatusNotFound, scopeErr, "invalid_request_error")
-			return
-		}
-		s.rejectRequest(r, usage.CodeNoAccounts)
-		writeError(w, http.StatusServiceUnavailable, scopeErr, "server_error")
+	scope, refusal := s.completionScope(r, face, asked)
+	if refusal != nil {
+		s.writeRoutingRefusal(w, r, refusal)
 		return
 	}
-	var hidden bool
-	scope, hidden = s.visibleScope(model, scope)
+	scope, hidden := s.visibleScope(asked, scope)
 	if hidden {
 		s.rejectRequest(r, usage.CodeModelHidden)
 		writeError(w, http.StatusNotFound, fmt.Sprintf("model '%s' is hidden", model), "invalid_request_error")
 		return
 	}
-	res, err := pool.Do(s.pool, r.Context(), model, sessionKey, scope,
+	res, err := pool.Do(s.pool, r.Context(), asked.id, sessionKey, scope,
 		func(ctx context.Context, prov provider.Provider, acct provider.Account) (*provider.Response, error) {
 			resp, err := prov.Execute(ctx, acct, req)
 			if err != nil {
@@ -959,7 +1074,7 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		Time:      started,
 		AccountID: res.Account.ID,
 		Provider:  res.ProviderName,
-		Model:     model,
+		Model:     asked.id,
 		KeyName:   auth.KeyName(r),
 		Face:      string(face),
 		Stream:    stream,
@@ -994,7 +1109,7 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 		// next catalog read publishes it. See context_window.go.
 		var status *provider.StatusError
 		if errors.As(err, &status) && status.Code >= 400 && status.Code < 500 {
-			s.learnContextWindow(res.ProviderName, model, []byte(status.Body))
+			s.learnContextWindow(res.ProviderName, asked.id, []byte(status.Body))
 		}
 		s.writeUpstreamError(w, r, err)
 		return
@@ -1008,7 +1123,7 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 
 	stats := s.copyResponse(w, r, res.Value)
 	if stats.status >= 400 && stats.status < 500 {
-		s.learnContextWindow(res.ProviderName, model, stats.upstreamError)
+		s.learnContextWindow(res.ProviderName, asked.id, stats.upstreamError)
 	}
 	ev.Status = stats.status
 	ev.LatencyMS = time.Since(started).Milliseconds()
@@ -1040,37 +1155,268 @@ func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request, face p
 	s.recordEvent(r, ev, stats.usageSeen)
 }
 
+// requestModel is the `model` one proxied request asked for, read through
+// the selector grammar every surface shares (admin rows, the hidden list,
+// the relay sync).
+type requestModel struct {
+	raw      string // exactly as the client sent it
+	id       string // the id the owning provider receives
+	provider string // set when the client qualified the id: "provider/id"
+}
+
+// parseRequestModel resolves the request's model string. A qualified
+// selector names one provider's row; "*/id" and any other first segment
+// belong to the bare id (zai-org/GLM-5.3-Flash is a tinygrad model, not a
+// provider prefix). A missing model is left for the provider to validate;
+// a selector the grammar rejects names nothing any provider serves.
+func (s *Server) parseRequestModel(raw string) (requestModel, error) {
+	if raw == "" {
+		return requestModel{}, nil
+	}
+	selector, err := s.cfg.Current().ParseModelSelector(raw)
+	if err != nil {
+		return requestModel{}, err
+	}
+	asked := requestModel{raw: raw, id: selector.Model}
+	if selector.Qualified() {
+		asked.provider = selector.Provider
+	}
+	return asked, nil
+}
+
+// codeModelNotServed is the machine code on a request refused because no
+// configured provider serves the model it named.
+const codeModelNotServed = "model_not_served"
+
+// notServedMessage is the caller-facing text for an unserved model.
+func notServedMessage(model string) string {
+	return fmt.Sprintf("model '%s' is not served by any configured provider", model)
+}
+
+// catalogUnavailableMessage answers a request whose owner can no longer be
+// verified: the provider's catalog is down past the grace that lets its
+// last good listing speak.
+const catalogUnavailableMessage = "provider catalog unavailable; retry shortly"
+
+// routingRefusal is a request the gateway refuses before the pool: no
+// account may execute it and no upstream is dialled.
+type routingRefusal struct {
+	status  int
+	usage   string // the fixed code recorded for the refused request
+	message string
+	code    string // machine code in the OpenAI error document ("" for none)
+	// native marks a key-scope refusal: when the key's own provider has
+	// observed how its backend rejects a model, that error answers first
+	// (model is the string it is phrased for).
+	native bool
+	model  string
+}
+
+// notServed refuses a model no configured provider serves; why, when set,
+// names the specific reason instead of the general one.
+func notServed(model, why string) *routingRefusal {
+	message := notServedMessage(model)
+	if why != "" {
+		message = why
+	}
+	return &routingRefusal{status: http.StatusNotFound, usage: usage.CodeInvalidRequest, message: message, code: codeModelNotServed}
+}
+
+func hiddenRefusal(model string) *routingRefusal {
+	return &routingRefusal{status: http.StatusNotFound, usage: usage.CodeModelHidden, message: fmt.Sprintf("model '%s' is hidden", model)}
+}
+
+func pausedRefusal(message string) *routingRefusal {
+	return &routingRefusal{status: http.StatusServiceUnavailable, usage: usage.CodeNoAccounts, message: message}
+}
+
+func catalogUnavailableRefusal() *routingRefusal {
+	return &routingRefusal{status: http.StatusServiceUnavailable, usage: usage.CodeNoAccounts, message: catalogUnavailableMessage}
+}
+
+// scopeRefusal converts a scope resolution's explanation into a refusal:
+// a scoped key answers 404 in its provider's own model-access dialect, an
+// unrestricted key answers 503 (no eligible account).
+func scopeRefusal(scoped bool, message, model string) *routingRefusal {
+	if message == "" {
+		return nil
+	}
+	if scoped {
+		return &routingRefusal{status: http.StatusNotFound, usage: usage.CodeModelOutOfScope, message: message, native: true, model: model}
+	}
+	return &routingRefusal{status: http.StatusServiceUnavailable, usage: usage.CodeNoAccounts, message: message}
+}
+
+// writeRoutingRefusal answers a refused request in the OpenAI error shape.
+func (s *Server) writeRoutingRefusal(w http.ResponseWriter, r *http.Request, refusal *routingRefusal) {
+	s.rejectRequest(r, refusal.usage)
+	if refusal.native && s.writeModelScopeError(w, r, refusal.model) {
+		return
+	}
+	writeErrorCode(w, refusal.status, refusal.message, "invalid_request_error", refusal.code)
+}
+
 // completionScope resolves which account ids may serve one proxy request
-// (the pool itself is model-blind). Scoped keys admit only their catalog
-// models. Unrestricted keys retain existing chat ownership rules, while
-// /v1/responses uses codex unless a capable native catalog owns the model.
-func (s *Server) completionScope(r *http.Request, face provider.Face, model string) ([]string, string) {
+// (the pool itself is model-blind). A qualified "provider/id" routes to
+// that provider. A scoped key admits only models its own accounts'
+// catalogs list. An unrestricted key routes a bare id to the provider that
+// owns it and, when no catalog claims it, refuses locally if every
+// ownership catalog answered, or falls back to the model-blind built-in
+// pool when one could not (a catalog outage must not refuse a model that
+// is merely unverifiable right now).
+func (s *Server) completionScope(r *http.Request, face provider.Face, asked requestModel) ([]string, *routingRefusal) {
 	keyScope := auth.KeyScope(r)
-	if model == "" {
-		return keyScope, ""
-	} // let the vendor validate malformed or missing fields
+	if asked.raw == "" {
+		return keyScope, nil // let the vendor validate a missing model field
+	}
+	if message := s.pausedScopeMessage(r); message != "" {
+		return nil, pausedRefusal(message)
+	}
+	if asked.provider != "" {
+		return s.qualifiedScope(r.Context(), face, asked, keyScope)
+	}
 	if len(keyScope) > 0 {
-		return s.scopedCompletionScope(r, face, model, keyScope)
+		return s.scopedCompletionScope(r.Context(), face, asked.id, keyScope)
 	}
-	switch face {
-	case provider.FaceResponses:
-		if pref := s.preferredChatProvider(r.Context(), model); pref != "" && s.faceCapable(pref, face) {
-			return s.scopeForProvider(r.Context(), pref, face, model, keyScope)
+	return s.unscopedScope(r.Context(), face, asked)
+}
+
+// pausedScopeMessage reports the 503 text for a consumer key whose account
+// scope holds only paused accounts: every face answers that the account is
+// paused, never a 404 that reads like an unknown model. It returns "" for
+// an unrestricted key, a key with an enabled account in scope, or a scope
+// naming an account the config no longer knows.
+func (s *Server) pausedScopeMessage(r *http.Request) string {
+	scope := auth.KeyScope(r)
+	if len(scope) == 0 {
+		return ""
+	}
+	cfg := s.cfg.Current()
+	paused := make([]string, 0, len(scope))
+	for _, id := range scope {
+		known := false
+		for _, a := range cfg.Accounts {
+			if a.ID != id {
+				continue
+			}
+			known = true
+			if a.IsEnabled() {
+				return ""
+			}
+			paused = append(paused, a.ID)
 		}
-		return s.providerScope("codex", keyScope,
+		if !known {
+			return ""
+		}
+	}
+	switch len(paused) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("account %s is paused", paused[0])
+	}
+	return fmt.Sprintf("accounts %s are paused", strings.Join(paused, ", "))
+}
+
+// qualifiedScope resolves "provider/id" for the OpenAI faces. The named
+// provider serves the request when it is enabled, registered and holds an
+// enabled account inside the key's scope; its own catalog does not gate
+// it, because the client named the provider and the provider is the
+// authority on its models. A custom provider still needs a catalog, to
+// pick which of its accounts' credentials may run the model.
+func (s *Server) qualifiedScope(ctx context.Context, face provider.Face, asked requestModel, keyScope []string) ([]string, *routingRefusal) {
+	name := asked.provider
+	if !s.faceCapable(name, face) {
+		return nil, notServed(asked.raw, fmt.Sprintf("provider %q cannot serve this API face", name))
+	}
+	if len(s.enabledAccounts(name, keyScope)) == 0 {
+		if len(keyScope) > 0 && len(s.enabledAccounts(name, nil)) > 0 {
+			return nil, scopeRefusal(true, fmt.Sprintf("no %s account is inside this API key's account scope", name), asked.raw)
+		}
+		return nil, notServed(asked.raw, "")
+	}
+	if isBuiltinProvider(name) {
+		// Accounts are in scope by the check above, so this cannot come back empty.
+		scope, _ := s.providerScope(name, keyScope, "")
+		return scope, nil
+	}
+	ids, evidence := s.customOwnership(ctx, name, asked.id, keyScope)
+	if evidence.unavailable > 0 {
+		return nil, catalogUnavailableRefusal()
+	}
+	if len(ids) == 0 {
+		return nil, scopeRefusal(len(keyScope) > 0,
+			fmt.Sprintf("no %s account whose own catalog serves model %q", name, asked.id), asked.raw)
+	}
+	return ids, nil
+}
+
+// scopedCompletionScope only admits models listed by an account the key
+// can use. Unknown or inaccessible models never reach an executor, even
+// when an ownership lookup fails or another provider could accept them.
+// The owner is picked in the one ownership precedence, so a key covering
+// two providers that share an id routes it to the provider the listing
+// shows.
+func (s *Server) scopedCompletionScope(ctx context.Context, face provider.Face, model string, keyScope []string) ([]string, *routingRefusal) {
+	owner, evidence := s.chatOwner(ctx, face, model, keyScope)
+	if owner == "" {
+		if evidence.expired {
+			return nil, catalogUnavailableRefusal()
+		}
+		return nil, scopeRefusal(true, fmt.Sprintf("model %q is not available within this API key's account scope", model), model)
+	}
+	if isBuiltinProvider(owner) {
+		scope, message := s.providerScope(owner, keyScope, "no account available within this API key's account scope")
+		return scope, scopeRefusal(true, message, model)
+	}
+	ids := s.customScopeAccounts(ctx, owner, face, model, keyScope)
+	if len(ids) == 0 {
+		return nil, scopeRefusal(true, fmt.Sprintf("model %q is not available within this API key's account scope", model), model)
+	}
+	return ids, nil
+}
+
+// unscopedScope resolves a bare id for an unrestricted key: the owner in
+// ownership precedence, or the verdict for an id nobody visible claims.
+func (s *Server) unscopedScope(ctx context.Context, face provider.Face, asked requestModel) ([]string, *routingRefusal) {
+	owner, evidence := s.chatOwner(ctx, face, asked.id, nil)
+	if owner == "" {
+		if refusal := refuseUnclaimed(asked, evidence, s.modelVisibility().bare[asked.id]); refusal != nil {
+			return nil, refusal
+		}
+		// A catalog could not answer: keep the model-blind built-in
+		// fallback. Custom accounts are never part of it.
+		if face == provider.FaceChatCompletions {
+			ids, message := s.builtinOnlyScope(nil)
+			return ids, scopeRefusal(false, message, asked.raw)
+		}
+		scope, message := s.providerScope("codex", nil,
 			"no codex account is available for the /v1/responses face; run `hangar login codex` to add one")
-	case provider.FaceChatCompletions:
-		if pref := s.preferredChatProvider(r.Context(), model); pref != "" {
-			return s.scopeForProvider(r.Context(), pref, face, model, keyScope)
-		}
-		// Nothing proved ownership. Custom accounts are never a model-blind
-		// fallback: a stale or failed catalog must not execute unclaimed
-		// traffic. Built-ins keep their historical unscoped behavior.
-		if ids, err := s.builtinOnlyScope(keyScope); len(ids) > 0 || err != "" {
-			return ids, err
-		}
+		return scope, scopeRefusal(false, message, asked.raw)
 	}
-	return keyScope, ""
+	scope, message := s.scopeForProvider(ctx, owner, face, asked.id, nil)
+	return scope, scopeRefusal(false, message, asked.raw)
+}
+
+// refuseUnclaimed is the verdict for a bare id no visible catalog claims.
+// Every claimant hidden is a hidden model; a custom catalog that expired
+// while still naming the id cannot clear it; a provider that names the id
+// but cannot serve the face explains so; and once every ownership catalog
+// has answered and none claims the id, no configured provider serves it.
+// A nil return means the evidence is incomplete: some catalog could not
+// answer, so the caller keeps the model-blind fallback.
+func refuseUnclaimed(asked requestModel, evidence catalogEvidence, bareHidden bool) *routingRefusal {
+	switch {
+	case bareHidden || evidence.claims:
+		return hiddenRefusal(asked.raw)
+	case evidence.expired:
+		return catalogUnavailableRefusal()
+	case evidence.incapable != "":
+		return notServed(asked.raw, fmt.Sprintf("provider %q cannot serve this API face", evidence.incapable))
+	case evidence.catalogs > 0 && evidence.answered == evidence.catalogs:
+		return notServed(asked.raw, "")
+	}
+	return nil
 }
 
 // builtinOnlyScope is the model-blind fallback scope for a chat request no
@@ -1123,49 +1469,356 @@ func (s *Server) scopeForProvider(ctx context.Context, name string, face provide
 	return ids, ""
 }
 
-// scopedCompletionScope only admits models listed by an account the key
-// can use. Unknown or inaccessible models never reach an executor, even
-// when an ownership lookup fails or another provider could accept them.
-func (s *Server) scopedCompletionScope(r *http.Request, face provider.Face, model string, keyScope []string) ([]string, string) {
+// catalogEvidence is what the ownership catalogs said about one bare id.
+type catalogEvidence struct {
+	// catalogs counts the ownership catalogs consulted; answered, of those,
+	// the ones that gave usable evidence (a live read, or a custom
+	// provider's last good read inside its grace).
+	catalogs int
+	answered int
+	// claims: some catalog names the id, hidden rows included.
+	claims bool
+	// unavailable counts custom accounts whose catalog expired past the
+	// grace; expired is set when such a listing still names the id.
+	unavailable int
+	expired     bool
+	// incapable is the first provider that names the id but cannot serve
+	// the requested face.
+	incapable string
+}
+
+// chatOwner returns the provider that serves one bare model id on face —
+// the first in ownership precedence whose catalog claims it with a visible
+// row — together with what every consulted catalog said about the id.
+//
+// A built-in provider's claims come from its catalog listing and, for an
+// unrestricted request, its in-process ownership hook. A scoped key admits
+// only listings: a hook speaks for a provider, not for the key's accounts.
+// Only a provider wired to an ownership hook (or a custom provider, which
+// is always catalog-proven) counts as an ownership catalog whose "not
+// listed" is evidence rather than a gap; the evidence is fresh only while
+// that provider's listing is a live read.
+func (s *Server) chatOwner(ctx context.Context, face provider.Face, model string, keyScope []string) (string, catalogEvidence) {
 	vis := s.modelVisibility()
-	owners := map[string]bool{}
-	for _, listing := range s.fetchProviderModels(r.Context(), keyScope) {
-		if listing.err != nil || vis.rowHidden(listing.provider, model) ||
-			!s.faceCapable(listing.provider, face) || !isBuiltinProvider(listing.provider) {
-			// Custom ownership is never taken from a shared listing (one
-			// account's catalog cannot prove another account's membership).
+	listings := s.routingListings(ctx, keyScope)
+	var evidence catalogEvidence
+	for _, name := range s.completionPreference(face) {
+		accounts := s.enabledAccounts(name, keyScope)
+		if len(accounts) == 0 {
 			continue
 		}
-		for _, m := range listing.models {
-			if m.ID == model {
-				owners[listing.provider] = true
-				break
+		capable := s.faceCapable(name, face)
+		if isBuiltinProvider(name) {
+			claims := listingClaims(listings[name], model) || (len(keyScope) == 0 && s.hookClaims(ctx, name, model))
+			if claims {
+				if !capable {
+					if evidence.incapable == "" {
+						evidence.incapable = name
+					}
+					continue
+				}
+				evidence.claims = true
+				if !vis.rowHidden(name, model) {
+					return name, evidence
+				}
+			}
+			if capable && s.hookWired(name) {
+				evidence.catalogs++
+				if listingFresh(listings[name]) {
+					evidence.answered++
+				}
+			}
+			continue
+		}
+		if !capable {
+			// A custom provider that names the id but cannot serve this
+			// face only explains the refusal; it is no evidence here.
+			if evidence.incapable == "" && s.customNames(ctx, name, model, accounts) {
+				evidence.incapable = name
+			}
+			continue
+		}
+		// Each custom account is one catalog: two credentials of a
+		// provider can hold disjoint listings, so evidence is always
+		// per account.
+		for _, a := range accounts {
+			evidence.catalogs++
+			serves, err := s.customServes(ctx, a, model)
+			var expired *custom.StaleCatalogError
+			switch {
+			case err == nil:
+				evidence.answered++
+				if serves {
+					evidence.claims = true
+					if !vis.rowHidden(name, model) {
+						return name, evidence
+					}
+				}
+			case errors.As(err, &expired):
+				evidence.unavailable++
+				evidence.expired = evidence.expired || expired.Serves
 			}
 		}
 	}
-	for _, name := range completionPreference(face) {
-		if owners[name] {
-			return s.providerScope(name, keyScope, "no account available within this API key's account scope")
-		}
-	}
-	var ids []string
-	for _, name := range s.customProviderOrder() {
-		ids = append(ids, s.customScopeAccounts(r.Context(), name, face, model, keyScope)...)
-	}
-	if len(ids) > 0 {
-		return ids, ""
-	}
-	return nil, fmt.Sprintf("model %q is not available within this API key's account scope", model)
+	return "", evidence
 }
 
-// completionPreference is the ownership precedence among built-ins for one
-// face. Messages prefers an anthropic-native owner; the OpenAI faces keep
-// codex first.
-func completionPreference(face provider.Face) []string {
-	if face == provider.FaceMessages {
-		return []string{"claude", "grok", "opencode-go", "codex", "zai"}
+// routingListings returns the listings a routing decision reads, without
+// a network round-trip when the cache can answer: a provider's fresh
+// listing, else its last-good catalog marked stale. A provider never
+// listed is the exception, fetched in line, because nothing else can
+// route on its behalf; a stale entry is refreshed in the background so
+// the next request, not this one, waits on the upstream.
+func (s *Server) routingListings(ctx context.Context, keyScope []string) map[string]providerListing {
+	listings := make(map[string]providerListing)
+	stale, cold := false, false
+	for _, name := range s.providersInScope(keyScope) {
+		last := s.modelsCache.lastGood(name)
+		switch models, ok := s.modelsCache.get(name, time.Now()); {
+		case ok:
+			listings[name] = providerListing{provider: name, models: models}
+		case len(last) > 0:
+			listings[name] = providerListing{provider: name, models: last, stale: true}
+			stale = true
+		default:
+			cold = true
+		}
 	}
-	return []string{"codex", "claude", "grok", "opencode-go", "zai"}
+	if cold {
+		listings = make(map[string]providerListing, len(listings))
+		for _, l := range s.fetchProviderModels(ctx, keyScope) {
+			listings[l.provider] = l
+		}
+	} else if stale {
+		s.refreshListings(ctx, keyScope)
+	}
+	return listings
+}
+
+// refreshListings refreshes the cached listings for one key scope in the
+// background, one refresh at a time per scope.
+func (s *Server) refreshListings(ctx context.Context, keyScope []string) {
+	key := strings.Join(keyScope, "\x00")
+	if _, busy := s.listingRefresh.LoadOrStore(key, struct{}{}); busy {
+		return
+	}
+	go func() {
+		defer s.listingRefresh.Delete(key)
+		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		s.fetchProviderModels(bg, keyScope)
+	}()
+}
+
+// providersInScope lists the providers that hold an enabled, registered,
+// routable account inside the key's scope.
+func (s *Server) providersInScope(keyScope []string) []string {
+	cfg := s.cfg.Current()
+	seen := make(map[string]bool)
+	var names []string
+	for _, a := range cfg.EnabledAccounts() {
+		if !providerRoutable(cfg, a.Provider) {
+			continue
+		}
+		if _, registered := s.providers[a.Provider]; !registered {
+			continue
+		}
+		if len(keyScope) > 0 && !slices.Contains(keyScope, a.ID) {
+			continue
+		}
+		if !seen[a.Provider] {
+			seen[a.Provider] = true
+			names = append(names, a.Provider)
+		}
+	}
+	return names
+}
+
+// customNames reports whether any of a custom provider's accounts serves
+// model, or still remembers serving it from a catalog that expired.
+func (s *Server) customNames(ctx context.Context, name, model string, accounts []config.Account) bool {
+	for _, a := range accounts {
+		serves, err := s.customServes(ctx, a, model)
+		var expired *custom.StaleCatalogError
+		if (err == nil && serves) || (errors.As(err, &expired) && expired.Serves) {
+			return true
+		}
+	}
+	return false
+}
+
+// enabledAccounts lists a provider's accounts that may serve traffic right
+// now: enabled, inside the key's scope, with a routable, registered
+// provider.
+func (s *Server) enabledAccounts(name string, keyScope []string) []config.Account {
+	cfg := s.cfg.Current()
+	if !providerRoutable(cfg, name) {
+		return nil
+	}
+	if _, registered := s.providers[name]; !registered {
+		return nil
+	}
+	var accounts []config.Account
+	for _, a := range cfg.EnabledAccounts() {
+		if a.Provider != name {
+			continue
+		}
+		if len(keyScope) > 0 && !slices.Contains(keyScope, a.ID) {
+			continue
+		}
+		accounts = append(accounts, a)
+	}
+	return accounts
+}
+
+// hookWired reports whether an in-process ownership hook backs a built-in
+// provider, marking it as an ownership catalog.
+func (s *Server) hookWired(name string) bool {
+	switch name {
+	case "codex":
+		return s.codexServes != nil
+	case "grok":
+		return s.grokServes != nil
+	case "zai":
+		return s.zaiServes != nil
+	case "opencode-go":
+		return s.goServes != nil
+	}
+	return false
+}
+
+// hookClaims asks a built-in provider's ownership hook whether it serves
+// model. A hook that errors cannot answer and claims nothing; the listing
+// carries the provider's freshness.
+func (s *Server) hookClaims(ctx context.Context, name, model string) bool {
+	switch name {
+	case "codex":
+		return s.codexServes != nil && s.codexServes(model)
+	case "grok":
+		if s.grokServes == nil {
+			return false
+		}
+		owned, _ := s.grokServes(ctx, model)
+		return owned
+	case "zai":
+		if s.zaiServes == nil {
+			return false
+		}
+		owned, _ := s.zaiServes(ctx, model)
+		return owned
+	case "opencode-go":
+		if s.goServes == nil {
+			return false
+		}
+		owned, _ := s.goServes(ctx, model)
+		return owned
+	}
+	return false
+}
+
+// preferredChatProvider decides which provider a chat/completions model
+// scopes to: the first in ownership precedence whose catalog claims it
+// with a visible row. Catalog lookups ride the shared listing cache and
+// the providers' in-process caches, never a per-request upstream
+// round-trip, and a last-good listing keeps claiming through an outage so
+// routing stays stable.
+func (s *Server) preferredChatProvider(ctx context.Context, model string) string {
+	if model == "" {
+		return ""
+	}
+	owner, _ := s.chatOwner(ctx, provider.FaceChatCompletions, model, nil)
+	return owner
+}
+
+// customScopeAccounts returns the exact accounts of one custom provider that
+// may serve face+model: enabled, inside the key scope, registered, and with
+// their own catalog proving the model. Two credentials of one provider can
+// hold disjoint catalogs, so this is always per account.
+func (s *Server) customScopeAccounts(ctx context.Context, name string, face provider.Face, model string, keyScope []string) []string {
+	if !s.faceCapable(name, face) {
+		return nil
+	}
+	ids, _ := s.customOwnership(ctx, name, model, keyScope)
+	return ids
+}
+
+// customOwnership asks every enabled account of one custom provider inside
+// the key's scope whether its own catalog serves model.
+func (s *Server) customOwnership(ctx context.Context, name, model string, keyScope []string) ([]string, catalogEvidence) {
+	var ids []string
+	var evidence catalogEvidence
+	for _, a := range s.enabledAccounts(name, keyScope) {
+		evidence.catalogs++
+		serves, err := s.customServes(ctx, a, model)
+		var expired *custom.StaleCatalogError
+		switch {
+		case err == nil:
+			evidence.answered++
+			if serves {
+				evidence.claims = true
+				ids = append(ids, a.ID)
+			}
+		case errors.As(err, &expired):
+			evidence.unavailable++
+			evidence.expired = evidence.expired || expired.Serves
+		}
+	}
+	return ids, evidence
+}
+
+// customServes asks one custom account's provider client whether that
+// account's catalog lists model. The client reports a lookup that could
+// not answer as an error, distinct from a catalog that does not list the
+// model; a *custom.StaleCatalogError means the catalog expired past the
+// ownership grace while it still remembers the model.
+func (s *Server) customServes(ctx context.Context, a config.Account, model string) (bool, error) {
+	prov, ok := s.providers[a.Provider]
+	if !ok {
+		return false, fmt.Errorf("provider %q is not registered", a.Provider)
+	}
+	serves, ok := prov.(interface {
+		ServesModel(context.Context, provider.Account, string) (bool, error)
+	})
+	if !ok {
+		return false, fmt.Errorf("provider %q cannot prove catalog membership", a.Provider)
+	}
+	return serves.ServesModel(ctx, provider.Account{
+		ID:       a.ID,
+		Provider: a.Provider,
+		Label:    a.Label,
+		AuthFile: s.accountAuthFile(a),
+	}, model)
+}
+
+// visibleScope excludes accounts whose own provider row is hidden for the
+// asked model. Preserve an empty (unrestricted) scope unless filtering is
+// necessary: the pool uses nil/empty to mean all accounts, never none.
+func (s *Server) visibleScope(asked requestModel, scope []string) ([]string, bool) {
+	vis := s.modelVisibility()
+	if vis.bare[asked.id] || (asked.provider != "" && vis.qualified[asked.provider+"/"+asked.id]) {
+		return nil, true
+	}
+	var visible []string
+	filtered := false
+	cfg := s.cfg.Current()
+	for _, a := range cfg.EnabledAccounts() {
+		if len(scope) > 0 && !slices.Contains(scope, a.ID) {
+			continue
+		}
+		if !providerRoutable(cfg, a.Provider) {
+			filtered = true
+			continue
+		}
+		if vis.rowHidden(a.Provider, asked.id) {
+			filtered = true
+			continue
+		}
+		visible = append(visible, a.ID)
+	}
+	if filtered {
+		return visible, len(visible) == 0
+	}
+	return scope, false
 }
 
 // faceCapable reports whether a provider client can serve one client face.
@@ -1212,61 +1865,6 @@ func (s *Server) customProviderOrder() []string {
 	}
 	sort.Strings(ids)
 	return ids
-}
-
-// customScopeAccounts returns the exact accounts of one custom provider that
-// may serve face+model: enabled, inside the key scope, registered, and with
-// their own fresh catalog proving the model. Two credentials of one provider
-// can hold disjoint catalogs, so this is always per account.
-func (s *Server) customScopeAccounts(ctx context.Context, name string, face provider.Face, model string, keyScope []string) []string {
-	cfg := s.cfg.Current()
-	if !providerRoutable(cfg, name) || !s.faceCapable(name, face) {
-		return nil
-	}
-	var ids []string
-	for _, a := range cfg.EnabledAccounts() {
-		if a.Provider != name {
-			continue
-		}
-		if len(keyScope) > 0 && !slices.Contains(keyScope, a.ID) {
-			continue
-		}
-		if s.customServes(ctx, a, model) {
-			ids = append(ids, a.ID)
-		}
-	}
-	return ids
-}
-
-// visibleScope excludes only accounts whose own provider row is hidden.
-// Preserve an empty (unrestricted) scope unless filtering is necessary:
-// the pool uses nil/empty to mean all accounts, never none.
-func (s *Server) visibleScope(model string, scope []string) ([]string, bool) {
-	vis := s.modelVisibility()
-	if vis.bare[model] {
-		return nil, true
-	}
-	var visible []string
-	filtered := false
-	cfg := s.cfg.Current()
-	for _, a := range cfg.EnabledAccounts() {
-		if len(scope) > 0 && !slices.Contains(scope, a.ID) {
-			continue
-		}
-		if !providerRoutable(cfg, a.Provider) {
-			filtered = true
-			continue
-		}
-		if vis.rowHidden(a.Provider, model) {
-			filtered = true
-			continue
-		}
-		visible = append(visible, a.ID)
-	}
-	if filtered {
-		return visible, len(visible) == 0
-	}
-	return scope, false
 }
 
 // providerRoutable reports whether provider id may serve traffic under cfg.
@@ -1327,93 +1925,6 @@ func (s *Server) providerScope(name string, keyScope []string, noAccountMsg stri
 	return both, ""
 }
 
-// preferredChatProvider decides whether a chat/completions model scopes
-// to one provider: codex keeps its own catalog, native Grok claims the
-// proxy catalog while a Grok account is configured, the zai coding plan
-// claims its native glm catalog while a zai account exists, the tiny corp
-// gateway claims its native catalog while a tinygrad account exists, and
-// the opencode-go gateway takes whatever is left. Catalog lookups ride the
-// providers' in-process caches — no per-request upstream round-trip after
-// the first — and a catalog-fetch failure counts as "not owned" so a
-// proxy blip keeps today's routing.
-func (s *Server) preferredChatProvider(ctx context.Context, model string) string {
-	if model == "" {
-		return ""
-	}
-
-	cfg := s.cfg.Current()
-	vis := s.modelVisibility()
-
-	// Codex always keeps its own models, even when another provider lists
-	// the same id.
-	if providerRoutable(cfg, "codex") && s.codexServes != nil && s.codexServes(model) && !vis.rowHidden("codex", model) {
-		return "codex"
-	}
-
-	// The native Grok subscription wins over the opencode-go gateway for
-	// the same id, but only while a Grok account actually exists.
-	if providerRoutable(cfg, "grok") && s.grokServes != nil && s.providerHasAccounts("grok") && !vis.rowHidden("grok", model) {
-		if owned, err := s.grokServes(ctx, model); err == nil && owned {
-			return "grok"
-		}
-	}
-
-	// The zai coding plan claims whatever its native catalog lists
-	// (glm-family ids), so a newly released plan model routes to zai
-	// instead of falling through to the model-blind pool and landing on
-	// codex. Only while a zai account actually exists.
-	if providerRoutable(cfg, "zai") && s.zaiServes != nil && s.providerHasAccounts("zai") && !vis.rowHidden("zai", model) {
-		if owned, err := s.zaiServes(ctx, model); err == nil && owned {
-			return "zai"
-		}
-	}
-
-	if providerRoutable(cfg, "opencode-go") && s.goServes != nil && s.providerHasAccounts("opencode-go") {
-		if owned, err := s.goServes(ctx, model); err == nil && owned {
-			return "opencode-go"
-		}
-	}
-	// Configured custom providers own their fresh catalog rows. A stale
-	// catalog never claims traffic (ServesModel reports the error).
-	if name := s.customClaims(ctx, model); name != "" {
-		return name
-	}
-	return ""
-}
-
-// customClaims returns the first configured custom provider (stable id order)
-// whose live credential catalog proves ownership of model.
-func (s *Server) customClaims(ctx context.Context, model string) string {
-	for _, name := range s.customProviderOrder() {
-		if len(s.customScopeAccounts(ctx, name, provider.FaceChatCompletions, model, nil)) > 0 {
-			return name
-		}
-	}
-	return ""
-}
-
-// customServes asks one custom account's provider client whether that
-// account's fresh catalog lists model.
-func (s *Server) customServes(ctx context.Context, a config.Account, model string) bool {
-	prov, ok := s.providers[a.Provider]
-	if !ok {
-		return false
-	}
-	serves, ok := prov.(interface {
-		ServesModel(context.Context, provider.Account, string) (bool, error)
-	})
-	if !ok {
-		return false
-	}
-	owned, err := serves.ServesModel(ctx, provider.Account{
-		ID:       a.ID,
-		Provider: a.Provider,
-		Label:    a.Label,
-		AuthFile: s.accountAuthFile(a),
-	}, model)
-	return err == nil && owned
-}
-
 // accountAuthFile resolves a configured account's auth file against the data
 // dir the way the pool does (as written, then under dataDir, then by base
 // name). It is only used for ownership probes outside the pool.
@@ -1442,17 +1953,6 @@ func isBuiltinProvider(id string) bool {
 	switch id {
 	case "claude", "codex", "grok", "opencode-go", "zai":
 		return true
-	}
-	return false
-}
-
-// providerHasAccounts reports whether at least one enabled account for the
-// named provider is configured.
-func (s *Server) providerHasAccounts(name string) bool {
-	for _, a := range s.cfg.Current().EnabledAccounts() {
-		if a.Provider == name {
-			return true
-		}
 	}
 	return false
 }
@@ -2055,4 +2555,167 @@ func writeError(w http.ResponseWriter, code int, msg, typ string) {
 	writeJSON(w, code, map[string]any{
 		"error": map[string]any{"message": msg, "type": typ},
 	})
+}
+
+// writeErrorCode is writeError with a machine-readable code on the error
+// document (the slot OpenAI uses for model_not_found and its kin).
+func writeErrorCode(w http.ResponseWriter, status int, msg, typ, code string) {
+	if code == "" {
+		writeError(w, status, msg, typ)
+		return
+	}
+	writeJSON(w, status, map[string]any{
+		"error": map[string]any{"message": msg, "type": typ, "code": code},
+	})
+}
+
+// rewriteModelField replaces the value of the top-level "model" member of
+// a JSON object body with id and leaves every other byte as the client
+// wrote it: member order, spacing, escapes and every other field survive
+// unchanged. Only the model value's own bytes differ. The body is valid
+// JSON with a string model by the time a caller has a model to rewrite.
+func rewriteModelField(body []byte, id string) ([]byte, error) {
+	quoted, err := json.Marshal(id)
+	if err != nil {
+		return nil, err
+	}
+	pos := skipJSONSpace(body, 0)
+	if pos >= len(body) || body[pos] != '{' {
+		return nil, fmt.Errorf("request body is not a JSON object")
+	}
+	pos++
+	var out []byte
+	copied := 0
+	for {
+		pos = skipJSONSpace(body, pos)
+		if pos >= len(body) {
+			return nil, fmt.Errorf("unterminated request body")
+		}
+		if body[pos] == '}' {
+			break
+		}
+		if body[pos] == ',' {
+			pos++
+			continue
+		}
+		keyStart := pos
+		keyEnd, err := skipJSONString(body, pos)
+		if err != nil {
+			return nil, err
+		}
+		pos = skipJSONSpace(body, keyEnd)
+		if pos >= len(body) || body[pos] != ':' {
+			return nil, fmt.Errorf("malformed request body at byte %d", pos)
+		}
+		pos = skipJSONSpace(body, pos+1)
+		valueStart := pos
+		valueEnd, err := skipJSONValue(body, pos)
+		if err != nil {
+			return nil, err
+		}
+		if isJSONKey(body[keyStart:keyEnd], "model") && body[valueStart] == '"' {
+			out = append(out, body[copied:valueStart]...)
+			out = append(out, quoted...)
+			copied = valueEnd
+		}
+		pos = valueEnd
+	}
+	return append(out, body[copied:]...), nil
+}
+
+func skipJSONSpace(body []byte, pos int) int {
+	for pos < len(body) {
+		switch body[pos] {
+		case ' ', '\t', '\r', '\n':
+			pos++
+		default:
+			return pos
+		}
+	}
+	return pos
+}
+
+// isJSONKey reports whether a raw JSON string token decodes to key; the
+// plain spelling is compared first because that is the only one clients send.
+func isJSONKey(token []byte, key string) bool {
+	if len(token) >= 2 && string(token) == `"`+key+`"` {
+		return true
+	}
+	var decoded string
+	return json.Unmarshal(token, &decoded) == nil && decoded == key
+}
+
+// jsonDelimiters are the bytes that end a JSON scalar or open and separate
+// its containers; skipJSONValue reads by them.
+const jsonDelimiters = "\"{}[],: \t\r\n"
+
+// skipJSONString returns the offset just past the string token at pos.
+func skipJSONString(body []byte, pos int) (int, error) {
+	if pos >= len(body) || body[pos] != '"' {
+		return 0, fmt.Errorf("expected a JSON string at byte %d", pos)
+	}
+	for pos++; pos < len(body); pos++ {
+		switch body[pos] {
+		case '\\':
+			pos++
+		case '"':
+			return pos + 1, nil
+		}
+	}
+	return 0, fmt.Errorf("unterminated JSON string")
+}
+
+// skipJSONValue returns the offset just past the JSON value at pos without
+// decoding it: strings, numbers, literals and nested containers.
+func skipJSONValue(body []byte, pos int) (int, error) {
+	pos = skipJSONSpace(body, pos)
+	if pos >= len(body) {
+		return 0, fmt.Errorf("missing JSON value")
+	}
+	depth := 0
+	for pos < len(body) {
+		switch c := body[pos]; c {
+		case '"':
+			end, err := skipJSONString(body, pos)
+			if err != nil {
+				return 0, err
+			}
+			pos = end
+			if depth == 0 {
+				return pos, nil
+			}
+		case '{', '[':
+			depth++
+			pos++
+		case '}', ']':
+			if depth == 0 {
+				return 0, fmt.Errorf("unbalanced JSON container")
+			}
+			depth--
+			pos++
+			if depth == 0 {
+				return pos, nil
+			}
+		case ',', ':':
+			if depth == 0 {
+				return pos, nil // a scalar ended without a delimiter of its own
+			}
+			pos++
+		default:
+			start := pos
+			for pos < len(body) && strings.IndexByte(jsonDelimiters, body[pos]) < 0 {
+				pos++
+			}
+			if pos == start {
+				return 0, fmt.Errorf("malformed JSON value at byte %d", pos)
+			}
+			if depth == 0 {
+				return pos, nil
+			}
+		}
+	}
+	if depth != 0 {
+		return 0, fmt.Errorf("unterminated JSON container")
+	}
+	return pos, nil
 }
