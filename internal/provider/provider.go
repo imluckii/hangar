@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -335,15 +337,20 @@ func IsRequestThrottle(err error) bool {
 }
 
 // ParseQuotaHint classifies an upstream 429 and extracts the reset it
-// advertises. A non-429 error returns QuotaNone. Past, malformed and
-// too-distant hints are rejected; the caller falls back to its configured
-// cooldown when RetryAt is zero.
+// advertises. A non-429 error returns QuotaNone, and so does a 429 that
+// is about one model rather than the account's quota (see ClassModelDenied):
+// no window of this account is opening. Past, malformed and too-distant
+// hints are rejected; the caller falls back to its configured cooldown
+// when RetryAt is zero.
 func ParseQuotaHint(err error, now time.Time) QuotaHint {
 	var se *StatusError
 	if !errors.As(err, &se) || se.Code != http.StatusTooManyRequests {
 		return QuotaHint{}
 	}
 	body := strings.ToLower(se.Body)
+	if modelDeniedBody(body) {
+		return QuotaHint{}
+	}
 	window := containsAny(body, windowMarkers)
 	throttle := containsAny(body, throttleMarkers)
 
@@ -449,10 +456,29 @@ func firstReset(now time.Time, candidates ...time.Time) time.Time {
 	return time.Time{}
 }
 
+// resetHints are the reset instants a 429 body carries.
+type resetHints struct {
+	abs time.Time
+	rel time.Time
+	// decided marks that the body named the exhausted window's own reset
+	// (error.resets_at): that value settles the absolute hint even when it
+	// is unusable, and the window copies under rate_limits never replace it.
+	decided bool
+}
+
 // scanResetHints walks a bounded JSON body for reset keys and returns the
 // first absolute instant and the first relative duration it finds.
-// Absolute values are epoch seconds (numbers or numeric strings) or
-// RFC3339; relative values are seconds.
+// Absolute values are epoch seconds or milliseconds (numbers or numeric
+// strings) or RFC3339; relative values are seconds.
+//
+// Which value is "first" cannot depend on map iteration order: a codex 429
+// carries error.resets_at for the window that ran out beside millisecond
+// copies of every window under rate_limits.<window>.resets_at, and meeting
+// the weekly copy first benched a 5-hour account for days (or, past the
+// horizon, for no time at all). The exhausted window's own reset decides
+// whenever the body has one. Only a body without it falls back to the
+// walk, which visits keys in sorted order so the answer is the same every
+// time.
 func scanResetHints(body string, now time.Time) (abs, rel time.Time) {
 	if body == "" || (body[0] != '{' && body[0] != '[') {
 		return time.Time{}, time.Time{}
@@ -461,56 +487,107 @@ func scanResetHints(body string, now time.Time) (abs, rel time.Time) {
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {
 		return time.Time{}, time.Time{}
 	}
+	hints := resetHints{}
+	if at, ok := exhaustedReset(doc); ok {
+		hints.abs, hints.decided = at, true
+	}
 	nodes := 0
-	walkResetHints(doc, 0, &nodes, now, &abs, &rel)
-	return abs, rel
+	walkResetHints(doc, 0, &nodes, now, &hints)
+	return hints.abs, hints.rel
 }
 
-func walkResetHints(v any, depth int, nodes *int, now time.Time, abs, rel *time.Time) {
+// exhaustedReset reads the reset of the window that ran out: resets_at (or
+// reset_at) on the error object, else on the document root. The bool
+// reports that the body named it, not that the value parsed.
+func exhaustedReset(doc any) (time.Time, bool) {
+	root, ok := doc.(map[string]any)
+	if !ok {
+		return time.Time{}, false
+	}
+	if errObj, ok := root["error"].(map[string]any); ok {
+		if at, named := namedReset(errObj); named {
+			return at, true
+		}
+	}
+	return namedReset(root)
+}
+
+func namedReset(m map[string]any) (time.Time, bool) {
+	for key, child := range m {
+		switch strings.ToLower(key) {
+		case "resets_at", "reset_at":
+			return absoluteReset(child), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func walkResetHints(v any, depth int, nodes *int, now time.Time, hints *resetHints) {
 	if depth > 5 || *nodes > 256 {
 		return
 	}
 	switch value := v.(type) {
 	case map[string]any:
-		for key, child := range value {
+		for _, key := range slices.Sorted(maps.Keys(value)) {
 			if *nodes++; *nodes > 256 {
 				return
 			}
+			child := value[key]
 			switch strings.ToLower(key) {
 			case "resets_at", "reset_at":
-				if abs.IsZero() {
-					*abs = absoluteReset(child)
+				if at := absoluteReset(child); !hints.decided && !at.IsZero() {
+					hints.abs = at
 				}
 			case "reset_after_seconds", "resets_in_seconds":
-				if rel.IsZero() {
-					*rel = relativeReset(child, now)
+				if rel := relativeReset(child, now); hints.rel.IsZero() && !rel.IsZero() {
+					hints.rel = rel
 				}
 			}
-			walkResetHints(child, depth+1, nodes, now, abs, rel)
+			walkResetHints(child, depth+1, nodes, now, hints)
 		}
 	case []any:
 		for _, child := range value {
 			if *nodes++; *nodes > 256 {
 				return
 			}
-			walkResetHints(child, depth+1, nodes, now, abs, rel)
+			walkResetHints(child, depth+1, nodes, now, hints)
 		}
 	}
 }
 
+// epochSeconds is the smallest value that counts as epoch seconds rather
+// than a relative duration; epochMilliseconds likewise separates the
+// millisecond spellings codex uses under rate_limits.
+const (
+	epochSeconds      = 1e9
+	epochMilliseconds = 1e11
+)
+
 func absoluteReset(v any) time.Time {
 	switch value := v.(type) {
 	case float64:
-		if value > 1e9 {
-			return time.Unix(int64(value), 0).UTC()
-		}
+		return epochReset(value)
 	case string:
-		if n, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && n > 1e9 {
-			return time.Unix(int64(n), 0).UTC()
+		if n, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+			if at := epochReset(n); !at.IsZero() {
+				return at
+			}
 		}
 		if at, err := time.Parse(time.RFC3339, strings.TrimSpace(value)); err == nil {
 			return at.UTC()
 		}
+	}
+	return time.Time{}
+}
+
+// epochReset turns an epoch number into an instant: milliseconds once it
+// is too large to be seconds, else seconds.
+func epochReset(n float64) time.Time {
+	switch {
+	case n >= epochMilliseconds:
+		return time.UnixMilli(int64(n)).UTC()
+	case n > epochSeconds:
+		return time.Unix(int64(n), 0).UTC()
 	}
 	return time.Time{}
 }
@@ -555,13 +632,19 @@ const (
 	ClassUnknown ErrorClass = iota
 	// ClassTransient errors (408/5xx/empty stream) fail over per request.
 	ClassTransient
-	// ClassQuota errors (429) cool the account down and rebind.
+	// ClassQuota errors (429, 402) cool the account down and rebind.
 	ClassQuota
-	// ClassAuth errors (401/403/invalid_grant) cool the account down and
-	// require re-auth.
+	// ClassAuth errors (401, an auth-shaped 403, invalid_grant) cool the
+	// account down and require re-auth.
 	ClassAuth
 	// ClassClient errors (other 4xx) are the caller's fault; no failover.
 	ClassClient
+	// ClassModelDenied errors (a 429/400 whose body names a per-model
+	// condition: no balance or resource package for that model, a model
+	// the account's catalog does not carry) say this account cannot serve
+	// this request's model. They are relayed as-is and never bench the
+	// account; routing prefers a sibling for that model for a minute.
+	ClassModelDenied
 )
 
 // Classify inspects an error and returns its failover class.
@@ -586,16 +669,41 @@ func Classify(err error) ErrorClass {
 		}
 		return ClassUnknown
 	}
-	// OAuth invalid_grant arrives as 400 with a JSON error body; it means the
-	// account must re-auth, not that the caller sent a bad request.
-	if se.Code == http.StatusBadRequest && strings.Contains(strings.ToLower(se.Body), "invalid_grant") {
-		return ClassAuth
-	}
+	body := strings.ToLower(se.Body)
 	switch se.Code {
+	case http.StatusBadRequest:
+		// OAuth invalid_grant arrives as 400 with a JSON error body; it
+		// means the account must re-auth, not that the caller sent a bad
+		// request.
+		if strings.Contains(body, "invalid_grant") {
+			return ClassAuth
+		}
+		if modelDeniedBody(body) {
+			return ClassModelDenied
+		}
 	case http.StatusTooManyRequests:
+		// A 429 is quota unless its body names a per-model condition:
+		// one model's spent balance must not bench the whole account.
+		if modelDeniedBody(body) {
+			return ClassModelDenied
+		}
 		return ClassQuota
-	case http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusUnauthorized:
 		return ClassAuth
+	case http.StatusForbidden:
+		// Only an auth-shaped 403 is a credential failure. Anything else
+		// is an edge block on the account's path (Cloudflare's HTML
+		// "Error 1010" bans a user agent, not a key): it fails over per
+		// request and benches nothing.
+		if authShapedBody(body) {
+			return ClassAuth
+		}
+		return ClassTransient
+	case http.StatusPaymentRequired:
+		// An exhausted pay-as-you-go balance: the account is out of
+		// budget, so it sits out like a spent window and the request
+		// moves to a sibling.
+		return ClassQuota
 	case http.StatusRequestTimeout:
 		return ClassTransient
 	}
@@ -606,6 +714,44 @@ func Classify(err error) ErrorClass {
 		return ClassClient
 	}
 	return ClassUnknown
+}
+
+// modelDeniedMarkers name a per-model condition in a lowercased body:
+// the model has no balance or package on this account, or is not in the
+// account's catalog at all.
+var modelDeniedMarkers = []string{
+	"insufficient balance",
+	"no resource package",
+	"model_not_found",
+	"does not exist",
+}
+
+// modelDeniedBody reports whether a lowercased body names a per-model
+// condition rather than the account's state.
+func modelDeniedBody(body string) bool {
+	if containsAny(body, modelDeniedMarkers) {
+		return true
+	}
+	// codex's own catalog-scope refusal: "The '<model>' model is not
+	// supported when using Codex with a ChatGPT account."
+	return strings.Contains(body, "not supported when using") &&
+		strings.Contains(body, "with a chatgpt account")
+}
+
+// authMarkers name a credential failure in a lowercased body: the OAuth
+// and plain-text spellings, and the JSON error types OpenAI and Anthropic
+// use for a bad key.
+var authMarkers = []string{
+	"invalid_grant",
+	"unauthorized",
+	"authentication_error",
+	"invalid_api_key",
+}
+
+// authShapedBody reports whether a lowercased body reads as a credential
+// failure.
+func authShapedBody(body string) bool {
+	return containsAny(body, authMarkers)
 }
 
 // String renders the class for logs.
@@ -619,6 +765,8 @@ func (c ErrorClass) String() string {
 		return "auth"
 	case ClassClient:
 		return "client"
+	case ClassModelDenied:
+		return "model_denied"
 	default:
 		return "unknown"
 	}
