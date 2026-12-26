@@ -497,7 +497,7 @@ func TestQuotaPollTransitionLogging(t *testing.T) {
 		up.failStatus = status
 		up.mu.Unlock()
 	}
-	setFail(http.StatusUnauthorized)
+	setFail(http.StatusServiceUnavailable)
 	s.PollQuotaReports(context.Background(), now.Add(6*time.Minute))
 	s.PollQuotaReports(context.Background(), now.Add(12*time.Minute))
 	setFail(http.StatusTooManyRequests)
@@ -509,7 +509,7 @@ func TestQuotaPollTransitionLogging(t *testing.T) {
 
 	var goRecords []map[string]any
 	for _, rec := range quotaLogRecords(t, &buf) {
-		if rec["account_id"] == "go" {
+		if rec["account_id"] == "go" && rec["msg"] != "quota_poll_skipped" {
 			goRecords = append(goRecords, rec)
 		}
 	}
@@ -518,8 +518,8 @@ func TestQuotaPollTransitionLogging(t *testing.T) {
 		status                   int
 		staleMS                  int64
 	}{
-		{"WARN", "quota_poll_failed", "auth", "2026-11-23T08:06:00Z", 401, 0},
-		{"DEBUG", "quota_poll_failed", "auth", "2026-11-23T08:06:00Z", 401, 360000},
+		{"WARN", "quota_poll_failed", "transient", "2026-11-23T08:06:00Z", 503, 0},
+		{"DEBUG", "quota_poll_failed", "transient", "2026-11-23T08:06:00Z", 503, 360000},
 		{"WARN", "quota_poll_failed", "quota", "2026-11-23T08:18:00Z", 429, 0},
 		{"INFO", "quota_poll_recovered", "quota", "2026-11-23T08:18:00Z", 0, 360000},
 	}
@@ -544,6 +544,254 @@ func TestQuotaPollTransitionLogging(t *testing.T) {
 			t.Errorf("record[%d] stale_ms = %v, want %d", i, rec["stale_ms"], w.staleMS)
 		}
 	}
+}
+
+// usageHits counts the fake upstream's calls per account.
+func usageHits(up *quotaFixtureUpstream) map[string]int {
+	out := map[string]int{}
+	for _, call := range up.calls {
+		switch call {
+		case "GET /zen/go/v1/usage":
+			out["go"]++
+		case "GET /v1/billing":
+			out["grok"]++
+		case "GET /backend-api/wham/usage":
+			out["codex"]++
+		}
+	}
+	return out
+}
+
+// authFileOf resolves one account's credentials file as the pool sees it.
+func authFileOf(s *Server, id string) string {
+	for _, st := range s.pool.Statuses() {
+		if st.ID == id {
+			return st.AuthFile
+		}
+	}
+	return ""
+}
+
+// A pass is due a whole interval after the last one. Comparing two
+// wall-clock captures with "<" skipped it whenever the second landed a
+// moment before the first one's delay, and the account went two intervals
+// without a reading.
+func TestQuotaPollerPassIsDueAtTheInterval(t *testing.T) {
+	up := &quotaFixtureUpstream{}
+	ts := httptest.NewServer(up)
+	defer ts.Close()
+	s := newQuotaTestServer(t, ts.URL)
+
+	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
+	s.PollQuotaReports(context.Background(), now)
+	// A microsecond short of the interval is the interval: scheduling
+	// jitter, not an early poll.
+	s.PollQuotaReports(context.Background(), now.Add(quotaPollEvery-time.Microsecond))
+	if got := usageHits(up); got["go"] != 2 || got["grok"] != 2 || got["codex"] != 2 {
+		t.Fatalf("hits one interval less 1us later = %v, want a second reading for every account", got)
+	}
+	// Genuinely inside the window nothing goes upstream.
+	s.PollQuotaReports(context.Background(), now.Add(quotaPollEvery+time.Minute))
+	if got := usageHits(up); got["go"] != 2 || got["grok"] != 2 || got["codex"] != 2 {
+		t.Fatalf("hits one minute into the second window = %v, want none", got)
+	}
+
+	fresh := newQuotaTestServer(t, ts.URL)
+	fresh.PollQuotaReports(context.Background(), now)
+	fresh.PollQuotaReports(context.Background(), now.Add(quotaPollEvery-quotaPollSlack-time.Second))
+	if got := usageHits(up); got["go"] != 3 || got["grok"] != 3 || got["codex"] != 3 {
+		t.Fatalf("hits two seconds short = %v, want none: that is a real early poll", got)
+	}
+}
+
+// quota_poll_skipped is the DEBUG line for a pass that left an account
+// alone, and it says which of the two rules held.
+func TestQuotaPollSkippedIsDebug(t *testing.T) {
+	up := &quotaFixtureUpstream{}
+	ts := httptest.NewServer(up)
+	defer ts.Close()
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	s := newQuotaTestServerWithLogger(t, ts.URL, logger)
+
+	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
+	s.PollQuotaReports(context.Background(), now)
+	buf.Reset()
+	s.PollQuotaReports(context.Background(), now.Add(time.Minute))
+
+	var skips []map[string]any
+	for _, rec := range quotaLogRecords(t, &buf) {
+		if rec["msg"] == "quota_poll_skipped" {
+			skips = append(skips, rec)
+		}
+	}
+	if len(skips) != 3 {
+		t.Fatalf("quota_poll_skipped lines = %d, want one per account:\n%s", len(skips), buf.String())
+	}
+	for _, rec := range skips {
+		if rec["level"] != "DEBUG" || rec["reason"] != "interval" {
+			t.Errorf("skip line = %+v, want DEBUG reason=interval", rec)
+		}
+		if retry, _ := rec["retry_in_ms"].(float64); int(retry) != 240000 {
+			t.Errorf("skip line retry_in_ms = %v, want the four minutes left", rec["retry_in_ms"])
+		}
+		if _, ok := rec["error"]; ok {
+			t.Errorf("skip line carries a raw error: %+v", rec)
+		}
+	}
+}
+
+// A dead credential is not polled every five minutes: the account backs
+// off until its auth file changes (or the panel's re-auth resets it), or
+// for thirty minutes.
+func TestQuotaPollerAuthFailureBacksOffUntilTheAuthFileChanges(t *testing.T) {
+	up := &quotaFixtureUpstream{}
+	ts := httptest.NewServer(up)
+	defer ts.Close()
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	s := newQuotaTestServerWithLogger(t, ts.URL, logger)
+
+	setFail := func(on bool, status int) {
+		up.mu.Lock()
+		up.fail, up.failStatus = on, status
+		up.mu.Unlock()
+	}
+	wantHits := func(step string, want map[string]int) {
+		t.Helper()
+		if got := usageHits(up); got["go"] != want["go"] || got["grok"] != want["grok"] || got["codex"] != want["codex"] {
+			t.Fatalf("hits %s = %v, want %v", step, got, want)
+		}
+	}
+
+	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
+	setFail(true, http.StatusUnauthorized)
+	s.PollQuotaReports(context.Background(), now) // 401 for every account
+	each := map[string]int{"go": 1, "grok": 1, "codex": 1}
+	wantHits("after the 401", each)
+
+	buf.Reset()
+	s.PollQuotaReports(context.Background(), now.Add(5*time.Minute))
+	s.PollQuotaReports(context.Background(), now.Add(25*time.Minute))
+	s.PollQuotaReports(context.Background(), now.Add(quotaAuthPollEvery-quotaPollSlack-time.Second))
+	wantHits("inside the backoff", each)
+	var skipped []map[string]any
+	for _, rec := range quotaLogRecords(t, &buf) {
+		if rec["msg"] == "quota_poll_skipped" && rec["reason"] == "auth_backoff" {
+			skipped = append(skipped, rec)
+		}
+	}
+	if len(skipped) != 9 { // three accounts, three passes
+		t.Fatalf("auth_backoff skip lines = %d, want 9:\n%s", len(skipped), buf.String())
+	}
+	if got := strings.Count(buf.String(), `"msg":"quota_poll_failed"`); got != 0 {
+		t.Fatalf("a skipped pass logged a failure:\n%s", buf.String())
+	}
+
+	// Thirty minutes on, the credentials get one more chance.
+	s.PollQuotaReports(context.Background(), now.Add(31*time.Minute))
+	wantHits("at +31m", map[string]int{"go": 2, "grok": 2, "codex": 2})
+	if report := s.quotaReportFor("go"); !report.Stale || report.pollClass != "auth" {
+		t.Fatalf("go report = %+v, want a stale auth failure with the backoff re-armed", report)
+	}
+
+	// A re-login rewrites one account's auth file: that account is polled
+	// on the very next pass, its siblings are not.
+	if err := os.WriteFile(authFileOf(s, "go"), []byte(`{"type":"opencode-go","api_key":"rotated"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.PollQuotaReports(context.Background(), now.Add(32*time.Minute))
+	wantHits("after go's auth file changed", map[string]int{"go": 3, "grok": 2, "codex": 2})
+
+	// The panel's re-auth path ends the backoff the same way.
+	s.resetQuotaReport("grok")
+	s.PollQuotaReports(context.Background(), now.Add(33*time.Minute))
+	wantHits("after resetQuotaReport", map[string]int{"go": 3, "grok": 3, "codex": 2})
+
+	// A good reading ends it for good: the plain interval applies again.
+	setFail(false, 0)
+	s.PollQuotaReports(context.Background(), now.Add(64*time.Minute))
+	wantHits("at +64m, everything due", map[string]int{"go": 4, "grok": 4, "codex": 3})
+	buf.Reset()
+	s.PollQuotaReports(context.Background(), now.Add(65*time.Minute))
+	for _, rec := range quotaLogRecords(t, &buf) {
+		if rec["msg"] == "quota_poll_skipped" && rec["reason"] != "interval" {
+			t.Fatalf("a recovered account is still backed off: %+v", rec)
+		}
+	}
+}
+
+// The auth transition is logged like any other class: WARN once, then the
+// skipped passes are DEBUG lines only, and a re-login's good reading logs
+// the recovery.
+func TestQuotaPollAuthTransitionLogging(t *testing.T) {
+	up := &quotaFixtureUpstream{}
+	ts := httptest.NewServer(up)
+	defer ts.Close()
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	s := newQuotaTestServerWithLogger(t, ts.URL, logger)
+
+	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
+	s.PollQuotaReports(context.Background(), now)
+	up.mu.Lock()
+	up.fail, up.failStatus = true, http.StatusUnauthorized
+	up.mu.Unlock()
+	s.PollQuotaReports(context.Background(), now.Add(6*time.Minute))
+	s.PollQuotaReports(context.Background(), now.Add(12*time.Minute))
+	up.mu.Lock()
+	up.fail = false
+	up.mu.Unlock()
+	if err := os.WriteFile(authFileOf(s, "go"), []byte(`{"type":"opencode-go","api_key":"rotated"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.PollQuotaReports(context.Background(), now.Add(13*time.Minute))
+
+	var goRecords []map[string]any
+	for _, rec := range quotaLogRecords(t, &buf) {
+		if rec["account_id"] == "go" {
+			goRecords = append(goRecords, rec)
+		}
+	}
+	want := []struct {
+		level, msg, class, since, reason string
+		status                           int
+		staleMS                          int64
+	}{
+		{"WARN", "quota_poll_failed", "auth", "2026-11-23T08:06:00Z", "", 401, 0},
+		{"DEBUG", "quota_poll_skipped", "", "", "auth_backoff", 0, 0},
+		{"INFO", "quota_poll_recovered", "auth", "2026-11-23T08:06:00Z", "", 0, 420000},
+	}
+	if len(goRecords) != len(want) {
+		t.Fatalf("go records = %d, want %d: %+v", len(goRecords), len(want), goRecords)
+	}
+	for i, w := range want {
+		rec := goRecords[i]
+		if logField(rec, "level") != w.level || logField(rec, "msg") != w.msg ||
+			logField(rec, "class") != w.class || logField(rec, "since") != w.since {
+			t.Errorf("record[%d] = %+v, want %+v", i, rec, w)
+		}
+		if w.reason != "" {
+			if logField(rec, "reason") != w.reason {
+				t.Errorf("record[%d] reason = %v, want %s", i, rec["reason"], w.reason)
+			}
+			continue
+		}
+		status, _ := rec["upstream_status"].(float64)
+		if int(status) != w.status {
+			t.Errorf("record[%d] upstream_status = %v, want %d", i, rec["upstream_status"], w.status)
+		}
+		stale, _ := rec["stale_ms"].(float64)
+		if int64(stale) != w.staleMS {
+			t.Errorf("record[%d] stale_ms = %v, want %d", i, rec["stale_ms"], w.staleMS)
+		}
+	}
+}
+
+// logField reads a string field of a log record, "" when it is absent.
+func logField(rec map[string]any, key string) string {
+	s, _ := rec[key].(string)
+	return s
 }
 
 func quotaLogRecords(t *testing.T, buf *bytes.Buffer) []map[string]any {

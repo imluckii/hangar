@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -357,6 +358,69 @@ func TestAllCandidatesCoolingWarnsOncePerMinute(t *testing.T) {
 	}
 }
 
+// coolingLines returns the all_candidates_cooling lines in buf.
+func coolingLines(buf *bytes.Buffer) []string {
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if strings.Contains(line, "msg="+allCoolingEvent+" ") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// A catalog read (/v1/models, the panel, the model sync) is refused like
+// any request when every account is cooling, but it is background traffic
+// with a last-good answer: its line is the same event at DEBUG marked
+// purpose=catalog, and it never spends the inference warning's cadence.
+func TestAllCandidatesCoolingCatalogReadIsDebug(t *testing.T) {
+	f := newFixture(t, nil)
+	now := f.fakeClock(cooldownEpoch)
+	logs := captureLogs(f)
+	for _, id := range []string{"a", "b", "c"} {
+		f.pool.Report(id, windowErr(cooldownEpoch.Add(time.Hour)))
+	}
+	var cooling *CoolingError
+
+	res, err := Do(f.pool, context.Background(), "", "", nil, exec)
+	if !errors.As(err, &cooling) || res.AttemptCount != 0 {
+		t.Fatalf("catalog read: res = %+v err = %v, want the cooling refusal", res, err)
+	}
+	lines := coolingLines(logs)
+	if len(lines) != 1 {
+		t.Fatalf("all-cooling lines = %d, want only the catalog read's:\n%s", len(lines), logs.String())
+	}
+	if !strings.Contains(lines[0], "level=DEBUG") || !strings.Contains(lines[0], "purpose=catalog") ||
+		!strings.Contains(lines[0], "account_id=a") || !strings.Contains(lines[0], "eligible_accounts=3") {
+		t.Fatalf("catalog line = %q, want one DEBUG purpose=catalog:\n%s", lines[0], logs.String())
+	}
+	if strings.Contains(logs.String(), "level=WARN msg="+allCoolingEvent) {
+		t.Fatalf("a catalog read warned:\n%s", logs.String())
+	}
+
+	// An inference refusal is the WARN of today, on its own cadence.
+	if _, err := Do(f.pool, context.Background(), "gpt-6.3-astra", "", nil, exec); !errors.As(err, &cooling) {
+		t.Fatalf("inference: err = %v, want the cooling refusal", err)
+	}
+	if got := strings.Count(logs.String(), "level=WARN msg="+allCoolingEvent); got != 1 {
+		t.Fatalf("inference WARN lines = %d, want 1:\n%s", got, logs.String())
+	}
+	// Repeats inside the minute log nothing more, on either purpose.
+	for i := 0; i < 3; i++ {
+		_, _ = Do(f.pool, context.Background(), "", "", nil, exec)
+		_, _ = Do(f.pool, context.Background(), "gpt-6.3-astra", "", nil, exec)
+	}
+	if got := len(coolingLines(logs)); got != 2 {
+		t.Fatalf("all-cooling lines after repeats = %d, want 2", got)
+	}
+	*now = now.Add(61 * time.Second)
+	_, _ = Do(f.pool, context.Background(), "", "", nil, exec)
+	_, _ = Do(f.pool, context.Background(), "gpt-6.3-astra", "", nil, exec)
+	if got := len(coolingLines(logs)); got != 4 {
+		t.Fatalf("all-cooling lines after a minute = %d, want 4", got)
+	}
+}
+
 func TestCoolingErrorReportsEarliestReset(t *testing.T) {
 	f := newFixture(t, nil)
 	f.fakeClock(cooldownEpoch)
@@ -542,6 +606,131 @@ func TestAuthCooldownReportsClassAndClearsWhenAuthFileRewritten(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "msg="+accountWarmEvent) || !strings.Contains(logs.String(), "outcome=cleared") {
 		t.Fatalf("expected cleared warm event in logs:\n%s", logs.String())
+	}
+}
+
+// authFixture is a pool with the documented five-minute cooldown.
+func authFixture(t *testing.T, mutate func(*config.Config, string)) (*fixture, *time.Time) {
+	t.Helper()
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Failover.Cooldown = config.Duration(5 * time.Minute)
+		if mutate != nil {
+			mutate(cfg, dir)
+		}
+	})
+	return f, f.fakeClock(cooldownEpoch)
+}
+
+// A credential that keeps failing climbs a ladder, 5m, 20m, 1h, 6h, so a
+// dead account is not re-executed and re-benched every five minutes for
+// days. Rewriting its auth file clears the bench and starts the ladder
+// over.
+func TestAuthCooldownEscalates(t *testing.T) {
+	f, now := authFixture(t, func(cfg *config.Config, dir string) { cfg.Accounts = cfg.Accounts[:1] })
+	ladder := []time.Duration{5 * time.Minute, 20 * time.Minute, time.Hour, 6 * time.Hour, 6 * time.Hour}
+	for i, want := range ladder {
+		f.pool.Report("a", statusErr(http.StatusUnauthorized))
+		b := benchOf(t, f, "a")
+		if !b.until.Equal(now.Add(want)) {
+			t.Fatalf("auth bench %d lasts until %v, want %v (the rung %v)", i+1, b.until, now.Add(want), want)
+		}
+		if got := stateOf(f, "a"); got.State != StateCooldown || got.CooldownClass != "auth" ||
+			!strings.Contains(got.Reason, "retry after "+roundWait(want)) {
+			t.Fatalf("auth bench %d status = %+v, want the rung in the reason", i+1, got)
+		}
+		// The bench runs out and the account is executed again: same dead
+		// credential, next rung.
+		*now = b.until.Add(time.Second)
+		f.pool.Statuses()
+	}
+	// Out-of-process `hangar login` rewrites the auth file: the live bench
+	// clears at once and the next failure is a first one again.
+	authFile := stateOf(f, "a").AuthFile
+	if err := provider.WriteAuthFile(authFile, []byte(`{"access_token":"fresh"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if pick, err := f.pool.Pick("m", "", nil); err != nil || pick.Account.ID != "a" {
+		t.Fatalf("pick after the auth file rewrite = %+v err = %v, want a", pick, err)
+	}
+	f.pool.Report("a", statusErr(http.StatusUnauthorized))
+	if got := benchOf(t, f, "a").until; !got.Equal(now.Add(5 * time.Minute)) {
+		t.Fatalf("first failure after the rewrite lasts until %v, want the configured cooldown %v", got, now.Add(5*time.Minute))
+	}
+}
+
+// The ladder follows consecutive failures only: an account that served a
+// request, or met a quota window (upstream accepted its credential),
+// starts over.
+func TestAuthEscalationFollowsConsecutiveFailures(t *testing.T) {
+	f, now := authFixture(t, nil)
+	dead := statusErr(http.StatusUnauthorized)
+	for _, want := range []time.Duration{5 * time.Minute, 20 * time.Minute} {
+		f.fake.setStickyErr("a", dead)
+		if _, err := Do(f.pool, context.Background(), "m", "", nil, exec); err != nil {
+			t.Fatal(err)
+		}
+		if got := benchOf(t, f, "a").until; !got.Equal(now.Add(want)) {
+			t.Fatalf("bench until %v, want %v", got, now.Add(want))
+		}
+		*now = now.Add(want + time.Second)
+	}
+	// The credential recovers and the account serves: the run is over.
+	f.fake.clearStickyErr("a")
+	f.pool.Statuses()
+	if _, err := Do(f.pool, context.Background(), "m", "", nil, exec); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(time.Second)
+	f.pool.Report("a", dead)
+	if got := benchOf(t, f, "a").until; !got.Equal(now.Add(5 * time.Minute)) {
+		t.Fatalf("first failure after a served request lasts until %v, want the configured cooldown", got)
+	}
+
+	// A quota window met along the way says the same thing: upstream took
+	// the credential, so the run is over.
+	*now = now.Add(6 * time.Minute)
+	f.pool.Report("a", dead)
+	if _, struck := struckAuth(f, "a"); !struck {
+		t.Fatal("an auth failure left no run to reset")
+	}
+	f.pool.Report("a", windowErr(now.Add(time.Hour)))
+	if _, struck := struckAuth(f, "a"); struck {
+		t.Fatal("a quota reply left the auth run standing")
+	}
+	f.pool.ClearCooldown("a")
+	f.pool.Report("a", dead)
+	if got := benchOf(t, f, "a").until; !got.Equal(now.Add(5 * time.Minute)) {
+		t.Fatalf("first failure after a quota reply lasts until %v, want the configured cooldown", got)
+	}
+}
+
+// struckAuth reports whether the account is inside a run of auth failures.
+func struckAuth(f *fixture, id string) (authStrike, bool) {
+	f.pool.mu.Lock()
+	defer f.pool.mu.Unlock()
+	s, ok := f.pool.authStrikes[id]
+	return s, ok
+}
+
+// A longer configured cooldown is kept in place of a shorter rung, and
+// the ladder never hands back a shorter bench than the one before it.
+func TestAuthEscalationNeverShortensTheConfiguredCooldown(t *testing.T) {
+	for _, tc := range []struct {
+		configured time.Duration
+		want       []time.Duration
+	}{
+		{5 * time.Minute, []time.Duration{5 * time.Minute, 20 * time.Minute, time.Hour, 6 * time.Hour, 6 * time.Hour}},
+		{30 * time.Minute, []time.Duration{30 * time.Minute, 30 * time.Minute, time.Hour, 6 * time.Hour, 6 * time.Hour}},
+		{45 * time.Minute, []time.Duration{45 * time.Minute, 45 * time.Minute, time.Hour, 6 * time.Hour, 6 * time.Hour}},
+		{2 * time.Hour, []time.Duration{2 * time.Hour, 2 * time.Hour, 2 * time.Hour, 6 * time.Hour, 6 * time.Hour}},
+	} {
+		var got []time.Duration
+		for strikes := 1; strikes <= 5; strikes++ {
+			got = append(got, authBenchWait(tc.configured, strikes))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("configured %v: ladder = %v, want %v", tc.configured, got, tc.want)
+		}
 	}
 }
 

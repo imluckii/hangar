@@ -205,6 +205,172 @@ func TestStatusErrorIsBoundedAndFixed(t *testing.T) {
 	}
 }
 
+// zaiBalanceBody is the exact reply that benched a whole z.ai account for
+// five minutes: the model had no balance or package, the account was fine.
+const zaiBalanceBody = `Insufficient balance or no resource package. Please recharge.`
+
+// cloudflare1010 is the HTML a Cloudflare user-agent ban answers with. It
+// is an edge block on the account's path, not a statement about its key.
+const cloudflare1010 = `<!DOCTYPE html><html><head><title>api.z.ai | 403 Forbidden</title></head>` +
+	`<body><h1>Error <span class="cf-error-code">1010</span></h1><p>Access denied</p></body></html>`
+
+func TestClassifyModelDenied(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want ErrorClass
+		hint QuotaClass // ParseQuotaHint's answer for the same error
+	}{
+		{"zai balance text, 429", &StatusError{Code: http.StatusTooManyRequests, Body: zaiBalanceBody}, ClassModelDenied, QuotaNone},
+		{"zai balance json, 429", &StatusError{Code: http.StatusTooManyRequests, Body: `{"error":{"code":"1211","message":"Insufficient balance or no resource package. Please recharge."}}`}, ClassModelDenied, QuotaNone},
+		{"no resource package, 429", &StatusError{Code: http.StatusTooManyRequests, Body: `{"error":{"message":"no resource package available for this model"}}`}, ClassModelDenied, QuotaNone},
+		{"model_not_found, 400", &StatusError{Code: http.StatusBadRequest, Body: `{"error":{"type":"invalid_request_error","code":"model_not_found","message":"The model 'x' does not exist"}}`}, ClassModelDenied, QuotaNone},
+		{"does not exist, 400", &StatusError{Code: http.StatusBadRequest, Body: `{"error":{"message":"model ` + "`mystery-9`" + ` does not exist","type":"invalid_request_error"}}`}, ClassModelDenied, QuotaNone},
+		{"codex catalog scope, 400", &StatusError{Code: http.StatusBadRequest, Body: `{"detail":"The 'gpt-nope' model is not supported when using Codex with a ChatGPT account.","error":{"type":"invalid_request_error","code":"model_not_found","message":"The 'gpt-nope' model is not supported when using Codex with a ChatGPT account."}}`}, ClassModelDenied, QuotaNone},
+		{"a spent window is still quota", &StatusError{Code: http.StatusTooManyRequests, Body: `{"error":{"type":"usage_limit_reached","resets_at":1760003600}}`}, ClassQuota, QuotaWindow},
+		{"zai 1308 is still quota", &StatusError{Code: http.StatusTooManyRequests, Body: `{"error":{"code":"1308","message":"Usage limit reached for glm-5.4"}}`}, ClassQuota, QuotaWindow},
+		{"unmarked 429 is still quota", &StatusError{Code: http.StatusTooManyRequests, Body: `{"error":{"message":"slow down"}}`}, ClassQuota, QuotaGeneric},
+		{"a long prompt is the caller's fault", &StatusError{Code: http.StatusBadRequest, Body: `{"error":{"message":"prompt has 1052896 tokens, but the model context is 524288","type":"invalid_request_error","code":"context_length_exceeded"}}`}, ClassClient, QuotaNone},
+		{"a request-scoped capability note is not a model denial", &StatusError{Code: http.StatusBadRequest, Body: `{"error":{"message":"tools are not supported when using streaming"}}`}, ClassClient, QuotaNone},
+		{"invalid_grant stays auth", &StatusError{Code: http.StatusBadRequest, Body: `{"error":{"error":"invalid_grant","error_description":"The refresh token is invalid"}}`}, ClassAuth, QuotaNone},
+	}
+	now := time.Unix(1_760_000_000, 0).UTC()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Classify(tc.err); got != tc.want {
+				t.Fatalf("Classify = %v, want %v", got, tc.want)
+			}
+			if got := ParseQuotaHint(tc.err, now).Class; got != tc.hint {
+				t.Fatalf("ParseQuotaHint class = %v, want %v", got, tc.hint)
+			}
+		})
+	}
+	// The plain-error path is untouched: a denial is not a credential failure.
+	if AuthFailure(&StatusError{Code: http.StatusTooManyRequests, Body: zaiBalanceBody}) {
+		t.Fatal("a model denial read as a credential failure")
+	}
+}
+
+func TestClassifyForbiddenByBodyShape(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want ErrorClass
+	}{
+		{"cloudflare 1010 html", cloudflare1010, ClassTransient},
+		{"bare 403 with no body", "", ClassTransient},
+		{"plain unauthorized", "Unauthorized", ClassAuth},
+		{"oauth unauthorized json", `{"error":"unauthorized","error_description":"Invalid access token"}`, ClassAuth},
+		{"anthropic authentication_error", `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`, ClassAuth},
+		{"openai invalid_api_key", `{"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}}`, ClassAuth},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &StatusError{Code: http.StatusForbidden, Body: tc.body}
+			if got := Classify(err); got != tc.want {
+				t.Fatalf("Classify(403) = %v, want %v", got, tc.want)
+			}
+			if got := AuthFailure(err); got != (tc.want == ClassAuth) {
+				t.Fatalf("AuthFailure = %v, want %v", got, tc.want == ClassAuth)
+			}
+		})
+	}
+	// A 401 is a credential failure whatever the body says; a 403 with a
+	// quota body is neither auth nor quota.
+	if got := Classify(&StatusError{Code: http.StatusUnauthorized}); got != ClassAuth {
+		t.Fatalf("bare 401 = %v, want auth", got)
+	}
+	if got := Classify(&StatusError{Code: http.StatusForbidden, Body: `{"error":{"type":"usage_limit_reached"}}`}); got != ClassTransient {
+		t.Fatalf("403 usage_limit body = %v, want transient", got)
+	}
+}
+
+func TestClassifyPaymentRequiredIsQuota(t *testing.T) {
+	err := &StatusError{Code: http.StatusPaymentRequired, Body: `{"error":{"code":"1113","message":"Balance is insufficient."}}`}
+	if got := Classify(err); got != ClassQuota {
+		t.Fatalf("Classify(402) = %v, want quota", got)
+	}
+	// A 402 carries no window: the pool benches the configured cooldown.
+	if hint := ParseQuotaHint(err, time.Now()); hint.Class != QuotaNone || !hint.RetryAt.IsZero() {
+		t.Fatalf("ParseQuotaHint(402) = %+v, want none", hint)
+	}
+	if got := ErrorCode(err); got != ErrorCodeUpstreamRejected {
+		t.Fatalf("ErrorCode(402) = %q", got)
+	}
+}
+
+// codexWeeklyLimitError is a weekly-capped account's 429: the spent
+// window's reset in seconds on the error object, and a millisecond copy
+// of every window under rate_limits. The primary window's copy names a
+// reset five days earlier than the one that ran out.
+func codexWeeklyLimitError(now time.Time) *StatusError {
+	orig := now.Add(5 * 24 * time.Hour)
+	other := now.Add(72*time.Hour).Unix()*1000 + 7
+	return &StatusError{
+		Code: http.StatusTooManyRequests,
+		Body: `{"error":{"type":"usage_limit_reached","plan_type":"plus","resets_at":` + strconv.FormatInt(orig.Unix(), 10) +
+			`,"rate_limits":{"primary_window":{"used_percent":12,"resets_at":` + strconv.FormatInt(other, 10) +
+			`},"secondary_window":{"used_percent":100,"resets_at":` + strconv.FormatInt(orig.Unix()*1000+250, 10) + `}}}}`,
+	}
+}
+
+// Map iteration order is random: run the same body many times and every
+// answer must be the exhausted window's own reset.
+func TestParseQuotaHintPrefersTheExhaustedWindowDeterministically(t *testing.T) {
+	now := resetNow
+	want := now.Add(5 * 24 * time.Hour)
+	se := codexWeeklyLimitError(now)
+	for i := 0; i < 200; i++ {
+		hint := ParseQuotaHint(se, now)
+		if hint.Class != QuotaWindow || !hint.RetryAt.Equal(want) {
+			t.Fatalf("run %d: hint = %+v, want the weekly reset %v every time", i, hint, want)
+		}
+	}
+
+	// A body with only a window copy still selects it: the walk answers
+	// whenever the error object named no reset of its own.
+	secondary := now.Add(3*time.Hour).Unix()*1000 + 250
+	only := &StatusError{Code: http.StatusTooManyRequests, Body: `{"error":{"type":"usage_limit_reached","rate_limits":{"secondary_window":{"used_percent":100,"resets_at":` +
+		strconv.FormatInt(secondary, 10) + `}}}}`}
+	if hint := ParseQuotaHint(only, now); !hint.RetryAt.Equal(now.Add(3*time.Hour + 250*time.Millisecond)) {
+		t.Fatalf("only-secondary body: RetryAt = %v, want the secondary reset", hint.RetryAt)
+	}
+
+	// The error object's value decides even when it is unusable: the
+	// window copies never replace it, or a just-rolled 5-hour window would
+	// bench an account until its weekly reset.
+	past := &StatusError{Code: http.StatusTooManyRequests, Body: `{"error":{"type":"usage_limit_reached","resets_at":"soon","rate_limits":{"secondary_window":{"resets_at":` +
+		strconv.FormatInt(secondary, 10) + `}}}}`}
+	if hint := ParseQuotaHint(past, now); !hint.RetryAt.IsZero() {
+		t.Fatalf("an unusable primary reset fell back to a window copy: %v", hint.RetryAt)
+	}
+	garbage := `{"error":{"type":"usage_limit_reached","resets_at":"soon","rate_limits":{"secondary_window":{"resets_at":"soon"}}}}`
+	if hint := ParseQuotaHint(&StatusError{Code: http.StatusTooManyRequests, Body: garbage}, now); !hint.RetryAt.IsZero() {
+		t.Fatalf("garbage resets produced %v", hint.RetryAt)
+	}
+}
+
+func TestAbsoluteResetReadsSecondsAndMilliseconds(t *testing.T) {
+	at := time.Unix(1_760_000_000, 0).UTC()
+	for _, tc := range []struct {
+		name string
+		v    any
+		want time.Time
+	}{
+		{"seconds", float64(1_760_000_000), at},
+		{"seconds string", "1760000000", at},
+		{"milliseconds", float64(1_760_000_000_250), at.Add(250 * time.Millisecond)},
+		{"milliseconds string", "1760000000250", at.Add(250 * time.Millisecond)},
+		{"rfc3339", at.Format(time.RFC3339), at},
+		{"a relative duration is not an instant", float64(4210), time.Time{}},
+		{"zero", float64(0), time.Time{}},
+	} {
+		if got := absoluteReset(tc.v); !got.Equal(tc.want) && !(got.IsZero() && tc.want.IsZero()) {
+			t.Errorf("%s: absoluteReset(%v) = %v, want %v", tc.name, tc.v, got, tc.want)
+		}
+	}
+}
+
 func TestAuthEventLogThrottlesPerAccount(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))

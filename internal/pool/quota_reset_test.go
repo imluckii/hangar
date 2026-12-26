@@ -72,26 +72,40 @@ func TestDoQuotaFailureKeepsTheFailingResetWhenSwitchedOff(t *testing.T) {
 }
 
 func TestDoQuotaFailureSaysNowWhenAnotherAccountIsFree(t *testing.T) {
-	// One attempt only, and b runs first: a is left free while b's reply
-	// is shaped.
-	f := newFixture(t, func(cfg *config.Config, dir string) {
-		twoAccounts(cfg, dir)
-		cfg.Routing.Failover.MaxAttempts = 1
-		for i := range cfg.Accounts {
-			if cfg.Accounts[i].ID == "a" {
-				cfg.Accounts[i].Label = "zzz"
-			}
-		}
-	})
+	// a fails transiently (nothing is benched), then b hits its window.
+	// Every candidate has run, so the request ends on b's 429, but the
+	// pool can serve again the moment a is retried: the client is told
+	// now, not b's reset three hours out.
+	f := newFixture(t, twoAccounts)
 	f.fakeClock(quotaResetEpoch)
+	f.fake.setErr("a", statusErr(http.StatusInternalServerError))
 	f.fake.setErr("b", windowErr(quotaResetEpoch.Add(3*time.Hour)))
 
 	_, err := Do(f.pool, context.Background(), "m", "", nil, exec)
 	if got, want := advertisedResetOf(t, err), quotaResetEpoch.Unix(); got != want {
 		t.Fatalf("advertised reset = %d, want now (%d): a is free", got, want)
 	}
-	if got := f.fake.callLog(); len(got) != 1 || got[0] != "b" {
-		t.Fatalf("executed %v, want only b", got)
+	if calls := f.fake.callLog(); len(calls) != 2 || calls[0] != "a" || calls[1] != "b" {
+		t.Fatalf("executed %v, want a then b", calls)
+	}
+	// A free sibling is tried rather than reported: a quota refusal
+	// never ends a request while a candidate is left.
+	g := newFixture(t, func(cfg *config.Config, dir string) {
+		twoAccounts(cfg, dir)
+		for i := range cfg.Accounts {
+			if cfg.Accounts[i].ID == "a" {
+				cfg.Accounts[i].Label = "zzz" // b runs first
+			}
+		}
+	})
+	g.fakeClock(quotaResetEpoch)
+	g.fake.setErr("b", windowErr(quotaResetEpoch.Add(3*time.Hour)))
+	res, err := Do(g.pool, context.Background(), "m", "", nil, exec)
+	if err != nil || res.Account.ID != "a" {
+		t.Fatalf("res = %+v err = %v, want a serving after b's 429", res, err)
+	}
+	if calls := g.fake.callLog(); len(calls) != 2 || calls[0] != "b" || calls[1] != "a" {
+		t.Fatalf("executed %v, want b then a", calls)
 	}
 }
 
