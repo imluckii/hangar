@@ -77,6 +77,11 @@ type t3Block struct {
 	// Deleting an entry there would un-hide the models.dev model, so a
 	// retired one is marked deprecated in place instead.
 	ModelsDevBacked bool `json:"models_dev_backed,omitempty"`
+	// CatalogPartial marks a listing that is one account's view among
+	// several (a custom provider keeps a catalog per credential, and an
+	// account may see fewer models than another). Absence from it proves
+	// nothing, so no entry is judged a stray on it.
+	CatalogPartial bool `json:"catalog_partial,omitempty"`
 }
 
 // t3InstancePreferences is what hangar owns in one t3 instance's
@@ -216,18 +221,6 @@ func jsoncString(raw []byte, v *jsoncValue) (s string, ok bool) {
 	return s, true
 }
 
-// t3PassthroughPrefixes turns block names into the slug prefixes the rule
-// compares.
-func t3PassthroughPrefixes(blocks []string) []string {
-	out := make([]string, 0, len(blocks))
-	for _, block := range blocks {
-		if block = strings.TrimSpace(block); block != "" {
-			out = append(out, strings.TrimSuffix(block, "/")+"/")
-		}
-	}
-	return out
-}
-
 // t3PassthroughBlocks turns slug prefixes back into block names.
 func t3PassthroughBlocks(prefixes []string) []string {
 	out := make([]string, 0, len(prefixes))
@@ -270,6 +263,10 @@ func (s *Server) t3ModelPreferences(cfg *config.Config, catalogs []providerListi
 	for _, catalog := range catalogs {
 		byCatalog[catalog.provider] = catalog
 	}
+	accounts := map[string]int{}
+	for _, a := range cfg.EnabledAccounts() {
+		accounts[a.Provider]++
+	}
 	visibility := modelVisibilityFromConfig(cfg)
 	blockFor := func(p, prefix string, modelsDevBacked bool) t3Block {
 		catalog, ok := byCatalog[p]
@@ -287,6 +284,7 @@ func (s *Server) t3ModelPreferences(cfg *config.Config, catalogs []providerListi
 			Catalog:            ids,
 			CatalogUnavailable: !ok || catalog.err != nil || catalog.stale || len(ids) == 0,
 			ModelsDevBacked:    modelsDevBacked,
+			CatalogPartial:     accounts[p] > 1 && isCustomProviderID(cfg, p),
 		}
 	}
 

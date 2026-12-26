@@ -209,10 +209,13 @@ def edit_opencode_models(original, want):
         # and so does a stray - a plain entry in neither the fresh catalog
         # nor the hidden list - unless the block is models.dev-backed, where
         # it is deprecated in place instead. No catalog in the payload (an
-        # older Hangar), or an empty one, judges nothing.
+        # older Hangar), an empty one, or one account's view among several
+        # (catalog_partial) judges nothing.
         remove = {mid for mid, entry in models.items() if mid in hidden and plain(entry)}
         strays = []
         catalog = block.get("catalog")
+        if block.get("catalog_partial"):
+            catalog = None
         if catalog:
             for mid, entry in sorted(models.items()):
                 if mid not in catalog and mid not in hidden and plain(entry):

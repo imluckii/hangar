@@ -96,9 +96,9 @@ type modelsState struct {
 	// so the panel offers no Show for them.
 	UnverifiedHidden []string `json:"unverified_hidden"`
 	// RelayStrays lists, per hangar-fronted block, the plain entries that
-	// are in neither the fresh catalog nor the hidden list (verified
-	// against a fresh listing only, so a block whose listing is not fresh
-	// is absent here).
+	// are in neither the fresh catalog nor the hidden list. Verified against
+	// a fresh, whole listing only: a block whose listing is stale or one
+	// account's view among several is absent here.
 	RelayStrays map[string][]string `json:"relay_strays"`
 	Pickers     opencodePickers     `json:"pickers"`
 	Sync        pickerSyncState     `json:"sync"`
@@ -314,12 +314,11 @@ func readOpencodeRelay(cfg *config.Config, managed []string) opencodeRelay {
 // (hangar fronts them), passthrough (explicitly configured, plus the blocks
 // the operator wired into the OpenCode config) and the rest, with the
 // number of slugs hidden under each from the t3 settings file.
-func (s *Server) opencodePickers(cfg *config.Config) opencodePickers {
+func (s *Server) opencodePickers(cfg *config.Config, want t3InstancePreferences) opencodePickers {
 	out := opencodePickers{UnmanagedHidden: map[string]int{}}
 	if cfg == nil {
 		return out
 	}
-	want := s.t3ModelPreferences(cfg, nil)["opencode"]
 	managed := make([]string, 0, len(want.Blocks))
 	for _, b := range want.Blocks {
 		managed = append(managed, strings.TrimSuffix(b.Prefix, "/"))
@@ -416,7 +415,7 @@ func (s *Server) modelsState(listings []providerListing) modelsState {
 		UnknownHidden:    []string{},
 		UnverifiedHidden: []string{},
 		RelayStrays:      map[string][]string{},
-		Pickers:          s.opencodePickers(cfg),
+		Pickers:          s.opencodePickers(cfg, want),
 		Sync:             s.pickerSyncState(cfg, synced),
 		ConfigRev:        config.Revision(cfg),
 	}
@@ -429,8 +428,8 @@ func (s *Server) modelsState(listings []providerListing) modelsState {
 		// The panel's context figure follows the same precedence as the
 		// listing (pin, custom pin, learned, native), even where the wire
 		// keeps a built-in provider's native bytes untouched.
-		details := detailsFromCatalog(s.catalogEntry(row), responsesChatPassthru(cfg, row.Provider))
-		if window := s.effectiveContextWindow(row.Provider, row.ID, nativeContextWindow(row.Raw)); window > 0 {
+		details := detailsFromCatalog(row.Raw, responsesChatPassthru(cfg, row.Provider))
+		if window := s.contextWindowFor(cfg, row.Provider, row.ID, nativeContextWindow(row.Raw)); window > 0 {
 			details.ContextWindow = window
 		}
 		kind := catalogKind(row.Raw)
@@ -488,7 +487,7 @@ func (s *Server) modelsState(listings []providerListing) modelsState {
 	for _, b := range freshWant.Blocks {
 		name := strings.TrimSuffix(b.Prefix, "/")
 		entries, present := relay.blocks[name]
-		if b.CatalogUnavailable || !relay.ok || !present {
+		if b.CatalogUnavailable || b.CatalogPartial || !relay.ok || !present {
 			continue
 		}
 		catalog := make(map[string]bool, len(b.Catalog))
@@ -710,17 +709,24 @@ func (s *Server) handleAdminModelsRelayStrays(w http.ResponseWriter, r *http.Req
 		return
 	}
 	in.Block = strings.TrimSpace(in.Block)
-	var owner string
+	var owners []string
 	for name := range s.providers {
 		if opencodeBlockFor(cfg, name) == in.Block {
-			owner = name
-			break
+			owners = append(owners, name)
 		}
 	}
-	if in.Block == "" || owner == "" {
+	slices.SortFunc(owners, func(a, b string) int {
+		if ra, rb := s.modelsRank(a), s.modelsRank(b); ra != rb {
+			return ra - rb
+		}
+		return strings.Compare(a, b)
+	})
+	if in.Block == "" || len(owners) == 0 {
 		writeError(w, http.StatusNotFound, "unknown relay block: "+in.Block, "invalid_request_error")
 		return
 	}
+	// The first provider in merge rank that fronts the block decides for it.
+	owner := owners[0]
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	listings := s.fetchModelCatalogs(ctx, cfg, nil, func(name string) bool { return name == owner })
@@ -736,6 +742,11 @@ func (s *Server) handleAdminModelsRelayStrays(w http.ResponseWriter, r *http.Req
 	case listing.stale:
 		writeError(w, http.StatusConflict,
 			fmt.Sprintf("%s listing is stale; its stray entries cannot be verified until it refreshes", owner), "conflict_error")
+		return
+	}
+	if block := s.t3ModelPreferences(cfg, listings)["opencode"]; len(block.Blocks) == 1 && block.Blocks[0].CatalogPartial {
+		writeError(w, http.StatusConflict,
+			fmt.Sprintf("%s listing is one account's view among several; its stray entries cannot be verified", owner), "conflict_error")
 		return
 	}
 	// A read-only path grades the ids: whatever a normal sync would do to
@@ -859,15 +870,4 @@ func hiddenEntryMatches(entry, target string) bool {
 		}
 	}
 	return false
-}
-
-// hiddenEntryMatchesCatalog reports whether a stored hidden entry names a
-// catalog row, read with the shared selector grammar rather than string
-// splitting.
-func hiddenEntryMatchesCatalog(cfg *config.Config, entry string, rows []mergedModel) bool {
-	selector, err := cfg.ParseModelSelector(entry)
-	if err != nil {
-		return false
-	}
-	return selectorMatchesRows(selector, rows)
 }

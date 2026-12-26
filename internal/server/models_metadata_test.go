@@ -268,12 +268,18 @@ func newAdminHarness(t *testing.T, mutate func(*config.Config), names ...string)
 		provs[name] = scripts[name]
 	}
 	s := New(Options{Config: mgr, Pool: pool.New(mgr, provs, nil), Providers: provs, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	guard := auth.AdminAuth(mgr, s.sessions)
+	return s, adminMux(s), scripts
+}
+
+// adminMux mounts the model routes behind the gateway trust guard, the way
+// registerAdminRoutes mounts them.
+func adminMux(s *Server) *http.ServeMux {
+	guard := auth.AdminAuth(s.cfg, s.sessions)
 	mux := http.NewServeMux()
 	mux.Handle("GET /api/admin/models", guard(http.HandlerFunc(s.handleAdminModels)))
 	mux.Handle("PUT /api/admin/models/visibility", guard(http.HandlerFunc(s.handleAdminModelsVisibility)))
 	mux.Handle("DELETE /api/admin/models/relay-strays", guard(http.HandlerFunc(s.handleAdminModelsRelayStrays)))
-	return s, mux, scripts
+	return mux
 }
 
 // doAdmin issues an admin request with the gateway trust header.

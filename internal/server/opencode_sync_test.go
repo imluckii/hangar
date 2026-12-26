@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -851,5 +852,51 @@ func TestOpencodeSyncWarnsAboutUnfrontedCustomProviders(t *testing.T) {
 	s.syncOpencodeModels(t.Context(), "startup")
 	if logged := logs.String(); strings.Contains(logged, "relay block not fronted") {
 		t.Errorf("warned without a relay config:\n%s", logged)
+	}
+}
+
+// TestOpencodeSyncStraysNeedAWholeListing: a custom provider keeps a catalog
+// per credential, so with several accounts the listing is one account's
+// view. Absence from it proves nothing, and no entry is judged a stray on
+// it - by the sync, by the report or by the on-demand prune.
+func TestOpencodeSyncStraysNeedAWholeListing(t *testing.T) {
+	const original = `{"provider":{"acme-block":{"models":{"live":{"name":"Live"},"hand-placed":{"name":"Hand"}}}}}`
+	newEnv := func(t *testing.T, accounts int) (*Server, http.Handler, map[string]*catalogScript, string) {
+		t.Helper()
+		s, scripts, _, path := newRelayEnv(t, original, func(c *config.Config) {
+			c.CustomProviders = map[string]config.CustomProvider{"acme": {BaseURL: "https://acme.test/v1"}}
+			c.T3.OpencodeBlocks = map[string]string{"acme": "acme-block"}
+			for i := 1; i < accounts; i++ {
+				c.Accounts = append(c.Accounts, config.Account{ID: fmt.Sprintf("acme-%d", i), Provider: "acme", AuthFile: c.Accounts[0].AuthFile})
+			}
+		}, "acme")
+		scripts["acme"].set([]provider.Model{{ID: "live"}}, false, false)
+		return s, adminMux(s), scripts, path
+	}
+
+	s, h, _, path := newEnv(t, 2)
+	s.syncOpencodeModels(t.Context(), "test")
+	if raw, _ := os.ReadFile(path); string(raw) != original {
+		t.Fatalf("a stray was judged on one account's view:\n%s", raw)
+	}
+	blocks := requestT3OpencodeBlocks(t, s)
+	if len(blocks) != 1 || !strings.Contains(string(blocks[0]), `"catalog_partial":true`) {
+		t.Fatalf("payload = %s, want catalog_partial", blocks)
+	}
+	if reply := getAdminModels(t, h); len(reply.RelayStrays) != 0 {
+		t.Errorf("strays reported on a partial listing: %v", reply.RelayStrays)
+	}
+	if code, _ := doAdmin(t, h, gatewayTestSecret, http.MethodDelete, "/api/admin/models/relay-strays", `{"block":"acme-block","ids":["hand-placed"]}`); code != http.StatusConflict {
+		t.Errorf("prune on a partial listing = %d, want 409", code)
+	}
+
+	// With the provider's only account the listing is the whole catalog.
+	s, _, _, path = newEnv(t, 1)
+	s.syncOpencodeModels(t.Context(), "test")
+	if raw, _ := os.ReadFile(path); strings.Contains(string(raw), "hand-placed") {
+		t.Fatalf("the stray survived a whole listing:\n%s", raw)
+	}
+	if blocks := requestT3OpencodeBlocks(t, s); strings.Contains(string(blocks[0]), "catalog_partial") {
+		t.Fatalf("a single-account listing is marked partial: %s", blocks)
 	}
 }

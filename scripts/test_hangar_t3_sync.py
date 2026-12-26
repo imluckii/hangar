@@ -243,9 +243,11 @@ class StrayTests(unittest.TestCase):
         updated, changes, _ = sync.edit_opencode_models(self.CONFIG, want)
         self.assertIn('"hand-placed":{"name":"Hand"}', updated)
         self.assertEqual(changes, [])
-        # an empty catalog is no evidence either
-        updated, _, _ = sync.edit_opencode_models(self.CONFIG, {"blocks": [self.block(catalog=[])]})
-        self.assertIn('"hand-placed":{"name":"Hand"}', updated)
+        # an empty catalog, or one account's view among several, is no evidence either
+        for fields in ({"catalog": []}, {"catalog": ["live"], "catalog_partial": True}):
+            updated, changes, _ = sync.edit_opencode_models(self.CONFIG, {"blocks": [self.block(**fields)]})
+            self.assertIn('"hand-placed":{"name":"Hand"}', updated)
+            self.assertEqual(changes, [])
 
 
 class LimitTests(unittest.TestCase):

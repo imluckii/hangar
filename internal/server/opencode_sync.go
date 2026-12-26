@@ -340,7 +340,9 @@ func (s *Server) watchOpencodeCatalog(ctx context.Context) {
 				retry, retryC = s.scheduleOpencodeRetry(step)
 			}
 		case <-tick.C:
-			s.syncOpencodeModels(ctx, "catalog refresh")
+			if !s.syncOpencodeModels(ctx, "catalog refresh") {
+				stopRetry() // the cadence caught up; the edit's retries are spent
+			}
 		case <-retryC:
 			retry, retryC = nil, nil
 			step++
@@ -484,8 +486,8 @@ type opencodeBlockEdit struct {
 	cause string
 	// Lists of ids: rows added, hidden entries removed, stray entries
 	// removed as unknown to the catalog, strays marked deprecated, and
-	// existing entries that gained a context limit. strays lists every
-	// stray found, whatever the block's outcome for it.
+	// existing entries whose limit was written. strays lists every stray
+	// found, whatever the block's outcome for it.
 	added, removed, notInCatalog, deprecated, sized, strays []string
 }
 
@@ -629,7 +631,10 @@ func editOpencodeModels(raw []byte, blocks []t3Block) ([]byte, []opencodeBlockEd
 			remove[id] = true
 			res.removed = append(res.removed, id)
 		}
-		if models != nil {
+		// A listing that is one account's view among several cannot say a
+		// model is gone (another account may still serve it): no entry is
+		// judged a stray on it.
+		if models != nil && !want.CatalogPartial {
 			for _, m := range models.members {
 				if inCatalog[m.key] || hidden[m.key] || !plainRelayEntry(m.value) {
 					continue
