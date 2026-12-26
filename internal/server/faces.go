@@ -71,8 +71,26 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	probe := probeBody(body)
 	model, stream := probe.Model, probe.Stream
+
+	// "provider/id" names one provider's row and reaches it as the bare id,
+	// the same selector grammar and byte-preserving rewrite as the OpenAI
+	// faces.
+	asked, err := s.parseRequestModel(model)
+	if err != nil {
+		s.rejectRequest(r, usage.CodeInvalidRequest)
+		writeMessagesError(w, http.StatusNotFound, "not_found_error", notServedMessage(model))
+		return
+	}
+	forward := body
+	if asked.id != model {
+		if forward, err = rewriteModelField(body, asked.id); err != nil {
+			s.rejectRequest(r, usage.CodeInvalidRequest)
+			writeMessagesError(w, http.StatusInternalServerError, "api_error", "failed to rewrite the request model")
+			return
+		}
+	}
 	if t := telemetryFrom(r.Context()); t != nil {
-		t.prepare(model, stream, auth.KeyName(r))
+		t.prepare(asked.id, stream, auth.KeyName(r))
 	}
 	if !stream {
 		ctx, cancel := context.WithTimeout(r.Context(), nonStreamDeadline)
@@ -82,30 +100,29 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 
 	req := &provider.Request{
 		Face:   provider.FaceMessages,
-		Model:  model,
+		Model:  asked.id,
 		Stream: stream,
-		Body:   body,
+		Body:   forward,
 		Header: r.Header,
 	}
 
 	sessionKey := messagesSessionKey(r, probe)
-	scope, scopeErr := s.messagesScope(r, model)
-	if scopeErr != "" {
-		s.rejectRequest(r, usage.CodeNoAccounts)
-		writeMessagesError(w, http.StatusServiceUnavailable, "overloaded_error", scopeErr)
+	scope, refusal := s.messagesScope(r, asked)
+	if refusal != nil {
+		s.rejectRequest(r, refusal.usage)
+		writeMessagesError(w, refusal.status, anthropicRefusalType(refusal.status), refusal.message)
 		return
 	}
 	// Same visibility rule as the OpenAI faces: hidden models never reach
 	// the pool (checked after scope resolution, before account pick).
-	var hidden bool
-	scope, hidden = s.visibleScope(model, scope)
+	scope, hidden := s.visibleScope(asked, scope)
 	if hidden {
 		s.rejectRequest(r, usage.CodeModelHidden)
 		writeMessagesError(w, http.StatusNotFound, anthropicErrorType(http.StatusNotFound),
 			fmt.Sprintf("model '%s' is hidden", model))
 		return
 	}
-	res, err := pool.Do(s.pool, r.Context(), model, sessionKey, scope,
+	res, err := pool.Do(s.pool, r.Context(), asked.id, sessionKey, scope,
 		func(ctx context.Context, prov provider.Provider, acct provider.Account) (*provider.Response, error) {
 			resp, err := prov.Execute(ctx, acct, req)
 			if err != nil {
@@ -118,7 +135,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		AccountID: res.Account.ID,
 		Provider:  res.ProviderName,
 		KeyName:   auth.KeyName(r),
-		Model:     model,
+		Model:     asked.id,
 		Face:      string(provider.FaceMessages),
 		Stream:    stream,
 		Status:    http.StatusOK,
@@ -174,32 +191,56 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 // messagesScope resolves which account ids may serve this anthropic
-// request: claude accounts are preferred (native execution, prompt caching
-// and thinking blocks survive verbatim); with none available the request
-// falls through to the pool's normal scope so other capable providers can
-// serve it through translation. Custom providers cannot serve Messages, so
-// they never enter the scope. The consumer key's account scope always
-// applies.
-func (s *Server) messagesScope(r *http.Request, model string) ([]string, string) {
+// request. A model a catalog claims goes to its owner in ownership
+// precedence, anthropic-native speakers first; otherwise a request nobody
+// can vouch for follows the shared verdict for unclaimed ids (hidden,
+// unserved, unverifiable), and only when a catalog could not answer does
+// it fall back as before: claude accounts (native execution, prompt
+// caching and thinking blocks survive verbatim), else every provider that
+// can serve the face through translation. Custom providers cannot serve
+// Messages, so they never enter the scope. The consumer key's account
+// scope always applies.
+func (s *Server) messagesScope(r *http.Request, asked requestModel) ([]string, *routingRefusal) {
 	keyScope := auth.KeyScope(r)
-	// Native Messages is also served by Grok and OpenCode. Choose an owner
-	// inside the key's scope before falling back to cross-dialect execution.
-	if model != "" {
-		listings := s.fetchProviderModels(r.Context(), keyScope)
-		for _, name := range completionPreference(provider.FaceMessages) {
-			for _, listing := range listings {
-				if listing.provider != name || listing.err != nil || !s.faceCapable(name, provider.FaceMessages) {
-					continue
-				}
-				for _, m := range listing.models {
-					if m.ID == model && !s.modelVisibility().rowHidden(name, model) {
-						return s.providerScope(name, keyScope, "no account available")
-					}
-				}
-			}
-		}
+	if asked.raw == "" {
+		return s.messagesFallback(keyScope)
 	}
+	if message := s.pausedScopeMessage(r); message != "" {
+		return nil, pausedRefusal(message)
+	}
+	if asked.provider != "" {
+		if !s.faceCapable(asked.provider, provider.FaceMessages) {
+			return nil, notServed(asked.raw, fmt.Sprintf("provider %q cannot serve this API face", asked.provider))
+		}
+		scope, message := s.providerScope(asked.provider, keyScope, "")
+		return scope, messagesScopeRefusal(message)
+	}
+	owner, evidence := s.chatOwner(r.Context(), provider.FaceMessages, asked.id, keyScope)
+	if owner == "" {
+		if refusal := refuseUnclaimed(asked, evidence, s.modelVisibility().bare[asked.id]); refusal != nil {
+			return nil, refusal
+		}
+		return s.messagesFallback(keyScope)
+	}
+	if !isBuiltinProvider(owner) {
+		return nil, notServed(asked.raw, fmt.Sprintf("provider %q cannot serve this API face", owner))
+	}
+	scope, message := s.providerScope(owner, keyScope, "no account available")
+	return scope, messagesScopeRefusal(message)
+}
 
+// messagesScopeRefusal shapes an empty-scope explanation for the
+// anthropic face: a 503, whatever the key's scope.
+func messagesScopeRefusal(message string) *routingRefusal {
+	if message == "" {
+		return nil
+	}
+	return &routingRefusal{status: http.StatusServiceUnavailable, usage: usage.CodeNoAccounts, message: message}
+}
+
+// messagesFallback is the scope for a messages request no catalog could
+// vouch for: claude accounts natively, else every face-capable account.
+func (s *Server) messagesFallback(keyScope []string) ([]string, *routingRefusal) {
 	cfg := s.cfg.Current()
 
 	var claudeIDs []string
@@ -209,10 +250,11 @@ func (s *Server) messagesScope(r *http.Request, model string) ([]string, string)
 		}
 	}
 	if len(claudeIDs) == 0 {
-		return s.capableScope(provider.FaceMessages, keyScope)
+		scope, message := s.capableScope(provider.FaceMessages, keyScope)
+		return scope, messagesScopeRefusal(message)
 	}
 	if len(keyScope) == 0 {
-		return claudeIDs, ""
+		return claudeIDs, nil
 	}
 	both := make([]string, 0, len(claudeIDs))
 	for _, id := range claudeIDs {
@@ -224,9 +266,9 @@ func (s *Server) messagesScope(r *http.Request, model string) ([]string, string)
 		}
 	}
 	if len(both) == 0 {
-		return nil, "no claude account is inside this API key's account scope"
+		return nil, messagesScopeRefusal("no claude account is inside this API key's account scope")
 	}
-	return both, ""
+	return both, nil
 }
 
 // capableScope returns every enabled registered account that may serve face,
@@ -286,6 +328,16 @@ func (s *Server) writeMessagesUpstreamError(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeMessagesError(w, http.StatusBadGateway, "api_error", err.Error())
+}
+
+// anthropicRefusalType is the error type for a request Hangar itself
+// refuses on this face: an unavailable scope reads as overloaded, as it
+// always has; everything else keeps the status mapping.
+func anthropicRefusalType(status int) string {
+	if status == http.StatusServiceUnavailable {
+		return "overloaded_error"
+	}
+	return anthropicErrorType(status)
 }
 
 // anthropicErrorType maps an HTTP status to the anthropic error type.
