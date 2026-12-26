@@ -2678,6 +2678,13 @@ func skipJSONValue(body []byte, pos int) (int, error) {
 	}
 	depth := 0
 	for pos < len(body) {
+		if depth > 0 {
+			// Whitespace between tokens inside a container is not a value.
+			pos = skipJSONSpace(body, pos)
+			if pos >= len(body) {
+				break
+			}
+		}
 		switch c := body[pos]; c {
 		case '"':
 			end, err := skipJSONString(body, pos)

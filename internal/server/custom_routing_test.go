@@ -1517,7 +1517,12 @@ func TestRewriteModelField(t *testing.T) {
 		{"padded value", `{"model":  "zai/glm-4.5"}`, `{"model":  "glm-4.5"` + `}`},
 		{"escaped braces in strings", `{"model":"zai/glm-4.5","s":"}\",: { [","n":-1.5e3}`, `{"model":"glm-4.5","s":"}\",: { [","n":-1.5e3}`},
 		{"duplicate keys", `{"model":"zai/glm-4.5","model":"zai/glm-4.5"}`, `{"model":"glm-4.5","model":"glm-4.5"` + `}`},
-		{"newline whitespace", "{\n\t\"model\" : \"zai/glm-4.5\"\n}", "{\n\t\"model\" : \"glm-4.5\"\n}"},
+		{"newline whitespace", "{\n	\"model\" : \"zai/glm-4.5\"\n}", "{\n	\"model\" : \"glm-4.5\"\n}"},
+		// Pretty-printed clients put spaces inside nested values too; the
+		// walker must step over them, not read them as a malformed scalar.
+		{"spaced nested array", `{"model": "zai/glm-4.5", "messages": [{"role": "user", "content": "hi, there"}, {"role": "assistant", "content": [{"type": "text", "text": "x"}]}], "n": 1}`,
+			`{"model": "glm-4.5", "messages": [{"role": "user", "content": "hi, there"}, {"role": "assistant", "content": [{"type": "text", "text": "x"}]}], "n": 1}`},
+		{"spaced nested object", "{\n  \"input\": \"hi\",\n  \"model\": \"zai/glm-4.5\",\n  \"metadata\": { \"a\": [ 1, 2 ], \"b\": { \"c\": null } }\n}", "{\n  \"input\": \"hi\",\n  \"model\": \"glm-4.5\",\n  \"metadata\": { \"a\": [ 1, 2 ], \"b\": { \"c\": null } }\n}"},
 	} {
 		got, err := rewriteModelField([]byte(tc.body), "glm-4.5")
 		if err != nil || string(got) != tc.want {
