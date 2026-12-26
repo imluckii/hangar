@@ -195,7 +195,9 @@ class SyncTests(unittest.TestCase):
         self.assertEqual((report['pruned'], report['changed']), ([], False))
         self.assertEqual(len(self.backups()), count)
 
-    def test_limit_inserted_from_catalog_and_comments_kept(self):
+    def test_limits_are_hangars_and_left_alone(self):
+        # Hangar's relay sync owns every entry's limit (catalog, pin or learned
+        # window); a second writer here would only be undone by its next run.
         catalog = {'opencode-go': {'models': {
             'keep-visible': {'name': 'Keep Visible', 'reasoning': False,
                              'limit': {'context': 1000000, 'output': 384000}},
@@ -203,13 +205,12 @@ class SyncTests(unittest.TestCase):
         }}}
         stdout, _ = self.sync(catalog=catalog, prune_hidden=True)
         models = relay(self.config.read_text())
-        self.assertEqual(models['keep-visible']['limit'], {'context': 1000000, 'output': 384000})
+        self.assertNotIn('limit', models['keep-visible'])
         self.assertNotIn('limit', models['shared-id'])
         self.assertIn('// comments must survive a sync untouched', self.config.read_text())
-        self.assertEqual(self.report(stdout)['models']['keep-visible']['limit'],
-                         {'context': 1000000, 'output': 384000})
+        self.assertNotIn('limit', self.report(stdout)['models']['keep-visible'])
 
-    def test_stale_limit_follows_the_catalog(self):
+    def test_stale_limit_is_left_to_hangar(self):
         catalog = {'opencode-go': {'models': {
             'keep-visible': {'name': 'Keep Visible', 'reasoning': False, 'limit': {'context': 262144}},
             'shared-id': {'name': 'Shared Id', 'reasoning': False},
@@ -217,9 +218,8 @@ class SyncTests(unittest.TestCase):
         self.config.write_text(FIXTURE.replace(
             '"keep-visible": {\n          "name": "Keep Visible",',
             '"keep-visible": {\n          "limit": { "context": 131072, "output": 32000 },\n          "name": "Keep Visible",'))
-        stdout, _ = self.sync(catalog=catalog, prune_hidden=True)
-        self.assertEqual(relay(self.config.read_text())['keep-visible']['limit'], {'context': 262144})
-        self.assertNotIn('output', relay(self.config.read_text())['keep-visible']['limit'])
+        self.sync(catalog=catalog, prune_hidden=True)
+        self.assertEqual(relay(self.config.read_text())['keep-visible']['limit'], {'context': 131072, 'output': 32000})
 
     def test_entry_without_catalog_limit_is_untouched(self):
         catalog = {'opencode-go': {'models': {
@@ -229,7 +229,7 @@ class SyncTests(unittest.TestCase):
         self.config.write_text(FIXTURE.replace(
             '"keep-visible": {\n          "name": "Keep Visible",',
             '"keep-visible": {\n          "limit": { "context": 131072 },\n          "name": "Keep Visible",'))
-        stdout, _ = self.sync(catalog=catalog, prune_hidden=True)
+        self.sync(catalog=catalog, prune_hidden=True)
         self.assertEqual(relay(self.config.read_text())['keep-visible']['limit'], {'context': 131072})
 
     def test_visible_model_absent_from_catalog_is_skipped(self):
@@ -242,7 +242,7 @@ class SyncTests(unittest.TestCase):
         self.assertIn('skipped', self.report(stdout)['models']['shared-id'])
         self.assertEqual(relay(self.config.read_text())['shared-id'], {'name': 'Shared Id', 'variants': {}})
 
-    def test_unreviewed_wire_family_keeps_variants_but_syncs_limit(self):
+    def test_unreviewed_wire_family_keeps_variants_and_limit(self):
         catalog = {'opencode-go': {'models': {
             'keep-visible': {'name': 'Keep Visible', 'reasoning': False},
             'shared-id': {'name': 'Shared Id', 'reasoning_options': [{'type': 'effort', 'values': ['low']}],
@@ -251,8 +251,7 @@ class SyncTests(unittest.TestCase):
         self.sync(prune_hidden=True)
         stdout, _ = self.sync(catalog=catalog, prune_hidden=True)
         entry = relay(self.config.read_text())['shared-id']
-        self.assertEqual(entry['variants'], {})  # as written, not guessed
-        self.assertEqual(entry['limit'], {'context': 1000000, 'output': 131072})
+        self.assertEqual(entry, {'name': 'Shared Id', 'variants': {}})  # as written, nothing guessed
         self.assertIn('variants left as written', self.report(stdout)['models']['shared-id']['source'])
 
     def test_conflicting_id_is_hidden_and_never_re_added(self):
@@ -262,7 +261,7 @@ class SyncTests(unittest.TestCase):
         stdout, stderr = self.sync(panel=panel, entries=entries)
         self.assertIn('muse-ember-1.0', stderr.splitlines()[0])  # reported, variants synced as before
         self.assertEqual(self.report(stdout)['hidden_present'], STALE)
-        stdout, _ = self.sync(panel=panel, entries=entries, prune_hidden=True, add_missing=True)
+        stdout, _ = self.sync(panel=panel, entries=entries, prune_hidden=True)
         self.assertEqual(self.report(stdout)['pruned'], STALE)
         self.assertEqual(self.config.read_text(), PRUNED)
 
@@ -277,7 +276,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.report(stdout)['pruned'], ['gone-rotated'])
         self.assertEqual(sorted(relay(self.config.read_text())), ['bare-id', 'keep-visible', 'shared-id', 'zen-only'])
 
-    def test_prune_with_variant_sync_and_add_missing(self):
+    def test_prune_with_variant_sync_and_missing_row_left_to_hangar(self):
         self.config.write_text('''{
   "provider": {
     "opencode-go-relay": {
@@ -298,15 +297,18 @@ class SyncTests(unittest.TestCase):
                 {'type': 'effort', 'values': ['low', 'high']}]},
             'deepseek-v4.1-flash': {'name': 'DeepSeek V4.1 Flash', 'reasoning': False, 'cost': {'input': 0.15}},
         }}}
-        stdout, _ = self.sync(panel=panel, catalog=catalog, entries=[], prune_hidden=True, add_missing=True)
+        stdout, _ = self.sync(panel=panel, catalog=catalog, entries=[], prune_hidden=True)
         text = self.config.read_text()
         self.assertNotIn('old-hidden', text)
         self.assertEqual(self.report(stdout)['pruned'], ['old-hidden'])
+        # A visible row missing from the block is hangar's to add; the
+        # script reports it and adds nothing.
         self.assertEqual(relay(text), {
             'muse-spark-1.2-contributor': {'name': 'Spark', 'variants': {
                 'low': {'reasoningEffort': 'low'}, 'high': {'reasoningEffort': 'high'}}},
-            'deepseek-v4.1-flash': {'name': 'DeepSeek V4.1 Flash', 'cost': {'input': 0.15}, 'variants': {}},
         })
+        self.assertIn("hangar's relay sync adds it",
+                      self.report(stdout)['models']['deepseek-v4.1-flash']['skipped'])
 
     def test_cli_hangar_config_qualified_and_bare_entries(self):
         hangar = self.dir/'config.yaml'
@@ -452,6 +454,10 @@ class HiddenSourceTests(unittest.TestCase):
                          {'zen-only', 'bare-id'})
         self.assertEqual(ocgo.hidden_ids({'models': [], 'unknown_hidden': ['opencode-go/rotated', 'bare']}, []),
                          {'rotated', 'bare'})
+        # entries hangar could not verify (stale or failed catalog) are hidden all the same
+        self.assertEqual(ocgo.hidden_ids({'models': [], 'unknown_hidden': [], 'unverified_hidden': ['opencode-go/rotated', 'bare']}, []),
+                         {'rotated', 'bare'})
+        self.assertEqual(ocgo.hidden_ids({'models': [], 'unverified_hidden': ['opencode-go/x']}, []), {'x'})
         # hangar marshals an empty unknown_hidden as null; that must read as "nothing", not crash
         live_shape = {'models': [{'provider': 'opencode-go', 'id': 'x', 'visible': False}], 'unknown_hidden': None}
         self.assertEqual(ocgo.hidden_ids(live_shape, []), {'x'})
