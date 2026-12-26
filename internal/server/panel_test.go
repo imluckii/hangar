@@ -1160,9 +1160,11 @@ func TestAdminReauthEndToEndCodexCacheRecovery(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	// 1. Dead token caches in codex.Client, fails 401, benches account class=auth.
-	if code := callChat(); code != http.StatusUnauthorized {
-		t.Fatalf("dead token status = %d, want 401", code)
+	// 1. Dead token caches in codex.Client; the pool benches the account
+	// class=auth and answers with its own cooling verdict instead of
+	// relaying the upstream 401 (one account, auth-only cooling: 503).
+	if code := callChat(); code != http.StatusServiceUnavailable {
+		t.Fatalf("dead token status = %d, want 503 (the pool's verdict, not the upstream 401)", code)
 	}
 	if st := p.Statuses(); len(st) != 1 || st[0].State != pool.StateCooldown || st[0].CooldownClass != "auth" {
 		t.Fatalf("status after 401 = %+v, want cooldown class=auth", st)
@@ -1199,8 +1201,8 @@ func TestAdminReauthEndToEndCodexCacheRecovery(t *testing.T) {
 	mu.Lock()
 	activeToken = "tok-fresh-2"
 	mu.Unlock()
-	if code := callChat(); code != http.StatusUnauthorized {
-		t.Fatalf("revoked token status = %d, want 401", code)
+	if code := callChat(); code != http.StatusServiceUnavailable {
+		t.Fatalf("revoked token status = %d, want 503 (the pool's verdict, not the upstream 401)", code)
 	}
 	if st := p.Statuses(); len(st) != 1 || st[0].State != pool.StateCooldown {
 		t.Fatalf("status after second 401 = %+v, want cooldown", st)

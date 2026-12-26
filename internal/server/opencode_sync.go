@@ -187,8 +187,8 @@ func withOpencodeContext(model opencodeModel, window int64) opencodeModel {
 // pickerSync is what the picker syncs remember between runs: the outcome of
 // the last relay-block attempt per block, the t3 mirror's last write and
 // the unmanaged hides it last logged. The worker writes it and the admin API
-// reads it. It is kept per Server (keyed by pointer), lives in memory only
-// and starts clean on every restart.
+// reads it. It lives on the Server, in memory only, and starts clean on
+// every restart.
 type pickerSync struct {
 	mu       sync.Mutex
 	blocks   map[string]blockSyncRecord
@@ -205,14 +205,9 @@ type blockSyncRecord struct {
 	lastWrite   time.Time
 }
 
-var pickerSyncs sync.Map // *Server -> *pickerSync
-
 func (s *Server) pickerSync() *pickerSync {
-	if v, ok := pickerSyncs.Load(s); ok {
-		return v.(*pickerSync)
-	}
-	v, _ := pickerSyncs.LoadOrStore(s, &pickerSync{})
-	return v.(*pickerSync)
+	s.pickerStateOnce.Do(func() { s.pickerState = &pickerSync{} })
+	return s.pickerState
 }
 
 // recordBlock stores one block's outcome; an attempt without a write keeps

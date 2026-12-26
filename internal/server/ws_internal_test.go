@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,11 +72,11 @@ func TestWSEventStatusCleanClose(t *testing.T) {
 // response.create frame is the only place model + requested effort exist.
 func TestWSCaptureModelAndEffort(t *testing.T) {
 	c := &wsCapture{}
-	if err := c.check([]byte(`{"type":"response.create","model":"gpt-5.5","reasoning":{"effort":"HIGH"}}`)); err != nil {
+	if _, err := c.check([]byte(`{"type":"response.create","model":"gpt-5.5","reasoning":{"effort":"HIGH"}}`)); err != nil {
 		t.Fatal(err)
 	}
 	// A later frame must not overwrite the first request's identity.
-	if err := c.check([]byte(`{"type":"response.create","model":"other","reasoning_effort":"low"}`)); err != nil {
+	if _, err := c.check([]byte(`{"type":"response.create","model":"other","reasoning_effort":"low"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if c.modelName() != "gpt-5.5" || c.effortValue() != "high" {
@@ -85,5 +86,43 @@ func TestWSCaptureModelAndEffort(t *testing.T) {
 	// model that would grow a phantom DB group.
 	if bare := (&wsCapture{}).modelName(); bare != "unknown" {
 		t.Fatalf("bare model = %q, want unknown", bare)
+	}
+}
+
+// TestWSCaptureQualifiedModel: the frame's model is read with the request
+// grammar. A qualified codex model is forwarded as its bare id and recorded
+// as such; another provider's model and a hidden row close the socket; a
+// model nothing serves is refused before it reaches codex.
+func TestWSCaptureQualifiedModel(t *testing.T) {
+	resolve := func(m string) (requestModel, error) {
+		if m == "nope/x" {
+			return requestModel{}, errors.New("no such provider")
+		}
+		if i := strings.IndexByte(m, '/'); i > 0 && i < len(m)-1 && !strings.HasPrefix(m, "zai-org/") {
+			return requestModel{raw: m, id: m[i+1:], provider: m[:i]}, nil
+		}
+		return requestModel{raw: m, id: m}, nil
+	}
+	c := &wsCapture{resolve: resolve, rowHidden: func(_, id string) bool { return id == "gpt-hidden" }}
+	out, err := c.check([]byte(`{"type":"response.create","model":"codex/gpt-5.5","input":"x/y"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != `{"type":"response.create","model":"gpt-5.5","input":"x/y"}` || c.modelName() != "gpt-5.5" {
+		t.Fatalf("qualified codex frame = %s model %q", out, c.modelName())
+	}
+	if _, err := (&wsCapture{resolve: resolve}).check([]byte(`{"type":"response.create","model":"zai/glm-5.4"}`)); err == nil || !strings.Contains(err.Error(), "serves codex") {
+		t.Fatalf("other provider's qualified model: %v", err)
+	}
+	if _, err := (&wsCapture{resolve: resolve, rowHidden: func(_, id string) bool { return id == "gpt-hidden" }}).check([]byte(`{"type":"response.create","model":"codex/gpt-hidden"}`)); err == nil || !strings.Contains(err.Error(), "hidden") {
+		t.Fatalf("hidden qualified row: %v", err)
+	}
+	if _, err := (&wsCapture{resolve: resolve}).check([]byte(`{"type":"response.create","model":"nope/x"}`)); err == nil || !strings.Contains(err.Error(), "not served") {
+		t.Fatalf("unserved model: %v", err)
+	}
+	// A tinygrad-style slashed id is not a provider qualifier and passes as is.
+	out, err = (&wsCapture{resolve: resolve}).check([]byte(`{"type":"response.create","model":"zai-org/GLM-5.3-Flash"}`))
+	if err != nil || string(out) != `{"type":"response.create","model":"zai-org/GLM-5.3-Flash"}` {
+		t.Fatalf("slashed bare id = %s, %v", out, err)
 	}
 }

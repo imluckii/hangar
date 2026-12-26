@@ -58,7 +58,10 @@ func TestAdminRoutingAccountOrder(t *testing.T) {
 		t.Errorf("default account_order = %v, want an empty list", rt.AccountOrder)
 	}
 	put := func(order []string) (int, string) {
+		// Every PUT carries the revision GET hands out now; one read before
+		// the first save would be stale after it.
 		body, err := json.Marshal(map[string]any{
+			"rev":              currentRoutingRev(t, base),
 			"strategy":         rt.Strategy,
 			"session_affinity": rt.SessionAffinity,
 			"affinity_ttl":     rt.AffinityTTL,

@@ -150,6 +150,10 @@ type Server struct {
 	t3Synced string
 	// The OpenCode worker serializes writes and coalesces catalog/reload events.
 	opencodeWake chan string
+	// pickerState is the relay-block and t3-mirror sync status the admin API
+	// reports (see opencode_sync.go); allocated on first use.
+	pickerStateOnce sync.Once
+	pickerState     *pickerSync
 
 	// listingRefresh holds the key scopes whose cached catalogs a
 	// background refresh is updating, one at a time per scope.

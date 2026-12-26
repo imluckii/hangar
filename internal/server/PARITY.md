@@ -149,6 +149,14 @@ References actually read during the audit:
 The live account response takes precedence over general API documentation;
 notably, the subscription Codex backend now accepts max_output_tokens.
 
+## Listing and routing resilience (2026-12-26)
+
+Deliberate, documented departures from verbatim relay, all additive:
+
+- A native `/models` read (codex dialect and single-provider scoped keys) that fails while a last-good catalog exists answers 200 from that catalog with `Warning: 199 hangar "model catalog stale; serving last good"`, `Cache-Control: no-store` and no entity tag. A cold failure (nothing to serve) is still relayed verbatim. Every fresh listing is persisted to `<data_dir>/catalogs/<provider>.json` and loaded at boot as stale, so a restart never starts without a catalog.
+- The request's `model` is read with the config selector grammar: `provider/id` routes to that provider and is forwarded as the bare id; an id that no fresh catalog claims answers 404 `model_not_served` locally instead of falling into the model-blind pool (a catalog that could not answer keeps the fallback). The websocket responses relay applies the same rule to `response.create` frames and closes 1008 for a non-codex qualifier (the handshake pins codex).
+- Chat ownership is one ordered list (`chatOwnershipPrecedence`): codex, claude, grok, zai, custom providers sorted by id, opencode-go. The listing merge, routing and scoped-key admission read the same order, so listing owner == executed provider for every colliding id.
+
 ## Verification
 
 All required checks passed on the completed change:

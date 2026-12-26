@@ -55,6 +55,7 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /api/admin/routing", wrap(s.handleAdminRoutingPut))
 	mux.Handle("GET /api/admin/models", wrap(s.handleAdminModels))
 	mux.Handle("PUT /api/admin/models/visibility", wrap(s.handleAdminModelsVisibility))
+	mux.Handle("DELETE /api/admin/models/relay-strays", wrap(s.handleAdminModelsRelayStrays))
 	mux.Handle("GET /api/admin/providers", wrap(s.handleAdminProviders))
 	mux.Handle("POST /api/admin/providers/custom", wrap(s.handleAdminCustomProviderCreate))
 	mux.Handle("GET /api/admin/keys", wrap(s.handleAdminKeysList))

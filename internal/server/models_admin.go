@@ -162,11 +162,10 @@ func catalogRows(listings []providerListing) []mergedModel {
 }
 
 // catalogFetchedAt reads when the shared catalog cache last stored a fresh
-// listing for the provider.
+// listing for the provider (a persisted snapshot keeps its read time across
+// a restart).
 func (s *Server) catalogFetchedAt(name string) time.Time {
-	s.modelsCache.mu.Lock()
-	defer s.modelsCache.mu.Unlock()
-	return s.modelsCache.byProv[name].fetched
+	return s.modelsCache.fetchedAt(name)
 }
 
 // catalogStates grades every provider that could list models: the ones in

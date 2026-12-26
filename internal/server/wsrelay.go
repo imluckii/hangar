@@ -169,7 +169,11 @@ func (s *Server) relayWebsocket(r *http.Request, client, up *websocket.Conn, pic
 	defer cancel()
 
 	done := make(chan wsResult, 2)
-	capture := &wsCapture{hidden: func(model string) bool { return s.modelVisibility().rowHidden("codex", model) }}
+	capture := &wsCapture{
+		hidden:    func(model string) bool { return s.modelVisibility().rowHidden("codex", model) },
+		resolve:   s.parseRequestModel,
+		rowHidden: func(provider, id string) bool { return s.modelVisibility().rowHidden(provider, id) },
+	}
 	go func() { done <- pumpWebsocket(ctx, up, client, nil) }()           // upstream -> client
 	go func() { done <- pumpWebsocket(ctx, client, up, capture.check) }() // client -> upstream
 
@@ -286,7 +290,7 @@ func wsEventStatus(a, b wsResult) (int, error) {
 // connection ends. Control frames (ping/pong) are answered by the library
 // because a read is always active; the idle timeout keeps a dead
 // connection from parking forever. Any frame resets the clock.
-func pumpWebsocket(ctx context.Context, src, dst *websocket.Conn, check func([]byte) error) wsResult {
+func pumpWebsocket(ctx context.Context, src, dst *websocket.Conn, check func([]byte) ([]byte, error)) wsResult {
 	messages := 0
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, wsIdleTimeout)
@@ -298,9 +302,11 @@ func pumpWebsocket(ctx context.Context, src, dst *websocket.Conn, check func([]b
 			return res
 		}
 		if check != nil {
-			if err := check(data); err != nil {
+			checked, err := check(data)
+			if err != nil {
 				return wsResult{closeCode: websocket.StatusPolicyViolation, reason: err.Error(), err: err, messages: messages}
 			}
+			data = checked
 		}
 		writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		err = dst.Write(writeCtx, typ, data)
@@ -327,9 +333,20 @@ type wsCapture struct {
 	// hidden reports whether codex's row for the model is hidden; nil
 	// disables the check (unit tests).
 	hidden func(model string) bool
+	// resolve reads a frame's model the way the HTTP faces do (nil in unit
+	// tests): a qualified "provider/id" is gated on that provider's row and,
+	// for codex, rewritten to the bare id before the frame is forwarded.
+	resolve func(model string) (requestModel, error)
+	// rowHidden reports one provider-qualified row's visibility.
+	rowHidden func(provider, id string) bool
 }
 
-func (c *wsCapture) check(data []byte) error {
+// check reads the first client response.create frame and returns the bytes
+// to forward: unchanged, or with a qualified codex model rewritten to its
+// bare id. The websocket handshake carries no model, so the connection is
+// pinned to codex at connect; another provider's qualified model cannot run
+// here and closes with 1008 instead of reaching the wrong upstream.
+func (c *wsCapture) check(data []byte) ([]byte, error) {
 	var frame struct {
 		Type      string `json:"type"`
 		Model     string `json:"model"`
@@ -339,20 +356,39 @@ func (c *wsCapture) check(data []byte) error {
 		} `json:"reasoning"`
 	}
 	if json.Unmarshal(data, &frame) != nil || frame.Type != "response.create" {
-		return nil
+		return data, nil
+	}
+	model := frame.Model
+	if model != "" && c.resolve != nil {
+		asked, err := c.resolve(model)
+		if err != nil {
+			return nil, fmt.Errorf("model '%s' is not served by any configured provider", model)
+		}
+		if asked.provider != "" && asked.provider != "codex" {
+			return nil, fmt.Errorf("model '%s' runs on %s; this websocket serves codex", model, asked.provider)
+		}
+		if asked.id != "" && c.rowHidden != nil && c.rowHidden("codex", asked.id) {
+			return nil, fmt.Errorf("model is hidden; choose a visible model")
+		}
+		if asked.provider == "codex" && asked.id != "" && asked.id != model {
+			if data, err = rewriteModelField(data, asked.id); err != nil {
+				return nil, err
+			}
+			model = asked.id
+		}
 	}
 	if c.model == "" {
-		c.model = frame.Model
+		c.model = model
 		effort := frame.Effort
 		if effort == "" && frame.Reasoning != nil {
 			effort = frame.Reasoning.Effort
 		}
 		c.effort = normalizeEffort(effort)
 	}
-	if frame.Model != "" && c.rowHiddenModel(frame.Model) {
-		return fmt.Errorf("model is hidden; choose a visible model")
+	if model != "" && c.rowHiddenModel(model) {
+		return nil, fmt.Errorf("model is hidden; choose a visible model")
 	}
-	return nil
+	return data, nil
 }
 
 // rowHiddenModel is bound to the server via wsCaptureFor; see checkWSModel
