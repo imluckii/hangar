@@ -138,9 +138,13 @@ type T3 struct {
 	// disables syncing the static model maps under Hangar's provider blocks.
 	OpencodeConfig string `yaml:"opencode_config,omitempty"`
 	// OpencodeBlocks maps a hangar provider to the opencode provider block
-	// (slug prefix) t3's opencode instance lists it under. Merged over the
-	// built-in defaults: zai -> zai-coding-plan, opencode-go ->
-	// opencode-go-relay, every other provider -> its own name.
+	// (slug prefix) t3's opencode instance lists it under. Only an explicit
+	// mapping fronts a block: this map first, then the built-in defaults
+	// (zai -> zai-coding-plan, opencode-go -> opencode-go-relay), plus the
+	// legacy tinygrad identity while no custom_providers.tinygrad entry
+	// exists. No other provider is fronted under its own name: the sync
+	// edits a block's static model map, and an unmapped id may belong to an
+	// unrelated provider in the operator's OpenCode config.
 	OpencodeBlocks map[string]string `yaml:"opencode_blocks,omitempty"`
 	// OpencodeModelsDevBlocks names OpenCode blocks that inherit model
 	// variants from models.dev. Nil selects zai-coding-plan at sync time;
