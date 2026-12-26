@@ -4,7 +4,7 @@
 //
 // Failover rules (PLAN): transient errors (408/5xx/empty stream) fail over
 // to the next account for that request only and the session binding
-// survives; quota/auth errors (429/401/invalid_grant) rebind the session
+// survives; quota/auth errors (429/401/402/invalid_grant) rebind the session
 // and put the account in cooldown for the configured window.
 package pool
 
@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -87,10 +89,23 @@ type Pool struct {
 	affinity map[string]affinityBinding
 	seq      uint64    // bench generation, so a hold clears only its own bench
 	lastCool time.Time // last all_candidates_cooling warning (once per minute)
+	// lastCoolCatalog gates the catalog-read form of that line on its own,
+	// so background reads never silence an inference refusal.
+	lastCoolCatalog time.Time
 
-	// clock and sleep are swapped by tests; production uses the real ones.
-	clock func() time.Time
-	sleep func(context.Context, time.Duration) bool
+	// modelSkips are the live per-(account, model) denials (see
+	// modelDeniedSkip); snapshot is the config they belong to. authStrikes
+	// count each account's consecutive auth benches for the escalation
+	// ladder and outlive the benches themselves.
+	modelSkips  map[modelSkipKey]time.Time
+	snapshot    *config.Config
+	authStrikes map[string]authStrike
+
+	// clock, sleep and jitter are swapped by tests; production uses the
+	// real ones.
+	clock  func() time.Time
+	sleep  func(context.Context, time.Duration) bool
+	jitter func() time.Duration
 }
 
 // bench is one account sitting out after a quota/auth error.
@@ -102,6 +117,21 @@ type bench struct {
 	token    uint64      // 0 for real benches, hold token for coordination benches
 	authFile string      // resolved auth file path when class == ClassAuth
 	authInfo os.FileInfo // file stat captured when an auth bench started
+}
+
+// modelSkipKey names one account's refusal of one model.
+type modelSkipKey struct {
+	accountID string
+	model     string
+}
+
+// authStrike is one account's run of consecutive auth benches. The file
+// identity is the one its auth file had when the run began: a changed
+// file starts the run over.
+type authStrike struct {
+	count    int
+	authFile string
+	authInfo os.FileInfo
 }
 
 type affinityBinding struct {
@@ -118,6 +148,20 @@ var (
 	defaultHoldWait    = 30 * time.Second
 	maxHoldWait        = 10 * time.Minute
 	holdBackoff        = 500 * time.Millisecond
+	// holdJitterMax spreads the wake-ups held on one reset so a room of
+	// waiters does not land on the account in the same millisecond and
+	// trip its request cap again.
+	holdJitterMax = 2 * time.Second
+	// modelDeniedSkip is how long an account that refused one model is
+	// passed over for that model: long enough to spare the siblings a
+	// wasted call on a burst, short enough that a topped-up balance or a
+	// rotated catalog is picked up at once.
+	modelDeniedSkip = time.Minute
+	// authEscalation lengthens the bench of an account whose credentials
+	// keep failing: the second consecutive auth bench, the third, and
+	// every one after. The first bench is the configured cooldown, and a
+	// longer configured cooldown is never shortened to a rung.
+	authEscalation = []time.Duration{20 * time.Minute, time.Hour, 6 * time.Hour}
 )
 
 // New builds a pool over the config manager's current snapshot. The pool
@@ -127,11 +171,14 @@ func New(mgr *config.Manager, providers map[string]provider.Provider, logger *sl
 		logger = slog.Default()
 	}
 	return &Pool{
-		mgr:       mgr,
-		providers: providers,
-		logger:    logger,
-		cooldown:  make(map[string]bench),
-		affinity:  make(map[string]affinityBinding),
+		mgr:         mgr,
+		providers:   providers,
+		logger:      logger,
+		cooldown:    make(map[string]bench),
+		affinity:    make(map[string]affinityBinding),
+		modelSkips:  make(map[modelSkipKey]time.Time),
+		authStrikes: make(map[string]authStrike),
+		jitter:      func() time.Duration { return rand.N(holdJitterMax) },
 	}
 }
 
@@ -270,11 +317,12 @@ func accountOrder(a provider.Account) string {
 //
 // A cooling account is never selected: when every eligible account is
 // cooling, Pick returns a *CoolingError instead of guessing the soonest
-// reset and burning the window again.
+// reset and burning the window again. Pick never waits out a cooldown;
+// that hold belongs to Do, which owns the request's attempt budget.
 func (p *Pool) Pick(model, sessionKey string, allowedIDs []string) (Pick, error) {
 	cfg := p.mgr.Current()
 	reg := p.registry(cfg)
-	pick, err := p.pickFrom(cfg, reg, sessionKey, allowedIDs, nil)
+	pick, _, err := p.pickFromContext(context.Background(), cfg, reg, model, sessionKey, allowedIDs, nil, selectionHold{})
 	if err != nil {
 		return Pick{}, err
 	}
@@ -284,15 +332,49 @@ func (p *Pool) Pick(model, sessionKey string, allowedIDs []string) (Pick, error)
 	return pick, nil
 }
 
-// pickFrom routes without a request context (see pickFromContext).
+// pickFrom routes without a request context or a model (see
+// pickFromContext).
 func (p *Pool) pickFrom(cfg *config.Config, reg *registry, sessionKey string, allowedIDs []string, exclude map[string]bool) (Pick, error) {
-	return p.pickFromContext(context.Background(), cfg, reg, sessionKey, allowedIDs, exclude)
+	pick, _, err := p.pickFromContext(context.Background(), cfg, reg, "", sessionKey, allowedIDs, exclude, selectionHold{})
+	return pick, err
+}
+
+// selectionHold is what one selection may spend on waiting out a cooldown
+// instead of refusing (routing.failover.hold_throttle). A zero maxWait
+// means this selection never waits.
+type selectionHold struct {
+	maxWait time.Duration
+}
+
+// selectionHoldFor is the hold a Do selection may use: none for a catalog
+// read (model == "") or once the request has no attempt left to spend.
+func selectionHoldFor(cfg *config.Config, model string, budget int) selectionHold {
+	hold := cfg.Routing.Failover.HoldThrottle
+	if !hold.Enabled || model == "" || budget < 1 {
+		return selectionHold{}
+	}
+	return selectionHold{maxWait: holdMaxWait(hold.MaxWait.D())}
+}
+
+// holdMaxWait is the hold budget the config allows: the documented default
+// when unset, capped at maxHoldWait. An unset budget is read here rather
+// than filled in, so the yaml stays a fixed point (0s round-trips).
+func holdMaxWait(configured time.Duration) time.Duration {
+	if configured <= 0 {
+		configured = defaultHoldWait
+	}
+	return min(configured, maxHoldWait)
 }
 
 // pickFromContext is the routing core: candidates in registry order,
-// affinity first, cooling skipped (both by affinity and by fill-first), then
-// strategy. With no healthy candidate it reports *CoolingError.
-func (p *Pool) pickFromContext(ctx context.Context, cfg *config.Config, reg *registry, sessionKey string, allowedIDs []string, exclude map[string]bool) (Pick, error) {
+// affinity first, cooling skipped (both by affinity and by fill-first),
+// accounts that lately refused this model passed over, then strategy. With
+// no healthy candidate it reports *CoolingError, or first waits out the
+// earliest reset when hold allows one.
+//
+// The second result reports that the selection waited, which Do charges
+// as one attempt.
+func (p *Pool) pickFromContext(ctx context.Context, cfg *config.Config, reg *registry, model, sessionKey string, allowedIDs []string, exclude map[string]bool, hold selectionHold) (Pick, bool, error) {
 	candidates := make([]provider.Account, 0, len(reg.entries))
 	for _, e := range reg.entries {
 		if !e.enabled {
@@ -310,7 +392,7 @@ func (p *Pool) pickFromContext(ctx context.Context, cfg *config.Config, reg *reg
 		candidates = append(candidates, e.account)
 	}
 	if len(candidates) == 0 {
-		return Pick{}, ErrNoAccounts
+		return Pick{}, false, ErrNoAccounts
 	}
 
 	p.clearRefreshedAuthCooldowns(ctx, cfg)
@@ -318,12 +400,15 @@ func (p *Pool) pickFromContext(ctx context.Context, cfg *config.Config, reg *reg
 	p.mu.Lock()
 	now := p.now()
 	warmed := p.gcLocked(now)
+	p.bindSnapshotLocked(cfg)
+	candidates = p.withoutDeniedLocked(candidates, model, now)
 
 	chosen := ""
 	var (
 		cooling      *CoolingError
 		coolingFrom  provider.Account // earliest-to-recover cooling account
 		coolingUntil time.Time
+		logCooling   bool
 	)
 	if cfg.Routing.SessionAffinity && sessionKey != "" {
 		// Session affinity pins a conversation to one account so per-thread
@@ -359,30 +444,97 @@ func (p *Pool) pickFromContext(ctx context.Context, cfg *config.Config, reg *reg
 		default:
 			// Everyone is cooling: refuse instead of executing on the
 			// soonest-to-expire account (another 429 would only extend it).
-			logAllCooling := p.lastCool.IsZero() || now.Sub(p.lastCool) >= time.Minute
-			if logAllCooling {
-				p.lastCool = now
-			}
+			logCooling = p.takeCoolLogGate(now, model == "")
 			coolingFrom, coolingUntil = p.earliestBenchLocked(candidates)
 			cooling = &CoolingError{RetryAt: coolingUntil, Quota: p.quotaCoolingLocked(candidates, now)}
-			if !logAllCooling {
-				coolingFrom = provider.Account{} // suppress only the duplicate log
-			}
 		}
 	}
 	p.mu.Unlock()
 
 	p.logWarm(ctx, cfg, warmed)
 	if cooling != nil {
-		if coolingFrom.ID != "" {
-			p.logAllCooling(ctx, cfg, coolingFrom, coolingUntil, now, len(candidates))
+		if hold.maxWait > 0 && cooling.Quota {
+			// A rate limit is opening inside the hold budget: wait for it
+			// and pick again rather than refuse. An auth bench is not a
+			// window opening, so auth-only cooling is never held.
+			switch wait := coolingUntil.Sub(now); {
+			case wait > hold.maxWait:
+				if logCooling {
+					p.logHoldSkipped(ctx, cfg, coolingFrom, wait, hold.maxWait)
+				}
+			case holdFitsDeadline(ctx, wait):
+				return p.holdSelection(ctx, cfg, reg, model, sessionKey, allowedIDs, exclude, wait, cooling)
+			}
 		}
-		return Pick{}, cooling
+		if logCooling {
+			p.logAllCooling(ctx, cfg, model, coolingFrom, coolingUntil, now, len(candidates))
+		}
+		return Pick{}, false, cooling
 	}
 	if chosen == "" {
-		return Pick{}, ErrNoAccounts
+		return Pick{}, false, ErrNoAccounts
 	}
-	return p.result(reg, chosen)
+	pick, err := p.result(reg, chosen)
+	return pick, false, err
+}
+
+// holdFitsDeadline reports whether the request can still finish a hold of
+// wait: a non-streaming request carries a deadline of its own, and a wait
+// it cannot complete is a refusal delayed until it times out, never a
+// hold. Context deadlines run on the real clock whatever the pool's says.
+func holdFitsDeadline(ctx context.Context, wait time.Duration) bool {
+	deadline, ok := ctx.Deadline()
+	return !ok || deadline.Sub(time.Now()) > wait+holdJitterMax
+}
+
+// holdSelection waits out the reset every candidate is cooling on, plus a
+// jitter, then picks again once. The wait is reported either way, so the
+// request is charged for it; a client that walked away gets its cancel
+// instead of a refusal it will never read.
+func (p *Pool) holdSelection(ctx context.Context, cfg *config.Config, reg *registry, model, sessionKey string, allowedIDs []string, exclude map[string]bool, wait time.Duration, cooling *CoolingError) (Pick, bool, error) {
+	if !p.wait(ctx, wait+p.jitter()) {
+		if err := ctx.Err(); err != nil {
+			return Pick{}, true, err // client walked away
+		}
+		return Pick{}, true, cooling
+	}
+	pick, _, err := p.pickFromContext(ctx, cfg, reg, model, sessionKey, allowedIDs, exclude, selectionHold{})
+	return pick, true, err
+}
+
+// withoutDeniedLocked passes over the candidates that refused model inside
+// the skip window, as long as another candidate remains: the skip steers,
+// it never refuses, so a pool with nowhere else to go still executes and
+// relays the real upstream error. p.mu is held.
+func (p *Pool) withoutDeniedLocked(candidates []provider.Account, model string, now time.Time) []provider.Account {
+	if model == "" || len(p.modelSkips) == 0 || len(candidates) < 2 {
+		return candidates
+	}
+	kept := make([]provider.Account, 0, len(candidates))
+	for _, a := range candidates {
+		if until, denied := p.modelSkips[modelSkipKey{a.ID, model}]; denied && now.Before(until) {
+			continue
+		}
+		kept = append(kept, a)
+	}
+	if len(kept) == 0 {
+		return candidates
+	}
+	return kept
+}
+
+// takeCoolLogGate reports whether an all-cooling refusal of this purpose
+// logs now: at most once a minute per pool and per purpose. p.mu is held.
+func (p *Pool) takeCoolLogGate(now time.Time, catalog bool) bool {
+	last := &p.lastCool
+	if catalog {
+		last = &p.lastCoolCatalog
+	}
+	if !last.IsZero() && now.Sub(*last) < time.Minute {
+		return false
+	}
+	*last = now
+	return true
 }
 
 // earliestBenchLocked picks the bench a refused request should wait for: the
@@ -491,9 +643,12 @@ func (p *Pool) logWarm(ctx context.Context, cfg *config.Config, warmed []warmRec
 	}
 }
 
-// logAllCooling emits the once-a-minute all_candidates_cooling warning for
-// the account that would recover first.
-func (p *Pool) logAllCooling(ctx context.Context, cfg *config.Config, acct provider.Account, until, now time.Time, eligible int) {
+// logAllCooling emits the once-a-minute all_candidates_cooling line for
+// the account that would recover first. An inference refusal (model set)
+// is a WARN: a client lost a request. A catalog read (model empty:
+// /v1/models, the panel, the model sync) answers from its last-good copy,
+// so its refusal is the same line at DEBUG marked purpose=catalog.
+func (p *Pool) logAllCooling(ctx context.Context, cfg *config.Config, model string, acct provider.Account, until, now time.Time, eligible int) {
 	retryIn := until.Sub(now)
 	if retryIn < 0 {
 		retryIn = 0
@@ -506,7 +661,27 @@ func (p *Pool) logAllCooling(ctx context.Context, cfg *config.Config, acct provi
 	if id := RequestIDFromContext(ctx); id != "" {
 		attrs = append([]any{"request_id", id}, attrs...)
 	}
+	if model == "" {
+		p.logger.Debug(allCoolingEvent, append(attrs, "purpose", "catalog")...)
+		return
+	}
 	p.logger.Warn(allCoolingEvent, attrs...)
+}
+
+// logHoldSkipped emits hold_skipped for a refusal the hold could not take:
+// the advertised reset is longer than the configured max_wait. It rides
+// the all-cooling cadence (once a minute), and names the operator's fix,
+// a longer routing.failover.hold_throttle.max_wait.
+func (p *Pool) logHoldSkipped(ctx context.Context, cfg *config.Config, acct provider.Account, retryIn, maxWait time.Duration) {
+	attrs := []any{"account_id", acct.ID}
+	if name := providerNameFor(cfg, acct.ID); name != "" {
+		attrs = append(attrs, "provider", name)
+	}
+	attrs = append(attrs, "retry_in_ms", retryIn.Milliseconds(), "max_wait_ms", maxWait.Milliseconds())
+	if id := RequestIDFromContext(ctx); id != "" {
+		attrs = append([]any{"request_id", id}, attrs...)
+	}
+	p.logger.Warn(holdSkippedEvent, attrs...)
 }
 
 // Event names owned by the pool (see the logging contract).
@@ -516,6 +691,7 @@ const (
 	accountCoolingEvent  = "account_cooling"
 	accountWarmEvent     = "account_warm"
 	allCoolingEvent      = "all_candidates_cooling"
+	holdSkippedEvent     = "hold_skipped"
 )
 
 // ---- failover execution ----
@@ -525,7 +701,7 @@ const (
 type Attempt struct {
 	AccountID string `json:"account_id"`
 	Provider  string `json:"provider"`
-	Class     string `json:"class"` // ok|transient|quota|auth|client|unknown|cancel
+	Class     string `json:"class"` // ok|transient|quota|auth|client|model_denied|unknown|cancel
 	Error     string `json:"error,omitempty"`
 }
 
@@ -550,14 +726,24 @@ type ExecFunc[T any] func(ctx context.Context, prov provider.Provider, acct prov
 // Do routes one request: pick an account, execute, and apply the failover
 // rules on error — transient errors (408/5xx/empty stream) retry on the
 // next account for this request only (the session binding survives);
-// quota/auth errors (429/401/invalid_grant) bench the account in cooldown
-// and rebind the session; client errors are the caller's fault and fail
-// fast. Executions — hold retries included — are bounded by
-// routing.failover.max_attempts and counted in Result.AttemptCount.
+// quota/auth errors (429/401/402/invalid_grant) bench the account in
+// cooldown and rebind the session; client errors are the caller's fault
+// and fail fast; a per-model denial moves the request to a sibling
+// without benching anyone.
+//
+// routing.failover.max_attempts bounds the request's retries — transient
+// attempts and holds, a selection-time hold included — never the
+// account-side refusals met on the way. A spent window or a dead
+// credential is candidate selection, not a retry of the request: the next
+// candidate runs, and the loop is bounded by the candidate count instead.
+// Every execution is counted in Result.AttemptCount.
 //
 // When every eligible account is cooling the request executes nothing and
-// returns *CoolingError; a native error from an earlier real attempt wins
-// over that local verdict.
+// returns *CoolingError, unless the hold can wait out the earliest reset.
+// A native error from an earlier real attempt wins over that local
+// verdict, with one exception: an auth failure describes a pool account's
+// credential, not the client's, so the pool answers with its own cooling
+// state instead of relaying the upstream 401.
 func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedIDs []string, exec ExecFunc[T]) (Result[T], error) {
 	cfg := p.mgr.Current()
 	reg := p.registry(cfg)
@@ -582,18 +768,26 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 		lastAcct  provider.Account
 		lastProv  string
 		ran       int
+		spent     int // attempts charged against max_attempts
 		prevID    string
 		failClass string
 	)
 
 	// run performs one execution, logs upstream_attempt and records a
-	// failure. ran and attempts are captured, so hold retries and failover
-	// share one budget and one failure list.
-	run := func(prov provider.Provider, acct provider.Account) (T, error) {
+	// failure. ran counts every execution; spent counts only what
+	// max_attempts bounds — a transient failure and a held re-run — so
+	// hold retries and failover share one budget and one failure list.
+	run := func(prov provider.Provider, acct provider.Account, held bool) (T, error) {
 		started := p.now()
 		v, err := exec(ctx, prov, acct)
 		ran++
 		class := attemptClass(cfg, err)
+		if held || (err != nil && classify(cfg, err) == provider.ClassTransient) {
+			spent++
+		}
+		if err == nil {
+			p.clearAuthStrikes(acct.ID)
+		}
 		p.logAttempt(ctx, ran, acct, prov.Name(), class, p.now().Sub(started), err)
 		if err != nil {
 			attempts = append(attempts, Attempt{
@@ -605,12 +799,18 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 		}
 		return v, err
 	}
+	heldRun := func(prov provider.Provider, acct provider.Account) (T, error) {
+		return run(prov, acct, true)
+	}
 	failure := func() Result[T] {
 		return Result[T]{Account: lastAcct, ProviderName: lastProv, Attempts: attempts, AttemptCount: ran}
 	}
 
-	for ran < maxAttempts {
-		pick, err := p.pickFromContext(ctx, cfg, reg, sessionKey, allowedIDs, tried)
+	for spent < maxAttempts {
+		pick, waited, err := p.pickFromContext(ctx, cfg, reg, model, sessionKey, allowedIDs, tried, selectionHoldFor(cfg, model, maxAttempts-spent))
+		if waited {
+			spent++ // a selection-time hold is one attempt
+		}
 		if err != nil {
 			if lastErr == nil {
 				lastErr = err
@@ -634,7 +834,7 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 			return failure(), err
 		}
 
-		v, err := run(pick.Provider, pick.Account)
+		v, err := run(pick.Provider, pick.Account, false)
 		prevID = pick.Account.ID
 		if err == nil {
 			p.bindSuccess(cfg, sessionKey, pick.Account.ID, hadBinding, rebound)
@@ -647,9 +847,9 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 
 		// Opt-in hold: a short request cap can clear on the same account.
 		// Each re-run spends the attempt budget and is an execution.
-		if hold := cfg.Routing.Failover.HoldThrottle; hold.Enabled && ran < maxAttempts {
+		if hold := cfg.Routing.Failover.HoldThrottle; hold.Enabled && spent < maxAttempts {
 			if hint := provider.ParseQuotaHint(err, p.now()); hint.Class == provider.QuotaThrottle {
-				v, err = p.holdThrottle(ctx, cfg, hold, pick.Provider, pick.Account, hint, maxAttempts-ran, run, err)
+				v, err = p.holdThrottle(ctx, cfg, hold, pick.Provider, pick.Account, hint, maxAttempts-spent, heldRun, err)
 				if err == nil {
 					p.bindSuccess(cfg, sessionKey, pick.Account.ID, hadBinding, rebound)
 					res := failure()
@@ -663,11 +863,17 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 
 		switch class := classify(cfg, err); class {
 		case provider.ClassTransient:
-			// fail over for this request only; binding untouched
+			// fail over for this request only; binding untouched. The
+			// loop condition stops the request once the budget is spent.
 		case provider.ClassQuota, provider.ClassAuth:
 			p.benchAccount(ctx, cfg, pick.Account.ID, class, err)
 			p.clearBinding(sessionKey)
 			hadBinding, rebound = false, true
+		case provider.ClassModelDenied:
+			// Not this account's model: the rest of this request, and the
+			// next minute, go to its siblings. Nobody is benched and the
+			// session binding stands for the models it does serve.
+			p.denyModel(cfg, pick.Account.ID, model, tried)
 		default:
 			// caller's fault (or opaque): no failover
 			return failure(), err
@@ -677,7 +883,71 @@ func Do[T any](p *Pool, ctx context.Context, model, sessionKey string, allowedID
 	if lastErr == nil {
 		lastErr = ErrNoAccounts
 	}
-	return failure(), p.quotaResetError(cfg, reg, allowedIDs, lastErr)
+	return failure(), p.finalError(ctx, cfg, reg, model, allowedIDs, lastErr)
+}
+
+// finalError shapes the error a request ends on. A quota failure points at
+// the pool's earliest reset (see quotaResetError). An auth failure is not
+// the client's to read: its 401/403 describes a pool account's dead
+// credential while the client's own key is fine, so the pool answers with
+// its own state instead, the CoolingError a pick would give now (503, or
+// 429 when a sibling sits out a rate limit), with the earliest reset. When
+// the pool is not all cooling after all (an auth file changed under the
+// request), the upstream error stands.
+func (p *Pool) finalError(ctx context.Context, cfg *config.Config, reg *registry, model string, allowedIDs []string, err error) error {
+	if classify(cfg, err) == provider.ClassAuth {
+		_, _, verdict := p.pickFromContext(ctx, cfg, reg, model, "", allowedIDs, nil, selectionHold{})
+		var cooling *CoolingError
+		if errors.As(verdict, &cooling) {
+			return cooling
+		}
+	}
+	return p.quotaResetError(cfg, reg, allowedIDs, err)
+}
+
+// denyModel records that accountID refused model (no balance or package
+// for it, or not in its catalog) and keeps the rest of this request off
+// every account that refused it inside the skip window.
+func (p *Pool) denyModel(cfg *config.Config, accountID, model string, tried map[string]bool) {
+	if model == "" {
+		return
+	}
+	now := p.now()
+	p.mu.Lock()
+	p.bindSnapshotLocked(cfg)
+	if p.modelSkips == nil {
+		p.modelSkips = make(map[modelSkipKey]time.Time)
+	}
+	p.modelSkips[modelSkipKey{accountID, model}] = now.Add(modelDeniedSkip)
+	var denied []string
+	for key, until := range p.modelSkips {
+		if key.model == model && now.Before(until) {
+			denied = append(denied, key.accountID)
+		}
+	}
+	p.mu.Unlock()
+	for _, id := range denied {
+		tried[id] = true
+	}
+}
+
+// bindSnapshotLocked drops what was learned about accounts under another
+// config snapshot: the per-model skips (every admin edit and `hangar
+// login` lands as an atomic rename of config.yaml, which is how an
+// operator says an account changed, and a verdict about the old one is
+// stale) and the strike count of an account that is gone. An auth strike
+// run survives a reload: only its auth file ends it. p.mu is held.
+func (p *Pool) bindSnapshotLocked(cfg *config.Config) {
+	if p.snapshot == cfg {
+		return
+	}
+	p.snapshot = cfg
+	clear(p.modelSkips)
+	for id := range p.authStrikes {
+		if _, ok := cfg.AccountByID(id); !ok {
+			delete(p.authStrikes, id)
+		}
+	}
 }
 
 // quotaResetError points a quota failure at the earliest instant any account
@@ -793,7 +1063,8 @@ func (p *Pool) logFailover(ctx context.Context, from, to string, attempt int, cl
 // holdThrottle waits out a short request cap on the same account and
 // re-runs the request. It runs only when the advertised reset fits the
 // remaining hold budget; each re-run spends the request's attempt budget
-// (budget = attempts still allowed) and logs upstream_attempt.
+// (budget = attempts still allowed) and logs upstream_attempt. The
+// execution that met the 429 was not a retry and spends nothing.
 //
 // While holding, the account is benched until the advertised reset so
 // concurrent requests route elsewhere instead of piling onto the throttled
@@ -811,13 +1082,7 @@ func (p *Pool) holdThrottle[T any](
 	err error,
 ) (T, error) {
 	var zero T
-	maxWait := hold.MaxWait.D()
-	if maxWait <= 0 {
-		// An unset budget keeps the documented default; the yaml stays a
-		// fixed point because 0s round-trips instead of being filled.
-		maxWait = defaultHoldWait
-	}
-	maxWait = min(maxWait, maxHoldWait)
+	maxWait := holdMaxWait(hold.MaxWait.D())
 	deadline := p.now().Add(maxWait)
 	token := p.startHoldBench(ctx, cfg, acct.ID, hint)
 
@@ -929,12 +1194,20 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// HTTP retry policy belongs to the routing snapshot. Quota/auth always
-// rebind; non-HTTP transient failures remain retryable even with [] statuses.
+// HTTP retry policy belongs to the routing snapshot. Quota, auth and
+// per-model refusals always rebind; non-HTTP transient failures remain
+// retryable even with [] statuses.
 func classify(cfg *config.Config, err error) provider.ErrorClass {
 	class := provider.Classify(err)
 	var status *provider.StatusError
-	if !errors.As(err, &status) || class == provider.ClassQuota || class == provider.ClassAuth {
+	if !errors.As(err, &status) || class == provider.ClassQuota ||
+		class == provider.ClassAuth || class == provider.ClassModelDenied {
+		return class
+	}
+	if class == provider.ClassTransient && status.Code == http.StatusForbidden {
+		// An HTML/Cloudflare 403 is an edge block on the account's path,
+		// never the caller's fault: it fails over whatever the status
+		// list says, and benches nothing.
 		return class
 	}
 	if slices.Contains(cfg.Routing.Failover.TransientStatuses, status.Code) {
@@ -964,11 +1237,18 @@ func (p *Pool) Report(accountID string, err error) {
 // the configured fallback cooldown otherwise. A zero configured cooldown
 // means the documented default, never one minute (F-14). An existing
 // longer bench is never shortened and keeps its class and reason.
+//
+// An auth bench escalates with the account's run of consecutive auth
+// failures (see authBenchWait): a dead credential re-qualifies every
+// cooldown today, so it was re-executed and re-benched every five minutes
+// for days.
 func (p *Pool) benchAccount(ctx context.Context, cfg *config.Config, accountID string, class provider.ErrorClass, err error) {
 	now := p.now()
 	until, reason := cooldownFor(cfg, class, err, now)
-	var authFile string
-	var authInfo os.FileInfo
+	var (
+		authFile string
+		authInfo os.FileInfo
+	)
 	if class == provider.ClassAuth && cfg != nil {
 		if acct, ok := cfg.AccountByID(accountID); ok && acct.AuthFile != "" {
 			authFile = resolveAuthFile(cfg.DataDir, acct.AuthFile)
@@ -978,6 +1258,17 @@ func (p *Pool) benchAccount(ctx context.Context, cfg *config.Config, accountID s
 		}
 	}
 	p.mu.Lock()
+	if cfg != nil {
+		p.bindSnapshotLocked(cfg)
+	}
+	if class == provider.ClassAuth {
+		wait := authBenchWait(configuredCooldown(cfg), p.nextAuthStrikeLocked(accountID, authFile, authInfo))
+		until, reason = now.Add(wait), authReason(err, wait)
+	} else {
+		// Upstream answered for the account, so it accepted the
+		// credential: earlier auth failures are history.
+		delete(p.authStrikes, accountID)
+	}
 	prior, exists := p.cooldown[accountID]
 	since := now
 	if exists {
@@ -997,6 +1288,61 @@ func (p *Pool) benchAccount(ctx context.Context, cfg *config.Config, accountID s
 	}
 	p.mu.Unlock()
 	p.logCooling(ctx, cfg, accountID, class, until.Sub(now), exists)
+}
+
+// nextAuthStrikeLocked counts one more auth failure on accountID and
+// returns the run it belongs to. The run started when the auth file last
+// changed: a file that is gone, was rewritten or cannot be stat'ed starts
+// the count over. p.mu is held.
+func (p *Pool) nextAuthStrikeLocked(accountID, authFile string, authInfo os.FileInfo) int {
+	if p.authStrikes == nil {
+		p.authStrikes = make(map[string]authStrike)
+	}
+	prior, ok := p.authStrikes[accountID]
+	if !ok || authInfo == nil || prior.authFile != authFile || authFileChanged(prior.authInfo, authInfo) {
+		p.authStrikes[accountID] = authStrike{count: 1, authFile: authFile, authInfo: authInfo}
+		return 1
+	}
+	prior.count++
+	p.authStrikes[accountID] = prior
+	return prior.count
+}
+
+// clearAuthStrikes ends an account's run of auth failures: it just served
+// a request, so its credential works.
+func (p *Pool) clearAuthStrikes(accountID string) {
+	p.mu.Lock()
+	delete(p.authStrikes, accountID)
+	p.mu.Unlock()
+}
+
+// authBenchWait is how long the nth consecutive auth failure sits out.
+// The first is the configured cooldown; from there the ladder climbs,
+// and a configured cooldown longer than a rung is kept instead.
+func authBenchWait(configured time.Duration, strikes int) time.Duration {
+	if strikes < 2 {
+		return configured
+	}
+	return max(configured, authEscalation[min(strikes, len(authEscalation)+1)-2])
+}
+
+// authReason is the operator-facing text of an auth bench: the status
+// class and how long the wait is, never an upstream body.
+func authReason(err error, wait time.Duration) string {
+	if code := provider.StatusCode(err); code != 0 {
+		return fmt.Sprintf("authentication failed (%d), retry after %s", code, roundWait(wait))
+	}
+	return "authentication failed, retry after " + roundWait(wait)
+}
+
+// authFileChanged reports whether the auth file at cur is not the one the
+// bench was entered with (another inode, length or modification time). A
+// bench that never saw the file reads as changed.
+func authFileChanged(prev, cur os.FileInfo) bool {
+	return prev == nil ||
+		!os.SameFile(prev, cur) ||
+		cur.Size() != prev.Size() ||
+		!cur.ModTime().Equal(prev.ModTime())
 }
 
 // clearRefreshedAuthCooldowns drops any live ClassAuth bench whose underlying
@@ -1029,11 +1375,7 @@ func (p *Pool) clearRefreshedAuthCooldowns(ctx context.Context, cfg *config.Conf
 		if err != nil {
 			continue
 		}
-		changed := pr.authInfo == nil ||
-			!os.SameFile(pr.authInfo, cur) ||
-			cur.Size() != pr.authInfo.Size() ||
-			!cur.ModTime().Equal(pr.authInfo.ModTime())
-		if changed {
+		if authFileChanged(pr.authInfo, cur) {
 			refreshed = append(refreshed, pr)
 		}
 	}
@@ -1050,6 +1392,9 @@ func (p *Pool) clearRefreshedAuthCooldowns(ctx context.Context, cfg *config.Conf
 			continue
 		}
 		delete(p.cooldown, pr.id)
+		// The credential changed: the next auth failure, if any, is a new
+		// run and starts the ladder again.
+		delete(p.authStrikes, pr.id)
 		warmed = append(warmed, warmRecord{
 			accountID: pr.id,
 			class:     b.class,
@@ -1061,10 +1406,9 @@ func (p *Pool) clearRefreshedAuthCooldowns(ctx context.Context, cfg *config.Conf
 	p.logWarm(ctx, cfg, warmed)
 }
 
-// cooldownFor computes the bench instant and its bounded operator reason.
-// The reason is admin-facing state, never a log field: it carries the
-// status class and how long the wait is, never an upstream body.
-func cooldownFor(cfg *config.Config, class provider.ErrorClass, err error, now time.Time) (time.Time, string) {
+// configuredCooldown is the fallback bench length: the configured one, or
+// the documented default when it is zero.
+func configuredCooldown(cfg *config.Config) time.Duration {
 	configured := cfg.Routing.Failover.Cooldown.D()
 	if configured <= 0 {
 		configured = defaultCooldown
@@ -1072,6 +1416,14 @@ func cooldownFor(cfg *config.Config, class provider.ErrorClass, err error, now t
 	if configured <= 0 {
 		configured = 5 * time.Minute
 	}
+	return configured
+}
+
+// cooldownFor computes the bench instant and its bounded operator reason.
+// The reason is admin-facing state, never a log field: it carries the
+// status class and how long the wait is, never an upstream body.
+func cooldownFor(cfg *config.Config, class provider.ErrorClass, err error, now time.Time) (time.Time, string) {
+	configured := configuredCooldown(cfg)
 	if class == provider.ClassQuota {
 		hint := provider.ParseQuotaHint(err, now)
 		if hint.Class == provider.QuotaWindow || hint.Class == provider.QuotaThrottle {
@@ -1079,12 +1431,12 @@ func cooldownFor(cfg *config.Config, class provider.ErrorClass, err error, now t
 				return hint.RetryAt, "rate limited (429), clears in " + roundWait(hint.RetryAt.Sub(now))
 			}
 		}
+		if provider.StatusCode(err) == http.StatusPaymentRequired {
+			return now.Add(configured), "payment required (402), retry after " + roundWait(configured)
+		}
 	}
 	if class == provider.ClassAuth {
-		if code := provider.StatusCode(err); code != 0 {
-			return now.Add(configured), fmt.Sprintf("authentication failed (%d), retry after %s", code, roundWait(configured))
-		}
-		return now.Add(configured), "authentication failed, retry after " + roundWait(configured)
+		return now.Add(configured), authReason(err, configured)
 	}
 	label := "rate limited (429)"
 	if class != provider.ClassQuota {
@@ -1238,13 +1590,18 @@ func (p *Pool) clearBinding(sessionKey string) {
 	p.mu.Unlock()
 }
 
-// gcLocked drops expired bindings and cooldowns; callers hold p.mu. Every
-// cooldown it expires is returned so the caller can log account_warm
-// exactly once; a second observation finds nothing to report.
+// gcLocked drops expired bindings, cooldowns and per-model skips; callers
+// hold p.mu. Every cooldown it expires is returned so the caller can log
+// account_warm exactly once; a second observation finds nothing to report.
 func (p *Pool) gcLocked(now time.Time) []warmRecord {
 	for key, b := range p.affinity {
 		if !now.Before(b.expires) {
 			delete(p.affinity, key)
+		}
+	}
+	for key, until := range p.modelSkips {
+		if !now.Before(until) {
+			delete(p.modelSkips, key)
 		}
 	}
 	var warmed []warmRecord
@@ -1293,6 +1650,7 @@ func (p *Pool) Statuses() []AccountStatus {
 	p.mu.Lock()
 	now := p.now()
 	warmed := p.gcLocked(now)
+	p.bindSnapshotLocked(cfg)
 	cooldown := make(map[string]bench, len(p.cooldown))
 	for id, b := range p.cooldown {
 		cooldown[id] = b

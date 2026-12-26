@@ -46,6 +46,12 @@ func (f *fakeProvider) setErr(id string, err error) {
 	f.mu.Unlock()
 }
 
+func (f *fakeProvider) clearStickyErr(id string) {
+	f.mu.Lock()
+	delete(f.sticky, id)
+	f.mu.Unlock()
+}
+
 func (f *fakeProvider) callLog() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -693,8 +699,9 @@ func TestDoHoldThrottleSpendsAttemptBudget(t *testing.T) {
 	if !errors.As(err, &se) || se.Code != http.StatusTooManyRequests {
 		t.Fatalf("err = %v, want the throttle", err)
 	}
-	// max_attempts=3: one execution plus two held retries.
-	if calls := f.fake.callLog(); len(calls) != 3 {
+	// max_attempts=3 bounds the retries: the execution that met the 429
+	// was not one, so it is one execution plus three held retries.
+	if calls := f.fake.callLog(); len(calls) != 4 {
 		t.Fatalf("calls = %v, want the attempt budget spent on a", calls)
 	}
 	f.pool.mu.Lock()
@@ -757,6 +764,595 @@ func TestDoThrottleRelaysWhenDisabled(t *testing.T) {
 	}
 	if calls := f.fake.callLog(); len(calls) != 2 || calls[0] != "a" {
 		t.Fatalf("calls = %v, want a single attempt on a then b", calls)
+	}
+}
+
+// ---- per-model refusals (audit H3) ----
+
+// modelDeniedErr is z.ai's answer to a model the account has no balance
+// or resource package for: a 429 about that model, not about the account.
+func modelDeniedErr() error {
+	return &provider.StatusError{
+		Code: http.StatusTooManyRequests,
+		Body: "Insufficient balance or no resource package. Please recharge.",
+	}
+}
+
+// stateOf reads one account's state as the admin API sees it.
+func stateOf(f *fixture, id string) AccountStatus {
+	for _, st := range f.pool.Statuses() {
+		if st.ID == id {
+			return st
+		}
+	}
+	return AccountStatus{}
+}
+
+// A single-account pool relays the refusal byte for byte, benches nothing,
+// and keeps serving the account's other models. The skip is per model:
+// the denied model itself is still executed when there is nobody else,
+// so the client keeps getting the upstream's real answer.
+func TestDoModelDeniedRelaysAsIsAndBenchesNothing(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) { cfg.Accounts = cfg.Accounts[:1] })
+	f.fake.setStickyErr("a", modelDeniedErr())
+
+	res, err := Do(f.pool, context.Background(), "glm-5.3-flashx-legal", "", nil, exec)
+	var se *provider.StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusTooManyRequests ||
+		se.Body != "Insufficient balance or no resource package. Please recharge." {
+		t.Fatalf("err = %v, want the upstream 429 exactly as sent", err)
+	}
+	if res.AttemptCount != 1 || len(res.Attempts) != 1 || res.Attempts[0].Class != "model_denied" {
+		t.Fatalf("res = %+v attempts = %+v, want one model_denied attempt", res, res.Attempts)
+	}
+	if st := stateOf(f, "a"); st.State != StateActive || st.Reason != "" {
+		t.Fatalf("account after a model denial = %+v, want active and unbenched", st)
+	}
+
+	// The denied model is not retried in a burst: one call per request,
+	// and each still answers with the upstream's own error.
+	before := len(f.fake.callLog())
+	if _, err := Do(f.pool, context.Background(), "glm-5.3-flashx-legal", "", nil, exec); err == nil {
+		t.Fatal("the denied model suddenly served")
+	}
+	if got := len(f.fake.callLog()) - before; got != 1 {
+		t.Fatalf("a request for the denied model executed %d times, want 1", got)
+	}
+
+	// A following request for another model executes on the same account.
+	f.fake.clearStickyErr("a")
+	res, err = Do(f.pool, context.Background(), "glm-5.3", "", nil, exec)
+	if err != nil || res.Account.ID != "a" || res.Value != "a" {
+		t.Fatalf("glm-5.3 after the denial: res = %+v err = %v, want a", res, err)
+	}
+	if calls := f.fake.callLog(); calls[len(calls)-1] != "a" {
+		t.Fatalf("glm-5.3 was routed elsewhere: %v", calls)
+	}
+}
+
+// With a sibling, the request that met the denial moves on to it, and the
+// next minute of requests for that model go there directly.
+func TestDoModelDeniedMovesTheModelToItsSiblings(t *testing.T) {
+	f := newFixture(t, nil)
+	now := f.fakeClock(time.Unix(1_700_000_000, 0))
+	f.fake.setStickyErr("a", modelDeniedErr())
+
+	res, err := Do(f.pool, context.Background(), "glm-5.3-flashx-legal", "s1", nil, exec)
+	if err != nil || res.Account.ID != "b" || res.Value != "b" {
+		t.Fatalf("res = %+v err = %v, want b after a's denial", res, err)
+	}
+	if calls := f.fake.callLog(); len(calls) != 2 || calls[0] != "a" || calls[1] != "b" {
+		t.Fatalf("calls = %v, want a then b", calls)
+	}
+	if st := stateOf(f, "a"); st.State != StateActive {
+		t.Fatalf("a = %+v, want active: a model denial is not a bench", st)
+	}
+
+	// Inside the skip window a is passed over for that model...
+	res, err = Do(f.pool, context.Background(), "glm-5.3-flashx-legal", "s1", nil, exec)
+	if err != nil || res.Account.ID != "b" {
+		t.Fatalf("second request: res = %+v err = %v, want b", res, err)
+	}
+	if calls := f.fake.callLog(); len(calls) != 3 {
+		t.Fatalf("calls = %v, want a left alone for the denied model", calls)
+	}
+	// ...but still serves its other models, and the session stays bound
+	// where it was.
+	f.fake.clearStickyErr("a")
+	if pick, err := f.pool.Pick("glm-5.3", "s1", nil); err != nil || pick.Account.ID != "b" {
+		t.Fatalf("pick for another model = %+v err = %v, want the session's account b", pick, err)
+	}
+	if pick, err := f.pool.Pick("glm-5.3", "", nil); err != nil || pick.Account.ID != "a" {
+		t.Fatalf("pick for another model = %+v err = %v, want a", pick, err)
+	}
+
+	// Once the window passes, a is tried for the model again.
+	*now = now.Add(modelDeniedSkip + time.Second)
+	f.fake.setStickyErr("a", modelDeniedErr())
+	if _, err := Do(f.pool, context.Background(), "glm-5.3-flashx-legal", "", nil, exec); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.fake.callLog()
+	if tail := calls[len(calls)-2:]; tail[0] != "a" || tail[1] != "b" {
+		t.Fatalf("after the window: calls = %v, want a tried again then b", calls)
+	}
+}
+
+// A config reload is how an operator says an account changed: the skip
+// learned about the old snapshot is dropped with it.
+func TestModelDeniedSkipDropsOnConfigRename(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fakeClock(time.Unix(1_700_000_000, 0))
+	f.fake.setStickyErr("a", modelDeniedErr())
+	if _, err := Do(f.pool, context.Background(), "glm-x", "", nil, exec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Do(f.pool, context.Background(), "glm-x", "", nil, exec); err != nil {
+		t.Fatal(err)
+	}
+	if calls := f.fake.callLog(); len(calls) != 3 {
+		t.Fatalf("calls = %v, want a skipped inside the window", calls)
+	}
+
+	if _, err := f.mgr.Edit(func(c *config.Config) {
+		c.Accounts[0].Label = "aaa" // renamed, and still first in order
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Do(f.pool, context.Background(), "glm-x", "", nil, exec); err != nil {
+		t.Fatal(err)
+	}
+	if calls := f.fake.callLog(); len(calls) != 5 || calls[3] != "a" {
+		t.Fatalf("calls after the config rename = %v, want a tried again then b", calls)
+	}
+}
+
+// ---- status classification in the engine (audit H3, H11) ----
+
+// A Cloudflare HTML 403 is an edge block: it fails over inside the
+// request and benches nothing.
+func TestDoEdgeForbiddenFailsOverWithoutBench(t *testing.T) {
+	f := newFixture(t, nil)
+	f.fake.setStickyErr("a", &provider.StatusError{
+		Code: http.StatusForbidden,
+		Body: `<!DOCTYPE html><html><head><title>403 Forbidden</title></head><body><h1>Error<span class="cf-error-code">1010</span></h1></body></html>`,
+	})
+	res, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+	if err != nil || res.Account.ID != "b" {
+		t.Fatalf("res = %+v err = %v, want failover to b", res, err)
+	}
+	if len(res.Attempts) != 1 || res.Attempts[0].Class != "transient" {
+		t.Fatalf("attempts = %+v, want one transient attempt", res.Attempts)
+	}
+	if st := stateOf(f, "a"); st.State != StateActive {
+		t.Fatalf("an HTML 403 benched the account: %+v", st)
+	}
+
+	// With nowhere to fail over to, the upstream's 403 is relayed as-is.
+	g := newFixture(t, func(cfg *config.Config, dir string) { cfg.Accounts = cfg.Accounts[:1] })
+	g.fake.setStickyErr("a", statusErr(http.StatusForbidden))
+	_, err = Do(g.pool, context.Background(), "m", "", nil, exec)
+	var se *provider.StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusForbidden {
+		t.Fatalf("err = %v, want the upstream 403", err)
+	}
+	if calls := g.fake.callLog(); len(calls) != 1 {
+		t.Fatalf("calls = %v, want one attempt", calls)
+	}
+	// An auth-shaped 403 is still a credential failure.
+	f.fake.clearStickyErr("a")
+	f.fake.setErr("a", &provider.StatusError{Code: http.StatusForbidden, Body: `{"error":{"type":"authentication_error"}}`})
+	if _, err := Do(f.pool, context.Background(), "m", "", nil, exec); err != nil {
+		t.Fatal(err)
+	}
+	if st := stateOf(f, "a"); st.State != StateCooldown || st.CooldownClass != "auth" {
+		t.Fatalf("an auth-shaped 403 did not bench: %+v", st)
+	}
+}
+
+// 402 Payment Required is an exhausted pay-as-you-go balance: the account
+// sits out for the configured cooldown and the request moves to a sibling.
+func TestDoPaymentRequiredFailsOver(t *testing.T) {
+	f := newFixture(t, nil)
+	now := f.fakeClock(cooldownEpoch)
+	f.fake.setStickyErr("a", &provider.StatusError{Code: http.StatusPaymentRequired, Body: `{"error":{"message":"Insufficient credits"}}`})
+
+	res, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+	if err != nil || res.Account.ID != "b" {
+		t.Fatalf("res = %+v err = %v, want b after a's 402", res, err)
+	}
+	if len(res.Attempts) != 1 || res.Attempts[0].Class != "quota" || res.Attempts[0].Error != provider.ErrorCodeUpstreamRejected {
+		t.Fatalf("attempts = %+v, want one quota attempt", res.Attempts)
+	}
+	st := stateOf(f, "a")
+	if st.State != StateCooldown || st.CooldownClass != "quota" || !strings.Contains(st.Reason, "402") {
+		t.Fatalf("a after a 402 = %+v, want a quota bench naming 402", st)
+	}
+	if !st.CooldownUntil.Equal(now.Add(time.Hour)) {
+		t.Fatalf("bench until = %v, want the configured cooldown %v", st.CooldownUntil, now.Add(time.Hour))
+	}
+}
+
+// ---- the attempt budget (audit H4) ----
+
+// Account-side refusals are candidate selection, not retries of the
+// request: they do not spend failover.max_attempts, so a dead credential
+// never pushes a healthy account out of the request.
+func TestDoQuotaAndAuthRefusalsDoNotSpendMaxAttempts(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Failover.MaxAttempts = 2
+	})
+	f.fakeClock(cooldownEpoch)
+	f.fake.setErr("a", windowErr(cooldownEpoch.Add(time.Hour)))
+	f.fake.setErr("b", statusErr(http.StatusUnauthorized))
+
+	res, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+	if err != nil {
+		t.Fatalf("the request failed: %v", err)
+	}
+	if res.Account.ID != "c" || res.Value != "c" {
+		t.Fatalf("res = %+v, want c serving", res)
+	}
+	if calls := f.fake.callLog(); len(calls) != 3 || calls[0] != "a" || calls[1] != "b" || calls[2] != "c" {
+		t.Fatalf("calls = %v, want a, b, c once each", calls)
+	}
+	if len(res.Attempts) != 2 || res.Attempts[0].Class != "quota" || res.Attempts[1].Class != "auth" {
+		t.Fatalf("attempts = %+v, want the quota and auth refusals", res.Attempts)
+	}
+	if res.AttemptCount != 3 {
+		t.Fatalf("attempt count = %d, want every execution", res.AttemptCount)
+	}
+}
+
+// With no healthy account behind them, the request ends on the pool's own
+// answer: the client must never read an upstream 401 that describes a pool
+// account's credential while its own key is fine.
+func TestDoAuthRefusalEndsInThePoolVerdictNotTheUpstream401(t *testing.T) {
+	// A spent window and a dead credential: the soonest reset is the
+	// window's, so the refusal is a 429 for that window, not a 401.
+	f := newFixture(t, twoAccounts)
+	f.fakeClock(cooldownEpoch)
+	f.fake.setErr("a", windowErr(cooldownEpoch.Add(time.Hour)))
+	f.fake.setErr("b", statusErr(http.StatusUnauthorized))
+
+	res, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+	var cooling *CoolingError
+	if !errors.As(err, &cooling) {
+		t.Fatalf("err = %v, want *CoolingError, never the upstream 401", err)
+	}
+	var se *provider.StatusError
+	if errors.As(err, &se) {
+		t.Fatalf("a StatusError reached the client: %v", se)
+	}
+	if !cooling.Quota || !cooling.RetryAt.Equal(cooldownEpoch.Add(time.Hour)) {
+		t.Fatalf("cooling = %+v, want quota cooling until a's window opens", cooling)
+	}
+	if res.AttemptCount != 2 || len(res.Attempts) != 2 {
+		t.Fatalf("res = %+v, want both refusals recorded", res)
+	}
+
+	// Only dead credentials: an auth bench ending opens no window, so the
+	// refusal is the plain 503 cooling answer with the soonest bench.
+	g := newFixture(t, func(cfg *config.Config, dir string) {
+		twoAccounts(cfg, dir)
+		cfg.Routing.Failover.Cooldown = config.Duration(5 * time.Minute)
+	})
+	g.fakeClock(cooldownEpoch)
+	g.fake.setStickyErr("a", statusErr(http.StatusUnauthorized))
+	g.fake.setStickyErr("b", statusErr(http.StatusUnauthorized))
+	_, err = Do(g.pool, context.Background(), "m", "", nil, exec)
+	if !errors.As(err, &cooling) || cooling.Quota || !cooling.RetryAt.Equal(cooldownEpoch.Add(5*time.Minute)) {
+		t.Fatalf("err = %v, want auth-only cooling until the first bench ends", err)
+	}
+
+	// An auth failure is never relayed even when it is the only attempt.
+	h := newFixture(t, func(cfg *config.Config, dir string) { cfg.Accounts = cfg.Accounts[:1] })
+	h.fakeClock(cooldownEpoch)
+	h.fake.setErr("a", statusErr(http.StatusUnauthorized))
+	if _, err := Do(h.pool, context.Background(), "m", "", nil, exec); !errors.As(err, &cooling) || cooling.Quota {
+		t.Fatalf("single-account auth failure = %v, want the pool's cooling answer", err)
+	}
+
+	// A quota failure keeps its upstream error, reset pointed at the
+	// pool's earliest: only the auth status describes someone else's key.
+	i := newFixture(t, func(cfg *config.Config, dir string) { cfg.Accounts = cfg.Accounts[:1] })
+	i.fakeClock(cooldownEpoch)
+	i.fake.setErr("a", windowErr(cooldownEpoch.Add(time.Hour)))
+	_, err = Do(i.pool, context.Background(), "m", "", nil, exec)
+	if !errors.As(err, &se) || se.Code != http.StatusTooManyRequests {
+		t.Fatalf("quota failure = %v, want the upstream 429 relayed", err)
+	}
+}
+
+// A quota bench never spends the budget either: the request keeps moving
+// until a healthy account or the candidate list runs out.
+func TestDoQuotaRefusalsWalkEveryCandidate(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Failover.MaxAttempts = 1
+	})
+	f.fakeClock(cooldownEpoch)
+	f.fake.setErr("a", windowErr(cooldownEpoch.Add(time.Hour)))
+	f.fake.setErr("b", windowErr(cooldownEpoch.Add(time.Hour)))
+
+	res, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+	if err != nil || res.Account.ID != "c" {
+		t.Fatalf("res = %+v err = %v, want c serving past two quota refusals with max_attempts=1", res, err)
+	}
+	// A transient failure still spends the one allowed attempt.
+	g := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Routing.Failover.MaxAttempts = 1
+	})
+	g.fake.setErr("a", statusErr(http.StatusServiceUnavailable))
+	if _, err := Do(g.pool, context.Background(), "m", "", nil, exec); err == nil {
+		t.Fatal("a transient failure with max_attempts=1 must reach the client")
+	}
+	if calls := g.fake.callLog(); len(calls) != 1 {
+		t.Fatalf("calls = %v, want exactly one transient attempt", calls)
+	}
+}
+
+// ---- the selection-time hold (audit H5) ----
+
+// holdFixture is a single-account pool with the hold on and the account
+// sitting out a throttle bench. The fake clock makes the wait instant and
+// records it; the jitter is pinned to zero so a recorded wait is exact.
+func holdFixture(t *testing.T, maxWait, bench time.Duration) (*fixture, *[]time.Duration) {
+	t.Helper()
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Accounts = cfg.Accounts[:1]
+		cfg.Routing.Failover.HoldThrottle = config.HoldThrottle{Enabled: true, MaxWait: config.Duration(maxWait)}
+	})
+	f.fakeClock(cooldownEpoch)
+	f.pool.jitter = func() time.Duration { return 0 }
+	sleeps := &[]time.Duration{}
+	advance := f.pool.sleep
+	f.pool.sleep = func(ctx context.Context, d time.Duration) bool {
+		*sleeps = append(*sleeps, d)
+		return advance(ctx, d)
+	}
+	f.pool.Report("a", throttleErr(bench))
+	return f, sleeps
+}
+
+// A request that finds every account cooling waits out the reset when it
+// fits max_wait, then runs once on the freed account.
+func TestDoSelectionHoldWaitsOutTheBenchWithinBudget(t *testing.T) {
+	f, sleeps := holdFixture(t, 30*time.Second, 20*time.Second)
+	logs := captureLogs(f)
+
+	res, err := Do(f.pool, context.Background(), "m", "s1", nil, exec)
+	if err != nil {
+		t.Fatalf("the held request failed: %v", err)
+	}
+	if res.Account.ID != "a" || res.Value != "a" {
+		t.Fatalf("res = %+v, want a after the hold", res)
+	}
+	if len(*sleeps) != 1 || (*sleeps)[0] != 20*time.Second {
+		t.Fatalf("sleeps = %v, want exactly one wait for the advertised reset", *sleeps)
+	}
+	if calls := f.fake.callLog(); len(calls) != 1 || calls[0] != "a" {
+		t.Fatalf("calls = %v, want one execution after the reset", calls)
+	}
+	if res.AttemptCount != 1 || len(res.Attempts) != 0 {
+		t.Fatalf("res = %+v, want a clean single execution", res)
+	}
+	// The request was served, not refused: no refusal line, and the
+	// account is free again.
+	out := logs.String()
+	if strings.Contains(out, "msg="+allCoolingEvent) || strings.Contains(out, "msg="+holdSkippedEvent) {
+		t.Fatalf("a held request logged a refusal:\n%s", out)
+	}
+	f.pool.mu.Lock()
+	_, benched := f.pool.cooldown["a"]
+	f.pool.mu.Unlock()
+	if benched {
+		t.Fatal("the account stayed benched after its reset")
+	}
+}
+
+// Beyond max_wait the refusal is immediate, and one WARN says why: the
+// advertised reset is longer than the configured hold.
+func TestDoSelectionHoldSkipsWhenTheResetExceedsMaxWait(t *testing.T) {
+	f, sleeps := holdFixture(t, 30*time.Second, 50*time.Second)
+	logs := captureLogs(f)
+
+	for i := 0; i < 3; i++ {
+		res, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+		var cooling *CoolingError
+		if !errors.As(err, &cooling) || !cooling.Quota || !cooling.RetryAt.Equal(cooldownEpoch.Add(50*time.Second)) {
+			t.Fatalf("request %d: err = %v, want the cooling refusal with the advertised reset", i, err)
+		}
+		if res.AttemptCount != 0 {
+			t.Fatalf("request %d executed on a cooling pool", i)
+		}
+	}
+	if len(*sleeps) != 0 {
+		t.Fatalf("slept %v beyond max_wait, want no hold", *sleeps)
+	}
+	out := logs.String()
+	if got := strings.Count(out, "level=WARN msg="+holdSkippedEvent); got != 1 {
+		t.Fatalf("hold_skipped WARN lines = %d, want one per minute:\n%s", got, out)
+	}
+	if !strings.Contains(out, "retry_in_ms=50000") || !strings.Contains(out, "max_wait_ms=30000") ||
+		!strings.Contains(out, "account_id=a") || !strings.Contains(out, "provider=codex") {
+		t.Fatalf("hold_skipped lacks the wait it refused:\n%s", out)
+	}
+	if got := strings.Count(out, "level=WARN msg="+allCoolingEvent); got != 1 {
+		t.Fatalf("all_candidates_cooling WARN lines = %d, want the usual one per minute:\n%s", got, out)
+	}
+	// The line names the fix: a max_wait that covers this upstream's caps.
+	// Once the reset fits it, the request is held instead and no
+	// hold_skipped is logged (TestDoSelectionHoldWaitsOutTheBenchWithinBudget).
+}
+
+// Hold off: the same refusal is immediate and logs nothing about a hold.
+func TestDoSelectionHoldOffRefusesAtOnce(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) { cfg.Accounts = cfg.Accounts[:1] })
+	f.fakeClock(cooldownEpoch)
+	logs := captureLogs(f)
+	f.pool.Report("a", throttleErr(20*time.Second))
+	var sleeps []time.Duration
+	f.pool.sleep = func(ctx context.Context, d time.Duration) bool {
+		sleeps = append(sleeps, d)
+		return true
+	}
+
+	res, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+	var cooling *CoolingError
+	if !errors.As(err, &cooling) || res.AttemptCount != 0 {
+		t.Fatalf("res = %+v err = %v, want the cooling refusal", res, err)
+	}
+	if len(sleeps) != 0 || len(f.fake.callLog()) != 0 {
+		t.Fatalf("slept %v and executed %v with the hold off", sleeps, f.fake.callLog())
+	}
+	if strings.Contains(logs.String(), holdSkippedEvent) {
+		t.Fatalf("hold_skipped logged with the hold off:\n%s", logs.String())
+	}
+	// Pick never holds either: it owns no request to charge the wait to.
+	if _, err := f.pool.Pick("m", "", nil); !errors.As(err, &cooling) || len(sleeps) != 0 {
+		t.Fatalf("Pick err = %v, want the cooling refusal without a wait", err)
+	}
+}
+
+// A catalog read is background traffic with a last-good answer: it never
+// holds a connection open, whatever the hold config says.
+func TestDoSelectionHoldNeverWaitsOnACatalogRead(t *testing.T) {
+	f, sleeps := holdFixture(t, 30*time.Second, 20*time.Second)
+	logs := captureLogs(f)
+
+	res, err := Do(f.pool, context.Background(), "", "", nil, exec)
+	var cooling *CoolingError
+	if !errors.As(err, &cooling) || res.AttemptCount != 0 {
+		t.Fatalf("res = %+v err = %v, want the cooling refusal", res, err)
+	}
+	if len(*sleeps) != 0 || len(f.fake.callLog()) != 0 {
+		t.Fatalf("a catalog read slept %v and executed %v", *sleeps, f.fake.callLog())
+	}
+	if out := logs.String(); strings.Contains(out, holdSkippedEvent) {
+		t.Fatalf("a catalog read logged hold_skipped:\n%s", out)
+	}
+}
+
+// The wait is charged as one attempt against max_attempts.
+func TestDoSelectionHoldCountsAsOneAttempt(t *testing.T) {
+	// Every account sits out the same short throttle; a, which runs first
+	// once the window opens, then fails transiently.
+	newHeld := func(maxAttempts int) *fixture {
+		f := newFixture(t, func(cfg *config.Config, dir string) {
+			cfg.Routing.Failover.MaxAttempts = maxAttempts
+			cfg.Routing.Failover.HoldThrottle = config.HoldThrottle{Enabled: true, MaxWait: config.Duration(30 * time.Second)}
+		})
+		f.fakeClock(cooldownEpoch)
+		f.pool.jitter = func() time.Duration { return 0 }
+		for _, id := range []string{"a", "b", "c"} {
+			f.pool.Report(id, throttleErr(20*time.Second))
+		}
+		f.fake.setErr("a", statusErr(http.StatusInternalServerError))
+		return f
+	}
+	// max_attempts=1: the hold is the attempt. The transient failure right
+	// after it reaches the client; b is never tried.
+	_, err := Do(newHeld(1).pool, context.Background(), "m", "", nil, exec)
+	var se *provider.StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusInternalServerError {
+		t.Fatalf("max_attempts=1: err = %v, want a's 500", err)
+	}
+	// max_attempts=2: the hold plus a's failure spend the budget.
+	f := newHeld(2)
+	if _, err := Do(f.pool, context.Background(), "m", "", nil, exec); !errors.As(err, &se) || se.Code != http.StatusInternalServerError {
+		t.Fatalf("max_attempts=2: err = %v, want a's 500", err)
+	}
+	if calls := f.fake.callLog(); len(calls) != 1 {
+		t.Fatalf("max_attempts=2: calls = %v, want only a", calls)
+	}
+	// max_attempts=3 leaves room for b.
+	g := newHeld(3)
+	res, err := Do(g.pool, context.Background(), "m", "", nil, exec)
+	if err != nil || res.Account.ID != "b" || res.AttemptCount != 2 {
+		t.Fatalf("max_attempts=3: res = %+v err = %v, want b on the third attempt", res, err)
+	}
+}
+
+// A client that walks away during the wait gets its cancel recorded, not a
+// refusal it will never read, and nothing is executed.
+func TestDoSelectionHoldHonorsClientCancel(t *testing.T) {
+	f, _ := holdFixture(t, 30*time.Second, 20*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	f.pool.sleep = func(context.Context, time.Duration) bool {
+		cancel()
+		return false
+	}
+	_, err := Do(f.pool, ctx, "m", "", nil, exec)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if calls := f.fake.callLog(); len(calls) != 0 {
+		t.Fatalf("executed %v after the client left", calls)
+	}
+}
+
+// An auth bench ending opens no window: auth-only cooling is refused at
+// once even when it would fit max_wait.
+func TestDoSelectionHoldIsNotHeldForAnAuthBench(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config, dir string) {
+		cfg.Accounts = cfg.Accounts[:1]
+		cfg.Routing.Failover.Cooldown = config.Duration(5 * time.Minute)
+		cfg.Routing.Failover.HoldThrottle = config.HoldThrottle{Enabled: true, MaxWait: config.Duration(maxHoldWait)}
+	})
+	f.fakeClock(cooldownEpoch)
+	f.pool.Report("a", statusErr(http.StatusUnauthorized))
+	var sleeps []time.Duration
+	f.pool.sleep = func(ctx context.Context, d time.Duration) bool {
+		sleeps = append(sleeps, d)
+		return true
+	}
+
+	_, err := Do(f.pool, context.Background(), "m", "", nil, exec)
+	var cooling *CoolingError
+	if !errors.As(err, &cooling) || cooling.Quota {
+		t.Fatalf("err = %v, want an auth-only cooling refusal", err)
+	}
+	if len(sleeps) != 0 || len(f.fake.callLog()) != 0 {
+		t.Fatalf("held %v for a dead credential and executed %v", sleeps, f.fake.callLog())
+	}
+}
+
+// A non-streaming request carries its own deadline. A wait it cannot
+// finish is refused now rather than held until it times out; one it can
+// finish is held.
+func TestDoSelectionHoldRespectsTheRequestDeadline(t *testing.T) {
+	f, sleeps := holdFixture(t, 30*time.Second, 20*time.Second)
+	logs := captureLogs(f)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	res, err := Do(f.pool, ctx, "m", "", nil, exec)
+	var cooling *CoolingError
+	if !errors.As(err, &cooling) || res.AttemptCount != 0 || len(*sleeps) != 0 {
+		t.Fatalf("res = %+v err = %v sleeps = %v, want the cooling refusal before the deadline", res, err, *sleeps)
+	}
+	// The budget covered this reset; only the request's deadline did not,
+	// so it is the plain refusal, not a hold the budget refused.
+	if strings.Contains(logs.String(), holdSkippedEvent) {
+		t.Fatalf("a deadline refusal logged hold_skipped:\n%s", logs.String())
+	}
+
+	g, gSleeps := holdFixture(t, 30*time.Second, 20*time.Second)
+	held, hcancel := context.WithTimeout(context.Background(), time.Minute)
+	defer hcancel()
+	res, err = Do(g.pool, held, "m", "", nil, exec)
+	if err != nil || res.Account.ID != "a" || len(*gSleeps) != 1 {
+		t.Fatalf("res = %+v err = %v sleeps = %v, want the hold taken inside the deadline", res, err, *gSleeps)
+	}
+}
+
+// The production jitter is a short, non-negative addition to the wait.
+func TestSelectionHoldJitterStaysShort(t *testing.T) {
+	jitter := New(nil, nil, nil).jitter
+	for i := 0; i < 500; i++ {
+		if d := jitter(); d < 0 || d >= holdJitterMax {
+			t.Fatalf("jitter = %v, want inside [0, %v)", d, holdJitterMax)
+		}
 	}
 }
 
