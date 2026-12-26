@@ -47,6 +47,11 @@ type fakeUpstream struct {
 	attempts map[string]int
 	behavior map[string]behavior
 	accID    string // chatgpt-account-id of the last /responses call
+	// catalog scripting: the slugs /models lists, whether it fails, and
+	// how many reads it has served
+	catalog     []string
+	catalogDown bool
+	catalogs    int
 	// websocket endpoint state (GET /responses)
 	wsHeaders   http.Header
 	wsCloseCode websocket.StatusCode
@@ -58,17 +63,29 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 		seen:     map[string]any{},
 		attempts: map[string]int{},
 		behavior: map[string]behavior{},
+		catalog:  []string{"gpt-5.5"},
 	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /models", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.seen = map[string]any{}
+		f.catalogs++
+		slugs, down := f.catalog, f.catalogDown
 		f.mu.Unlock()
+		if down {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"catalog exploded"}`))
+			return
+		}
+		models := make([]any, 0, len(slugs))
+		for _, slug := range slugs {
+			models = append(models, map[string]any{"slug": slug, "visibility": "list"})
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{
-			map[string]any{"slug": "gpt-5.5", "visibility": "list"},
-		}})
+		w.Header().Set("Etag", `"codex-catalog"`)
+		_ = json.NewEncoder(w).Encode(map[string]any{"models": models})
 	})
 
 	mux.HandleFunc("POST /responses", func(w http.ResponseWriter, r *http.Request) {
@@ -183,6 +200,20 @@ func (f *fakeUpstream) attemptsFor(token string) int {
 	return f.attempts[token]
 }
 
+// setCatalog scripts the slugs /models lists; catalogDown makes it fail.
+func (f *fakeUpstream) setCatalog(down bool, slugs ...string) {
+	f.mu.Lock()
+	f.catalog, f.catalogDown = slugs, down
+	f.mu.Unlock()
+}
+
+// catalogReads counts the /models requests the fake has served.
+func (f *fakeUpstream) catalogReads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.catalogs
+}
+
 // fixture builds the stack: config file + token + pool + server.
 type harness struct {
 	srv    *httptest.Server
@@ -205,8 +236,13 @@ func newHarness(t *testing.T, mutate func(*config.Config)) *harness {
 // sqlite usage store in as the event sink.
 func newHarnessN(t *testing.T, ids []string, mutate func(*config.Config), useDB bool) *harness {
 	t.Helper()
-	upstream := newFakeUpstream(t)
-	dir := t.TempDir()
+	return newHarnessOn(t, newFakeUpstream(t), t.TempDir(), ids, mutate, useDB)
+}
+
+// newHarnessOn builds the stack on a chosen fake upstream and directory,
+// so a test can script the upstream across a restart or share a data dir.
+func newHarnessOn(t *testing.T, upstream *fakeUpstream, dir string, ids []string, mutate func(*config.Config), useDB bool) *harness {
+	t.Helper()
 
 	cfg := config.Default()
 	cfg.Server.Bind = "127.0.0.1:0"
@@ -488,6 +524,175 @@ func TestModelsBothShapes(t *testing.T) {
 	_ = json.NewDecoder(resp2.Body).Decode(&codexShape)
 	if len(codexShape.Models) != 1 || codexShape.Models[0].Slug != "gpt-5.5" {
 		t.Errorf("codex shape = %+v", codexShape)
+	}
+}
+
+// staleCatalogWarning is the header a listing served from a provider's
+// last-good catalog carries instead of pretending to be a live read.
+const staleCatalogWarning = `199 hangar "model catalog stale; serving last good"`
+
+// TestNativeModelsServeLastGoodOnUpstreamFailure: the codex-dialect listing
+// and a single-provider scoped key's listing answer from the last-good
+// catalog when the upstream read fails, with Hangar's stale warning and no
+// entity tag, hidden rows still filtered, and the snapshot persisted. A
+// cold failure, with nothing to serve, relays the upstream error verbatim.
+func TestNativeModelsServeLastGoodOnUpstreamFailure(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.APIKeys = []config.APIKey{
+			{Name: "owner", KeyHash: auth.HashKey("hk-owner")},
+			{Name: "main-only", KeyHash: auth.HashKey("hk-main"), Accounts: []string{"main"}},
+		}
+	})
+	h.fake.setCatalog(false, "gpt-5.5", "gpt-6-luna")
+	get := func(path, key string) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", h.srv.URL+path, nil)
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp, string(body)
+	}
+	slugs := func(body string) string {
+		var out struct {
+			Models []struct {
+				Slug string `json:"slug"`
+			} `json:"models"`
+		}
+		if err := json.Unmarshal([]byte(body), &out); err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, m := range out.Models {
+			ids = append(ids, m.Slug)
+		}
+		return strings.Join(ids, ",")
+	}
+
+	// A live read keeps the vendor's validator and carries no warning.
+	resp, body := get("/models?client_version=0.159.0", "hk-owner")
+	if resp.StatusCode != 200 || resp.Header.Get("Warning") != "" || resp.Header.Get("Etag") != `"codex-catalog"` {
+		t.Fatalf("live read: %d warning=%q etag=%q", resp.StatusCode, resp.Header.Get("Warning"), resp.Header.Get("Etag"))
+	}
+	if got := slugs(body); got != "gpt-5.5,gpt-6-luna" {
+		t.Fatalf("live listing = %q", got)
+	}
+	snapshot := filepath.Join(h.cfgDir, "data", "catalogs", "codex.json")
+	if info, err := os.Stat(snapshot); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("snapshot = %v, %v; want a 0600 file", info, err)
+	}
+
+	// Hiding a row filters the next read; the vendor's validator goes with
+	// the changed bytes, but the read is still live, so no warning.
+	if _, err := h.cfgMgr.Edit(func(c *config.Config) {
+		c.Models = &config.Models{Hidden: []string{"codex/gpt-6-luna"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body = get("/models?client_version=0.159.0", "hk-owner")
+	if resp.StatusCode != 200 || resp.Header.Get("Warning") != "" || resp.Header.Get("Etag") != "" {
+		t.Fatalf("filtered live read: %d warning=%q etag=%q", resp.StatusCode, resp.Header.Get("Warning"), resp.Header.Get("Etag"))
+	}
+	if got := slugs(body); got != "gpt-5.5" {
+		t.Fatalf("filtered listing = %q", got)
+	}
+
+	// The upstream fails: the last-good catalog answers, announced.
+	h.fake.setCatalog(true)
+	for _, tc := range []struct{ name, path string }{
+		{"codex dialect", "/models?client_version=0.159.0"},
+		{"codex dialect at /v1", "/v1/models?client_version=0.159.0"},
+	} {
+		resp, body = get(tc.path, "hk-owner")
+		if resp.StatusCode != 200 || resp.Header.Get("Warning") != staleCatalogWarning || resp.Header.Get("Etag") != "" {
+			t.Fatalf("%s during the outage: %d warning=%q etag=%q", tc.name, resp.StatusCode, resp.Header.Get("Warning"), resp.Header.Get("Etag"))
+		}
+		if got := slugs(body); got != "gpt-5.5" {
+			t.Fatalf("%s during the outage = %q, want the last-good rows with the hidden one absent", tc.name, got)
+		}
+		if !strings.HasPrefix(body, `{"models":[`) {
+			t.Fatalf("%s lost its envelope: %s", tc.name, body)
+		}
+	}
+
+	// A key scoped to that one provider takes the native path too.
+	resp, body = get("/v1/models", "hk-main")
+	if resp.StatusCode != 200 || resp.Header.Get("Warning") != staleCatalogWarning || resp.Header.Get("Etag") != "" || slugs(body) != "gpt-5.5" {
+		t.Fatalf("scoped key during the outage: %d warning=%q etag=%q body=%s", resp.StatusCode, resp.Header.Get("Warning"), resp.Header.Get("Etag"), body)
+	}
+
+	// A cold failure, with no last-good to serve, is relayed verbatim.
+	cold := newHarness(t, nil)
+	cold.fake.setCatalog(true)
+	resp, body = func() (*http.Response, string) {
+		r, err := http.Get(cold.srv.URL + "/models?client_version=0.159.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r, string(b)
+	}()
+	if resp.StatusCode != http.StatusInternalServerError || body != `{"error":"catalog exploded"}` || resp.Header.Get("Warning") != "" {
+		t.Fatalf("cold failure = %d %q warning=%q, want the upstream error verbatim", resp.StatusCode, body, resp.Header.Get("Warning"))
+	}
+	if _, err := os.Stat(filepath.Join(cold.cfgDir, "data", "catalogs", "codex.json")); err == nil {
+		t.Fatal("a failed read wrote a snapshot")
+	}
+}
+
+// TestPersistedCatalogReloadsAtBoot: a restart against an upstream that
+// fails still lists the catalog Hangar last served, announced as stale.
+func TestPersistedCatalogReloadsAtBoot(t *testing.T) {
+	upstream := newFakeUpstream(t)
+	upstream.setCatalog(false, "gpt-5.5", "gpt-6-luna")
+	dir := t.TempDir()
+	build := func() *harness {
+		t.Helper()
+		return newHarnessOn(t, upstream, dir, []string{"main"}, nil, false)
+	}
+	first := build()
+	resp, err := http.Get(first.srv.URL + "/models?client_version=0.159.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Warning") != "" {
+		t.Fatalf("first boot listing = %d warning=%q", resp.StatusCode, resp.Header.Get("Warning"))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "data", "catalogs", "codex.json")); err != nil {
+		t.Fatalf("snapshot not written: %v", err)
+	}
+
+	// The process restarts and the upstream is down: the persisted catalog
+	// is served as stale from the first read.
+	upstream.setCatalog(true)
+	second := build()
+	resp, err = http.Get(second.srv.URL + "/models?client_version=0.159.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body := readAll(t, resp.Body)
+	if resp.StatusCode != 200 || resp.Header.Get("Warning") != staleCatalogWarning {
+		t.Fatalf("reboot listing during the outage = %d warning=%q body=%s", resp.StatusCode, resp.Header.Get("Warning"), body)
+	}
+	var out struct {
+		Models []struct {
+			Slug string `json:"slug"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil || len(out.Models) != 2 || out.Models[1].Slug != "gpt-6-luna" {
+		t.Fatalf("reboot listing = %s (%v)", body, err)
+	}
+	// The live read was attempted and failed; the snapshot is what answered.
+	if second.fake.catalogReads() == 0 {
+		t.Fatal("the restarted server never tried the upstream")
 	}
 }
 

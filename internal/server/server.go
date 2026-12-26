@@ -222,6 +222,21 @@ func New(opts Options) *Server {
 		updates:        newUpdateFlow(opts, opts.Version, opts.Logger),
 	}
 	s.rootCtx, s.cancelRoot = context.WithCancelCause(context.Background())
+	// Last-good catalogs live under the data dir and load at boot as stale,
+	// so a restart against an unreadable upstream still lists and routes on
+	// the catalog Hangar last served. A provider whose ownership is its own
+	// in-process set adopts the snapshot until the next live read.
+	if cfg := opts.Config.Current(); cfg != nil && cfg.DataDir != "" {
+		for name, models := range s.modelsCache.enablePersistence(cfg.DataDir, opts.Logger) {
+			if restorer, ok := s.providers[name].(catalogRestorer); ok {
+				ids := make([]string, len(models))
+				for i, m := range models {
+					ids[i] = m.ID
+				}
+				restorer.RestoreCatalog(ids)
+			}
+		}
+	}
 	// One store subscription feeds every feed connection (sequence ids +
 	// Last-Event-ID replay live in the hub).
 	if opts.UsageQuery != nil {
@@ -486,6 +501,11 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// staleCatalogWarning announces a listing served from a provider's last-good
+// catalog instead of a live read (RFC 9111 warning code 199, "miscellaneous
+// persistent warning", is the one a cache may add to a stale representation).
+const staleCatalogWarning = `199 hangar "model catalog stale; serving last good"`
+
 // handleModels serves the model list in the dialect the client expects:
 // codex CLI (client_version query or codex originator) gets the codex
 // {models:[...]} shape from a codex account, everyone else gets the
@@ -506,10 +526,13 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		// through the shared catalog cache: an upstream that answers empty
 		// (it gates its catalog by client_version) or times out serves the
 		// last-good list instead of emptying the client's picker
-		models, err := s.codexCatalog(r.Context(), auth.KeyScope(r))
+		models, stale, err := s.codexCatalog(r.Context(), auth.KeyScope(r))
 		if err != nil {
 			s.writeUpstreamError(w, r, err)
 			return
+		}
+		if stale {
+			w.Header().Set("Warning", staleCatalogWarning)
 		}
 		// Visibility applies here too: hidden codex models vanish from
 		// the codex CLI's list the same way they vanish from the merged
@@ -822,13 +845,27 @@ func (s *Server) fetchModelCatalogs(ctx context.Context, cfg *config.Config, key
 	return listings
 }
 
+// cacheProviderModels stores one fresh listing. A model the listing added
+// or dropped is news for the OpenCode relay sync, which wakes at once
+// instead of waiting for its next tick; only a provider fronted by a
+// block in the OpenCode config can change that file.
 func (s *Server) cacheProviderModels(name string, models []provider.Model) {
-	if s.modelsCache.put(name, models, time.Now()) {
-		cfg := s.cfg.Current()
-		if cfg.T3.OpencodeConfig != "" && opencodeBlockFor(cfg, name) != "" {
-			s.queueOpencodeSync("provider catalog changed")
-		}
+	added, removed := s.modelsCache.put(name, models, time.Now())
+	if !added && !removed {
+		return
 	}
+	cfg := s.cfg.Current()
+	if cfg.T3.OpencodeConfig != "" && opencodeBlockFor(cfg, name) != "" {
+		s.queueOpencodeSync("provider catalog changed")
+	}
+}
+
+// catalogRestorer is a provider whose ownership is an in-process catalog
+// set (the codex client). The server hands it the persisted last-good
+// listing at boot so the set is that catalog, not the built-in seed, until
+// the next live read replaces it.
+type catalogRestorer interface {
+	RestoreCatalog(ids []string)
 }
 
 // modelVisibility is the request-time view of models.hidden from the live
