@@ -51,9 +51,10 @@ type modelVisibilityRow struct {
 	// Pickable says the OpenCode picker could offer the row: a chat model
 	// under a provider whose block the OpenCode config fronts.
 	Pickable bool `json:"pickable"`
-	// Relay is the row's standing in that block: in_block,
-	// missing_from_block, no_block (the provider is not fronted there),
-	// not_synced (no sync has run for the block since boot) or
+	// Relay is the row's standing in its block: in_block,
+	// missing_from_block, no_block (no block in the OpenCode config fronts
+	// the provider), not_synced (nothing is known yet: no sync has run for
+	// the block since boot, or the config cannot be read) or
 	// not_applicable (not a chat row).
 	Relay string `json:"relay"`
 	// CatalogStale marks a row served from a last-good listing.
@@ -436,17 +437,28 @@ func (s *Server) modelsState(listings []providerListing) modelsState {
 		pickable, relayState := false, relayNotApplicable
 		if kind == modelKindChat {
 			relayState = relayNoBlock
-			if block := opencodeBlockFor(cfg, row.Provider); block != "" && relayConfigured {
-				relayState = relayNotSynced
-				if entries, present := relay.blocks[block]; relay.ok && present {
+			block := opencodeBlockFor(cfg, row.Provider)
+			switch {
+			case block == "" || !relayConfigured:
+				// Not fronted in opencode at all.
+			case !relay.ok:
+				relayState = relayNotSynced // the config cannot be read: unknown
+			default:
+				entries, present := relay.blocks[block]
+				if present {
 					pickable = true
 					relayState = relayMissingFromBlock
-					if entries[row.ID] {
+					switch {
+					case entries[row.ID]:
 						relayState = relayInBlock
-					} else if _, attempted := synced[block]; !attempted {
-						relayState = relayNotSynced
+					default:
+						if _, attempted := synced[block]; !attempted {
+							relayState = relayNotSynced
+						}
 					}
 				}
+				// Absent from the config: no_block, and the sync record
+				// says missing_block for it.
 			}
 		}
 		state.Models = append(state.Models, modelVisibilityRow{

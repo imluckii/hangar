@@ -433,6 +433,22 @@ func TestAdminModelsRowsKindPickableRelay(t *testing.T) {
 		t.Errorf("before the first sync a row absent from the block = %s, want not_synced", got)
 	}
 
+	// A provider mapped to a block the config does not carry is not
+	// fronted: no_block, not pickable; the sync record names the gap.
+	s, h, _ = newAdminHarness(t, func(c *config.Config) {
+		c.T3.OpencodeConfig = opencode
+		c.T3.OpencodeBlocks = map[string]string{"codex": "codex-relay"}
+	}, "codex")
+	s.providers["codex"].(*catalogScript).set([]provider.Model{{ID: "gpt-5.5"}}, false, false)
+	s.syncOpencodeModels(t.Context(), "test")
+	reply = getAdminModels(t, h)
+	if got := reply.Models[reply.row(t, "codex", "gpt-5.5")]; got.Pickable || got.Relay != relayNoBlock {
+		t.Errorf("a provider whose block is missing = %+v, want no_block, not pickable", got)
+	}
+	if reply.Sync.Blocks["codex-relay"].Status != opencodeMissingBlock {
+		t.Errorf("sync record for the missing block = %+v", reply.Sync.Blocks["codex-relay"])
+	}
+
 	// No relay config: nothing is pickable through opencode and every chat
 	// row is no_block; the kind still reads.
 	s, h, _ = newAdminHarness(t, func(c *config.Config) { c.T3.OpencodeConfig = "" }, "opencode-go")
