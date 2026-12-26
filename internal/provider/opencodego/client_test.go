@@ -3,6 +3,7 @@ package opencodego
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -427,5 +429,243 @@ func TestLoginWithKeyReauthTargetsExistingAccount(t *testing.T) {
 	auth, err := LoadAuth(authPath)
 	if err != nil || auth.APIKey != "oc_sk_new" {
 		t.Fatalf("persisted = %+v, err=%v", auth, err)
+	}
+}
+
+// gatedGateway serves a /models listing that can be held in flight, so a
+// refresh can be caught while other callers arrive.
+type gatedGateway struct {
+	srv  *httptest.Server
+	mu   sync.Mutex
+	hits int
+	hold chan struct{} // /models waits for it to close when set
+	body string
+}
+
+func newGatedGateway(t *testing.T, body string) *gatedGateway {
+	t.Helper()
+	g := &gatedGateway{body: body}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /models", func(w http.ResponseWriter, _ *http.Request) {
+		g.mu.Lock()
+		g.hits++
+		hold := g.hold
+		g.mu.Unlock()
+		if hold != nil {
+			<-hold
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(g.body))
+	})
+	g.srv = httptest.NewServer(mux)
+	t.Cleanup(g.srv.Close)
+	return g
+}
+
+func (g *gatedGateway) holdOn(h chan struct{}) {
+	g.mu.Lock()
+	g.hold = h
+	g.mu.Unlock()
+}
+
+// gate holds a gatedGateway's replies until release, once, however many
+// times it is called (the test body and the cleanup both do).
+type gate struct {
+	gw   *gatedGateway
+	ch   chan struct{}
+	once sync.Once
+}
+
+func holdGateway(t *testing.T, gw *gatedGateway) *gate {
+	t.Helper()
+	g := &gate{gw: gw, ch: make(chan struct{})}
+	gw.holdOn(g.ch)
+	t.Cleanup(g.release) // runs before the server closes
+	return g
+}
+
+func (g *gate) release() {
+	g.once.Do(func() {
+		g.gw.holdOn(nil)
+		close(g.ch)
+	})
+}
+
+func (g *gatedGateway) requests() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.hits
+}
+
+// expireCatalog ages the cached listing past its TTL, as three minutes of
+// traffic would.
+func (c *Client) expireCatalog() {
+	c.mu.Lock()
+	c.catAt = time.Now().Add(-2 * catalogTTL)
+	c.mu.Unlock()
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// TestCatalogRefreshDoesNotBlockSecondCaller pins the singleflight: while
+// one caller's refresh hangs on the upstream, a second caller answers from
+// the previous snapshot at once (ServesModel runs on the request hot path),
+// the upstream sees one request, and once it lands everyone is fresh.
+func TestCatalogRefreshDoesNotBlockSecondCaller(t *testing.T) {
+	gw := newGatedGateway(t, `{"data":[{"id":"glm-5.3"},{"id":"beam"}]}`)
+	c := newTestClient(t, gw.srv.URL)
+	if models, fresh, err := c.ModelsWithFreshness(t.Context(), provider.Account{}); err != nil || !fresh || len(models) != 2 {
+		t.Fatalf("initial catalog = %v, fresh %v, error %v", models, fresh, err)
+	}
+	// Age only the snapshot content: the first refresh hangs, so the previous
+	// listing (glm-5.3 alone) is what the second caller must serve.
+	c.cat = &catalog{models: []provider.Model{{ID: "glm-5.3"}}, ids: map[string]bool{"glm-5.3": true}}
+	c.expireCatalog()
+	held := holdGateway(t, gw)
+
+	type outcome struct {
+		models []provider.Model
+		fresh  bool
+		err    error
+	}
+	first := make(chan outcome, 1)
+	go func() {
+		models, fresh, err := c.ModelsWithFreshness(t.Context(), provider.Account{})
+		first <- outcome{models, fresh, err}
+	}()
+	waitFor(t, "the first refresh to reach the upstream", func() bool { return gw.requests() == 2 })
+
+	start := time.Now()
+	served, err := c.ServesModel(t.Context(), "glm-5.3")
+	if elapsed := time.Since(start); !served || err != nil || elapsed > 500*time.Millisecond {
+		t.Fatalf("second caller blocked on the refresh: served %v, err %v, %v", served, err, elapsed)
+	}
+	models, fresh, err := c.ModelsWithFreshness(t.Context(), provider.Account{})
+	if err != nil || fresh || len(models) != 1 || models[0].ID != "glm-5.3" {
+		t.Fatalf("in-flight snapshot = %v, fresh %v, error %v; want the previous one marked not fresh", models, fresh, err)
+	}
+	if got := gw.requests(); got != 2 {
+		t.Fatalf("upstream saw %d requests, want one refresh shared by every caller", got)
+	}
+
+	held.release()
+	select {
+	case got := <-first:
+		if got.err != nil || !got.fresh || len(got.models) != 2 {
+			t.Fatalf("refresh outcome = %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the refreshing caller never returned")
+	}
+	if models, fresh, err := c.ModelsWithFreshness(t.Context(), provider.Account{}); err != nil || !fresh || len(models) != 2 {
+		t.Fatalf("landed snapshot = %v, fresh %v, error %v", models, fresh, err)
+	}
+	if got := gw.requests(); got != 2 {
+		t.Fatalf("a landed refresh was fetched again: %d requests", got)
+	}
+}
+
+// TestCatalogColdStartSharesOneFetch: callers arriving before the first
+// listing exists all wait for the one fetch rather than each failing cold.
+func TestCatalogColdStartSharesOneFetch(t *testing.T) {
+	gw := newGatedGateway(t, `{"data":[{"id":"glm-5.3"}]}`)
+	c := newTestClient(t, gw.srv.URL)
+	held := holdGateway(t, gw)
+
+	const callers = 5
+	results := make(chan error, callers)
+	for range callers {
+		go func() {
+			models, err := c.Models(t.Context(), provider.Account{})
+			if err == nil && (len(models) != 1 || models[0].ID != "glm-5.3") {
+				err = fmt.Errorf("models = %v", models)
+			}
+			results <- err
+		}()
+	}
+	waitFor(t, "the shared fetch to start", func() bool { return gw.requests() == 1 })
+	time.Sleep(30 * time.Millisecond) // every caller queues behind the one flight
+	if got := gw.requests(); got != 1 {
+		t.Fatalf("cold callers started %d fetches, want one", got)
+	}
+	held.release()
+	for range callers {
+		select {
+		case err := <-results:
+			if err != nil {
+				t.Fatalf("cold caller: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("a cold caller never returned")
+		}
+	}
+	if got := gw.requests(); got != 1 {
+		t.Fatalf("upstream saw %d requests for %d cold callers", got, callers)
+	}
+}
+
+// TestCatalogFailureRetriesBeforeTTL pins the failure cadence: a failed
+// refresh keeps the last good listing, is not retried at once, and is
+// retried after catalogFailureRetry rather than a whole TTL.
+func TestCatalogFailureRetriesBeforeTTL(t *testing.T) {
+	var failing atomic.Bool
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		if failing.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"catalog down"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"glm-5.3"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv.URL)
+
+	agePastRetry := func() {
+		c.mu.Lock()
+		c.catAt = c.catAt.Add(-catalogFailureRetry)
+		c.mu.Unlock()
+	}
+	lastGood := func(step string) {
+		t.Helper()
+		models, fresh, err := c.ModelsWithFreshness(t.Context(), provider.Account{})
+		if err != nil || fresh || len(models) != 1 || models[0].ID != "glm-5.3" {
+			t.Fatalf("%s: models = %v, fresh %v, error %v; want the last good listing marked not fresh", step, models, fresh, err)
+		}
+	}
+
+	if models, fresh, err := c.ModelsWithFreshness(t.Context(), provider.Account{}); err != nil || !fresh || len(models) != 1 || hits.Load() != 1 {
+		t.Fatalf("initial catalog = %v, fresh %v, error %v", models, fresh, err)
+	}
+	c.expireCatalog()
+	failing.Store(true)
+	lastGood("first failure")
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("hits = %d after the first failure, want 2", got)
+	}
+	lastGood("inside the retry delay")
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("a failed refresh was retried at once: %d requests", got)
+	}
+	agePastRetry()
+	lastGood("retry after the delay")
+	if got := hits.Load(); got != 3 {
+		t.Fatalf("hits = %d one retry delay later, want 3 (far less than the %v TTL)", got, catalogTTL)
+	}
+	agePastRetry()
+	failing.Store(false)
+	if models, fresh, err := c.ModelsWithFreshness(t.Context(), provider.Account{}); err != nil || !fresh || len(models) != 1 || hits.Load() != 4 {
+		t.Fatalf("recovered catalog = %v, fresh %v, error %v, hits %d", models, fresh, err, hits.Load())
 	}
 }
