@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -394,5 +395,109 @@ func TestRestartReasonsCustomProviderChange(t *testing.T) {
 	}
 	if level, ok := NormalizeLogLevel(""); !ok || level != "info" {
 		t.Errorf("NormalizeLogLevel(\"\") = %q,%v", level, ok)
+	}
+}
+
+// A mutation that changes nothing is not an edit: the file keeps its inode
+// and mtime, the backup keeps its bytes, and subscribers hear nothing. The
+// admin handlers look an id up inside the closure, so this is what makes a
+// request that matched nothing leave config.yaml and config.yaml.bak alone.
+func TestEditNoOpLeavesFileBackupAndSubscribersUntouched(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	first := Default()
+	first.APIKeys = []APIKey{{Name: "fleet", KeyHash: hashHex("raw-fleet")}}
+	if err := Save(path, first); err != nil {
+		t.Fatal(err)
+	}
+	second := first.Clone()
+	second.Routing.Strategy = StrategyRoundRobin
+	if err := Save(path, second); err != nil {
+		t.Fatal(err)
+	}
+	// The backup now holds the edit before this one (fill-first).
+	mgr, err := NewManager(path, newTestLogger(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notified atomic.Int32
+	unsub := mgr.Subscribe(func(*Config) { notified.Add(1) })
+	defer unsub()
+
+	stat, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bakStat, err := os.Stat(path + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bakBefore, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileBefore, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The empty closure, and one that writes back the live values.
+	live := mgr.Current()
+	got, err := mgr.Edit(func(c *Config) {})
+	if err != nil {
+		t.Fatalf("empty edit: %v", err)
+	}
+	if got != live {
+		t.Error("an empty edit returned a new snapshot")
+	}
+	got, err = mgr.Edit(func(c *Config) {
+		c.Routing.Strategy = live.Routing.Strategy
+		c.LogLevel = live.LogLevel
+		c.APIKeys[0].RPM = live.APIKeys[0].RPM
+		c.Routing.AccountOrder = append([]string(nil), live.Routing.AccountOrder...)
+	})
+	if err != nil {
+		t.Fatalf("same-values edit: %v", err)
+	}
+	if got != live {
+		t.Error("a same-values edit returned a new snapshot")
+	}
+
+	stat2, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// os.SameFile compares inode and device: a temp-and-rename rewrite would
+	// be a different file.
+	if !os.SameFile(stat, stat2) || stat.ModTime() != stat2.ModTime() {
+		t.Errorf("a no-op edit rewrote config.yaml: mtime %v -> %v (same inode: %v)",
+			stat.ModTime(), stat2.ModTime(), os.SameFile(stat, stat2))
+	}
+	bakStat2, err := os.Stat(path + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(bakStat, bakStat2) || bakStat.ModTime() != bakStat2.ModTime() {
+		t.Error("a no-op edit rewrote config.yaml.bak")
+	}
+	if bakAfter, _ := os.ReadFile(path + ".bak"); string(bakAfter) != string(bakBefore) {
+		t.Errorf("config.yaml.bak changed:\n--- before ---\n%s\n--- after ---\n%s", bakBefore, bakAfter)
+	}
+	if fileAfter, _ := os.ReadFile(path); string(fileAfter) != string(fileBefore) {
+		t.Error("config.yaml bytes changed")
+	}
+	if n := notified.Load(); n != 0 {
+		t.Errorf("a no-op edit notified %d subscribers", n)
+	}
+
+	// A real edit still writes, backs up the previous file and notifies.
+	if _, err := mgr.Edit(func(c *Config) { c.LogLevel = "debug" }); err != nil {
+		t.Fatal(err)
+	}
+	if n := notified.Load(); n != 1 {
+		t.Errorf("a real edit notified %d subscribers, want 1", n)
+	}
+	if bakAfter, _ := os.ReadFile(path + ".bak"); string(bakAfter) != string(fileBefore) {
+		t.Error("a real edit did not back up the previous config.yaml")
 	}
 }
