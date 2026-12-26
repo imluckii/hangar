@@ -444,6 +444,12 @@ func dirExists(path string) bool {
 // the terminal and the panel's helper never update the same binary at once.
 // Nothing is written: the file is only locked. It is opened without
 // following a symlink, as its directory belongs to the service user.
+//
+// The file outlives the run by design. Only the kernel's lock is held, it is
+// released when the process exits however it exits, and no later run is
+// blocked by the file's presence; only `hangar uninstall` removes it. A
+// checkout that ran an update from its root therefore shows
+// .hangar-update.lock sitting there, which .gitignore expects.
 func lockUpdate(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {

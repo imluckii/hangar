@@ -98,8 +98,8 @@ func (m *Manager) applyLogLevel(level string) {
 // logWatcherReload emits the release's config_reload event with the severity
 // the watcher needs: a hot-applied change is INFO and names the sections and
 // stable ids that changed, a change that needs a restart is WARN and carries
-// the same restart_required list the panel shows, and a metadata-only reload
-// (key last-used churn) stays DEBUG. No config values are ever included.
+// the same restart_required list the panel shows, and a file that rewrites
+// the same config stays DEBUG. No config values are ever included.
 func (m *Manager) logWatcherReload(before, after *Config, changed bool) {
 	diff := DiffReloads(before, after)
 	// log_level is not in the restart set: the watcher applies it through
@@ -239,7 +239,9 @@ func (m *Manager) Watch(ctx context.Context) error {
 // Edit is the write-back path the admin panel uses: it clones the current
 // snapshot, lets fn mutate the copy, validates it, atomically saves it and
 // swaps the live snapshot (subscribers are notified; the file watcher then
-// sees a no-op reload). Returns the new live snapshot.
+// sees a no-op reload). Returns the live snapshot: the new one when
+// something changed, the unchanged one when fn matched nothing (see
+// EditChecked).
 func (m *Manager) Edit(fn func(*Config)) (*Config, error) {
 	return m.EditChecked(func(c *Config) error {
 		fn(c)
@@ -247,19 +249,28 @@ func (m *Manager) Edit(fn func(*Config)) (*Config, error) {
 	})
 }
 
-// EditChecked is Edit with a fallible mutation. A conflict returned by fn
+// EditChecked is Edit with a fallible mutation. An error returned by fn
 // aborts before the save and before any subscriber is notified, so a caller
-// can re-read and retry without writing a half-applied revision.
+// can re-read and retry without writing a half-applied revision. A mutation
+// that leaves the config identical to the live snapshot is not an edit
+// either: the current snapshot comes back untouched, with no write, no
+// backup shuffle and no notification. A refused request (an unknown id, a
+// stale draft) therefore never rewrites config.yaml or config.yaml.bak, and
+// the backup stays what it is for: the copy from before the last real edit.
 func (m *Manager) EditChecked(fn func(*Config) error) (*Config, error) {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
-	draft := m.Current().Clone()
+	current := m.Current()
+	draft := current.Clone()
 	if err := fn(draft); err != nil {
 		return nil, err
 	}
 	draft.ApplyDefaults()
 	if err := draft.Validate(); err != nil {
 		return nil, fmt.Errorf("config: refusing to save invalid config: %w", err)
+	}
+	if cfgEquals(current, draft) {
+		return current, nil
 	}
 	if err := Save(m.path, draft); err != nil {
 		return nil, err

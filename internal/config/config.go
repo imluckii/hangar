@@ -138,9 +138,13 @@ type T3 struct {
 	// disables syncing the static model maps under Hangar's provider blocks.
 	OpencodeConfig string `yaml:"opencode_config,omitempty"`
 	// OpencodeBlocks maps a hangar provider to the opencode provider block
-	// (slug prefix) t3's opencode instance lists it under. Merged over the
-	// built-in defaults: zai -> zai-coding-plan, opencode-go ->
-	// opencode-go-relay, every other provider -> its own name.
+	// (slug prefix) t3's opencode instance lists it under. Only an explicit
+	// mapping fronts a block: this map first, then the built-in defaults
+	// (zai -> zai-coding-plan, opencode-go -> opencode-go-relay), plus the
+	// legacy tinygrad identity while no custom_providers.tinygrad entry
+	// exists. No other provider is fronted under its own name: the sync
+	// edits a block's static model map, and an unmapped id may belong to an
+	// unrelated provider in the operator's OpenCode config.
 	OpencodeBlocks map[string]string `yaml:"opencode_blocks,omitempty"`
 	// OpencodeModelsDevBlocks names OpenCode blocks that inherit model
 	// variants from models.dev. Nil selects zai-coding-plan at sync time;
@@ -249,8 +253,39 @@ type APIKey struct {
 	Accounts []string  `yaml:"accounts"` // account IDs this key may use; empty = all
 	Disabled bool      `yaml:"disabled,omitempty"`
 	RPM      int       `yaml:"rpm,omitempty"` // max requests per minute; 0 = unlimited
-	LastUsed time.Time `yaml:"last_used,omitempty"`
 	Created  time.Time `yaml:"created,omitempty"`
+
+	// LastUsed is parse-only. A key's last accepted use is runtime state and
+	// lives in the key store (internal/auth), never in config.yaml: a config
+	// write has to mean a config change. An older config.yaml still carries
+	// the line, so the strict decoder keeps accepting it; decode drops the
+	// value on read and MarshalYAML never emits it. Remove the field with the
+	// next release, once live configs no longer carry the line.
+	LastUsed time.Time `yaml:"last_used,omitempty"`
+}
+
+// apiKeyYAML is the stored shape of APIKey. Field order and tags mirror
+// APIKey, so the file is unchanged apart from the line that is gone for good.
+type apiKeyYAML struct {
+	Name     string    `yaml:"name"`
+	KeyHash  string    `yaml:"key_hash"`
+	Accounts []string  `yaml:"accounts"`
+	Disabled bool      `yaml:"disabled,omitempty"`
+	RPM      int       `yaml:"rpm,omitempty"`
+	Created  time.Time `yaml:"created,omitempty"`
+}
+
+// MarshalYAML implements yaml.Marshaler: last_used is never written, whatever
+// the field holds.
+func (k APIKey) MarshalYAML() (any, error) {
+	return apiKeyYAML{
+		Name:     k.Name,
+		KeyHash:  k.KeyHash,
+		Accounts: k.Accounts,
+		Disabled: k.Disabled,
+		RPM:      k.RPM,
+		Created:  k.Created,
+	}, nil
 }
 
 // Usage configures the usage event store.
@@ -378,7 +413,10 @@ type CodexSettings struct {
 	AuthBaseURL string `yaml:"auth_base_url"`
 	// ClientID overrides the OAuth client id (default: codex CLI's public id).
 	ClientID string `yaml:"client_id"`
-	// ClientVersion is sent as ?client_version= when listing models.
+	// ClientVersion is sent as ?client_version= when listing models. It
+	// must be a version the codex backend accepts (see clientVersionRe);
+	// Validate refuses anything else, because the backend answers a bad pin
+	// with 400 and the catalog comes up empty.
 	ClientVersion string `yaml:"client_version"`
 	// Enabled opts this provider into the release's eligibility matrix.
 	// Missing or false leaves it unavailable; true is an operator
@@ -577,6 +615,23 @@ func Default() *Config {
 	}
 }
 
+// semverPart is one dot-separated identifier of a pre-release or build
+// suffix (the codex CLI ships alpha builds as 0.178.0-alpha.3).
+const semverPart = `[0-9A-Za-z-]+`
+
+// clientVersionRe is the shape the codex backend accepts for
+// providers.codex.client_version: the version the codex CLI reports,
+// major.minor.patch with an optional pre-release and build suffix. The
+// backend answers anything else with 400 "Invalid client_version format",
+// and an empty or failed catalog read leaves codex out of every picker.
+// Four parts (0.177.10.159.0, a rewrite that appended the old pin to the
+// new one) and non-numeric parts are the shapes that shipped that way.
+var clientVersionRe = regexp.MustCompile(
+	`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)` + // major.minor.patch
+		`(-` + semverPart + `(\.` + semverPart + `)*)?` + // -pre.release
+		`(\+` + semverPart + `(\.` + semverPart + `)*)?$`, // +build.metadata
+)
+
 // Validate checks semantic constraints and returns a useful error naming the
 // offending field. ApplyDefaults must have run first (Load does it).
 func (c *Config) Validate() error {
@@ -585,6 +640,9 @@ func (c *Config) Validate() error {
 	}
 	if _, err := net.ResolveTCPAddr("tcp", c.Server.Bind); err != nil {
 		return fmt.Errorf("server.bind: invalid listen address %q: %w", c.Server.Bind, err)
+	}
+	if !clientVersionRe.MatchString(c.Providers.Codex.ClientVersion) {
+		return fmt.Errorf("providers.codex.client_version: %q is not a version the codex backend accepts; use the codex CLI's version (major.minor.patch, e.g. 0.177.3)", c.Providers.Codex.ClientVersion)
 	}
 
 	switch c.Routing.Strategy {

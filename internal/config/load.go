@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -92,6 +93,13 @@ func decode(raw []byte) (*Config, error) {
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return nil, fmt.Errorf("decode yaml: expected one document")
+	}
+	// api_keys[].last_used is parse-only. The tagged field keeps the strict
+	// decoder accepting the line (and refusing a typo next to it) in an
+	// older config.yaml; the stamp itself is the key store's state, so it
+	// is dropped here and never reaches a snapshot, a diff or a revision.
+	for i := range cfg.APIKeys {
+		cfg.APIKeys[i].LastUsed = time.Time{}
 	}
 	return &cfg, nil
 }

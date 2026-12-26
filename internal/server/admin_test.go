@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -247,11 +248,33 @@ func TestAdminAccountsRename(t *testing.T) {
 	}
 }
 
+// routingWithRev adds the revision a routing PUT must carry to a document.
+func routingWithRev(t *testing.T, body, rev string) string {
+	t.Helper()
+	if !strings.HasPrefix(body, "{") {
+		t.Fatalf("routing body %q is not a JSON object", body)
+	}
+	return `{"rev":` + mustJSON(t, rev) + `,` + body[1:]
+}
+
+// currentRoutingRev is the revision GET /api/admin/routing hands out now.
+func currentRoutingRev(t *testing.T, base string) string {
+	t.Helper()
+	var got struct {
+		Rev string `json:"rev"`
+	}
+	if code, body := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/routing", "", &got); code != 200 || got.Rev == "" {
+		t.Fatalf("routing GET: %d %s, want a rev", code, body)
+	}
+	return got.Rev
+}
+
 func TestAdminRoutingRoundTrip(t *testing.T) {
 	h := newHarness(t, nil)
 	base := h.srv.URL
 
 	var got struct {
+		Rev         string `json:"rev"`
 		Strategy    string `json:"strategy"`
 		AffinityTTL string `json:"affinity_ttl"`
 		Failover    struct {
@@ -264,16 +287,27 @@ func TestAdminRoutingRoundTrip(t *testing.T) {
 	if got.Strategy != "fill-first" || got.AffinityTTL != "24h0m0s" || got.Failover.Cooldown != "5m0s" {
 		t.Errorf("default routing = %+v", got)
 	}
+	if got.Rev == "" {
+		t.Fatal("routing GET carries no rev")
+	}
 
 	put := `{"strategy":"round-robin","session_affinity":true,"affinity_ttl":"2h0m0s","failover":{"max_attempts":4,"cooldown":"90s","transient_statuses":[408,503]}}`
 	var applied struct {
+		Rev      string `json:"rev"`
 		Strategy string `json:"strategy"`
 	}
-	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing", put, &applied); code != 200 {
+	// Without the rev there is no telling a fresh document from a stale one.
+	if code, out := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing", put, nil); code != 400 || !strings.Contains(out, "rev") {
+		t.Fatalf("routing PUT without rev: %d %s, want 400 naming rev", code, out)
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing", routingWithRev(t, put, got.Rev), &applied); code != 200 {
 		t.Fatal("routing PUT failed")
 	}
 	if applied.Strategy != "round-robin" {
 		t.Errorf("applied = %+v", applied)
+	}
+	if applied.Rev == "" || applied.Rev == got.Rev {
+		t.Errorf("PUT reply rev = %q, want a new one after the save (was %q)", applied.Rev, got.Rev)
 	}
 	disk, err := config.Load(h.cfgMgr.Path())
 	if err != nil {
@@ -287,13 +321,125 @@ func TestAdminRoutingRoundTrip(t *testing.T) {
 	}
 
 	// Invalid strategy rejected; config unchanged.
-	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing",
-		`{"strategy":"nonsense","session_affinity":true,"affinity_ttl":"1h0m0s","failover":{"cooldown":"1m0s"}}`, nil); code != 400 {
+	bad := `{"strategy":"nonsense","session_affinity":true,"affinity_ttl":"1h0m0s","failover":{"cooldown":"1m0s"}}`
+	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing", routingWithRev(t, bad, applied.Rev), nil); code != 400 {
 		t.Errorf("invalid routing accepted: %d", code)
 	}
 	disk2, _ := config.Load(h.cfgMgr.Path())
 	if disk2.Routing.Strategy != config.StrategyRoundRobin {
 		t.Error("invalid PUT mutated config")
+	}
+}
+
+// The routing PUT is guarded like the settings PUT: the GET hands out the
+// config revision, a PUT that carries a stale one is refused (409) with the
+// newer values intact, and every omitted field keeps its stored value, so a
+// one-field edit from an old tab never carries stale siblings.
+func TestAdminRoutingPutGuardsStaleDocuments(t *testing.T) {
+	h := newHarnessN(t, []string{"a", "b"}, nil, false)
+	base := h.srv.URL
+
+	var doc struct {
+		Rev          string   `json:"rev"`
+		Strategy     string   `json:"strategy"`
+		AffinityTTL  string   `json:"affinity_ttl"`
+		AccountOrder []string `json:"account_order"`
+		Failover     struct {
+			MaxAttempts int `json:"max_attempts"`
+		} `json:"failover"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/routing", "", &doc); code != 200 {
+		t.Fatal("routing GET failed")
+	}
+	staleRev := doc.Rev
+
+	// The fill order changes from another device while this tab holds its
+	// copy of the document.
+	if _, err := h.cfgMgr.Edit(func(c *config.Config) {
+		c.Routing.AccountOrder = []string{"b", "a"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat, err := os.Stat(h.cfgMgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The stale copy saves a strategy switch: refused, the newer order is
+	// intact, and nothing was written.
+	code, out := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing",
+		routingWithRev(t, `{"strategy":"round-robin"}`, staleRev), nil)
+	if code != 409 || !strings.Contains(out, "conflict_error") || !strings.Contains(out, "routing changed since it was loaded") {
+		t.Fatalf("stale routing PUT: %d %s, want 409 conflict_error", code, out)
+	}
+	disk, _ := config.Load(h.cfgMgr.Path())
+	if strings.Join(disk.Routing.AccountOrder, ",") != "b,a" || disk.Routing.Strategy != config.StrategyFillFirst {
+		t.Errorf("stale PUT changed routing: order %v strategy %q", disk.Routing.AccountOrder, disk.Routing.Strategy)
+	}
+	if after, _ := os.ReadFile(h.cfgMgr.Path()); string(after) != string(before) {
+		t.Error("a refused stale routing PUT rewrote config.yaml")
+	}
+	if stat2, err := os.Stat(h.cfgMgr.Path()); err != nil || !os.SameFile(stat, stat2) || stat.ModTime() != stat2.ModTime() {
+		t.Error("a refused stale routing PUT touched config.yaml")
+	}
+
+	// A fresh rev lands, and an omitted account_order keeps the stored one.
+	fresh := currentRoutingRev(t, base)
+	if fresh == staleRev {
+		t.Fatal("the rev did not move after the order changed")
+	}
+	var applied struct {
+		Rev          string   `json:"rev"`
+		Strategy     string   `json:"strategy"`
+		AccountOrder []string `json:"account_order"`
+	}
+	if code, out := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing",
+		routingWithRev(t, `{"strategy":"round-robin"}`, fresh), &applied); code != 200 {
+		t.Fatalf("fresh routing PUT: %d %s", code, out)
+	}
+	if applied.Strategy != "round-robin" || strings.Join(applied.AccountOrder, ",") != "b,a" {
+		t.Errorf("applied = %+v, want the strategy saved and the stored order kept", applied)
+	}
+	if applied.Rev == "" || applied.Rev == fresh {
+		t.Errorf("PUT reply rev = %q, want a new one (was %q)", applied.Rev, fresh)
+	}
+	disk, _ = config.Load(h.cfgMgr.Path())
+	if strings.Join(disk.Routing.AccountOrder, ",") != "b,a" || disk.Routing.Strategy != config.StrategyRoundRobin {
+		t.Errorf("fresh PUT persisted order %v strategy %q", disk.Routing.AccountOrder, disk.Routing.Strategy)
+	}
+
+	// One field at a time: a cooldown edit keeps the strategy, the order and
+	// the rest of the failover block.
+	if code, out := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing",
+		routingWithRev(t, `{"failover":{"cooldown":"90s"}}`, applied.Rev), nil); code != 200 {
+		t.Fatalf("cooldown-only PUT: %d %s", code, out)
+	}
+	disk, _ = config.Load(h.cfgMgr.Path())
+	cool := disk.Routing
+	if cool.Failover.Cooldown.D() != 90*time.Second || cool.Strategy != config.StrategyRoundRobin ||
+		strings.Join(cool.AccountOrder, ",") != "b,a" || cool.Failover.MaxAttempts != doc.Failover.MaxAttempts ||
+		cool.AffinityTTL.D() != 24*time.Hour || !cool.SessionAffinity {
+		t.Errorf("a one-field edit disturbed its siblings: %+v", cool)
+	}
+
+	// An explicit empty list clears the order; null keeps it.
+	if code, out := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing",
+		routingWithRev(t, `{"account_order":null}`, currentRoutingRev(t, base)), nil); code != 200 {
+		t.Fatalf("null order PUT: %d %s", code, out)
+	}
+	if disk, _ = config.Load(h.cfgMgr.Path()); strings.Join(disk.Routing.AccountOrder, ",") != "b,a" {
+		t.Errorf("a null account_order dropped the stored order: %v", disk.Routing.AccountOrder)
+	}
+	if code, out := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing",
+		routingWithRev(t, `{"account_order":[]}`, currentRoutingRev(t, base)), nil); code != 200 {
+		t.Fatalf("empty order PUT: %d %s", code, out)
+	}
+	if disk, _ = config.Load(h.cfgMgr.Path()); len(disk.Routing.AccountOrder) != 0 {
+		t.Errorf("an empty account_order did not clear the order: %v", disk.Routing.AccountOrder)
 	}
 }
 
@@ -308,7 +454,7 @@ func TestAdminRoutingEarliestLimitReset(t *testing.T) {
 		t.Fatalf("default earliest_limit_reset = %+v (code %d), want on", got, code)
 	}
 
-	off := `{"strategy":"fill-first","session_affinity":true,"affinity_ttl":"24h0m0s","earliest_limit_reset":false,"failover":{"max_attempts":2,"cooldown":"5m0s"}}`
+	off := routingWithRev(t, `{"earliest_limit_reset":false}`, currentRoutingRev(t, base))
 	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing", off, &got); code != 200 || got.EarliestLimitReset {
 		t.Fatalf("PUT off = %d %+v", code, got)
 	}
@@ -321,7 +467,7 @@ func TestAdminRoutingEarliestLimitReset(t *testing.T) {
 	}
 
 	// A client that leaves the toggle out keeps what is stored.
-	without := `{"strategy":"fill-first","session_affinity":true,"affinity_ttl":"24h0m0s","failover":{"max_attempts":2,"cooldown":"5m0s"}}`
+	without := routingWithRev(t, `{"strategy":"fill-first"}`, currentRoutingRev(t, base))
 	if code, _ := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/routing", without, &got); code != 200 {
 		t.Fatalf("PUT without the toggle = %d", code)
 	}
@@ -649,7 +795,7 @@ func TestAdminEventsStream(t *testing.T) {
 func TestRoutingSavePersistsControls(t *testing.T) {
 	h := newHarness(t, nil)
 	body := `{"strategy":"fill-first","session_affinity":true,"affinity_ttl":"30s","failover":{"max_attempts":2,"cooldown":"90s","transient_statuses":[]}}`
-	if code, out := doJSON(t, http.DefaultClient, "PUT", h.srv.URL+"/api/admin/routing", body, nil); code != 200 {
+	if code, out := doJSON(t, http.DefaultClient, "PUT", h.srv.URL+"/api/admin/routing", routingWithRev(t, body, currentRoutingRev(t, h.srv.URL)), nil); code != 200 {
 		t.Fatalf("save: %d %s", code, out)
 	}
 	saved := h.cfgMgr.Current().Routing

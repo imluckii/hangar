@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"reflect"
 	"sort"
-	"time"
 )
 
 // Reload audit event names and failure reasons. They are the logger message
@@ -77,9 +76,9 @@ func NormalizeLogLevel(level string) (string, bool) {
 	}
 }
 
-// DiffReloads computes the audit fields for a successful load. Volatile key
-// last-used timestamps are ignored: they are metadata churn, not a config
-// change.
+// DiffReloads computes the audit fields for a successful load. A config
+// holds no runtime state, so two snapshots that differ have a changed
+// section.
 func DiffReloads(before, after *Config) ReloadDiff {
 	var out ReloadDiff
 	if before == nil || after == nil {
@@ -104,7 +103,7 @@ func DiffReloads(before, after *Config) ReloadDiff {
 	if !reflect.DeepEqual(before.Routing, after.Routing) {
 		out.ChangedSections = append(out.ChangedSections, "routing")
 	}
-	if !apiKeysEqual(before.APIKeys, after.APIKeys) {
+	if !reflect.DeepEqual(before.APIKeys, after.APIKeys) {
 		out.ChangedSections = append(out.ChangedSections, "api_keys")
 	}
 	if !reflect.DeepEqual(before.Usage, after.Usage) {
@@ -148,19 +147,6 @@ func DiffReloads(before, after *Config) ReloadDiff {
 	out.RestartRequired = RestartReasons(before, after)
 	out.Meaningful = len(out.ChangedSections) > 0
 	return out
-}
-
-func apiKeysEqual(a, b []APIKey) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	ac := append([]APIKey(nil), a...)
-	bc := append([]APIKey(nil), b...)
-	for i := range ac {
-		ac[i].LastUsed = time.Time{}
-		bc[i].LastUsed = time.Time{}
-	}
-	return reflect.DeepEqual(ac, bc)
 }
 
 func stableConfigIDs(c *Config) map[string]bool {

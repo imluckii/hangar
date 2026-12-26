@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -161,8 +162,10 @@ providers:
 	if !cfg.APIKeys[1].Disabled {
 		t.Errorf("api key disabled flag lost")
 	}
-	if got := cfg.APIKeys[0].LastUsed; got.UTC().Format(time.RFC3339) != "2026-10-27T09:30:00Z" {
-		t.Errorf("api key last_used = %v", got)
+	// last_used is parse-only: an older config.yaml's line is accepted and
+	// dropped, since a key's last use is the key store's state.
+	if !cfg.APIKeys[0].LastUsed.IsZero() {
+		t.Errorf("api key last_used = %v, want the zero time (parse-only)", cfg.APIKeys[0].LastUsed)
 	}
 	if cfg.Usage.Retention.D() != 168*time.Hour {
 		t.Errorf("usage.retention = %v, want 168h", cfg.Usage.Retention.D())
@@ -211,6 +214,7 @@ accounts:
 		{"bad auth mode", "admin:\n  auth_mode: sso\n", "admin.auth_mode"},
 		{"gateway without secret", "admin:\n  auth_mode: gateway\n", "admin.gateway_secret"},
 		{"gateway short secret", "admin:\n  auth_mode: gateway\n  gateway_secret: tooshort\n", "admin.gateway_secret"},
+		{"bad codex client_version", "providers:\n  codex:\n    client_version: 0.177.10.159.0\n", "providers.codex.client_version"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -374,14 +378,119 @@ func TestRoundTripIdentity(t *testing.T) {
 	if string(first) != string(second) {
 		t.Fatalf("round trip is not identity:\n--- first ---\n%s\n--- second ---\n%s", first, second)
 	}
-	if !loaded.APIKeys[0].LastUsed.Equal(cfg.APIKeys[0].LastUsed) {
-		t.Errorf("last_used did not survive: %v vs %v", loaded.APIKeys[0].LastUsed, cfg.APIKeys[0].LastUsed)
+	// last_used is not config state: a stamp set on a key is never written,
+	// so it cannot survive a save, and its absence is what keeps the file a
+	// fixed point.
+	if !loaded.APIKeys[0].LastUsed.IsZero() || strings.Contains(string(first), "last_used") {
+		t.Errorf("last_used reached the file: loaded %v\n%s", loaded.APIKeys[0].LastUsed, first)
 	}
 	if loaded.T3.OpencodeConfig != cfg.T3.OpencodeConfig {
 		t.Errorf("opencode_config did not survive: %q", loaded.T3.OpencodeConfig)
 	}
 	if blocks := loaded.T3.OpencodeModelsDevBlocks; blocks == nil || len(*blocks) != 0 {
 		t.Errorf("opencode_models_dev_blocks did not preserve the explicit empty list")
+	}
+}
+
+// api_keys[].last_used left config.yaml for the key store. For one release
+// the line is parse-only: an older file still boots, the strict decoder
+// still checks everything around it, and nothing ever writes the line back.
+func TestAPIKeyLastUsedIsParseOnly(t *testing.T) {
+	older := fmt.Sprintf("api_keys:\n  - name: fleet\n    key_hash: %s\n    last_used: 2026-10-27T09:30:00Z\n", hashA)
+	cfg, err := Parse([]byte(older))
+	if err != nil {
+		t.Fatalf("an older config.yaml with last_used no longer boots: %v", err)
+	}
+	if !cfg.APIKeys[0].LastUsed.IsZero() {
+		t.Errorf("parsed last_used = %v, want it dropped on read", cfg.APIKeys[0].LastUsed)
+	}
+
+	// Save never emits the line, so the next real edit drops it for good.
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("last_used")) {
+		t.Errorf("Save wrote a last_used line:\n%s", raw)
+	}
+	// Nor does a stamp someone set in memory.
+	stamped := cfg.Clone()
+	stamped.APIKeys[0].LastUsed = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	if err := Save(path, stamped); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err = os.ReadFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("last_used")) || bytes.Contains(raw, []byte("2026-12-25")) {
+		t.Errorf("Save wrote an in-memory stamp:\n%s", raw)
+	}
+
+	// The strict decoder is intact around the line: a typo beside it is
+	// still refused, and so is a value that is not a timestamp.
+	_, err = Parse([]byte(fmt.Sprintf("api_keys:\n  - {name: fleet, key_hash: %s, last_used: 2026-10-27T09:30:00Z, acounts: []}\n", hashA)))
+	if err == nil || !strings.Contains(err.Error(), "field acounts not found in type config.APIKey") {
+		t.Errorf("a typo next to last_used was not refused: %v", err)
+	}
+	if _, err = Parse([]byte(fmt.Sprintf("api_keys:\n  - {name: fleet, key_hash: %s, last_used: someday}\n", hashA))); err == nil {
+		t.Error("a malformed last_used was accepted")
+	}
+}
+
+// providers.codex.client_version shapes the backend's catalog read, and a
+// pin the backend refuses leaves codex out of every listing. It is checked
+// where the config loads: the version the codex CLI reports, three numeric
+// parts with the pre-release and build suffixes a CLI build may carry.
+func TestCodexClientVersionIsValidated(t *testing.T) {
+	for _, ok := range []string{"0.177.3", "0.159.0", "1.2.3", "10.20.30", "0.178.0-alpha.3", "0.178.0-alpha.3+build.7"} {
+		cfg, err := Parse([]byte(fmt.Sprintf("providers:\n  codex:\n    client_version: %q\n", ok)))
+		if err != nil {
+			t.Errorf("client_version %q refused: %v", ok, err)
+			continue
+		}
+		if cfg.Providers.Codex.ClientVersion != ok {
+			t.Errorf("client_version = %q, want %q", cfg.Providers.Codex.ClientVersion, ok)
+		}
+	}
+	// An empty pin is the default, as before.
+	empty, err := Parse([]byte("providers:\n  codex:\n    client_version: \"\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.Providers.Codex.ClientVersion != Default().Providers.Codex.ClientVersion {
+		t.Errorf("empty client_version = %q, want the default", empty.Providers.Codex.ClientVersion)
+	}
+
+	for _, bad := range []string{"0.177.10.159.0", "0.177", "v0.177.3", "0.177.3 ", "latest", "0.177.03", "0.178.0-alpha..3"} {
+		_, err := Parse([]byte(fmt.Sprintf("providers:\n  codex:\n    client_version: %q\n", bad)))
+		if err == nil {
+			t.Errorf("client_version %q accepted", bad)
+			continue
+		}
+		if !strings.Contains(err.Error(), "providers.codex.client_version") || !strings.Contains(err.Error(), fmt.Sprintf("%q", bad)) {
+			t.Errorf("client_version %q: error %q does not name the field and the value", bad, err)
+		}
+	}
+
+	// A bad pin never reaches the disk: Save refuses it like any invalid
+	// config, and an Edit that would write it is refused the same way.
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := Save(path, mustParse(t, "providers:\n  codex:\n    client_version: 0.177.3\n")); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewManager(path, newTestLogger(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Edit(func(c *Config) { c.Providers.Codex.ClientVersion = "0.177.10.159.0" }); err == nil {
+		t.Fatal("an Edit with a bad client_version was saved")
+	}
+	if disk, err := Load(path); err != nil || disk.Providers.Codex.ClientVersion != "0.177.3" {
+		t.Errorf("a refused Edit changed the file: %q (%v)", disk.Providers.Codex.ClientVersion, err)
 	}
 }
 

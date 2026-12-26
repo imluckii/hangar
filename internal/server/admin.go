@@ -387,34 +387,35 @@ func (s *Server) handleAdminSummary(w http.ResponseWriter, r *http.Request) {
 // ---- accounts ----
 
 // setAccountEnabled flips one account's enabled flag in config.yaml
-// (atomically) and reports whether the account existed.
+// (atomically). An unknown id aborts from inside the edit, before anything
+// is written.
 func (s *Server) setAccountEnabled(id string, enabled bool) error {
-	var found bool
-	_, err := s.cfg.Edit(func(c *config.Config) {
+	_, err := s.cfg.EditChecked(func(c *config.Config) error {
 		for i := range c.Accounts {
 			if c.Accounts[i].ID != id {
 				continue
 			}
-			found = true
 			if enabled {
 				c.Accounts[i].Enabled = nil // yaml drops the key; default true
 			} else {
 				v := false
 				c.Accounts[i].Enabled = &v
 			}
+			return nil
 		}
-	})
-	if err != nil {
-		return err
-	}
-	if !found {
 		return fmt.Errorf("%w %q", errUnknownAccount, id)
-	}
-	return nil
+	})
+	return err
 }
 
-// errUnknownAccount marks pause/resume calls for ids not in config.
-var errUnknownAccount = errors.New("unknown account")
+// errUnknownAccount and errUnknownKey are returned from inside a config edit
+// when the id or name a request names is not in the config. The handler maps
+// them to 404; because they come back out of the edit, the refusal never
+// rewrites config.yaml or its backup.
+var (
+	errUnknownAccount = errors.New("unknown account")
+	errUnknownKey     = errors.New("unknown key")
+)
 
 func (s *Server) handleAdminAccountPause(w http.ResponseWriter, r *http.Request) {
 	s.handleAccountEnable(w, r, false)
@@ -474,26 +475,26 @@ func (s *Server) handleAdminAccountPatch(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, msg, "invalid_request_error")
 		return
 	}
-	var found bool
-	beforeLabel := ""
+	var beforeLabel string
 	if a, ok := s.cfg.Current().AccountByID(id); ok {
 		beforeLabel = a.Label
 	}
-	_, err := s.cfg.Edit(func(c *config.Config) {
+	_, err := s.cfg.EditChecked(func(c *config.Config) error {
 		for i := range c.Accounts {
 			if c.Accounts[i].ID != id {
 				continue
 			}
-			found = true
 			c.Accounts[i].Label = label
+			return nil
 		}
+		return fmt.Errorf("%w %q", errUnknownAccount, id)
 	})
 	if err != nil {
+		if errors.Is(err, errUnknownAccount) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("unknown account %q", id), "invalid_request_error")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
-		return
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown account %q", id), "invalid_request_error")
 		return
 	}
 	s.auditAdminChange(r, auditObjectAccount, auditActionUpdate, id,
@@ -522,57 +523,138 @@ func accountLabelProblem(label string) string {
 
 // ---- routing ----
 
+// failoverDTO is the routing failover block. On the way in every field is
+// optional: an omitted one keeps the stored value.
 type failoverDTO struct {
-	MaxAttempts       int             `json:"max_attempts"`
-	Cooldown          string          `json:"cooldown"`
-	TransientStatuses []int           `json:"transient_statuses"`
-	HoldThrottle      holdThrottleDTO `json:"hold_throttle"`
+	MaxAttempts       *int             `json:"max_attempts"`
+	Cooldown          *string          `json:"cooldown"`
+	TransientStatuses *[]int           `json:"transient_statuses"`
+	HoldThrottle      *holdThrottleDTO `json:"hold_throttle"`
 }
 
 type holdThrottleDTO struct {
-	Enabled bool   `json:"enabled"`
-	MaxWait string `json:"max_wait"`
+	Enabled *bool   `json:"enabled"`
+	MaxWait *string `json:"max_wait"`
 }
 
+// routingDTO is the routing document. GET fills every field plus rev, the
+// config revision it was read from. PUT requires that rev, so a document
+// read before another save landed is refused (409) instead of overwriting
+// it, and treats every other field as optional: an omitted field keeps the
+// stored value, so a one-field edit never carries stale siblings from a tab
+// opened hours ago.
 type routingDTO struct {
-	Strategy        string      `json:"strategy"`
-	SessionAffinity bool        `json:"session_affinity"`
-	AffinityTTL     string      `json:"affinity_ttl"`
-	Failover        failoverDTO `json:"failover"`
+	Rev string `json:"rev"`
+	// Strategy, SessionAffinity, AffinityTTL and Failover are the routing
+	// knobs; each is optional on the way in.
+	Strategy        *string      `json:"strategy"`
+	SessionAffinity *bool        `json:"session_affinity"`
+	AffinityTTL     *string      `json:"affinity_ttl"`
+	Failover        *failoverDTO `json:"failover"`
 	// EarliestLimitReset is the effective setting on the way out (never
 	// nil) and optional on the way in: left out keeps the stored value.
 	EarliestLimitReset *bool `json:"earliest_limit_reset,omitempty"`
 	// AccountOrder is the fill-first order by account id, as dragged in the
-	// panel. Always a list (never null) so the panel can move through it.
-	AccountOrder []string `json:"account_order"`
+	// panel. Always a list on the way out (never null) so the panel can move
+	// through it; on the way in an omitted order keeps the stored one.
+	AccountOrder *[]string `json:"account_order"`
 }
 
-func routingToDTO(rt config.Routing) routingDTO {
+// routingToDTO renders the stored routing with the revision it was read from.
+func routingToDTO(rev string, rt config.Routing) routingDTO {
 	order := rt.AccountOrder
 	if order == nil {
 		order = []string{}
 	}
 	earliest := rt.ReportsEarliestReset()
+	strategy := rt.Strategy
+	affinity := rt.SessionAffinity
+	ttl := rt.AffinityTTL.D().String()
+	attempts := rt.Failover.MaxAttempts
+	cooldown := rt.Failover.Cooldown.D().String()
+	statuses := rt.Failover.TransientStatuses
+	holdEnabled := rt.Failover.HoldThrottle.Enabled
+	holdWait := rt.Failover.HoldThrottle.MaxWait.D().String()
 	return routingDTO{
-		AccountOrder:       order,
+		Rev:                rev,
+		Strategy:           &strategy,
+		SessionAffinity:    &affinity,
+		AffinityTTL:        &ttl,
 		EarliestLimitReset: &earliest,
-		Strategy:           rt.Strategy,
-		SessionAffinity:    rt.SessionAffinity,
-		AffinityTTL:        rt.AffinityTTL.D().String(),
-		Failover: failoverDTO{
-			MaxAttempts:       rt.Failover.MaxAttempts,
-			Cooldown:          rt.Failover.Cooldown.D().String(),
-			TransientStatuses: rt.Failover.TransientStatuses,
-			HoldThrottle: holdThrottleDTO{
-				Enabled: rt.Failover.HoldThrottle.Enabled,
-				MaxWait: rt.Failover.HoldThrottle.MaxWait.D().String(),
-			},
+		AccountOrder:       &order,
+		Failover: &failoverDTO{
+			MaxAttempts:       &attempts,
+			Cooldown:          &cooldown,
+			TransientStatuses: &statuses,
+			HoldThrottle:      &holdThrottleDTO{Enabled: &holdEnabled, MaxWait: &holdWait},
 		},
 	}
 }
 
+// applyRoutingDTO merges a routing document into rt. A field the document
+// left out keeps the stored value, at every level; a duration that does not
+// parse is refused before anything is written.
+func applyRoutingDTO(rt *config.Routing, in routingDTO) error {
+	if in.Strategy != nil {
+		rt.Strategy = *in.Strategy
+	}
+	if in.SessionAffinity != nil {
+		rt.SessionAffinity = *in.SessionAffinity
+	}
+	if in.AffinityTTL != nil {
+		ttl, err := time.ParseDuration(*in.AffinityTTL)
+		if err != nil {
+			return fmt.Errorf("affinity_ttl: %v", err)
+		}
+		rt.AffinityTTL = config.Duration(ttl)
+	}
+	if in.EarliestLimitReset != nil {
+		rt.EarliestLimitReset = in.EarliestLimitReset
+	}
+	if in.AccountOrder != nil {
+		rt.AccountOrder = *in.AccountOrder
+	}
+	if f := in.Failover; f != nil {
+		if f.MaxAttempts != nil {
+			rt.Failover.MaxAttempts = *f.MaxAttempts
+		}
+		if f.Cooldown != nil {
+			cooldown, err := time.ParseDuration(*f.Cooldown)
+			if err != nil {
+				return fmt.Errorf("failover.cooldown: %v", err)
+			}
+			rt.Failover.Cooldown = config.Duration(cooldown)
+		}
+		if f.TransientStatuses != nil {
+			rt.Failover.TransientStatuses = *f.TransientStatuses
+		}
+		if h := f.HoldThrottle; h != nil {
+			if h.Enabled != nil {
+				rt.Failover.HoldThrottle.Enabled = *h.Enabled
+			}
+			if h.MaxWait != nil {
+				holdWait, err := time.ParseDuration(*h.MaxWait)
+				if err != nil {
+					return fmt.Errorf("failover.hold_throttle.max_wait: %v", err)
+				}
+				rt.Failover.HoldThrottle.MaxWait = config.Duration(holdWait)
+			}
+		}
+	}
+	return nil
+}
+
+// errStaleRouting is the routing PUT reply for a document read before the
+// config last changed. Same shape as the settings PUT's stale reply.
+const errStaleRouting = "routing changed since it was loaded (another tab or device saved first). It was reloaded; apply the change to the new copy."
+
+// errStaleRevision aborts an edit whose revision the client sent no longer
+// matches the live config: the draft was read before another save landed.
+var errStaleRevision = errors.New("stale revision")
+
 func (s *Server) handleAdminRoutingGet(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, routingToDTO(s.cfg.Current().Routing))
+	cfg := s.cfg.Current()
+	writeJSON(w, http.StatusOK, routingToDTO(config.Revision(cfg), cfg.Routing))
 }
 
 func (s *Server) handleAdminRoutingPut(w http.ResponseWriter, r *http.Request) {
@@ -580,56 +662,40 @@ func (s *Server) handleAdminRoutingPut(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(w, r, io.LimitReader(r.Body, 64<<10), &in); err != nil {
 		return
 	}
-	ttl, err := time.ParseDuration(in.AffinityTTL)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("affinity_ttl: %v", err), "invalid_request_error")
+	if strings.TrimSpace(in.Rev) == "" {
+		writeError(w, http.StatusBadRequest, "rev: required; it is the rev GET /api/admin/routing returns", "invalid_request_error")
 		return
 	}
-	cooldown, err := time.ParseDuration(in.Failover.Cooldown)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("failover.cooldown: %v", err), "invalid_request_error")
+	// A document read before the config last changed would overwrite
+	// whatever landed since with its stale copy. Checked before the edit so
+	// a stale document never rewrites the file, and again inside it, on the
+	// locked draft, so nothing can land between the two.
+	before := s.cfg.Current()
+	if in.Rev != config.Revision(before) {
+		writeError(w, http.StatusConflict, errStaleRouting, "conflict_error")
 		return
 	}
-	holdWait := 30 * time.Second
-	if in.Failover.HoldThrottle.MaxWait != "" {
-		var err error
-		if holdWait, err = time.ParseDuration(in.Failover.HoldThrottle.MaxWait); err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("failover.hold_throttle.max_wait: %v", err), "invalid_request_error")
-			return
+	beforeRouting := before.Routing
+	after, err := s.cfg.EditChecked(func(c *config.Config) error {
+		if in.Rev != config.Revision(c) {
+			return errStaleRevision
 		}
-	}
-	rt := config.Routing{
-		Strategy:        in.Strategy,
-		SessionAffinity: in.SessionAffinity,
-		AffinityTTL:     config.Duration(ttl),
-		AccountOrder:    in.AccountOrder,
-		Failover: config.Failover{
-			MaxAttempts:       in.Failover.MaxAttempts,
-			Cooldown:          config.Duration(cooldown),
-			TransientStatuses: in.Failover.TransientStatuses,
-			HoldThrottle: config.HoldThrottle{
-				Enabled: in.Failover.HoldThrottle.Enabled,
-				MaxWait: config.Duration(holdWait),
-			},
-		},
-	}
-	// Edit validates before saving: a bad strategy never reaches the file.
-	beforeRouting := s.cfg.Current().Routing
-	// An older client that leaves the toggle out keeps what is stored.
-	rt.EarliestLimitReset = beforeRouting.EarliestLimitReset
-	if in.EarliestLimitReset != nil {
-		rt.EarliestLimitReset = in.EarliestLimitReset
-	}
-	cfg, err := s.cfg.Edit(func(c *config.Config) {
-		c.Routing = rt
+		return applyRoutingDTO(&c.Routing, in)
 	})
 	if err != nil {
+		if errors.Is(err, errStaleRevision) {
+			writeError(w, http.StatusConflict, errStaleRouting, "conflict_error")
+			return
+		}
+		// A duration that did not parse, or the validator's own words: a
+		// bad strategy or an unknown account id in the order never reaches
+		// the file.
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 		return
 	}
 	s.auditAdminChange(r, auditObjectRouting, auditActionUpdate, "",
-		routingAuditFields(beforeRouting, cfg.Routing)...)
-	writeJSON(w, http.StatusOK, routingToDTO(cfg.Routing))
+		routingAuditFields(beforeRouting, after.Routing)...)
+	writeJSON(w, http.StatusOK, routingToDTO(config.Revision(after), after.Routing))
 }
 
 // ---- consumer keys ----
@@ -647,10 +713,12 @@ type keyDTO struct {
 	Environment string `json:"environment,omitempty"`
 }
 
-func keyToDTO(k config.APIKey) keyDTO {
+// keyToDTO renders one key. lastUsed is the key store's stamp for it: the
+// time is runtime state and lives there, not in the config entry.
+func keyToDTO(k config.APIKey, lastUsed time.Time) keyDTO {
 	var last, created *string
-	if !k.LastUsed.IsZero() {
-		v := k.LastUsed.UTC().Format(time.RFC3339)
+	if !lastUsed.IsZero() {
+		v := lastUsed.UTC().Format(time.RFC3339)
 		last = &v
 	}
 	if !k.Created.IsZero() {
@@ -701,7 +769,7 @@ func (s *Server) handleAdminKeysList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]keyDTO, 0, len(keys))
 	for _, k := range keys {
-		dto := keyToDTO(k)
+		dto := keyToDTO(k, s.keys.LastUsed(k.Name))
 		dto.Environment = owners[k.Name]
 		out = append(out, dto)
 	}
@@ -761,7 +829,10 @@ func (s *Server) handleAdminKeysCreate(w http.ResponseWriter, r *http.Request) {
 			stored = k
 		}
 	}
-	dto := keyToDTO(stored)
+	// A fresh key has never been used, whatever a retired key of the same
+	// name did.
+	s.keys.Forget(in.Name)
+	dto := keyToDTO(stored, time.Time{})
 	s.auditAdminChange(r, auditObjectKey, auditActionCreate, in.Name, "name", "rpm", "accounts")
 	// The raw key is shown exactly once, on creation.
 	writeJSONWithRawKey(w, http.StatusCreated, dto, raw)
@@ -816,7 +887,9 @@ func (s *Server) handleAdminKeysPatch(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	cfg, err := s.cfg.Edit(func(c *config.Config) {
+	// The lookup happens inside the edit, so an unknown name aborts it
+	// before anything is written.
+	cfg, err := s.cfg.EditChecked(func(c *config.Config) error {
 		for i := range c.APIKeys {
 			if c.APIKeys[i].Name != name {
 				continue
@@ -830,15 +903,21 @@ func (s *Server) handleAdminKeysPatch(w http.ResponseWriter, r *http.Request) {
 			if in.Accounts != nil {
 				c.APIKeys[i].Accounts = *in.Accounts
 			}
+			return nil
 		}
+		return fmt.Errorf("%w %q", errUnknownKey, name)
 	})
 	if err != nil {
+		if errors.Is(err, errUnknownKey) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("unknown key %q", name), "invalid_request_error")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 		return
 	}
 	for _, k := range cfg.APIKeys {
 		if k.Name == name {
-			dto := keyToDTO(k)
+			dto := keyToDTO(k, s.keys.LastUsed(k.Name))
 			dto.Environment = owners[k.Name]
 			s.auditAdminChange(r, auditObjectKey, auditActionUpdate, name, keyAuditFields(beforeKey, k)...)
 			writeJSON(w, http.StatusOK, dto)
@@ -865,26 +944,25 @@ func (s *Server) handleAdminKeysDelete(w http.ResponseWriter, r *http.Request) {
 			"invalid_request_error")
 		return
 	}
-	found := false
-	_, err = s.cfg.Edit(func(c *config.Config) {
-		out := c.APIKeys[:0]
-		for _, k := range c.APIKeys {
-			if k.Name == name {
-				found = true
+	if _, err := s.cfg.EditChecked(func(c *config.Config) error {
+		for i := range c.APIKeys {
+			if c.APIKeys[i].Name != name {
 				continue
 			}
-			out = append(out, k)
+			c.APIKeys = append(c.APIKeys[:i], c.APIKeys[i+1:]...)
+			return nil
 		}
-		c.APIKeys = out
-	})
-	if err != nil {
+		return fmt.Errorf("%w %q", errUnknownKey, name)
+	}); err != nil {
+		if errors.Is(err, errUnknownKey) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("unknown key %q", name), "invalid_request_error")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 		return
 	}
-	if !found {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown key %q", name), "invalid_request_error")
-		return
-	}
+	// The stamp dies with the key, in memory and in the key store's state.
+	s.keys.Forget(name)
 	s.auditAdminChange(r, auditObjectKey, auditActionDelete, name)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
 }

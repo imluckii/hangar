@@ -228,31 +228,31 @@ func (s *Server) handleAdminAccountsDetail(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleAdminAccountRemove(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var authFile string
-	_, err := s.cfg.Edit(func(c *config.Config) {
-		out := c.Accounts[:0]
-		for _, a := range c.Accounts {
-			if a.ID == id {
-				authFile = a.AuthFile
+	_, err := s.cfg.EditChecked(func(c *config.Config) error {
+		for i := range c.Accounts {
+			if c.Accounts[i].ID != id {
 				continue
 			}
-			out = append(out, a)
-		}
-		c.Accounts = out
-		// the drag order names ids; a removed one must not keep validating
-		order := c.Routing.AccountOrder[:0]
-		for _, oid := range c.Routing.AccountOrder {
-			if oid != id {
-				order = append(order, oid)
+			authFile = c.Accounts[i].AuthFile
+			c.Accounts = append(c.Accounts[:i], c.Accounts[i+1:]...)
+			// the drag order names ids; a removed one must not keep validating
+			order := c.Routing.AccountOrder[:0]
+			for _, oid := range c.Routing.AccountOrder {
+				if oid != id {
+					order = append(order, oid)
+				}
 			}
+			c.Routing.AccountOrder = order
+			return nil
 		}
-		c.Routing.AccountOrder = order
+		return fmt.Errorf("%w %q", errUnknownAccount, id)
 	})
 	if err != nil {
+		if errors.Is(err, errUnknownAccount) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("unknown account %q", id), "invalid_request_error")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
-		return
-	}
-	if authFile == "" {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown account %q", id), "invalid_request_error")
 		return
 	}
 	s.auditAdminChange(r, auditObjectAccount, auditActionDelete, id)
@@ -387,19 +387,19 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 	// landed since it was read — an account that finished logging in, a key
 	// minted, another save — with its stale copy. Checked before the edit so
 	// a stale draft never even rewrites the file, and again inside it, on
-	// the locked draft itself, so nothing can land between the two.
+	// the locked draft itself, so nothing can land between the two: the
+	// inner check returns errStaleRevision out of the edit, which aborts it
+	// before any write.
 	if parsed != nil && in.ConfigRev != nil && *in.ConfigRev != config.Revision(before) {
 		writeError(w, http.StatusConflict, errStaleConfig, "conflict_error")
 		return
 	}
-	stale := false
 	var after *config.Config
 	if parsed != nil || in.Bind != nil {
 		var err error
-		after, err = s.cfg.Edit(func(c *config.Config) {
+		after, err = s.cfg.EditChecked(func(c *config.Config) error {
 			if parsed != nil && in.ConfigRev != nil && *in.ConfigRev != config.Revision(c) {
-				stale = true
-				return
+				return errStaleRevision
 			}
 			if parsed != nil {
 				*c = *parsed
@@ -407,13 +407,14 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 			if in.Bind != nil {
 				c.Server.Bind = bind
 			}
+			return nil
 		})
 		if err != nil {
+			if errors.Is(err, errStaleRevision) {
+				writeError(w, http.StatusConflict, errStaleConfig, "conflict_error")
+				return
+			}
 			writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
-			return
-		}
-		if stale {
-			writeError(w, http.StatusConflict, errStaleConfig, "conflict_error")
 			return
 		}
 		if after != nil {
