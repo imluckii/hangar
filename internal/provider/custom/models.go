@@ -21,9 +21,35 @@ const (
 	// defaultCatalogTimeout caps one /models probe so routing never hangs
 	// on an unresponsive gateway.
 	defaultCatalogTimeout = 5 * time.Second
+	// defaultOwnershipGrace bounds how long a last-good listing keeps
+	// answering ownership after its last successful read. Inside it a
+	// gateway blip keeps routing on the catalog it last served; past it
+	// the gateway can neither authorize nor clear a model, and says so.
+	defaultOwnershipGrace = 15 * time.Minute
 	// maxCatalogBytes is the catalog body cap for probes and refreshes.
 	maxCatalogBytes = 4 << 20
 )
+
+// StaleCatalogError reports ownership that can no longer be verified: the
+// account's last good catalog is older than the ownership grace, so it
+// neither authorizes nor clears the model. Serves records what that
+// listing remembered, so a caller can tell "probably mine, unverifiable"
+// from "never mine".
+type StaleCatalogError struct {
+	Provider string
+	Account  string
+	Serves   bool
+	Age      time.Duration
+}
+
+func (e *StaleCatalogError) Error() string {
+	verb := "does not list"
+	if e.Serves {
+		verb = "lists"
+	}
+	return fmt.Sprintf("custom: %s catalog for account %q is %s stale and %s the model; ownership unverifiable",
+		e.Provider, e.Account, e.Age.Truncate(time.Second), verb)
+}
 
 // catalogSnapshot is one credential's parsed catalog. ids is the exact
 // membership set routing asks about; models keeps upstream order and raw
@@ -64,16 +90,17 @@ func credentialSignature(base, auth, key string, allowlist []string) string {
 }
 
 // catalogFor returns the catalog for one account and whether it is fresh.
-// A failed refresh keeps the last good listing for the same credential as a
-// read-only fallback (fresh=false); a different credential never inherits
-// it. Callers that authorize execution must require fresh evidence.
-func (c *Client) catalogFor(ctx context.Context, acct provider.Account, key string) (*catalogSnapshot, bool, error) {
+// A failed refresh keeps the last good listing for the same credential as
+// a read-only fallback (fresh=false); a different credential never inherits
+// it. Callers that authorize execution decide how long a fallback may
+// speak (see ServesModel).
+func (c *Client) catalogFor(ctx context.Context, acct provider.Account, key string) (catalogCacheEntry, bool, error) {
 	if strings.TrimSpace(acct.AuthFile) == "" {
-		return nil, false, fmt.Errorf("custom: account has no auth file")
+		return catalogCacheEntry{}, false, fmt.Errorf("custom: account has no auth file")
 	}
 	cacheKey, err := filepath.Abs(acct.AuthFile)
 	if err != nil {
-		return nil, false, err
+		return catalogCacheEntry{}, false, err
 	}
 	sig := credentialSignature(c.baseURL, c.settings.Auth, key, c.settings.Models)
 
@@ -81,23 +108,24 @@ func (c *Client) catalogFor(ctx context.Context, acct provider.Account, key stri
 	entry, cached := c.catalogs[cacheKey]
 	c.catMu.Unlock()
 	if cached && entry.sig == sig && entry.cat != nil && c.now().Sub(entry.at) < c.catalogTTL {
-		return entry.cat, true, nil
+		return entry, true, nil
 	}
 
 	models, err := c.fetchCatalog(ctx, key)
 	if err != nil {
-		// Last-good is display evidence only; it never authorizes a
-		// completion and never leaks across credentials.
+		// Last-good is display evidence only; it never leaks across
+		// credentials.
 		if cached && entry.sig == sig && entry.cat != nil {
-			return entry.cat, false, nil
+			return entry, false, nil
 		}
-		return nil, false, err
+		return catalogCacheEntry{}, false, err
 	}
 	cat := newCatalog(models)
+	entry = catalogCacheEntry{sig: sig, cat: cat, at: c.now()}
 	c.catMu.Lock()
-	c.catalogs[cacheKey] = catalogCacheEntry{sig: sig, cat: cat, at: c.now()}
+	c.catalogs[cacheKey] = entry
 	c.catMu.Unlock()
-	return cat, true, nil
+	return entry, true, nil
 }
 
 // fetchCatalog probes one credential's /models listing with the five-second
@@ -200,22 +228,28 @@ func (c *Client) Models(ctx context.Context, acct provider.Account) ([]provider.
 // ModelsWithFreshness reports whether the listing is live (true) or a
 // last-good fallback retained because the refresh failed (false). Catalog
 // consumers that only display, such as the admin model rows, may keep the
-// fallback; execution must not.
+// fallback; execution follows ServesModel and its grace.
 func (c *Client) ModelsWithFreshness(ctx context.Context, acct provider.Account) ([]provider.Model, bool, error) {
 	auth, err := c.LoadAuth(acct.AuthFile)
 	if err != nil {
 		return nil, false, err
 	}
-	cat, fresh, err := c.catalogFor(ctx, acct, auth.APIKey)
+	entry, fresh, err := c.catalogFor(ctx, acct, auth.APIKey)
 	if err != nil {
 		return nil, false, err
 	}
-	return c.allowlisted(cat.models), fresh, nil
+	return c.allowlisted(entry.cat.models), fresh, nil
 }
 
-// ServesModel reports whether this account's fresh catalog lists the model
-// inside the definition's allowlist. Only fresh evidence owns traffic, so a
-// stale last-good listing returns false plus the refresh error.
+// ServesModel reports whether this account's catalog lists the model
+// inside the definition's allowlist. A live listing answers for itself.
+// When the refresh fails, the last good listing for the same credential
+// keeps answering inside the ownership grace: a gateway blip must not
+// hand the provider's models to another provider or refuse them. Past the
+// grace the catalog can no longer vouch either way and the lookup fails
+// with a *StaleCatalogError; a cold failure returns the refresh error.
+// A nil error with false means the catalog answered and does not list the
+// model.
 func (c *Client) ServesModel(ctx context.Context, acct provider.Account, model string) (bool, error) {
 	if model == "" || !c.allows(model) {
 		return false, nil
@@ -224,14 +258,19 @@ func (c *Client) ServesModel(ctx context.Context, acct provider.Account, model s
 	if err != nil {
 		return false, err
 	}
-	cat, fresh, err := c.catalogFor(ctx, acct, auth.APIKey)
+	entry, fresh, err := c.catalogFor(ctx, acct, auth.APIKey)
 	if err != nil {
 		return false, err
 	}
-	if !fresh {
-		return false, fmt.Errorf("custom: catalog for %q is stale", model)
+	serves := entry.cat.ids[model]
+	if fresh {
+		return serves, nil
 	}
-	return cat.ids[model], nil
+	age := c.now().Sub(entry.at)
+	if age <= c.ownershipGrace {
+		return serves, nil
+	}
+	return false, &StaleCatalogError{Provider: c.id, Account: acct.ID, Serves: serves, Age: age}
 }
 
 // allows applies the exact, case-sensitive model allowlist. An empty list

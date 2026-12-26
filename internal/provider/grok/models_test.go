@@ -3,11 +3,13 @@ package grok
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,5 +197,48 @@ func TestServesModel(t *testing.T) {
 	dead := testClient(t, "http://127.0.0.1:1", path)
 	if ok, err := dead.ServesModel(context.Background(), "grok-4.7"); err == nil || ok {
 		t.Fatalf("cold ownership = %v, %v", ok, err)
+	}
+}
+
+// TestModelsFreshnessSeparatesLiveFromLastGood pins what catalog consumers
+// need to tell a live read from an outage: the listing stays served, but
+// only the live read reports fresh. A catalog consumer must never cache
+// the last good snapshot as the proxy's current catalog.
+func TestModelsFreshnessSeparatesLiveFromLastGood(t *testing.T) {
+	var fail atomic.Bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"grok-4.7"}]}`)
+	}))
+	t.Cleanup(proxy.Close)
+	path := freshAuth(t)
+	c := testClient(t, proxy.URL, path)
+	acct := provider.Account{AuthFile: path}
+	ctx := context.Background()
+
+	models, fresh, err := c.ModelsWithFreshness(ctx, acct)
+	if err != nil || !fresh || len(models) != 1 || models[0].ID != "grok-4.7" {
+		t.Fatalf("live read = %+v fresh=%v err=%v; want fresh", models, fresh, err)
+	}
+
+	// Past the TTL with the proxy down: the same listing, no longer fresh.
+	fail.Store(true)
+	key, _ := filepath.Abs(path)
+	entry := c.catalogs[key]
+	entry.at = time.Now().Add(-2 * catalogTTL)
+	c.catalogs[key] = entry
+	models, fresh, err = c.ModelsWithFreshness(ctx, acct)
+	if err != nil || fresh || len(models) != 1 || models[0].ID != "grok-4.7" {
+		t.Fatalf("outage read = %+v fresh=%v err=%v; want the last good listing, not fresh", models, fresh, err)
+	}
+	// Models keeps serving it and ownership stays stable.
+	if listed, err := c.Models(ctx, acct); err != nil || len(listed) != 1 {
+		t.Fatalf("Models dropped the last good listing: %+v err=%v", listed, err)
+	}
+	if owned, err := c.ServesModel(ctx, "grok-4.7"); err != nil || !owned {
+		t.Fatalf("ownership moved during the outage: %v, %v", owned, err)
 	}
 }
