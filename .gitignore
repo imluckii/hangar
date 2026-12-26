@@ -6,6 +6,9 @@
 /config.yaml.tmp-*
 /.config.yaml.tmp-*
 /.config.yaml.bak.tmp-*
+# `hangar update` run from a checkout only flocks this carrier; it stays behind
+# by design and is never removed, so keep it out of every commit.
+/.hangar-update.lock
 /data/
 /.work/
 .admin-secret
