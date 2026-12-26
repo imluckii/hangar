@@ -665,22 +665,16 @@ func TestSettingsPutRefusesStaleDraft(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(h.cfgMgr.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := snapshotFile(t, h.cfgMgr.Path())
+	bakBefore := snapshotFile(t, h.cfgMgr.Path()+".bak")
 
 	body := `{"config_yaml":` + mustJSON(t, draft) + `,"config_rev":` + mustJSON(t, got.ConfigRev) + `}`
 	if code, out := doJSON(t, http.DefaultClient, "PUT", base+"/api/admin/settings", body, nil); code != 409 {
 		t.Fatalf("stale draft: %d %s, want 409", code, out)
 	}
-	after, err := os.ReadFile(h.cfgMgr.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(before) != string(after) {
-		t.Error("a refused stale draft rewrote config.yaml")
-	}
+	// Refused before the edit: same file, same bytes, and the backup too.
+	assertSameFile(t, h.cfgMgr.Path(), before, "a refused stale draft")
+	assertSameFile(t, h.cfgMgr.Path()+".bak", bakBefore, "a refused stale draft")
 	if len(h.cfgMgr.Current().Accounts) != 2 || h.cfgMgr.Current().Routing.Strategy != config.StrategyFillFirst {
 		t.Errorf("stale draft went live: accounts=%d strategy=%q", len(h.cfgMgr.Current().Accounts), h.cfgMgr.Current().Routing.Strategy)
 	}
@@ -714,6 +708,106 @@ func TestSettingsPutRefusesStaleDraft(t *testing.T) {
 	}
 	if h.cfgMgr.Current().Routing.Strategy != config.StrategyFillFirst || len(h.cfgMgr.Current().Accounts) != 1 {
 		t.Errorf("fresh draft did not land cleanly: strategy=%q accounts=%d", h.cfgMgr.Current().Routing.Strategy, len(h.cfgMgr.Current().Accounts))
+	}
+}
+
+// signalReader reports the first read of a request body, so a test knows
+// the handler has decoded it and moved on.
+type signalReader struct {
+	r    io.Reader
+	once sync.Once
+	read chan struct{}
+}
+
+func (s *signalReader) Read(p []byte) (int, error) {
+	s.once.Do(func() {
+		select {
+		case s.read <- struct{}{}:
+		default:
+		}
+	})
+	return s.r.Read(p)
+}
+
+// The settings PUT checks a draft's rev before the edit and again inside
+// it, on the locked clone. This drives the second check: a save lands while
+// the PUT waits for the config lock, so the outer check passes on the old
+// snapshot and only the inner one can see the change. The inner check
+// returns a sentinel out of the edit, which aborts it. The refused save
+// writes nothing, so the one write on disk is the save that won the lock.
+func TestSettingsPutInLockStaleDraftWritesNothing(t *testing.T) {
+	h := newHarness(t, nil)
+	base := h.srv.URL
+
+	var got struct {
+		ConfigYaml string `json:"config_yaml"`
+		ConfigRev  string `json:"config_rev"`
+	}
+	if code, _ := doJSON(t, http.DefaultClient, "GET", base+"/api/admin/settings", "", &got); code != 200 || got.ConfigRev == "" {
+		t.Fatalf("settings GET: %d", code)
+	}
+	draft := strings.Replace(got.ConfigYaml, "fill-first", "round-robin", 1)
+	before := snapshotFile(t, h.cfgMgr.Path())
+
+	// Hold the config lock with an edit that finishes only when released.
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	blockedDone := make(chan error, 1)
+	go func() {
+		_, err := h.cfgMgr.EditChecked(func(c *config.Config) error {
+			close(locked)
+			<-release
+			c.LogLevel = "debug"
+			return nil
+		})
+		blockedDone <- err
+	}()
+	<-locked
+
+	// The PUT reads the still-live snapshot for its outer check, then queues
+	// on the lock behind the blocker.
+	body := `{"config_yaml":` + mustJSON(t, draft) + `,"config_rev":` + mustJSON(t, got.ConfigRev) + `}`
+	sig := &signalReader{r: strings.NewReader(body), read: make(chan struct{}, 1)}
+	req, err := http.NewRequest("PUT", base+"/api/admin/settings", sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	putCode := make(chan int, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			putCode <- 0
+			return
+		}
+		resp.Body.Close()
+		putCode <- resp.StatusCode
+	}()
+	<-sig.read
+	time.Sleep(150 * time.Millisecond)
+
+	close(release)
+	if err := <-blockedDone; err != nil {
+		t.Fatal(err)
+	}
+	winner := snapshotFile(t, h.cfgMgr.Path())
+
+	if code := <-putCode; code != http.StatusConflict {
+		t.Fatalf("in-lock stale draft: %d, want 409", code)
+	}
+	// Exactly one write happened: the blocker's. The backup is the file from
+	// before it, not the blocker's own output.
+	assertSameFile(t, h.cfgMgr.Path(), winner, "the refused in-lock stale save")
+	if bak, err := os.ReadFile(h.cfgMgr.Path() + ".bak"); err != nil {
+		t.Fatal(err)
+	} else if string(bak) != string(before.data) {
+		t.Error("config.yaml.bak is not the file from before the winning save: a second write happened")
+	}
+	if !strings.Contains(string(winner.data), "log_level: debug") || strings.Contains(string(winner.data), "round-robin") {
+		t.Errorf("on disk: the winning save must be there and the stale draft must not:\n%s", winner.data)
+	}
+	if live := h.cfgMgr.Current(); live.Routing.Strategy != config.StrategyFillFirst || live.LogLevel != "debug" {
+		t.Errorf("live config after the race: strategy %q log_level %q", live.Routing.Strategy, live.LogLevel)
 	}
 }
 

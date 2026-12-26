@@ -387,34 +387,35 @@ func (s *Server) handleAdminSummary(w http.ResponseWriter, r *http.Request) {
 // ---- accounts ----
 
 // setAccountEnabled flips one account's enabled flag in config.yaml
-// (atomically) and reports whether the account existed.
+// (atomically). An unknown id aborts from inside the edit, before anything
+// is written.
 func (s *Server) setAccountEnabled(id string, enabled bool) error {
-	var found bool
-	_, err := s.cfg.Edit(func(c *config.Config) {
+	_, err := s.cfg.EditChecked(func(c *config.Config) error {
 		for i := range c.Accounts {
 			if c.Accounts[i].ID != id {
 				continue
 			}
-			found = true
 			if enabled {
 				c.Accounts[i].Enabled = nil // yaml drops the key; default true
 			} else {
 				v := false
 				c.Accounts[i].Enabled = &v
 			}
+			return nil
 		}
-	})
-	if err != nil {
-		return err
-	}
-	if !found {
 		return fmt.Errorf("%w %q", errUnknownAccount, id)
-	}
-	return nil
+	})
+	return err
 }
 
-// errUnknownAccount marks pause/resume calls for ids not in config.
-var errUnknownAccount = errors.New("unknown account")
+// errUnknownAccount and errUnknownKey are returned from inside a config edit
+// when the id or name a request names is not in the config. The handler maps
+// them to 404; because they come back out of the edit, the refusal never
+// rewrites config.yaml or its backup.
+var (
+	errUnknownAccount = errors.New("unknown account")
+	errUnknownKey     = errors.New("unknown key")
+)
 
 func (s *Server) handleAdminAccountPause(w http.ResponseWriter, r *http.Request) {
 	s.handleAccountEnable(w, r, false)
@@ -474,26 +475,26 @@ func (s *Server) handleAdminAccountPatch(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, msg, "invalid_request_error")
 		return
 	}
-	var found bool
-	beforeLabel := ""
+	var beforeLabel string
 	if a, ok := s.cfg.Current().AccountByID(id); ok {
 		beforeLabel = a.Label
 	}
-	_, err := s.cfg.Edit(func(c *config.Config) {
+	_, err := s.cfg.EditChecked(func(c *config.Config) error {
 		for i := range c.Accounts {
 			if c.Accounts[i].ID != id {
 				continue
 			}
-			found = true
 			c.Accounts[i].Label = label
+			return nil
 		}
+		return fmt.Errorf("%w %q", errUnknownAccount, id)
 	})
 	if err != nil {
+		if errors.Is(err, errUnknownAccount) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("unknown account %q", id), "invalid_request_error")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
-		return
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown account %q", id), "invalid_request_error")
 		return
 	}
 	s.auditAdminChange(r, auditObjectAccount, auditActionUpdate, id,
@@ -631,6 +632,10 @@ func (s *Server) handleAdminRoutingPut(w http.ResponseWriter, r *http.Request) {
 		routingAuditFields(beforeRouting, cfg.Routing)...)
 	writeJSON(w, http.StatusOK, routingToDTO(cfg.Routing))
 }
+
+// errStaleRevision aborts an edit whose revision the client sent no longer
+// matches the live config: the draft was read before another save landed.
+var errStaleRevision = errors.New("stale revision")
 
 // ---- consumer keys ----
 
@@ -821,7 +826,9 @@ func (s *Server) handleAdminKeysPatch(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	cfg, err := s.cfg.Edit(func(c *config.Config) {
+	// The lookup happens inside the edit, so an unknown name aborts it
+	// before anything is written.
+	cfg, err := s.cfg.EditChecked(func(c *config.Config) error {
 		for i := range c.APIKeys {
 			if c.APIKeys[i].Name != name {
 				continue
@@ -835,9 +842,15 @@ func (s *Server) handleAdminKeysPatch(w http.ResponseWriter, r *http.Request) {
 			if in.Accounts != nil {
 				c.APIKeys[i].Accounts = *in.Accounts
 			}
+			return nil
 		}
+		return fmt.Errorf("%w %q", errUnknownKey, name)
 	})
 	if err != nil {
+		if errors.Is(err, errUnknownKey) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("unknown key %q", name), "invalid_request_error")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 		return
 	}
@@ -870,26 +883,25 @@ func (s *Server) handleAdminKeysDelete(w http.ResponseWriter, r *http.Request) {
 			"invalid_request_error")
 		return
 	}
-	found := false
-	_, err = s.cfg.Edit(func(c *config.Config) {
-		out := c.APIKeys[:0]
-		for _, k := range c.APIKeys {
-			if k.Name == name {
-				found = true
+	if _, err := s.cfg.EditChecked(func(c *config.Config) error {
+		for i := range c.APIKeys {
+			if c.APIKeys[i].Name != name {
 				continue
 			}
-			out = append(out, k)
+			c.APIKeys = append(c.APIKeys[:i], c.APIKeys[i+1:]...)
+			return nil
 		}
-		c.APIKeys = out
-	})
-	if err != nil {
+		return fmt.Errorf("%w %q", errUnknownKey, name)
+	}); err != nil {
+		if errors.Is(err, errUnknownKey) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("unknown key %q", name), "invalid_request_error")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 		return
 	}
-	if !found {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown key %q", name), "invalid_request_error")
-		return
-	}
+	// The stamp dies with the key, in memory and in the key store's state.
+	s.keys.Forget(name)
 	s.auditAdminChange(r, auditObjectKey, auditActionDelete, name)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
 }
