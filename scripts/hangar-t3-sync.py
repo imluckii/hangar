@@ -3,16 +3,21 @@
 
 With a t3 settings path configured, Hangar owns those instances: the picker
 shows exactly what Hangar serves, and everything else the CLIs list (a
-catalog provider opencode grows, a CLI's built-in fallback list, a
-models.dev leftover) is hidden. Hangar writes that file itself on the
-machine it runs on; this script is for the t3 machines that only reach
-Hangar through the API. It pulls the same per-driver payload from
-GET /v1/t3-model-preferences, reads what t3 has discovered for each
-instance (t3's own model caches), and applies the same rule: hidden ids
-are hidden and nothing outside Hangar's blocks is shown (except
-passed-through prefixes). Under Hangar's own blocks only the hidden list
-decides - a cached catalog is one account's view and never is. modelOrder
-and every other setting are untouched; an unchanged run writes nothing.
+catalog provider opencode grows keyless, a CLI's built-in fallback list, a
+models.dev leftover) is hidden. Two kinds of block are left alone instead:
+those named in Hangar's t3.opencode_passthrough, and those the operator
+wired into this machine's OpenCode config themselves (a block carrying an
+npm package or an options.baseURL that disabled_providers does not switch
+off), because a provider the operator installed on purpose is not a leak.
+Every hide outside Hangar's blocks is reported per block. Hangar writes the
+file itself on the machine it runs on; this script is for the t3 machines
+that only reach Hangar through the API. It pulls the same per-driver payload
+from GET /v1/t3-model-preferences, reads what t3 has discovered for each
+instance (t3's own model caches), and applies the same rule: hidden ids are
+hidden and nothing outside Hangar's blocks is shown (except passed-through
+prefixes). Under Hangar's own blocks only the hidden list decides - a cached
+catalog is one account's view and never is. modelOrder and every other
+setting are untouched; an unchanged run writes nothing.
 
 Run it whenever t3 is about to list models (the opencode wrapper runs it
 before every spawn):
@@ -26,7 +31,13 @@ T3_CACHE_DIR the model-cache directory (defaults: /root/.t3/userdata and
 its sibling /root/.t3/caches - t3's own layout).
 
 Pass --opencode-config PATH or set OPENCODE_CONFIG to also reconcile the
-static model maps of Hangar's existing OpenCode provider blocks.
+static model maps of Hangar's existing OpenCode provider blocks, with the
+rules Hangar's own sync applies: every visible row added, every hidden row
+removed, and a plain entry that is in neither the fresh catalog nor the
+hidden list (a hand-placed row, or one the upstream rotated out) removed -
+or, under a block OpenCode merges with models.dev by id, marked
+status: deprecated in place, since deleting it would un-hide the
+models.dev model. An entry carrying status or disabled is never touched.
 """
 import argparse
 import json
@@ -171,6 +182,11 @@ def apply_edits(text, edits):
     return text
 
 
+def plain(entry):
+    """An entry Hangar may edit: no status or disabled marker on it."""
+    return isinstance(entry, dict) and "status" not in entry and "disabled" not in entry
+
+
 def edit_opencode_models(original, want):
     text = original
     doc = Document(text)
@@ -189,15 +205,73 @@ def edit_opencode_models(original, want):
             continue
         models = existing.get("models", {})
         hidden = set(block["hidden"])
-        remove = sorted(mid for mid, entry in models.items()
-                        if mid in hidden and isinstance(entry, dict)
-                        and "status" not in entry and "disabled" not in entry)
+        # Same rule as Hangar's editOpencodeModels: hidden plain entries go,
+        # and so does a stray - a plain entry in neither the fresh catalog
+        # nor the hidden list - unless the block is models.dev-backed, where
+        # it is deprecated in place instead. No catalog in the payload (an
+        # older Hangar), an empty one, or one account's view among several
+        # (catalog_partial) judges nothing.
+        remove = {mid for mid, entry in models.items() if mid in hidden and plain(entry)}
+        strays = []
+        catalog = block.get("catalog")
+        if block.get("catalog_partial"):
+            catalog = None
+        if catalog:
+            for mid, entry in sorted(models.items()):
+                if mid not in catalog and mid not in hidden and plain(entry):
+                    strays.append(mid)
+                    if not block.get("models_dev_backed"):
+                        remove.add(mid)
+        deprecated = [mid for mid in strays if block.get("models_dev_backed")]
+        not_in_catalog = sorted(remove - hidden)
         add = {}
         for model in sorted(block["models"], key=lambda model: model["id"]):
             mid = model["id"]
             if mid and mid not in hidden and mid not in models:
                 add[mid] = {field: model[field] for field in MODEL_FIELDS if field in model}
+        # The block's map is hangar's, so an entry's limit follows the window
+        # the payload resolved for its row: an entry written before a window
+        # was known gains one, and one that drifted is brought back. A row
+        # with no known window leaves its entry alone.
+        sized, size_edits = [], []
+        for model in block["models"]:
+            mid, limit = model["id"], model.get("limit") or {}
+            entry = models.get(mid)
+            if not limit.get("context") or mid in hidden or not plain(entry):
+                continue
+            current = entry.get("limit")
+            if current is not None and not isinstance(current, dict):
+                continue  # a non-object limit belongs to the operator
+            root = ("provider", name, "models", mid)
+            if current is None:
+                edits = doc.insert_members(root, {"limit": {k: v for k, v in limit.items() if k in ("context", "output")}})
+            else:
+                limit_path = root + ("limit",)
+                edits, absent = [], {}
+                for key in ("context", "output"):
+                    if key not in limit:
+                        continue
+                    if key not in current:
+                        absent[key] = limit[key]
+                    elif current[key] != limit[key]:
+                        a, b = doc.spans[limit_path + (key,)]
+                        edits.append((a, b, json.dumps(limit[key])))
+                if absent:
+                    edits += doc.insert_members(limit_path, absent)
+            if edits:
+                size_edits += edits
+                sized.append(mid)
+        if size_edits:
+            text = apply_edits(text, size_edits)
+            doc = Document(text)
         root = ("provider", name)
+        if deprecated:
+            edits = []
+            for mid in deprecated:
+                edits += doc.insert_members(root + ("models", mid), {"status": "deprecated"})
+            text = apply_edits(text, edits)
+            doc = Document(text)
+        remove = sorted(remove)
         if remove:
             text = apply_edits(text, doc.remove_members(root + ("models",), remove))
             doc = Document(text)
@@ -205,8 +279,10 @@ def edit_opencode_models(original, want):
             path, fields = (root + ("models",), add) if "models" in existing else (root, {"models": add})
             text = apply_edits(text, doc.insert_members(path, fields))
             doc = Document(text)
-        if add or remove:
-            changes.append((name, sorted(add), remove))
+        if add or remove or deprecated or sized:
+            changes.append({"block": name, "added": sorted(add), "removed": sorted(remove),
+                            "removed_not_in_catalog": not_in_catalog, "deprecated": deprecated,
+                            "sized": sorted(sized), "strays": strays})
     return text, changes, missing
 
 
@@ -228,16 +304,25 @@ def sync_opencode(path, want):
         os.replace(tmp.name, path)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
-    for name, added, removed in changes:
-        print("opencode models synced reason=api block=%s added=%s removed=%s" % (name, added, removed))
+    for change in changes:
+        line = "opencode models synced reason=api block=%s added=%s removed=%s" % (
+            change["block"], change["added"], change["removed"])
+        for field in ("removed_not_in_catalog", "deprecated", "sized"):
+            if change[field]:
+                line += " %s=%s" % (field, change[field])
+        print(line)
+
+
+def config_candidates(opencode_config=None):
+    """OpenCode config paths to try, the operator's own first."""
+    return [os.environ.get("OC_CONFIG", ""), opencode_config,
+            "/root/.config/opencode/opencode.jsonc",
+            "/root/.config/opencode/opencode.json"]
 
 
 def hangar_from_opencode(opencode_config=None):
     """Return (baseURL, apiKey) of the first opencode provider block that has both."""
-    candidates = [os.environ.get("OC_CONFIG", ""), opencode_config,
-                  "/root/.config/opencode/opencode.jsonc",
-                  "/root/.config/opencode/opencode.json"]
-    for path in candidates:
+    for path in config_candidates(opencode_config):
         if not path or not os.path.isfile(path):
             continue
         try:
@@ -251,6 +336,35 @@ def hangar_from_opencode(opencode_config=None):
             if options.get("baseURL") and options.get("apiKey"):
                 return options["baseURL"], options["apiKey"]
     return None, None
+
+
+def wired_blocks(opencode_config=None):
+    """Provider blocks the operator wired into this machine's OpenCode config:
+    an npm package or an options.baseURL, not switched off by
+    disabled_providers. Same rule as Hangar's opencodePassthroughBlocks; a
+    block that only curates model entries carries no wiring. The first
+    readable config decides; an unreadable list of disabled providers
+    trusts nothing."""
+    for path in config_candidates(opencode_config):
+        if not path or not os.path.isfile(path):
+            continue
+        try:
+            cfg = Document(Path(path).read_bytes().decode("utf-8")).value
+        except (OSError, ValueError):
+            return set()
+        if not isinstance(cfg, dict):
+            return set()
+        disabled = cfg.get("disabled_providers") or []
+        if not isinstance(disabled, list):
+            return set()
+        wired = set()
+        for name, block in (cfg.get("provider") or {}).items():
+            if name in disabled or not isinstance(block, dict):
+                continue
+            if str(block.get("npm") or "").strip() or str((block.get("options") or {}).get("baseURL") or "").strip():
+                wired.add(name)
+        return wired
+    return set()
 
 
 def listed(driver):
@@ -277,12 +391,16 @@ def prefix_of(slug):
     return slug.split("/", 1)[0] + "/" if "/" in slug else ""
 
 
-def hidden_for(want, listed_slugs, current):
-    """Same rule as hangar's computeT3Hidden / applyT3HiddenFallback."""
+def hidden_for(want, listed_slugs, current, passthrough=None):
+    """Same rule as hangar's computeT3Hidden / applyT3HiddenFallback.
+    passthrough defaults to the payload's own list (the configured blocks)."""
+    passthrough = set(want.get("passthrough") or []) if passthrough is None else set(passthrough)
     out = [b["prefix"] + i for b in want["blocks"] for i in (b.get("hidden") or [])]
     if listed_slugs is None:
         # Fallback: t3's cache is unreadable, so keep whatever was decided
         # about blocks hangar does not front and only apply its hidden ids.
+        # A passed-through block is a standing verdict, not a guess: its
+        # slugs are never hidden here either.
         if len(want["blocks"]) == 1 and want["blocks"][0]["prefix"] == "":
             return list(want["blocks"][0].get("hidden") or [])
         keep = []
@@ -291,16 +409,27 @@ def hidden_for(want, listed_slugs, current):
             if fronted:
                 if slug[len(block["prefix"]):] in (block.get("hidden") or []):
                     keep.append(slug)
-            else:
+            elif prefix_of(slug) not in passthrough:
                 keep.append(slug)
         return sorted(set(out + keep))
     for slug in listed_slugs:
         block, fronted = block_for(want, slug)
         if not fronted:
-            if prefix_of(slug) not in (want.get("passthrough") or []):
+            if prefix_of(slug) not in passthrough:
                 out.append(slug)
         # under a Hangar block only the hidden list decides
     return sorted(set(out))
+
+
+def unmanaged_hidden(want, slugs, passthrough):
+    """Slugs hidden outside hangar's blocks, counted per block."""
+    counts = {}
+    for slug in slugs:
+        _, fronted = block_for(want, slug)
+        prefix = prefix_of(slug)
+        if not fronted and prefix and prefix not in passthrough:
+            counts[prefix[:-1]] = counts.get(prefix[:-1], 0) + 1
+    return counts
 
 
 def main(argv=None):
@@ -326,12 +455,12 @@ def main(argv=None):
         headers={"Authorization": "Bearer " + key, "User-Agent": "hangar-t3-sync/3.0"})
     with urllib.request.urlopen(req, timeout=25) as r:
         want = (json.load(r) or {}).get("instances") or {}
-    sync_settings(want)
+    sync_settings(want, wired_blocks(args.opencode_config))
     if args.opencode_config:
         sync_opencode(Path(args.opencode_config), want.get("opencode", {}))
 
 
-def sync_settings(want):
+def sync_settings(want, wired=frozenset()):
     if not os.path.isfile(SETTINGS):
         print("no t3 settings at %s; nothing to do" % SETTINGS)
         return
@@ -344,11 +473,21 @@ def sync_settings(want):
         w = want.get(driver)
         if not w:
             continue
+        # Blocks the operator wired here are passed through like the ones
+        # hangar's config names; the ones hangar fronts are managed instead.
+        managed = {b["prefix"].removesuffix("/") for b in w["blocks"]}
+        passthrough = set(w.get("passthrough") or []) | {b + "/" for b in wired - managed}
         record = prefs.get(instance_id) or {}
         current = [s for s in (record.get("hiddenModels") or []) if isinstance(s, str)]
-        nxt = hidden_for(w, listed(driver), current)
+        nxt = hidden_for(w, listed(driver), current, passthrough)
         if len(current) == len(nxt) and sorted(current) == sorted(nxt):
             continue
+        if driver == "opencode":
+            # Every hide outside hangar's blocks is said out loud, per block.
+            before = unmanaged_hidden(w, current, passthrough)
+            for block, n in sorted(unmanaged_hidden(w, nxt, passthrough).items()):
+                if n and n != before.get(block, 0):
+                    print("t3 picker: hid %d slugs under unmanaged block %s" % (n, block))
         record["hiddenModels"] = nxt
         record.setdefault("modelOrder", [])
         prefs[instance_id] = record

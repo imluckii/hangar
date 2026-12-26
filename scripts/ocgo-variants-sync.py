@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
-"""Sync panel-visible OpenCode Go reasoning variants and catalog limits without rewriting JSONC.
+"""Refresh the reasoning variants of existing OpenCode Go relay entries from models.dev.
 
-Only the variants and the limit of existing visible relay models are changed. The
-limit (context/output tokens) comes from the models.dev catalog: an entry with no
-limit, or a stale one, gets the catalog's, because opencode otherwise compacts on
-its fallback window (measured 2026-12-25: deepseek-v4.1-flash auto-compacted at
-170k tokens while the catalog published 1,000,000); an entry whose catalog row has
-no limit is left alone. Missing visible
-models require --add-missing. Every other byte stays as written, other providers
-included, with one exception: --prune-hidden deletes the relay entries whose
-model hangar hides (hidden catalog rows plus models.hidden entries, qualified
-"opencode-go/<id>" or bare "<id>"). Without the flag such entries are only
-reported in one warning line. The relay whitelist must follow what hangar
-exposes right now, never a stale snapshot: a hidden model left in the whitelist
-is a dead entry that answers 404 forever. --dry-run names the ids it would
-remove and writes nothing.
+Hangar's own relay sync (scripts/../internal/server/opencode_sync.go, the
+`t3.opencode_config` reconcile) now owns the opencode-go-relay model map: it
+adds every visible row with the gateway catalog's limit and variants,
+removes every hidden row and every stray (an entry in neither the catalog
+nor models.hidden), and keeps each entry's limit on the window it resolved
+for the row (catalog limit.context, a models.context_windows pin, a learned
+window). This script therefore no longer touches limits or membership:
+writing a models.dev limit here would only be undone by hangar's next sync,
+and an entry it added for an id the gateway does not serve would be pruned
+as a stray. Two writers for one map is the bug, not the feature.
+
+What it still does, from models.dev rather than from hangar's catalog: it
+rewrites the `variants` of EXISTING entries for the reviewed wire families
+(muse-spark-*/crouton-* effort lists; deepseek-v4 none/high/max reasoning
+Effort, none preferred over the catalog's low). Hangar writes variants only
+when it adds an entry, from the gateway's capabilities, and never
+overwrites an existing one, so after hangar re-adds a row (a hide/unhide)
+run this to restore the reviewed shape. A visible row missing from the
+block is reported and left to hangar's sync. --prune-hidden deletes the
+entries hangar hides (hidden catalog rows plus models.hidden entries,
+qualified "opencode-go/<id>" or bare "<id>"); without the flag they are only
+reported, as a check that hangar's own prune landed. --dry-run names the ids
+--prune-hidden would remove and writes nothing. Every other byte stays as
+written, other providers included.
 
 Empty catalog reasoning_options produces an explicit empty variant map, matching
 the native handler and preventing generic effort injection; no toggle is guessed.
@@ -187,9 +197,12 @@ def _sequence(lines, n, indent):
 
 def hidden_ids(panel, entries):
     """Ids hangar hides for the relay's provider: hidden catalog rows plus
-    hidden entries, qualified "opencode-go/<id>" or bare "<id>"."""
+    hidden entries, qualified "opencode-go/<id>" or bare "<id>". An entry
+    hangar could not verify against its catalog (unverified_hidden, since
+    the reply split) is hidden all the same."""
     ids = {m['id'] for m in panel['models'] if m['provider'] == SOURCE and not m['visible']}
-    for entry in list(entries) + list(panel.get('unknown_hidden') or []):  # hangar sends null when empty
+    hidden_entries_ = list(panel.get('unknown_hidden') or []) + list(panel.get('unverified_hidden') or [])
+    for entry in list(entries) + hidden_entries_:  # hangar sends null when empty
         provider, sep, mid = entry.partition('/')
         if sep and provider and mid:
             if provider == SOURCE: ids.add(mid)
@@ -224,19 +237,7 @@ def variants(mid, model):
     raise ValueError('Unreviewed wire family for visible model: ' + mid)
 
 
-def limits(model):
-    """Catalog context/output limit for a relay entry, or None when the catalog publishes none."""
-    limit = model.get('limit') or {}
-    context, output = limit.get('context'), limit.get('output')
-    if not isinstance(context, int) or context <= 0:
-        return None
-    block = {'context': context}
-    if isinstance(output, int) and output > 0:
-        block['output'] = output
-    return block
-
-
-def sync(path, panel, catalog, add_missing=False, dry_run=False, prune_hidden=False, hidden=frozenset()):
+def sync(path, panel, catalog, dry_run=False, prune_hidden=False, hidden=frozenset()):
     original = path.read_text()
     root = ('provider', RELAY, 'models')
     doc = Document(original)
@@ -256,43 +257,32 @@ def sync(path, panel, catalog, add_missing=False, dry_run=False, prune_hidden=Fa
     expected = copy.deepcopy(doc.value)
     target = expected['provider'][RELAY]['models']
     changes = []
-    additions = {}
     summary = {}
     for mid in visible:
         if prune_hidden and mid in hidden: continue  # a conflicting id is hidden: never re-add it
         source = catalog['opencode-go']['models'].get(mid)
         if source is None:
             # The Go catalog rotates faster than models.dev; a visible id with no
-            # catalog row has nothing to sync from, so its entry stays as written.
-            summary[mid] = {'skipped': 'visible in hangar, absent from the catalog; entry left as written'}
+            # models.dev row has nothing to sync from, so its entry stays as written.
+            summary[mid] = {'skipped': 'visible in hangar, absent from the models.dev catalog; entry left as written'}
             continue
-        fields = {}
         try:
             block, reason = variants(mid, source)
         except ValueError as e:
-            # An unreviewed wire family keeps its written variants (the gate exists so
-            # no reasoning shape is guessed), but the catalog limit does not depend
-            # on the wire shape, so it still syncs.
+            # An unreviewed wire family keeps its written variants: the gate exists so
+            # no reasoning shape is guessed.
             if mid not in models:
-                summary[mid] = {'skipped': '%s; not added' % e}
+                summary[mid] = {'skipped': '%s; not in the relay block' % e}
                 continue
             summary[mid] = {'variants': list(models[mid].get('variants', {})),
                             'source': '%s; variants left as written' % e}
-        else:
-            fields['variants'] = block
-            summary[mid] = {'variants': list(block), 'source': reason}
-        limit = limits(source)
-        if limit:
-            fields['limit'] = limit
-            summary[mid]['limit'] = limit
-        if mid not in models:
-            if not add_missing: raise ValueError('Missing visible model (use --add-missing): ' + mid)
-            entry = {'name': source['name']}
-            if source.get('cost'): entry['cost'] = source['cost']
-            entry.update(fields)
-            additions[mid] = entry
-            target[mid] = entry
             continue
+        if mid not in models:
+            # Membership is hangar's: its relay sync adds the row with the catalog's variants.
+            summary[mid] = {'skipped': "not in the relay block; hangar's relay sync adds it"}
+            continue
+        fields = {'variants': block}
+        summary[mid] = {'variants': list(block), 'source': reason}
         old = models[mid]
         for field, wanted in fields.items():
             if old.get(field) == wanted: continue
@@ -305,8 +295,6 @@ def sync(path, panel, catalog, add_missing=False, dry_run=False, prune_hidden=Fa
                 changes.append((a, b, rendered.replace('\n', '\n'+indent)))
             else:
                 changes.append(insert_members(doc, root + (mid,), {field: wanted}))
-    if additions:
-        changes.append(insert_members(doc, root, additions))
     updated = base
     for a,b,text in sorted(changes, reverse=True): updated = updated[:a]+text+updated[b:]
     assert Document(updated).value == expected, 'Changes outside permitted model metadata'
@@ -335,7 +323,6 @@ def main():
                    help='hangar config.yaml, read for the gateway secret and models.hidden (default /root/hangar/config.yaml)')
     p.add_argument('--catalog-json', type=Path, help='Explicit fresh catalog snapshot (offline/reproducible rollout)')
     p.add_argument('--catalog-url', default='https://models.dev/api.json')
-    p.add_argument('--add-missing', action='store_true')
     p.add_argument('--prune-hidden', action='store_true',
                    help='Delete relay entries whose model hangar hides (hidden panel rows, models.hidden '
                         '"opencode-go/<id>" and bare "<id>"); without it they are only reported')
@@ -350,7 +337,7 @@ def main():
     if hangar.exists(): entries = hidden_entries(hangar.read_text())
     elif a.hangar_config: p.error('cannot read hangar config: %s' % hangar)
     else: entries = []  # no hangar on this box: the panel response is the only hidden source
-    sync(a.config, panel, catalog, a.add_missing, a.dry_run, a.prune_hidden, hidden_ids(panel, entries))
+    sync(a.config, panel, catalog, a.dry_run, a.prune_hidden, hidden_ids(panel, entries))
 
 if __name__ == '__main__':
     main()
