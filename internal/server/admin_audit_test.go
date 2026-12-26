@@ -116,8 +116,8 @@ func changedFieldsOf(t *testing.T, rec auditRecorded) []string {
 }
 
 func TestAdminAuditRoutingRecordsOnlyChangedFields(t *testing.T) {
-	srv, capture, _ := newAuditServer(t, nil)
-	body, err := json.Marshal(routingToDTO(srv.cfg.Current().Routing))
+	srv, capture, mgr := newAuditServer(t, nil)
+	body, err := json.Marshal(routingToDTO(config.Revision(srv.cfg.Current()), srv.cfg.Current().Routing))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,9 +146,25 @@ func TestAdminAuditRoutingRecordsOnlyChangedFields(t *testing.T) {
 		t.Errorf("changed_fields = %v, want [strategy]", fields)
 	}
 
-	// The same document again is a no-op and records nothing.
-	if code, _ := auditCall(t, srv, "PUT", "/api/admin/routing", string(changed)); code != 200 {
-		t.Fatal("repeat routing PUT failed")
+	// The same values again (under the fresh rev) are a no-op: nothing is
+	// written and nothing is recorded.
+	same, err := json.Marshal(routingToDTO(config.Revision(srv.cfg.Current()), srv.cfg.Current().Routing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(mgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out := auditCall(t, srv, "PUT", "/api/admin/routing", string(same)); code != 200 {
+		t.Fatalf("repeat routing PUT: %d %s", code, out)
+	}
+	after, err := os.Stat(mgr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || before.ModTime() != after.ModTime() {
+		t.Error("a no-op routing PUT rewrote config.yaml")
 	}
 	if got := len(capture.adminChanges()); got != 1 {
 		t.Errorf("no-op edit recorded %d events, want 1 total", got)
