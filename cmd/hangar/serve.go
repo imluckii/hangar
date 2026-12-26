@@ -254,6 +254,12 @@ func cmdServe(args []string) error {
 		}
 	}
 
+	// An enrolment interrupted between its key and its row leaves a key no
+	// environment owns; clear those before the listener opens.
+	if err := srv.ReconcileEnvironmentKeys(ctx); err != nil {
+		logger.Warn("environment keys could not be reconciled", "error", err)
+	}
+
 	err = srv.Run(ctx, effectiveBind)
 	<-keysDone
 	return err

@@ -2,6 +2,7 @@ package server
 
 import (
 	// the bootstrap script ships inside the binary
+	"context"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/imluckii/hangar/internal/auth"
@@ -137,39 +139,57 @@ func (s *Server) handleConnectEnroll(w http.ResponseWriter, r *http.Request) {
 
 	keyName := envKeyPrefix + name
 
+	// One enrolment at a time from here to its row: the pair below is two
+	// stores, and a reconcile must never read the rows between another
+	// enrolment's key write and its row insert.
+	enrollGate.Lock()
+	defer enrollGate.Unlock()
+
+	rows, rowsErr := s.envs.ListEnvironments(r.Context())
+	if rowsErr != nil {
+		// Fall through to the collision path: a 409 is a safe failure, an
+		// unverified rotation is not.
+		s.logger.Warn("enroll: environment lookup failed", "name", name, "error", rowsErr)
+	}
 	// Re-pair: a token minted for this environment's own name and an existing
 	// environment row mean "rotate", not "collide". That is the repair path
 	// for a key deleted or re-scoped behind the environment's back, and the
 	// only way a machine recovers without deleting its row. A body name that
 	// differs from the token name keeps today's 409.
 	repair := false
-	if name == tok.Name {
-		rows, err := s.envs.ListEnvironments(r.Context())
-		switch {
-		case err != nil:
-			// Fall through to the collision path: a 409 is a safe failure,
-			// an unverified rotation is not.
-			s.logger.Warn("enroll: environment lookup failed", "name", name, "error", err)
-		default:
-			for _, row := range rows {
-				if row.Name == name {
-					repair = true
-					break
-				}
-			}
+	owned := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		owned[row.KeyName] = true
+		if row.Name == name && name == tok.Name {
+			repair = true
 		}
 	}
 
-	// The environments table enforces key_name uniqueness, but fail early
-	// with a precise 409 when the key side already owns the name.
 	if !repair {
 		for _, k := range s.cfg.Current().APIKeys {
-			if k.Name == keyName {
+			if k.Name != keyName {
+				continue
+			}
+			// The environments table enforces key_name uniqueness, but fail
+			// early with a precise 409 while a row owns the name, or when
+			// the rows could not be read.
+			if rowsErr != nil || owned[keyName] {
 				writeError(w, http.StatusConflict,
 					"environment name already in use (revoke the existing environment first)",
 					"invalid_request_error")
 				return
 			}
+			// No row owns it: the key is half of an enrolment that never
+			// finished. Replace it, as re-pairing would: the old raw key
+			// stops authenticating and the name enrolls cleanly.
+			if err := s.dropEnvironmentKeys([]config.APIKey{k}); err != nil {
+				s.logger.Warn("enroll: orphan environment key could not be removed", "key", keyName, "error", err)
+				writeError(w, http.StatusConflict,
+					"environment name already in use (revoke the existing environment first)",
+					"invalid_request_error")
+				return
+			}
+			break
 		}
 	}
 
@@ -233,18 +253,27 @@ func (s *Server) handleConnectEnroll(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:     now,
 	})
 	if err != nil {
-		// Environment row failed (e.g. name raced): roll the key back so a
-		// retry starts clean.
-		_, _ = s.cfg.Edit(func(c *config.Config) {
-			out := c.APIKeys[:0]
-			for _, k := range c.APIKeys {
-				if k.Name != keyName {
-					out = append(out, k)
+		// The row failed (a name raced, the store went away): take the key
+		// this request minted back out so a retry starts clean. Should that
+		// fail too, the reply says so instead of leaving an orphan to be
+		// found from a misleading 409 later; the next enrolment reconciles
+		// it in any case.
+		msg := err.Error()
+		if _, rerr := s.cfg.EditChecked(func(c *config.Config) error {
+			for i := range c.APIKeys {
+				if c.APIKeys[i].Name == keyName && c.APIKeys[i].KeyHash == hash {
+					c.APIKeys = append(c.APIKeys[:i], c.APIKeys[i+1:]...)
+					break
 				}
 			}
-			c.APIKeys = out
-		})
-		writeError(w, http.StatusConflict, err.Error(), "invalid_request_error")
+			return nil
+		}); rerr != nil {
+			s.logger.Error("environment row insert failed and the key rollback failed",
+				"key", keyName, "error", rerr)
+			msg = fmt.Sprintf("%s (the environment key %q could not be removed; enrolling the same name again repairs it)",
+				err.Error(), keyName)
+		}
+		writeError(w, http.StatusConflict, msg, "invalid_request_error")
 		return
 	}
 
@@ -435,22 +464,28 @@ func (s *Server) handleAdminEnvironmentDelete(w http.ResponseWriter, r *http.Req
 	}
 
 	// Revoke the consumer key BEFORE the row: /v1 refuses it immediately
-	// (hot reload) and the row is still there if this fails.
+	// (hot reload) and the row is still there if this fails. An environment
+	// whose key is already gone is still deletable: the edit is then a
+	// no-op that writes nothing.
 	var revoked config.APIKey
 	keyRevoked := false
-	if _, err := s.cfg.Edit(func(c *config.Config) {
-		out := c.APIKeys[:0]
-		for _, k := range c.APIKeys {
-			if k.Name == env.KeyName {
-				revoked, keyRevoked = k, true
+	if _, err := s.cfg.EditChecked(func(c *config.Config) error {
+		for i := range c.APIKeys {
+			if c.APIKeys[i].Name != env.KeyName {
 				continue
 			}
-			out = append(out, k)
+			revoked, keyRevoked = c.APIKeys[i], true
+			c.APIKeys = append(c.APIKeys[:i], c.APIKeys[i+1:]...)
+			break
 		}
-		c.APIKeys = out
+		return nil
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 		return
+	}
+	if keyRevoked {
+		// The stamp dies with the key.
+		s.keys.Forget(env.KeyName)
 	}
 
 	deleted, err := s.envs.DeleteEnvironment(r.Context(), id)
@@ -474,4 +509,116 @@ func (s *Server) handleAdminEnvironmentDelete(w http.ResponseWriter, r *http.Req
 	}
 	s.auditAdminChange(r, auditObjectEnvironment, auditActionDelete, deleted.Name)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted.Name, "key_revoked": keyRevoked})
+}
+
+// ---- environment keys without an environment ----
+
+// orphanKeyWindow bounds how old a key without a row can be and still be
+// treated at boot as a half-finished enrolment: the lifetime of the token
+// that minted it.
+const orphanKeyWindow = enrollTokenTTL
+
+// enrollGate serializes each enrolment's config-then-row pair with the
+// reconciliation below. A reconcile reads the rows and then edits the
+// config, and must never read between another enrolment's key write and its
+// row insert.
+var enrollGate sync.Mutex
+
+// ReconcileEnvironmentKeys runs the boot-time half of the repair for an
+// enrolment that never finished. Enrolment writes the key to config.yaml and
+// then the row to the store; a crash between the two leaves an env- key no
+// row owns, and such a key made every later enrolment under its name answer
+// 409 for an environment that does not exist. A key younger than an
+// enrolment token's lifetime is that half-finished enrolment and is
+// removed. An older one is left alone and logged: when the store lost rows
+// (a rolled-back or replaced usage.db) every live machine's key looks like
+// an orphan, and revoking them would cut the fleet off. Those heal the
+// moment their name is enrolled again, exactly as re-pairing does.
+func (s *Server) ReconcileEnvironmentKeys(ctx context.Context) error {
+	enrollGate.Lock()
+	defer enrollGate.Unlock()
+	orphans, err := s.orphanEnvironmentKeys(ctx)
+	if err != nil {
+		return err
+	}
+	cutoff := time.Now().Add(-orphanKeyWindow)
+	var fresh, aged []config.APIKey
+	for _, k := range orphans {
+		if k.Created.After(cutoff) {
+			fresh = append(fresh, k)
+		} else {
+			aged = append(aged, k)
+		}
+	}
+	if err := s.dropEnvironmentKeys(fresh); err != nil {
+		return err
+	}
+	if len(aged) > 0 {
+		names := make([]string, 0, len(aged))
+		for _, k := range aged {
+			names = append(names, k.Name)
+		}
+		s.logger.Warn("environment keys have no environment row; enrolling their names replaces them",
+			"keys", names)
+	}
+	return nil
+}
+
+// orphanEnvironmentKeys lists the env- keys in the config that no
+// environment row owns. A store failure is an error: nothing is ever
+// dropped on rows that could not be read.
+func (s *Server) orphanEnvironmentKeys(ctx context.Context) ([]config.APIKey, error) {
+	if s.envs == nil {
+		return nil, nil
+	}
+	rows, err := s.envs.ListEnvironments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	owned := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		owned[row.KeyName] = true
+	}
+	var orphans []config.APIKey
+	for _, k := range s.cfg.Current().APIKeys {
+		if strings.HasPrefix(k.Name, envKeyPrefix) && !owned[k.Name] {
+			orphans = append(orphans, k)
+		}
+	}
+	return orphans, nil
+}
+
+// dropEnvironmentKeys removes keys from the config, each by name and hash,
+// so a key that changed since the rows were read stays.
+func (s *Server) dropEnvironmentKeys(keys []config.APIKey) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	var names []string
+	if _, err := s.cfg.EditChecked(func(c *config.Config) error {
+		kept := make([]config.APIKey, 0, len(c.APIKeys))
+		for _, k := range c.APIKeys {
+			drop := false
+			for _, o := range keys {
+				if k.Name == o.Name && k.KeyHash == o.KeyHash {
+					drop = true
+					break
+				}
+			}
+			if drop {
+				names = append(names, k.Name)
+				continue
+			}
+			kept = append(kept, k)
+		}
+		c.APIKeys = kept
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, name := range names {
+		s.keys.Forget(name)
+	}
+	s.logger.Info("environment keys without an environment row removed", "keys", names)
+	return nil
 }
