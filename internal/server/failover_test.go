@@ -3,11 +3,17 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,10 +21,347 @@ import (
 	"github.com/imluckii/hangar/internal/config"
 	"github.com/imluckii/hangar/internal/pool"
 	"github.com/imluckii/hangar/internal/provider"
+	"github.com/imluckii/hangar/internal/server"
 	"github.com/imluckii/hangar/internal/usage"
 )
 
 const chatBody = `{"model":"gpt-5.5","stream":true,"messages":[{"role":"user","content":"hello"}]}`
+
+// scriptedProvider answers each account from one script, so the HTTP faces
+// can be driven through every failure class. It records every call.
+type scriptedProvider struct {
+	name   string
+	reply  func(provider.Account, *provider.Request) (*provider.Response, error)
+	mu     sync.Mutex
+	calls  []string
+	callsM []string // "account model"
+}
+
+func (p *scriptedProvider) Name() string { return p.name }
+func (p *scriptedProvider) Login(context.Context, provider.LoginUI, provider.LoginOptions) (*provider.LoginResult, error) {
+	return nil, errors.New("not implemented")
+}
+func (p *scriptedProvider) Refresh(context.Context, provider.Account) error { return nil }
+func (p *scriptedProvider) Models(context.Context, provider.Account) ([]provider.Model, error) {
+	return nil, nil
+}
+func (p *scriptedProvider) Execute(_ context.Context, acct provider.Account, req *provider.Request) (*provider.Response, error) {
+	p.mu.Lock()
+	p.calls = append(p.calls, acct.ID)
+	p.callsM = append(p.callsM, acct.ID+" "+req.Model)
+	p.mu.Unlock()
+	return p.reply(acct, req)
+}
+
+func (p *scriptedProvider) attempts(id string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, call := range p.calls {
+		if call == id {
+			n++
+		}
+	}
+	return n
+}
+
+func (p *scriptedProvider) attemptsFor(id, model string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, call := range p.callsM {
+		if call == id+" "+model {
+			n++
+		}
+	}
+	return n
+}
+
+const chatOKBody = `{"id":"chatcmpl-1","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+
+// okReply serves a plain chat completion.
+func okReply(provider.Account, *provider.Request) (*provider.Response, error) {
+	return &provider.Response{
+		StatusCode:  http.StatusOK,
+		ContentType: "application/json",
+		Body:        io.NopCloser(strings.NewReader(chatOKBody)),
+	}, nil
+}
+
+// scriptedHarness wires a pool of codex-named accounts to one
+// scriptedProvider behind the real HTTP faces.
+type scriptedHarness struct {
+	srv  *httptest.Server
+	pool *pool.Pool
+	fake *scriptedProvider
+	sink *usage.MemorySink
+}
+
+func newScriptedHarness(t *testing.T, ids []string, mutate func(*config.Config), reply func(provider.Account, *provider.Request) (*provider.Response, error)) *scriptedHarness {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataDir = filepath.Join(dir, "data")
+	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Accounts = nil
+	for _, id := range ids {
+		authFile := filepath.Join(cfg.DataDir, id+".json")
+		if err := os.WriteFile(authFile, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg.Accounts = append(cfg.Accounts, config.Account{ID: id, Provider: "codex", Label: "acct-" + id, AuthFile: authFile})
+	}
+	if mutate != nil {
+		mutate(cfg)
+	}
+	path := filepath.Join(dir, "config.yaml")
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr, err := config.NewManager(path, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &scriptedProvider{name: "codex", reply: reply}
+	providers := map[string]provider.Provider{"codex": fake}
+	p := pool.New(mgr, providers, logger)
+	sink := usage.NewMemorySink(100)
+	s := server.New(server.Options{Config: mgr, Pool: p, Providers: providers, Usage: sink, Logger: logger})
+	hs := httptest.NewServer(s)
+	t.Cleanup(hs.Close)
+	return &scriptedHarness{srv: hs, pool: p, fake: fake, sink: sink}
+}
+
+// post fires one non-streaming chat completion for model.
+func (h *scriptedHarness) post(t *testing.T, model string) (int, string, http.Header) {
+	t.Helper()
+	body := `{"model":"` + model + `","messages":[{"role":"user","content":"hi"}]}`
+	resp, err := http.Post(h.srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	buf, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(buf), resp.Header
+}
+
+func accountState(h *scriptedHarness, id string) pool.AccountStatus {
+	for _, st := range h.pool.Statuses() {
+		if st.ID == id {
+			return st
+		}
+	}
+	return pool.AccountStatus{}
+}
+
+// zaiBalanceDenied is z.ai's reply to a model with no balance or package.
+func zaiBalanceDenied(provider.Account, *provider.Request) (*provider.Response, error) {
+	return nil, &provider.StatusError{
+		Code:    http.StatusTooManyRequests,
+		Body:    `{"error":{"code":"1211","message":"Insufficient balance or no resource package. Please recharge."}}`,
+		Headers: http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"req-zai"}},
+	}
+}
+
+// Two requests, end to end: a model one account cannot afford is relayed
+// as-is on the only account that answered, the account is never benched,
+// and the next request for that model goes to its sibling directly.
+func TestModelDeniedRelaysAndMovesToTheSiblingEndToEnd(t *testing.T) {
+	const denied = "glm-5.3-flashx-legal"
+	h := newScriptedHarness(t, []string{"a", "b"}, nil, func(acct provider.Account, req *provider.Request) (*provider.Response, error) {
+		if acct.ID == "a" && req.Model == denied {
+			return zaiBalanceDenied(acct, req)
+		}
+		return okReply(acct, req)
+	})
+
+	code, body, _ := h.post(t, denied)
+	if code != 200 || !strings.Contains(body, "Hello") {
+		t.Fatalf("first request: code=%d body=%s, want b serving", code, body)
+	}
+	if h.fake.attemptsFor("a", denied) != 1 || h.fake.attemptsFor("b", denied) != 1 {
+		t.Fatalf("attempts a=%d b=%d, want the denial then the sibling", h.fake.attemptsFor("a", denied), h.fake.attemptsFor("b", denied))
+	}
+	if st := accountState(h, "a"); st.State != pool.StateActive {
+		t.Fatalf("a model denial benched the account: %+v", st)
+	}
+
+	// Second request: a is passed over for that model; b answers directly.
+	code, body, _ = h.post(t, denied)
+	if code != 200 || !strings.Contains(body, "Hello") {
+		t.Fatalf("second request: code=%d body=%s", code, body)
+	}
+	if h.fake.attemptsFor("a", denied) != 1 || h.fake.attemptsFor("b", denied) != 2 {
+		t.Fatalf("attempts a=%d b=%d, want a skipped inside the window", h.fake.attemptsFor("a", denied), h.fake.attemptsFor("b", denied))
+	}
+	// The account still serves its other models.
+	code, _, _ = h.post(t, "glm-5.3")
+	if code != 200 || h.fake.attemptsFor("a", "glm-5.3") != 1 {
+		t.Fatalf("other model: code=%d a attempts=%d, want a serving it", code, h.fake.attemptsFor("a", "glm-5.3"))
+	}
+}
+
+// With nobody else to ask, the client gets the upstream's own answer: the
+// same status, the same bytes, the same headers.
+func TestModelDeniedBodyIsRelayedByteForByteEndToEnd(t *testing.T) {
+	h := newScriptedHarness(t, []string{"a", "b"}, nil, zaiBalanceDenied)
+
+	code, body, header := h.post(t, "glm-5.3-flashx-legal")
+	want := `{"error":{"code":"1211","message":"Insufficient balance or no resource package. Please recharge."}}`
+	if code != http.StatusTooManyRequests || body != want {
+		t.Fatalf("code=%d body=%s, want the upstream 429 exactly as sent", code, body)
+	}
+	// The gateway keeps its own request id and forwards the upstream's
+	// under X-Upstream-Request-Id; the content type is the upstream's.
+	if header.Get("X-Upstream-Request-Id") != "req-zai" || !strings.HasPrefix(header.Get("Content-Type"), "application/json") {
+		t.Fatalf("headers = %v, want the upstream's own", header)
+	}
+	if h.fake.attempts("a") != 1 || h.fake.attempts("b") != 1 {
+		t.Fatalf("attempts a=%d b=%d, want each account asked once", h.fake.attempts("a"), h.fake.attempts("b"))
+	}
+	for _, id := range []string{"a", "b"} {
+		if st := accountState(h, id); st.State != pool.StateActive {
+			t.Fatalf("%s benched by a model denial: %+v", id, st)
+		}
+	}
+	// The next request asks one account, not two: both already said no
+	// inside the skip window.
+	if code, _, _ = h.post(t, "glm-5.3-flashx-legal"); code != http.StatusTooManyRequests {
+		t.Fatalf("repeat: code=%d", code)
+	}
+	if h.fake.attempts("a") != 2 || h.fake.attempts("b") != 1 {
+		t.Fatalf("repeat attempts a=%d b=%d, want only the first account asked", h.fake.attempts("a"), h.fake.attempts("b"))
+	}
+	// The refusal is not an account problem in the usage rows either: the
+	// row names the class, and the fixed code stays the 429's.
+	ev := h.sink.Snapshot()[0]
+	if ev.Status != 429 || ev.ErrorKind != "model_denied" || ev.ErrorCode != usage.CodeUpstreamRejected {
+		t.Fatalf("usage event = %+v, want 429 model_denied", ev)
+	}
+}
+
+// Dead credentials never reach the client: with a healthy account behind
+// them the request is served, and without one the answer is the pool's
+// cooling state, never an upstream 401.
+func TestAuthRefusalsNeverReachTheClientEndToEnd(t *testing.T) {
+	// Three accounts, the default max_attempts of two: a spent window and
+	// a dead credential do not push the healthy account out.
+	spentWindow := func() error {
+		return &provider.StatusError{
+			Code: http.StatusTooManyRequests,
+			Body: fmt.Sprintf(`{"error":{"type":"usage_limit_reached","resets_at":%d}}`, time.Now().Add(time.Hour).Unix()),
+		}
+	}
+	dead := &provider.StatusError{Code: http.StatusUnauthorized, Body: `{"error":{"message":"Invalid or missing API key"}}`}
+	h := newScriptedHarness(t, []string{"a", "b", "c"}, nil, func(acct provider.Account, _ *provider.Request) (*provider.Response, error) {
+		switch acct.ID {
+		case "a":
+			return nil, spentWindow()
+		case "b":
+			return nil, dead
+		}
+		return okReply(acct, nil)
+	})
+
+	code, body, _ := h.post(t, "m")
+	if code != 200 || !strings.Contains(body, "Hello") {
+		t.Fatalf("code=%d body=%s, want c serving", code, body)
+	}
+	if h.fake.attempts("c") != 1 {
+		t.Fatalf("c attempts = %d, want exactly one", h.fake.attempts("c"))
+	}
+	if ev := h.sink.Snapshot()[0]; ev.Status != 200 || ev.Attempts != 3 {
+		t.Fatalf("usage event = %+v, want three attempts recorded", ev)
+	}
+	if st := accountState(h, "b"); st.State != pool.StateCooldown || st.CooldownClass != "auth" {
+		t.Fatalf("b = %+v, want an auth bench", st)
+	}
+
+	// Only the window and the dead credential: the client is told when the
+	// pool can serve again, in the usage-limit dialect, not about a key.
+	g := newScriptedHarness(t, []string{"a", "b"}, nil, func(acct provider.Account, _ *provider.Request) (*provider.Response, error) {
+		if acct.ID == "a" {
+			return nil, spentWindow()
+		}
+		return nil, dead
+	})
+	var header http.Header
+	code, body, header = g.post(t, "m")
+	var doc struct {
+		Error struct {
+			Type     string `json:"type"`
+			ResetsAt int64  `json:"resets_at"`
+		} `json:"error"`
+	}
+	if code != http.StatusTooManyRequests || json.Unmarshal([]byte(body), &doc) != nil ||
+		doc.Error.Type != "usage_limit_reached" || strings.Contains(body, "Invalid or missing API key") {
+		t.Fatalf("code=%d body=%s, want the pool's usage-limit refusal", code, body)
+	}
+	if retry := header.Get("Retry-After"); retry == "" || retry == "0" {
+		t.Fatalf("Retry-After = %q, want the window's reset", retry)
+	}
+
+	// Only dead credentials: a 503 cooling answer with a Retry-After.
+	k := newScriptedHarness(t, []string{"a", "b"}, nil, func(provider.Account, *provider.Request) (*provider.Response, error) {
+		return nil, dead
+	})
+	code, body, header = k.post(t, "m")
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, "all eligible accounts are cooling down") {
+		t.Fatalf("code=%d body=%s, want the cooling answer", code, body)
+	}
+	if strings.Contains(body, "Invalid or missing API key") || header.Get("Retry-After") == "" {
+		t.Fatalf("the upstream 401 leaked: body=%s headers=%v", body, header)
+	}
+}
+
+// 402 Payment Required is an exhausted balance: the sibling serves and the
+// account sits out.
+func TestPaymentRequiredFailsOverEndToEnd(t *testing.T) {
+	h := newScriptedHarness(t, []string{"a", "b"}, nil, func(acct provider.Account, req *provider.Request) (*provider.Response, error) {
+		if acct.ID == "a" {
+			return nil, &provider.StatusError{Code: http.StatusPaymentRequired, Body: `{"error":{"message":"Insufficient credits"}}`}
+		}
+		return okReply(acct, req)
+	})
+	code, body, _ := h.post(t, "m")
+	if code != 200 || !strings.Contains(body, "Hello") || h.fake.attempts("b") != 1 {
+		t.Fatalf("code=%d body=%s b=%d, want b serving after a's 402", code, body, h.fake.attempts("b"))
+	}
+	if st := accountState(h, "a"); st.State != pool.StateCooldown || st.CooldownClass != "quota" || !strings.Contains(st.Reason, "402") {
+		t.Fatalf("a = %+v, want a quota bench naming the 402", st)
+	}
+	// Alone, the 402 is relayed as-is.
+	g := newScriptedHarness(t, []string{"a"}, nil, func(provider.Account, *provider.Request) (*provider.Response, error) {
+		return nil, &provider.StatusError{Code: http.StatusPaymentRequired, Body: `{"error":{"message":"Insufficient credits"}}`}
+	})
+	if code, body, _ := g.post(t, "m"); code != http.StatusPaymentRequired || body != `{"error":{"message":"Insufficient credits"}}` {
+		t.Fatalf("code=%d body=%s, want the upstream 402 as sent", code, body)
+	}
+}
+
+// A Cloudflare HTML 403 is an edge block: the sibling serves and nobody
+// is benched.
+func TestEdgeForbiddenFailsOverEndToEnd(t *testing.T) {
+	h := newScriptedHarness(t, []string{"a", "b"}, nil, func(acct provider.Account, req *provider.Request) (*provider.Response, error) {
+		if acct.ID == "a" {
+			return nil, &provider.StatusError{Code: http.StatusForbidden, Body: `<!DOCTYPE html><html><body><h1>Error<span class="cf-error-code">1010</span></h1></body></html>`}
+		}
+		return okReply(acct, req)
+	})
+	code, body, _ := h.post(t, "m")
+	if code != 200 || !strings.Contains(body, "Hello") || h.fake.attempts("b") != 1 {
+		t.Fatalf("code=%d body=%s, want b serving after a's edge block", code, body)
+	}
+	if st := accountState(h, "a"); st.State != pool.StateActive {
+		t.Fatalf("an HTML 403 benched a: %+v", st)
+	}
+	if ev := h.sink.Snapshot()[0]; ev.Status != 200 {
+		t.Fatalf("usage event = %+v", ev)
+	}
+}
 
 // twoAccounts is the standard fleet: a (fill-first primary) + b (backup).
 func twoAccounts(t *testing.T, mutate func(*config.Config)) *harness {
