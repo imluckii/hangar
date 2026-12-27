@@ -73,7 +73,18 @@ func TestCatalogKind(t *testing.T) {
 		`{"type":""}`:                       modelKindOther,
 		`{"type":null}`:                     modelKindOther,
 		`{"type":7}`:                        modelKindOther,
-		`not json`:                          modelKindChat,
+		// OpenAI-standard catalogs type every entry "model" and say what it
+		// is under model_type (Neon AI Gateway, OpenRouter).
+		`{"type":"model"}`:                              modelKindChat,
+		`{"type":"model","model_type":"language"}`:      modelKindChat,
+		`{"type":"model","model_type":"embedding"}`:     modelKindEmbedding,
+		`{"type":"model","model_type":"decision"}`:      modelKindDecision,
+		`{"type":"model","model_type":"moderation"}`:    modelKindOther,
+		`{"type":"model","model_type":""}`:              modelKindChat,
+		`{"type":"model","model_type":null}`:            modelKindChat,
+		`{"type":"model","model_type":7}`:               modelKindOther,
+		`{"type":"moderation","model_type":"language"}`: modelKindOther,
+		`not json`: modelKindChat,
 	} {
 		if got := catalogKind(json.RawMessage(raw)); got != want {
 			t.Errorf("catalogKind(%s) = %q, want %q", raw, got, want)

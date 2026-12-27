@@ -84,12 +84,18 @@ func detailsFromCatalog(raw json.RawMessage, gateCapabilities bool) modelDetails
 // (every provider that predates the field); an empty, null or unknown type
 // is not, which is the same line the relay sync draws: only a chat row is
 // ever offered to a picker.
+//
+// An OpenAI-standard catalog (Neon AI Gateway, OpenRouter) types every entry
+// "model" and says what it is under model_type ("language", "embedding").
+// There "model" is a chat row unless model_type names another kind; without
+// this every row of such a gateway read as "other" and never reached a picker.
 func catalogKind(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return modelKindChat
 	}
 	var source struct {
-		Type json.RawMessage `json:"type"`
+		Type      json.RawMessage `json:"type"`
+		ModelType json.RawMessage `json:"model_type"`
 	}
 	if json.Unmarshal(raw, &source) != nil || len(source.Type) == 0 {
 		return modelKindChat
@@ -98,9 +104,22 @@ func catalogKind(raw json.RawMessage) string {
 	if json.Unmarshal(source.Type, &kind) != nil || kind == "" {
 		return modelKindOther
 	}
+	if kind == "model" {
+		kind = ""
+		if len(source.ModelType) != 0 && json.Unmarshal(source.ModelType, &kind) != nil {
+			return modelKindOther
+		}
+		if kind == "" {
+			return modelKindChat
+		}
+	}
 	switch kind {
-	case modelKindChat, modelKindEmbedding, modelKindDecision:
-		return kind
+	case modelKindChat, "language":
+		return modelKindChat
+	case modelKindEmbedding:
+		return modelKindEmbedding
+	case modelKindDecision:
+		return modelKindDecision
 	}
 	return modelKindOther
 }
