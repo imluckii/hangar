@@ -38,7 +38,7 @@ func (c *Config) ProviderEnabled(id string) bool {
 	case "zai":
 		return flagEnabled(c.Providers.Zai.Enabled, id)
 	}
-	_, ok := c.EffectiveCustomProviders()[id]
+	_, ok := c.EffectiveCustomProvider(id)
 	return ok
 }
 

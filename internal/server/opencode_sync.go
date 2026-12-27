@@ -135,7 +135,7 @@ func responsesChatPassthru(cfg *config.Config, providerName string) bool {
 	if cfg == nil {
 		return false
 	}
-	definition, ok := cfg.EffectiveCustomProviders()[providerName]
+	definition, ok := cfg.EffectiveCustomProvider(providerName)
 	return ok && definition.ResponsesCompat == config.ResponsesCompatChatPassthru
 }
 

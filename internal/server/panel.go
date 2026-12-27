@@ -114,6 +114,7 @@ func (s *Server) accountsWithUsage(ctx context.Context) []accountDTO {
 			s.logger.Warn("accounts: last-seen lookup failed", "error", err)
 		}
 	}
+	cfg := s.cfg.Current()
 	for _, st := range statuses {
 		email, plan, lastRefresh := accountMeta(st.AuthFile)
 		b := burn[st.ID]
@@ -135,12 +136,11 @@ func (s *Server) accountsWithUsage(ctx context.Context) []accountDTO {
 		// Provider directory facts, from the same accessor GET
 		// /api/admin/providers uses: the row can say "restart required" and
 		// name a custom provider's configured label and host.
-		cfg := s.cfg.Current()
 		meta := s.providerMetaFor(cfg, st.Provider)
 		dto.ProviderLabel = meta.Label
 		dto.ProviderKind = meta.Kind
 		dto.Activation = meta.Activation
-		if def, ok := cfg.EffectiveCustomProviders()[st.Provider]; ok {
+		if def, ok := cfg.EffectiveCustomProvider(st.Provider); ok {
 			dto.BaseHost = s.customProviderHost(st.Provider, def)
 			dto.QuotaMode = def.Quota
 			if dto.QuotaMode == "" {

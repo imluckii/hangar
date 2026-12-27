@@ -81,7 +81,7 @@ func (s *Server) providerLoginKind(cfg *config.Config, id string) string {
 	if _, active := s.providers[id]; !active {
 		return "disabled"
 	}
-	if _, ok := cfg.EffectiveCustomProviders()[id]; ok {
+	if _, ok := cfg.EffectiveCustomProvider(id); ok {
 		return "key"
 	}
 	switch id {

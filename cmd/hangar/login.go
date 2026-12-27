@@ -104,7 +104,7 @@ func cmdLogin(args []string) error {
 	default:
 		// A registered custom provider: the definition supplies the base URL,
 		// the auth header shape and the catalog the key is proved against.
-		def := current.EffectiveCustomProviders()[provName]
+		def, _ := current.EffectiveCustomProvider(provName)
 		client := custom.New(provName, def, current.DataDir)
 		fmt.Printf("hangar login (%s) — %s API key\n", provName, def.Label)
 		fmt.Println()

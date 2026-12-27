@@ -137,7 +137,7 @@ func legacyTinygradIdentity(cfg *config.Config) bool {
 	if _, explicit := cfg.CustomProviders[config.LegacyTinygradProvider]; explicit {
 		return false
 	}
-	_, synthesized := cfg.EffectiveCustomProviders()[config.LegacyTinygradProvider]
+	_, synthesized := cfg.EffectiveCustomProvider(config.LegacyTinygradProvider)
 	return synthesized
 }
 

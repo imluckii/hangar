@@ -85,6 +85,9 @@ type Options struct {
 
 // Server is the Hangar HTTP handler plus lifecycle helpers.
 type Server struct {
+	// Populated only for existing JS and CSS assets in the embedded panel.
+	panelGzip sync.Map // path -> func() []byte
+
 	cfg            *config.Manager
 	pool           *pool.Pool
 	providers      map[string]provider.Provider
@@ -242,7 +245,7 @@ func New(opts Options) *Server {
 	// One store subscription feeds every feed connection (sequence ids +
 	// Last-Event-ID replay live in the hub).
 	if opts.UsageQuery != nil {
-		s.hub = newEventHub(opts.UsageQuery, opts.Logger)
+		s.hub = newEventHub(opts.UsageQuery)
 	}
 
 	mux := http.NewServeMux()
@@ -1856,7 +1859,7 @@ func (s *Server) customSettings(id string) (config.CustomProvider, bool) {
 			return withSettings.Settings(), true
 		}
 	}
-	settings, ok := s.cfg.Current().EffectiveCustomProviders()[id]
+	settings, ok := s.cfg.Current().EffectiveCustomProvider(id)
 	return settings, ok
 }
 

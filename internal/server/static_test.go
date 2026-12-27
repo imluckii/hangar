@@ -1,7 +1,9 @@
 package server
 
 import (
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -99,5 +101,48 @@ func TestStaticWithoutBuild(t *testing.T) {
 	w := doStatic(t, s, http.MethodGet, "/panel/settings")
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("unbuilt panel deep link = %d, want 404", w.Code)
+	}
+}
+
+func TestPanelAssetEncoding(t *testing.T) {
+	withDist(t)
+	s, _ := relayHarness(t, "codex", nil)
+	want := strings.Repeat("console.log('hello');", 1024)
+	distFS.(fstest.MapFS)["assets/app.js"].Data = []byte(want)
+	for _, tc := range []struct {
+		encoding string
+		gzip     bool
+	}{{"br, gzip", true}, {"GZip; q=0.5", true}, {"*", true}, {"*, gzip;q=0", false}, {"gzip;q=0.0", false}, {"br", false}, {"", false}} {
+		r := httptest.NewRequest(http.MethodGet, "/assets/app.js", nil)
+		r.Header.Set("Accept-Encoding", tc.encoding)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if (w.Header().Get("Content-Encoding") == "gzip") != tc.gzip ||
+			!strings.Contains(strings.Join(w.Header().Values("Vary"), ","), "Accept-Encoding") {
+			t.Fatalf("encoding %q: %v", tc.encoding, w.Header())
+		}
+		var body io.Reader = w.Body
+		if tc.gzip {
+			gz, err := gzip.NewReader(w.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gz.Close()
+			body = gz
+		}
+		if data, err := io.ReadAll(body); err != nil || string(data) != want {
+			t.Fatalf("encoding %q: length %d, err=%v", tc.encoding, len(data), err)
+		}
+	}
+	r := httptest.NewRequest(http.MethodGet, "/assets/app.js", nil)
+	r.Header.Set("Accept-Encoding", "gzip")
+	r.Header.Set("Range", "bytes=0-6")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusPartialContent || w.Body.String() != "console" {
+		t.Fatalf("range response %d: %s", w.Code, w.Body)
+	}
+	if cc := doStatic(t, s, http.MethodGet, "/index.html").Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("index cache: %q", cc)
 	}
 }

@@ -70,7 +70,7 @@ func readGap(t *testing.T, body *bufio.Reader, want string) string {
 }
 
 func TestEventHubSeqAndReplay(t *testing.T) {
-	h := newEventHub(hubTestQuery{}, nil)
+	h := newEventHub(hubTestQuery{})
 	for i := 0; i < 3; i++ {
 		h.publish(usage.Event{Model: "m"})
 	}
@@ -90,19 +90,28 @@ func TestEventHubSeqAndReplay(t *testing.T) {
 // be replayed, and the stream must say so with a gap sentinel instead of
 // silently starting mid-sequence.
 func TestEventHubRingReportsIncompleteGap(t *testing.T) {
-	h := newEventHub(hubTestQuery{}, nil)
+	h := newEventHub(hubTestQuery{})
 	for i := 0; i < eventHubRingSize+5; i++ {
 		h.publish(usage.Event{})
 	}
-	if _, complete := h.replay(1); complete {
-		t.Fatal("replay past the ring reported complete coverage")
+	for _, cursor := range []uint64{1, 5, 6, eventHubRingSize - 1, eventHubRingSize + 4} {
+		got, complete := h.replay(cursor)
+		first := max(cursor+1, 6)
+		if complete != (cursor >= 5) || len(got) != int(eventHubRingSize+6-first) {
+			t.Fatalf("replay(%d): complete=%t, count=%d", cursor, complete, len(got))
+		}
+		for i, ev := range got {
+			if ev.Seq != first+uint64(i) {
+				t.Fatalf("replay(%d)[%d] = %d", cursor, i, ev.Seq)
+			}
+		}
 	}
 }
 
 // TestEventHubSlowConsumerDrops: a subscriber that never drains loses events
 // (counted for the gap sentinel) and never blocks publish.
 func TestEventHubSlowConsumerDrops(t *testing.T) {
-	h := newEventHub(hubTestQuery{}, nil)
+	h := newEventHub(hubTestQuery{})
 	sub, unsub := h.subscribe()
 	defer unsub()
 	total := eventHubBroadcastBuffer + 10
@@ -124,7 +133,7 @@ func TestEventHubSlowConsumerDrops(t *testing.T) {
 // id, so a log line names exactly one connection, and the count tracks the
 // map.
 func TestEventHubSubscriberIDsAreUnique(t *testing.T) {
-	h := newEventHub(hubTestQuery{}, slog.New(slog.DiscardHandler))
+	h := newEventHub(hubTestQuery{})
 	seen := map[int]bool{}
 	unsubs := make([]func(), 0, 3)
 	for i := 0; i < 3; i++ {
@@ -219,40 +228,40 @@ func TestEventsStreamReplayGap(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	_ = closed
+	if !closed {
+		t.Error("no sse_close line")
+	}
 }
 
-// TestEventsStreamSlowConsumerGap: a saturated subscriber loses events and
-// the stream says so with one gap frame before continuing.
+// Publish on the connected flush, before the handler can drain the queue.
+// Relying on socket backpressure made this test scheduler-dependent.
+type slowConsumer struct {
+	*httptest.ResponseRecorder
+	hub    *eventHub
+	cancel context.CancelFunc
+}
+
+func (w *slowConsumer) Flush() {
+	if !w.Flushed {
+		for range eventHubBroadcastBuffer + 40 {
+			w.hub.publish(usage.Event{Model: "m"})
+		}
+	} else {
+		w.cancel()
+	}
+	w.ResponseRecorder.Flush()
+}
+
 func TestEventsStreamSlowConsumerGap(t *testing.T) {
 	srv := sseTestServer(t, nil)
-	ts := httptest.NewServer(srv.handler)
-	defer ts.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", ts.URL+"/api/admin/events/stream", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	body := bufio.NewReader(resp.Body)
-	// Wait for the connected comment so the subscription is registered.
-	if _, err := body.ReadString('\n'); err != nil {
-		t.Fatal(err)
-	}
-
-	// Overflow the subscriber's channel while nobody is draining the socket
-	// fast enough; the next delivered event carries the drop notice.
-	for i := 0; i < eventHubBroadcastBuffer+40; i++ {
-		srv.hub.publish(usage.Event{Model: "m"})
-	}
+	w := &slowConsumer{httptest.NewRecorder(), srv.hub, cancel}
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/admin/events/stream", nil)
+	srv.handleAdminEventsStream(w, r)
+	body := bufio.NewReader(w.Body)
 	data := readGap(t, body, "gap")
-	if !strings.Contains(data, `"reason":"slow_consumer"`) {
+	if !strings.Contains(data, `"reason":"slow_consumer"`) || !strings.Contains(data, `"dropped":40,`) {
 		t.Fatalf("gap frame = %s", data)
 	}
 }

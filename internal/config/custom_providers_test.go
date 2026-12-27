@@ -56,6 +56,25 @@ func TestProductionShapeFixtureParses(t *testing.T) {
 	}
 }
 
+func TestEffectiveCustomProviderMatchesDirectory(t *testing.T) {
+	legacy := mustParse(t, productionShape(t))
+	custom := mustParse(t, productionShape(t))
+	custom.CustomProviders = map[string]CustomProvider{
+		"acme":                 {BaseURL: "https://acme.example/v1"},
+		LegacyTinygradProvider: {BaseURL: "https://explicit.example/v1"},
+	}
+	for _, cfg := range []*Config{nil, {}, legacy, custom} {
+		directory := cfg.EffectiveCustomProviders()
+		for _, id := range []string{"acme", LegacyTinygradProvider, "codex", "missing"} {
+			got, ok := cfg.EffectiveCustomProvider(id)
+			want, exists := directory[id]
+			if ok != exists || !reflect.DeepEqual(got, want) {
+				t.Errorf("lookup %q = %+v, %v, want %+v, %v", id, got, ok, want, exists)
+			}
+		}
+	}
+}
+
 func TestProductionShapeDualSchemaExplicitWins(t *testing.T) {
 	raw := strings.Replace(productionShape(t),
 		"  tinygrad:\n    base_url: \"https://llm.tinygrad.win/v1\"\n",

@@ -206,7 +206,7 @@ func customContextWindow(cfg *config.Config, providerName, id string) int64 {
 	if cfg == nil {
 		return 0
 	}
-	definition, ok := cfg.EffectiveCustomProviders()[providerName]
+	definition, ok := cfg.EffectiveCustomProvider(providerName)
 	if !ok {
 		return 0
 	}
@@ -219,7 +219,7 @@ func isCustomProviderID(cfg *config.Config, id string) bool {
 	if cfg == nil {
 		return false
 	}
-	_, ok := cfg.EffectiveCustomProviders()[id]
+	_, ok := cfg.EffectiveCustomProvider(id)
 	return ok
 }
 

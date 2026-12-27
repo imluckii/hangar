@@ -1,7 +1,6 @@
 package server
 
 import (
-	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,23 +64,19 @@ type eventSub struct {
 
 // eventHub owns the single store subscription and fans it out.
 type eventHub struct {
-	logger *slog.Logger
-	seq    atomic.Uint64
+	seq atomic.Uint64
 
-	mu      sync.Mutex
-	subs    map[int]*eventSub
-	nextID  int
-	ring    []liveEvent
-	started bool
-	cancel  func()
+	mu     sync.Mutex
+	subs   map[int]*eventSub
+	nextID int
+	ring   [eventHubRingSize]liveEvent
+	cancel func()
 }
 
 // newEventHub subscribes to the store tap. q must be non-nil.
-func newEventHub(q usage.Query, logger *slog.Logger) *eventHub {
+func newEventHub(q usage.Query) *eventHub {
 	h := &eventHub{
-		logger: logger,
-		subs:   make(map[int]*eventSub),
-		ring:   make([]liveEvent, 0, eventHubRingSize),
+		subs: make(map[int]*eventSub),
 	}
 	h.cancel = q.Subscribe(h.publish)
 	return h
@@ -95,13 +90,12 @@ func newEventHub(q usage.Query, logger *slog.Logger) *eventHub {
 func (h *eventHub) publish(e usage.Event) {
 	h.mu.Lock()
 	seq := h.seq.Add(1)
-	h.ring = append(h.ring, liveEvent{Seq: seq, Event: e})
-	if len(h.ring) > eventHubRingSize {
-		h.ring = append(h.ring[:0], h.ring[len(h.ring)-eventHubRingSize:]...)
-	}
+	ev := liveEvent{Seq: seq, Event: e}
+	// Overwrite just the oldest entry, even when the ring is full.
+	h.ring[(seq-1)%eventHubRingSize] = ev
 	for _, sub := range h.subs {
 		select {
-		case sub.ch <- liveEvent{Seq: seq, Event: e}:
+		case sub.ch <- ev:
 		default:
 			sub.dropped.Add(1)
 		}
@@ -140,15 +134,16 @@ func (h *eventHub) currentSeq() uint64 { return h.seq.Load() }
 func (h *eventHub) replay(lastID uint64) (events []liveEvent, complete bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.ring) == 0 {
-		return nil, true
+	latest := h.seq.Load()
+	if lastID >= latest {
+		return nil, lastID == latest
 	}
-	complete = lastID+1 >= h.ring[0].Seq
-	for _, ev := range h.ring {
-		if ev.Seq > lastID {
-			events = append(events, ev)
-		}
-	}
+	n := min(latest-lastID, uint64(eventHubRingSize))
+	events = make([]liveEvent, n)
+	start := (latest - n) % eventHubRingSize
+	copied := copy(events, h.ring[start:])
+	copy(events[copied:], h.ring[:])
+	complete = latest-lastID == n
 	return events, complete
 }
 

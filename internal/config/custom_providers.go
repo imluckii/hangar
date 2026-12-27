@@ -188,6 +188,20 @@ func (c *Config) KnownProvider(id string) bool {
 	return ok
 }
 
+// EffectiveCustomProvider looks up one definition without building the whole
+// directory. An explicit definition takes precedence over legacy configuration.
+func (c *Config) EffectiveCustomProvider(id string) (CustomProvider, bool) {
+	if c != nil {
+		if p, ok := c.CustomProviders[id]; ok {
+			return p.Normalized(id), true
+		}
+		if id == LegacyTinygradProvider && c.legacyTinygradReferenced() {
+			return c.legacyTinygradProvider(), true
+		}
+	}
+	return CustomProvider{}, false
+}
+
 // EffectiveCustomProviders returns the configured custom providers plus the
 // synthesized legacy tinygrad entry, with defaults filled. An explicit
 // custom_providers.tinygrad always wins over the old providers.tinygrad block.

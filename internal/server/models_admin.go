@@ -755,7 +755,8 @@ func (s *Server) handleAdminModelsRelayStrays(w http.ResponseWriter, r *http.Req
 			fmt.Sprintf("%s listing is stale; its stray entries cannot be verified until it refreshes", owner), "conflict_error")
 		return
 	}
-	if block := s.t3ModelPreferences(cfg, listings)["opencode"]; len(block.Blocks) == 1 && block.Blocks[0].CatalogPartial {
+	want := s.t3ModelPreferences(cfg, listings)["opencode"]
+	if len(want.Blocks) == 1 && want.Blocks[0].CatalogPartial {
 		writeError(w, http.StatusConflict,
 			fmt.Sprintf("%s listing is one account's view among several; its stray entries cannot be verified", owner), "conflict_error")
 		return
@@ -767,7 +768,6 @@ func (s *Server) handleAdminModelsRelayStrays(w http.ResponseWriter, r *http.Req
 		s.writeAdminReadError(w, err)
 		return
 	}
-	want := s.t3ModelPreferences(cfg, listings)["opencode"]
 	var block *t3Block
 	for i := range want.Blocks {
 		if strings.TrimSuffix(want.Blocks[i].Prefix, "/") == in.Block {

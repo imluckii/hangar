@@ -166,7 +166,7 @@ func (s *Server) providerMetaFor(cfg *config.Config, id string) providerMeta {
 	if label, ok := builtinProviderLabels[id]; ok {
 		meta.Label = label
 	}
-	if definition, ok := cfg.EffectiveCustomProviders()[id]; ok {
+	if definition, ok := cfg.EffectiveCustomProvider(id); ok {
 		meta.Kind = providerKindCustom
 		if definition.Label != "" {
 			meta.Label = definition.Label

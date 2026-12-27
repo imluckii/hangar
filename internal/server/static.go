@@ -1,11 +1,15 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"io"
 	"io/fs"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/imluckii/hangar/web"
 )
@@ -33,7 +37,11 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found", "invalid_request_error")
 		return
 	}
-	if serveAsset(w, r, strings.TrimPrefix(p, "/")) {
+	if p == "/index.html" {
+		serveIndex(w, r)
+		return
+	}
+	if s.serveAsset(w, r, strings.TrimPrefix(p, "/")) {
 		return
 	}
 	// SPA history fallback: client routes have no file behind them.
@@ -46,7 +54,7 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveAsset writes one embedded file; it reports whether the file existed.
-func serveAsset(w http.ResponseWriter, r *http.Request, name string) bool {
+func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name string) bool {
 	if name == "" {
 		return false
 	}
@@ -63,11 +71,23 @@ func serveAsset(w http.ResponseWriter, r *http.Request, name string) bool {
 	if !ok {
 		return false
 	}
-	if strings.HasPrefix(name, "assets/") {
+	if strings.HasPrefix(name, "assets/") && !strings.HasPrefix(name, "assets/fonts/") {
 		// Hashed filenames: content-addressed, cache forever.
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
+	}
+	// Keep range requests on the original representation. Fonts already
+	// use WOFF2 compression. Streaming/API responses never pass this path.
+	if ext := path.Ext(name); ext == ".js" || ext == ".css" {
+		w.Header().Add("Vary", "Accept-Encoding")
+		if r.Header.Get("Range") == "" && acceptsGzip(r.Header.Values("Accept-Encoding")) {
+			if data := s.compressedAsset(name); data != nil {
+				rs = bytes.NewReader(data)
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			}
+		}
 	}
 	http.ServeContent(w, r, path.Base(name), st.ModTime(), rs)
 	return true
@@ -90,4 +110,49 @@ func serveIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write(data)
+}
+
+// An explicit gzip preference takes precedence over a wildcard.
+func acceptsGzip(headers []string) bool {
+	wildcard := false
+	for _, header := range headers {
+		for item := range strings.SplitSeq(header, ",") {
+			name, param, weighted := strings.Cut(item, ";")
+			name = strings.TrimSpace(name)
+			if name != "*" && !strings.EqualFold(name, "gzip") {
+				continue
+			}
+			enabled := true
+			if weighted {
+				key, value, ok := strings.Cut(param, "=")
+				q, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+				enabled = ok && strings.EqualFold(strings.TrimSpace(key), "q") && err == nil && q > 0 && q <= 1
+			}
+			if name != "*" {
+				return enabled
+			}
+			wildcard = enabled
+		}
+	}
+	return wildcard
+}
+
+func (s *Server) compressedAsset(name string) []byte {
+	load, ok := s.panelGzip.Load(name)
+	if !ok {
+		load, _ = s.panelGzip.LoadOrStore(name, sync.OnceValue(func() []byte {
+			data, err := fs.ReadFile(distFS, name)
+			if err != nil {
+				return nil
+			}
+			var buf bytes.Buffer
+			zw := gzip.NewWriter(&buf)
+			_, err = zw.Write(data)
+			if zw.Close() != nil || err != nil || buf.Len() >= len(data) {
+				return nil
+			}
+			return buf.Bytes()
+		}))
+	}
+	return load.(func() []byte)()
 }
