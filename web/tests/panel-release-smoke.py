@@ -36,12 +36,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 DIST = ROOT / "web" / "dist"
 OUT = pathlib.Path(os.environ.get("HANGAR_TEST_OUTPUT", str(ROOT / ".work" / "panel-release-smoke")))
 OUT.mkdir(parents=True, exist_ok=True)
-CHROME = pathlib.Path(
-    os.environ.get(
-        "HANGAR_TEST_CHROME",
-        "/root/.t3/tools/chrome-headless-shell/linux64/158.0.8127.88/chrome-headless-shell",
-    )
-)
+from browser_support import CHROME
+
 PASSWORD = "any-password-the-fake-accepts"
 COOKIE = "fake_session"
 # a string no panel may ever print: it stands in for an upstream's error body
@@ -583,7 +579,7 @@ async def main():
         raise SystemExit("panel not built: run `npm --prefix web run build` first")
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(executable_path=str(CHROME), headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        browser = await pw.chromium.launch(executable_path=CHROME, headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
         with FakeEngine() as engine:
             url = engine.url
             opened = []
@@ -692,11 +688,15 @@ async def main():
             async def usage_healthy(width, height):
                 touch = width < 700 or height < 700
                 page = await context(width, height, touch)
-                await goto_view(page, "", "Usage", '[data-kpi="Tokens"] .kpi-spark')
+                await goto_view(page, "", "Usage", '[data-kpi="Tokens"] .kpi-figure.tnum')
                 await page.wait_for_timeout(2500)
                 await settle(page)
+                toggle = page.get_by_role("button", name="Show details", exact=True)
+                await expect(toggle).to_have_attribute("aria-pressed", "false")
+                await tap(page, toggle)
+                await expect(page.locator(".kpi-spark")).to_have_count(5)
                 labels = await page.locator(".kpi-grid .kpi-label").all_inner_texts()
-                check(labels == ["Tokens", "Requests", "Response time", "Models", "Failures"], f"KPI labels read {labels}")
+                check(labels == ["Tokens", "Requests", "Response time", "Models used", "Failures"], f"KPI labels read {labels}")
                 text = await kpi(page, "Response time").text_content()
                 check("Time to first token" in text and "Output speed (tok/s)" in text, f"the response-time caption reads {text!r}")
                 check("TTFT" not in text and "Speed " not in text, f"the old vocabulary is still there: {text!r}")
@@ -704,9 +704,17 @@ async def main():
                 check(tip and tip.startswith("Response time: Average time per request, over"), f"the card's tooltip reads {tip!r}")
                 requests = await kpi(page, "Requests").text_content()
                 check("Excludes cancelled requests" in requests, f"the requests caption does not say what it leaves out: {requests!r}")
-                models = await kpi(page, "Models").text_content()
+                models = await kpi(page, "Models used").text_content()
                 check("with traffic" in models and "enabled" not in models, f"the models caption reads {models!r}")
                 check(await page.get_by_role("button", name=re.compile("Retry")).count() == 0, "a healthy page offers a Retry")
+                await tap(page, page.get_by_role("button", name="Hide details"))
+                await expect(page.locator(".kpi-spark, .kpi-cap")).to_have_count(0)
+                # A table can exceed CSS height constraints. Its accessible data must
+                # not create hundreds of blank pixels after the last visible card.
+                await expect(page.locator(".chart-fill table")).to_have_count(2)
+                extra = await page.evaluate("""() => document.documentElement.scrollHeight -
+                    Math.max(innerHeight, document.querySelector('.view-host:not(.hidden) .view').getBoundingClientRect().bottom + scrollY)""")
+                check(extra < 2, f"hidden chart data adds {extra}px after the view")
                 # the three measurements under one name each, on the chart, with how each is taken
                 card = page.locator("section", has_text="Reliability").locator(".chart-card").first
                 segment = card.locator('nav[aria-label="Speed metric"]')
@@ -725,6 +733,7 @@ async def main():
                 values = await card.locator(".legend-value").all_inner_texts()
                 check(values and all(v.endswith("tok/s") for v in values), f"the speed figures carry no unit: {values}")
                 # a key's last use is a time in words, named as such (BOTH-11)
+                await tap(page, page.get_by_role("group", name="Rankings").get_by_role("button", name="Keys"))
                 keys = page.locator(".barlist", has_text="Top keys").locator(".rank-row").first
                 key_line = (await keys.inner_text()).replace("\n", " ")
                 check("Last used" in key_line and re.search(r"Last used \w{3} \d+ \d\d:\d\d", key_line), f"a key's row reads {key_line!r}")
@@ -779,11 +788,16 @@ async def main():
                     text = await kpi(page, label).text_content()
                     check(label in text and "Unavailable" in text, f"the {label} card does not keep its label and say Unavailable: {text!r}")
                     check((await kpi(page, label).locator(".kpi-figure").inner_text()).strip() == "—", f"the {label} figure is not a dash")
-                check((await kpi(page, "Models").locator(".kpi-figure").inner_text()).strip().isdigit(), "a good read's figure did not stay")
+                check((await kpi(page, "Models used").locator(".kpi-figure").inner_text()).strip().isdigit(), "a good read's figure did not stay")
                 note = await page.locator(".notice-line--strip").inner_text()
                 check("Figures didn’t load: store busy" in note, f"the failed read's line reads {note!r}")
                 check(await page.locator("section", has_text="Reliability").locator(".chart-card").count() == 1, "the good Reliability chart did not stay")
-                for title in ("Top models", "Top keys", "Top accounts", "Errors by kind"):
+                await expect(page.get_by_text("Errors by kind", exact=True)).to_be_visible()
+                rankings = page.get_by_role("group", name="Rankings")
+                for title in ("Top models", "Top keys", "Top accounts", "Top providers"):
+                    await tap(page, rankings.get_by_role("button", name=re.compile(title.split()[1], re.I)))
+                    if title == "Top providers":
+                        break
                     check(await page.get_by_text(title, exact=True).count() == 1, f"the good {title} panel did not stay")
                 check(await page.get_by_text("Top providers didn’t load", exact=False).count() == 1, "the providers board does not say what did not load")
                 check(await page.get_by_text("This chart didn’t load", exact=False).count() == 1, "the chart does not say it did not load")
@@ -794,7 +808,7 @@ async def main():
                 mark = len(await fetch_log(page))
                 await tap(page, page.get_by_role("button", name="Retry", exact=True))
                 await expect(page.get_by_role("button", name=re.compile("Retry"))).to_have_count(0)
-                await expect(kpi(page, "Tokens").locator(".kpi-spark")).to_be_visible()
+                await expect(kpi(page, "Tokens").locator(".kpi-figure.tnum")).to_be_visible()
                 await page.wait_for_timeout(1500)
                 ok, why = await reads_like(page, mark, {"provider"})
                 check(ok, why)
@@ -812,7 +826,7 @@ async def main():
                 check(await page.get_by_role("button", name=re.compile("Retry")).count() == 2, "two failed reads do not have two Retries, one each")
                 notes = await page.locator(".notice-line--strip").all_inner_texts()
                 check(any("Models didn’t load" in n for n in notes), f"the two reads' lines read {notes!r}")
-                check(await kpi(page, "Models").get_by_text("Unavailable").count() == 1, "the Models card does not say Unavailable")
+                check(await kpi(page, "Models used").get_by_text("Unavailable").count() == 1, "the Models card does not say Unavailable")
                 reliability = page.locator("section", has_text="Reliability")
                 check(await reliability.get_by_text("Model timings didn’t load", exact=False).count() == 1, "the Reliability card does not say what did not load")
                 check(await reliability.get_by_role("button", name=re.compile("Retry")).count() == 0, "the model read has a second Retry")
@@ -829,7 +843,7 @@ async def main():
                 await expect(page.get_by_role("button", name="Retry failed data", exact=True)).to_be_visible()
                 await settle(page)
                 check(await page.get_by_role("button", name=re.compile("Retry")).count() == 1, "an outage shows more than one retry button")
-                for label in ("Tokens", "Requests", "Response time", "Models", "Failures"):
+                for label in ("Tokens", "Requests", "Response time", "Models used", "Failures"):
                     text = await kpi(page, label).text_content()
                     check(label in text and "Unavailable" in text, f"the {label} card reads {text!r}")
                 check(await page.locator(".notice-line--strip").count() == 0, "an outage still shows a line per read")
@@ -842,7 +856,7 @@ async def main():
                 mark = len(await fetch_log(page))
                 await tap(page, page.get_by_role("button", name="Retry failed data", exact=True))
                 await expect(page.get_by_role("button", name=re.compile("Retry"))).to_have_count(0)
-                await expect(kpi(page, "Tokens").locator(".kpi-spark")).to_be_visible()
+                await expect(kpi(page, "Tokens").locator(".kpi-figure.tnum")).to_be_visible()
                 await page.wait_for_timeout(1500)
                 ok, why = await reads_like(page, mark, set(USAGE_GROUPS))
                 check(ok, why)
@@ -852,7 +866,7 @@ async def main():
 
             async def usage_stale():
                 page = await context(390, 844, True)
-                await goto_view(page, "", "Usage", '[data-kpi="Tokens"] .kpi-spark')
+                await goto_view(page, "", "Usage", '[data-kpi="Tokens"] .kpi-figure.tnum')
                 engine.usage = {"provider": fail("engine did not answer in 5s", 504), "key": fail("store busy")}
                 await page.evaluate("window.dispatchEvent(new Event('focus'))")
                 notice = page.locator(".notice-line", has_text="Some figures couldn’t be refreshed")
@@ -861,7 +875,7 @@ async def main():
                 text = await notice.inner_text()
                 check("showing the last reading" in text, f"the refresh notice reads {text!r}")
                 check(await page.get_by_role("button", name=re.compile("Retry")).count() == 1, "a failed refresh has more than one Retry")
-                check(await kpi(page, "Tokens").locator(".kpi-spark").count() == 1 and await page.get_by_text("Top keys", exact=True).count() == 1,
+                check(await kpi(page, "Tokens").locator(".kpi-figure.tnum").count() == 1 and await page.get_by_text("Top models", exact=True).count() == 1,
                       "a failed refresh blanked a good panel")
                 check(await page.locator("[data-kpi]").get_by_text("Unavailable").count() == 0, "a failed refresh turned a good figure into an unavailable one")
                 await page.screenshot(path=str(OUT / "usage-refresh-failed-390x844.png"), full_page=True)
@@ -880,7 +894,7 @@ async def main():
             # ======================= a sheet: the page behind it, and Back
             async def sheet_back():
                 page = await context(390, 844, True)
-                await goto_view(page, "", "Usage", '[data-kpi="Tokens"] .kpi-spark')
+                await goto_view(page, "", "Usage", '[data-kpi="Tokens"] .kpi-figure.tnum')
                 trigger = page.get_by_role("button", name="Time range", exact=True)
                 await tap(page, trigger)
                 # the dialog wrapper is a box-less div around fixed children: its panel is what shows
@@ -919,7 +933,7 @@ async def main():
             # ======================= the menu, from the keyboard
             async def menu_keyboard():
                 page = await context(1440, 900, False)
-                await goto_view(page, "", "Usage", '[data-kpi="Tokens"] .kpi-spark')
+                await goto_view(page, "", "Usage", '[data-kpi="Tokens"] .kpi-figure.tnum')
                 trigger = page.get_by_role("button", name="Group by", exact=True)
                 # a reader arrives by Tab, as always
                 await page.evaluate("document.activeElement && document.activeElement.blur()")
@@ -1018,8 +1032,8 @@ async def main():
                 check(await page.locator(".ledger[aria-live], .ledger [aria-live]").count() == 0, "the ledger is still a live region")
                 check(await page.evaluate("document.querySelectorAll('main [aria-live], main [role=status]').length") <= 2,
                       "the Live view has more live regions than its one status line")
-                line = await page.locator("p.text-footnote.tnum.mt-2").first.inner_text()
-                check(f"in {RECENT_ROWS + 1} loaded rows" in line and "5 min" not in line, f"the counters' label reads {line!r}")
+                line = await page.locator("[data-feed-counts]").first.inner_text()
+                check(f"{RECENT_ROWS + 1} requests" in line and "error" in line and "cancelled" in line, f"the counters' label reads {line!r}")
                 # the fake 429: its account, its environment, and how many attempts it took
                 bad = rows.filter(has_text="429 Rate limited").first
                 text = await bad.text_content()
@@ -1045,7 +1059,7 @@ async def main():
                 if touch:
                     small = await small_targets(page)
                     check(not small, f"Live controls under 44px at {width}x{height}: {small}")
-                check(await page.get_by_role("button", name="Account", exact=True).count() == 1, "the feed has no account filter")
+                check(await page.get_by_role("button", name="Filter", exact=True).count() == 1, "the feed has no filter")
                 await page.screenshot(path=str(OUT / f"live-{width}x{height}.png"), full_page=True)
                 await settle(page)
                 pages[(width, height)] = page
@@ -1130,8 +1144,8 @@ async def main():
                 await page.keyboard.press("Escape")
                 await expect(detail).to_have_count(0)
                 check(await button.evaluate("el => el === document.activeElement"), "Escape did not leave the focus on the button")
-                heights = await page.locator(".live-filters button").evaluate_all("els => els.map(e => Math.round(e.getBoundingClientRect().height))")
-                check(all(h == 32 for h in heights), f"the desk's filter chips changed: {heights}")
+                heights = await page.locator(".live-controls button").evaluate_all("els => els.map(e => Math.round(e.getBoundingClientRect().height))")
+                check(heights and all(h == 32 for h in heights), f"the desk's controls changed: {heights}")
             await run([
                 ("a failure's details from the keyboard at 1440x900: Tab reaches the button with a visible focus ring, Enter opens them, Escape closes them and keeps the focus; a fine pointer keeps the desk's control sizes", details_by_keyboard),
             ])
@@ -1139,12 +1153,12 @@ async def main():
             # ======================= the account filter, and Escape on a phone
             async def account_filter():
                 page = pages[(390, 844)]
-                chips = page.locator(".live-filters button")
-                await expect(chips).to_have_count(4)
-                await tap(page, chips.nth(2))
-                await settle(page)
-                await tap(page, page.get_by_role("menuitemradio", name="Coding plan", exact=True))
-                await settle(page)
+                await tap(page, page.get_by_role("button", name="Filter", exact=True))
+                dialog = page.get_by_role("dialog", name="Filter requests")
+                await expect(dialog.get_by_role("combobox")).to_have_count(4)
+                await dialog.get_by_label("Account", exact=True).select_option("zai-coding")
+                await tap(page, dialog.get_by_role("button", name="Apply", exact=True))
+                await expect(dialog).to_have_count(0)
                 rows = page.locator(".ledger-row")
                 n = await rows.count()
                 check(n >= 1, "the account filter emptied the feed")
@@ -1179,7 +1193,7 @@ async def main():
                 # within its grace it is not news yet
                 await page.wait_for_timeout(700)
                 await expect(page.get_by_text("Reconnecting", exact=True)).to_have_count(0)
-                await expect(page.locator(".live-lamp")).to_have_text(re.compile(r"\s*live\s*"))
+                await expect(page.locator(".live-lamp")).to_have_text(re.compile(r"\s*connected\s*"))
                 # ...and news once it has lasted two seconds
                 await expect(page.get_by_text("Reconnecting", exact=True)).to_be_visible(timeout=6000)
                 await expect(page.locator(".live-lamp")).to_have_text(re.compile(r"\s*connecting\s*"))
@@ -1189,7 +1203,7 @@ async def main():
                 gate.set()
                 await expect(rows).to_have_count(RECENT_ROWS + 2, timeout=8000)
                 await expect(page.get_by_text("Reconnecting", exact=True)).to_have_count(0, timeout=8000)
-                await expect(page.locator(".live-lamp")).to_have_text(re.compile(r"\s*live\s*"))
+                await expect(page.locator(".live-lamp")).to_have_text(re.compile(r"\s*connected\s*"))
                 # the engine closes that stream too, and the next connection is refused for good
                 await expect(page.get_by_text("Feed disconnected", exact=True)).to_be_visible(timeout=8000)
                 await expect(page.locator("[data-feed-status]")).to_have_text("Live feed disconnected.")

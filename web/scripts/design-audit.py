@@ -1,19 +1,9 @@
 #!/usr/bin/env python3
-"""Responsive audit of the built panel, on the night-ops markup.
+"""Responsive audit of the built panel against an isolated fixture server.
 
-This supersedes `responsive-check.mjs`, which measures the panel before the
-rebuild (its tab strip, 88px KPI cards, a 40px ledger row) and reads its
-session from a proxy outside this repository.
-
-Needs no engine. `web/tests/mock_panel.py` serves `web/dist` and answers
-`/api/admin/*`; this script layers a fuller fleet on its fixtures (accounts
-with quota windows, keys, environments, a model catalog, a month of usage
-and a live backlog) and holds the event stream open, so every section has
-something to draw.
-
-    python3 web/scripts/design-audit.py                       # four views, ten widths
+    python3 web/scripts/design-audit.py
     python3 web/scripts/design-audit.py --sizes 390x844,1440x900 --views usage,settings
-    python3 web/scripts/design-audit.py --shots .work/design-audit   # a screenshot per page too
+    python3 web/scripts/design-audit.py --shots --out .work/design-audit
 
 What it measures on every page, from computed styles:
 
@@ -44,6 +34,7 @@ from urllib.parse import parse_qs, urlparse
 WEB = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WEB / "tests"))
 
+from browser_support import CHROME  # noqa: E402
 import mock_panel as mp  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
@@ -223,45 +214,44 @@ def usage(query, now):
         high = datetime.fromtimestamp(int(q["to"][0]), timezone.utc)
     else:
         low, high = now - 7 * DAY, now
-    count = max(1, int((high - low).total_seconds() // 3600) + 1)
+    start = (now - 28 * DAY).replace(minute=0, second=0, microsecond=0)
     rows = []
-    for i in range(count):
-        at = low + timedelta(hours=i)
-        if at > now:
-            break
-        base = intensity(i, count, at) * 9.0
-        if group == "error_kind":
-            for kind, share in (("client", 0.46), ("quota", 0.24), ("transient", 0.14), ("timeout", 0.1), ("auth", 0.06)):
-                errors = round(base * 0.021 * share + (0.6 if (i + len(kind)) % 5 == 0 else 0))
-                if errors:
-                    rows.append({"bucket": iso(at), "group": kind, "requests": 0, "errors": errors, "input_tokens": 0,
-                                 "output_tokens": 0, "cached_tokens": 0, "latency_ms_sum": 0, "ttft_ms_sum": 0, "ttft_count": 0})
+    # Seed by hour so every grouping and every overlapping date range
+    # describes the same requests, including errors and missing timings.
+    for i in range(28 * 24 + 1):
+        at = start + i * H
+        if at < low or at > high:
             continue
+        rng = random.Random(at.isoformat())
+        base = intensity(i, 28 * 24, at) * 20
+        buckets = {}
         for provider, share in SHARE.items():
-            requests = base * share
-            if group == "key":
-                continue
-            for index, (model_id, split) in enumerate(MODELS[provider]):
-                if group == "key":
-                    continue
-                name = {"model": model_id, "account": ACCOUNT_OF[provider], "provider": provider, "none": ""}[group]
-                if group in ("account", "provider", "none") and index:
-                    continue
-                rows.append(aggregate(at, name, requests * split, model_id))
-        if group == "key":
-            for name, share in KEYS:
-                rows.append(aggregate(at, name, base * share, "gpt-6.2-sol"))
-    return {"rows": rows, "truncated": False, "data_start": int((now - 28 * DAY).timestamp() * 1000)}
-
-
-def aggregate(at, group, requests, model_id):
-    draw = random.Random(hash((at.isoformat(), group)) & 0xFFFFFFFF).random
-    count = max(1, round(requests))
-    tokens_in = 520_000 + 260_000 * draw()
-    return {"bucket": iso(at), "group": group, "requests": count, "errors": round(count * 0.004) if count > 40 else 0,
-            "input_tokens": int(count * tokens_in), "output_tokens": int(count * 38_000 * (1 + draw())),
-            "cached_tokens": int(count * tokens_in * 0.47), "latency_ms_sum": int(count * latency(model_id) * (0.82 + 0.36 * draw())),
-            "ttft_ms_sum": int(count * (260 + 240 * draw())), "ttft_count": int(count * 0.86)}
+            for model_id, split in MODELS[provider]:
+                for _ in range(int(base * share * split + rng.random())):
+                    key = rng.choices([k for k, _ in KEYS], weights=[w for _, w in KEYS])[0]
+                    failure = rng.random() < 0.021
+                    kind = rng.choices(["client", "quota", "transient", "timeout", "auth"], [46, 24, 14, 10, 6])[0]
+                    tokens = rng.randint(52_000, 78_000)
+                    output = rng.randint(3_800, 7_600)
+                    ms = int(latency(model_id) * rng.uniform(0.82, 1.18))
+                    ttft = rng.randint(260, 500) if rng.random() < 0.86 else 0
+                    if group == "error_kind" and not failure:
+                        continue
+                    name = {"model": model_id, "account": ACCOUNT_OF[provider], "key": key,
+                            "provider": provider, "error_kind": kind, "none": ""}[group]
+                    row = buckets.setdefault(name, dict(bucket=iso(at), group=name, requests=0, errors=0,
+                        input_tokens=0, output_tokens=0, cached_tokens=0, latency_ms_sum=0, ttft_ms_sum=0, ttft_count=0))
+                    row["errors"] += int(failure)
+                    if group != "error_kind":
+                        row["requests"] += 1
+                        row["input_tokens"] += tokens
+                        row["output_tokens"] += output
+                        row["cached_tokens"] += int(tokens * 0.47)
+                        row["latency_ms_sum"] += ms
+                        row["ttft_ms_sum"] += ttft
+                        row["ttft_count"] += int(ttft > 0)
+        rows.extend(buckets.values())
+    return {"rows": rows, "truncated": False, "data_start": int(start.timestamp() * 1000)}
 
 
 def events(now):
@@ -280,13 +270,14 @@ def events(now):
         model_id = MODELS[provider][0][0] if draw.random() < 0.7 else MODELS[provider][-1][0]
         latency_ms = int(latency(model_id) * (0.8 + 0.5 * draw.random()))
         request_id = "req_" + "".join(draw.choice("0123456789abcdef") for _ in range(32))
+        tokens = 9000 + int(70000 * draw.random())
         rows.append({
             "time": iso(at - timedelta(milliseconds=latency_ms)), "completed_at": iso(at), "request_id": request_id,
             "event_id": request_id, "account_id": ACCOUNT_OF[provider], "provider": provider, "model": model_id,
             "key_name": draw.choices([k for k, _ in KEYS], weights=[w for _, w in KEYS])[0], "face": "chat",
             "stream": draw.random() < 0.8, "status": status, "latency_ms": latency_ms,
             "first_token_ms": int(180 + 420 * draw.random()) if draw.random() < 0.8 else None,
-            "input_tokens": 9000 + int(70000 * draw.random()), "output_tokens": 900, "total_tokens": 9900, "cached_tokens": 3600,
+            "input_tokens": tokens, "output_tokens": 900, "total_tokens": tokens + 900, "cached_tokens": 3600,
             "attempt_count": 2 if status == 429 else 1, "outcome": outcome, "error_kind": kind or None,
             "error_code": None, "error": reason})
     return {"events": rows}
@@ -301,7 +292,7 @@ def install(panel):
                         ("/api/admin/providers", {"providers": [dict(zip(("id", "label", "kind", "login", "activation"), p), faces=["chat"])
                                                                   for p in PROVIDERS]})):
         panel.override("GET", path, reply)
-    panel.override("GET", "/api/admin/usage", lambda query: usage(query, datetime.now(timezone.utc)))
+    panel.override("GET", "/api/admin/usage", lambda query: usage(query, now))
 
 
 # ---------------------------------------------------------------- measuring
@@ -350,7 +341,21 @@ AUDIT = """({ coarse }) => {
     cut.push({ el: tag(el), text: (el.textContent ?? '').trim().slice(0, 36), over: el.scrollWidth - el.clientWidth });
   }
   out.truncated = cut.slice(0, 8); out.truncatedCount = cut.length;
-  const parse = (c) => { const m = (c ?? '').match(/[\\d.]+/g)?.map(Number) ?? [0, 0, 0, 0]; return { r: m[0], g: m[1], b: m[2], a: m.length > 3 ? m[3] : 1 }; };
+  // Let Chromium resolve CSS colors, including hex, color-mix and color(srgb ...).
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const colors = new Map();
+  const parse = (c) => {
+    if (!colors.has(c)) {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = c;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+      colors.set(c, {r, g, b, a: a / 255});
+    }
+    return colors.get(c);
+  };
   const lum = ({ r, g, b }) => { const f = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
     return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
   const over = (top, base) => { const a = top.a + base.a * (1 - top.a);
@@ -358,7 +363,7 @@ AUDIT = """({ coarse }) => {
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)]; return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
   const hex = (c) => '#' + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
   const chain = (el) => { const o = []; for (let e = el; e; e = e.parentElement) o.unshift(e); return o; };
-  const surface = (el) => { let bg = { r: 9, g: 10, b: 12, a: 1 }, op = 1;
+  const surface = (el) => { let bg = { r: 16, g: 16, b: 16, a: 1 }, op = 1;
     for (const e of chain(el)) { const cs = getComputedStyle(e); const c = parse(cs.backgroundColor); if (c.a > 0) bg = over(c, bg); op *= parseFloat(cs.opacity || '1'); }
     return { bg, op }; };
   const text = []; const seen = new Set();
@@ -386,10 +391,10 @@ AUDIT = """({ coarse }) => {
   for (const el of document.querySelectorAll('.mark')) graphic(el, getComputedStyle(el).backgroundColor, 1, 'provider mark');
   for (const el of document.querySelectorAll('.pctbar > i, .rk-track > i')) graphic(el, getComputedStyle(el).backgroundColor, 1, 'bar fill');
   for (const el of document.querySelectorAll('.chart-fill path[fill]:not([fill="none"]), .chart-fill circle')) {
-    const fill = el.getAttribute('fill'); if (fill.startsWith('url(')) continue;  // a gradient: its stops are the series color at a wash
+    const fill = getComputedStyle(el).fill; if (fill.startsWith('url(')) continue;  // a gradient: its stops are the series color at a wash
     graphic(el, fill, parseFloat(el.getAttribute('opacity') ?? '1'), 'chart fill'); }
-  for (const el of document.querySelectorAll('.chart-fill path[stroke]')) graphic(el, el.getAttribute('stroke'), parseFloat(el.getAttribute('opacity') ?? '1'), 'chart stroke');
-  for (const el of document.querySelectorAll('.kpi-spark rect')) graphic(el, el.getAttribute('fill'), parseFloat(el.getAttribute('opacity') ?? '1'), 'micro-bar');
+  for (const el of document.querySelectorAll('.chart-fill path[stroke]')) graphic(el, getComputedStyle(el).stroke, parseFloat(el.getAttribute('opacity') ?? '1'), 'chart stroke');
+  for (const el of document.querySelectorAll('.kpi-spark rect')) graphic(el, getComputedStyle(el).fill, parseFloat(el.getAttribute('opacity') ?? '1'), 'micro-bar');
   out.contrast = { text: text.slice(0, 12), graphics: graphics.slice(0, 12) };
   out.page = { w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight };
   return out;
@@ -425,43 +430,37 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     hold_stream()
-    panel = mp.MockPanel(port=0)
-    getattr(panel, "_" + "_enter_" + "_")()
-    install(panel)
     results = []
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch()
-            for size in args.sizes.split(","):
-                w, h = (int(n) for n in size.split("x"))
-                ctx = context_for(browser, w, h)
-                ctx.add_cookies([{"name": mp.COOKIE_NAME, "value": "1", "url": panel.url}])
-                coarse = w < 1100
-                for name, hash_ in VIEWS:
-                    if name not in args.views.split(","):
-                        continue
-                    page = ctx.new_page()
-                    console = []
-                    page.on("console", lambda m: console.append(m.text[:200]) if m.type == "error" else None)
-                    page.on("pageerror", lambda e: console.append("pageerror: " + str(e)[:200]))
-                    page.goto(panel.url + "/" + hash_, wait_until="domcontentloaded")
-                    page.evaluate("document.fonts.ready")
-                    wait_loaded(page)
-                    page.wait_for_timeout(900)
-                    measured = page.evaluate(AUDIT, {"coarse": coarse})
-                    if args.shots:
-                        # the whole page in one frame: the viewport grows to the page's height, then goes back
-                        tall = page.evaluate("Math.ceil(Math.max(document.documentElement.scrollHeight, document.body.scrollHeight))")
-                        page.set_viewport_size({"width": w, "height": min(tall + 8, 5200)})
-                        page.wait_for_timeout(500)
-                        page.screenshot(path=str(out / f"{name}-{w}x{h}.png"), animations="disabled")
-                    results.append({"size": size, "view": name, "console": console, **measured})
-                    page.close()
-                ctx.close()
-            browser.close()
-    finally:
-        getattr(panel, "_" + "_exit_" + "_")(None, None, None)
-
+    with mp.MockPanel(port=0) as panel, sync_playwright() as p:
+        install(panel)
+        browser = p.chromium.launch(executable_path=CHROME)
+        for size in args.sizes.split(","):
+            w, h = (int(n) for n in size.split("x"))
+            ctx = context_for(browser, w, h)
+            ctx.add_cookies([{"name": mp.COOKIE_NAME, "value": "1", "url": panel.url}])
+            coarse = w < 1100
+            for name, hash_ in VIEWS:
+                if name not in args.views.split(","):
+                    continue
+                page = ctx.new_page()
+                console = []
+                page.on("console", lambda m: console.append(m.text[:200]) if m.type == "error" else None)
+                page.on("pageerror", lambda e: console.append("pageerror: " + str(e)[:200]))
+                page.goto(panel.url + "/" + hash_, wait_until="domcontentloaded")
+                page.evaluate("document.fonts.ready")
+                wait_loaded(page)
+                page.wait_for_timeout(900)
+                measured = page.evaluate(AUDIT, {"coarse": coarse})
+                if args.shots:
+                    # the whole page in one frame: the viewport grows to the page's height, then goes back
+                    tall = page.evaluate("Math.ceil(Math.max(document.documentElement.scrollHeight, document.body.scrollHeight))")
+                    page.set_viewport_size({"width": w, "height": min(tall + 8, 5200)})
+                    page.wait_for_timeout(500)
+                    page.screenshot(path=str(out / f"{name}-{w}x{h}.png"), animations="disabled")
+                results.append({"size": size, "view": name, "console": console, **measured})
+                page.close()
+            ctx.close()
+        browser.close()
     failed = 0
     print(f"{'size':>10}  {'view':<10} {'page':>10}  result")
     for r in results:

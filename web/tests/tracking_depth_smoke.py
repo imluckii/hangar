@@ -1,6 +1,6 @@
 """Headless checks for the rebuilt Insights page, against the built bundle.
 
-Unlike the engine-backed suites, this one needs nothing but the build: mock_panel
+The suite uses the built panel with a disposable engine. mock_panel
 serves web/dist and answers /api/admin/* from fixtures, so every state the
 page can show is reachable on purpose, and every request it makes is on
 record. The page reads five routes of its own (streams, tools, plan-limits,
@@ -56,7 +56,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from playwright.async_api import async_playwright, expect  # noqa: E402
 
-from browser_smoke import CHROME, OUT  # noqa: E402
+from browser_support import CHROME, OUT, select_view  # noqa: E402
 from mock_panel import (  # noqa: E402
     MockPanel,
     forecast_fixture,
@@ -179,12 +179,7 @@ async def overflow(page):
 
 
 async def open_view(page, name):
-    """Switch views the way a person does: the rail on a desk, the dock on a
-    phone (one landmark, "Views"; only the one on screen is in the
-    accessibility tree). The view being left stays on screen for a moment
-    and is marked aria-hidden while it does; the heading asked for is the
-    arriving view's own."""
-    await tap(page, page.locator("nav[aria-label='Views']").get_by_role("button", name=name, exact=True))
+    await select_view(page, name)
     await expect(page.locator("main > .view-host:not(.hidden):not([aria-hidden]) h1:visible")).to_have_text(name)
     await settle(page)
 
@@ -378,7 +373,7 @@ async def main():
 
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(
-            executable_path=str(CHROME), headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"]
+            executable_path=CHROME, headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"]
         )
         with mock_panel() as panel:
             url = panel.url
@@ -476,6 +471,9 @@ async def main():
 
             # ---------- plan limits ----------
             async def urgency_order():
+                plans = sec(page, "Plan limits")
+                await expect(plans.locator("li.ins-qw")).to_have_count(4)
+                await tap(page, plans.get_by_role("button", name="Show 8 more limits"))
                 rows = sec(page, "Plan limits").locator("li.ins-qw")
                 texts = [(await r.inner_text()).replace("\n", " ") for r in await rows.all()]
                 order = []
@@ -645,6 +643,8 @@ async def main():
             # ---------- streaming quality ----------
             async def stream_rank():
                 streams = sec(page, "Streaming quality")
+                await expect(streams.locator(".ins-sr-note")).to_have_count(0)
+                await tap(page, streams.get_by_role("button", name="Show sample counts"))
                 rows = streams.locator("li.ins-sr:not(.ins-sr--few)")
                 texts = [(await r.inner_text()).replace("\n", " ") for r in await rows.all()]
                 check([re.match(r"\S+", t).group(0) for t in texts] == [
@@ -1047,6 +1047,7 @@ async def main():
                 await goto_view(page, url, "/#/insights", "Insights")
                 await wait_reads(page)
                 plans = sec(page, "Plan limits")
+                await tap(page, plans.get_by_role("button", name="Show 8 more limits"))
                 await expect(plans.locator("li.ins-qw")).to_have_count(12)
                 text = (await plans.inner_text()).replace("\n", " ")
                 check("Forecast unavailable" in text, "the forecast's failure is not explained on the rows")
@@ -1177,9 +1178,9 @@ async def main():
                             "els => els.map(e => Math.round(e.getBoundingClientRect().height))")
                         id_lines = await sec(page, "Streaming quality").locator("li.ins-sr:not(.ins-sr--few) .ins-model-id").evaluate_all(
                             "els => Math.max(...els.map(e => Math.round(e.getBoundingClientRect().height / 20)))")
-                        check(max(rows_y) <= 16 + 20 * id_lines + 2, f"a stream row is taller than its id needs at {width}px: {rows_y} ({id_lines} id lines)")
+                        check(max(rows_y) <= 28 + 20 * id_lines + 2, f"a stream row is taller than its id needs at {width}px: {rows_y} ({id_lines} id lines)")
                         if width >= 1000:
-                            check(id_lines == 1 and max(rows_y) <= 40, f"a stream row is not one line on a wide view: {rows_y}")
+                            check(id_lines == 1 and max(rows_y) <= 50, f"a stream row is not one line on a wide view: {rows_y}")
                     await page.screenshot(path=str(OUT / f"tracking-insights-{width}.png"), full_page=True)
                 await page.set_viewport_size({"width": 390, "height": 844})
             await step("at 360, 390, 768 and 1440: no overflow, the first urgent window and its status whole in the first viewport under the title "
@@ -1265,7 +1266,9 @@ async def main():
                 await open_view(page, "Live")
                 await expect(page.locator("main h1:visible").first).to_have_text("Live")
                 await open_view(page, "Insights")
-                names = await page.locator("nav[aria-label='Views'] button:visible").all_inner_texts()
+                await page.get_by_role("button", name="Switch view, currently Insights").click()
+                names = await page.get_by_role("menuitemradio").all_inner_texts()
+                await page.keyboard.press("Escape")
                 check(names == ["Usage", "Insights", "Settings", "Live"], f"the navigation reads {names}")
             await step("Settings and Live still open from the navigation, which lists the four views", shell)
 

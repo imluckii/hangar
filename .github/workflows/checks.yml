@@ -43,11 +43,17 @@ jobs:
       - name: Go tests and vet
         run: make test vet
 
+      - name: Sync script tests
+        run: python3 -m unittest discover -s scripts
+
       - name: Panel dependencies
         run: npm --prefix web ci
+
+      - name: Panel lint
+        run: npm --prefix web run lint
 
       - name: Panel tests
         run: npm --prefix web test
 
       - name: Panel embed build
-        run: make build-web
+        run: npm --prefix web run build

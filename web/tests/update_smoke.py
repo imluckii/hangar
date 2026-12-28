@@ -41,7 +41,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from playwright.async_api import async_playwright, expect  # noqa: E402
 
-from browser_smoke import CHROME, OUT  # noqa: E402
+from browser_support import CHROME, OUT, select_view  # noqa: E402
 from mock_panel import MockPanel, iso, update_fixture  # noqa: E402
 
 PASSWORD = "any-password-the-mock-accepts"
@@ -136,7 +136,7 @@ async def main():
 
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(
-            executable_path=str(CHROME), headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"]
+            executable_path=CHROME, headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"]
         )
         with MockPanel() as panel:
             url = panel.url
@@ -327,8 +327,9 @@ async def main():
                 page = await new_page(390, 844, True)
                 panel.override("GET", STATUS, offered())
                 await sign_in(page, url)
-                await tap(page, page.locator("nav[aria-label='Views']").get_by_role("button", name="Settings", exact=True))
+                await select_view(page, "Settings")
                 await expect(page.locator("main h1:visible").first).to_have_text("Settings")
+                await tap(page, page.get_by_role("button", name="System", exact=True))
                 block = page.locator(".update-check")
                 await expect(block.get_by_role("switch", name="Check for updates")).to_have_attribute("aria-checked", "true")
                 await expect(block.get_by_role("status")).to_have_text("Checked 2h ago")

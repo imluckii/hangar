@@ -8,11 +8,7 @@ provider directory and the custom-provider create the engine is being given
 in this release. Nothing here talks to a real engine: a completion is never
 sent and no real key is ever read.
 
-Prerequisites (the same ones web/tests/browser_smoke.py already asks for):
-Python with the `playwright` package and the T3 headless Chrome shell at
-/root/.t3/tools/chrome-headless-shell/linux64/<version>/chrome-headless-shell
-(override the path with HANGAR_TEST_CHROME), and a built panel
-(`npm --prefix web run build` first).
+Build the panel and install Playwright Chromium as described in web/README.md.
 
     python3 web/tests/custom_provider_smoke.py
 
@@ -41,12 +37,7 @@ OUT = pathlib.Path(
     else (__import__("os").environ.get("HANGAR_TEST_OUTPUT") or "/tmp/hangar-custom-provider-smoke")
 )
 OUT.mkdir(parents=True, exist_ok=True)
-CHROME = pathlib.Path(
-    __import__("os").environ.get("HANGAR_TEST_CHROME", "")
-    or "/root/.t3/tools/chrome-headless-shell/linux64/158.0.8127.88/chrome-headless-shell"
-)
-if not CHROME.exists():  # the sibling build an older checkout had
-    CHROME = next(pathlib.Path("/root/.t3/tools/chrome-headless-shell/linux64").glob("*/chrome-headless-shell"))
+from browser_support import CHROME
 
 PASSWORD = "any-password-the-mock-accepts"
 # a key no real provider would issue: it must be sent once, then never be seen again
@@ -562,7 +553,7 @@ async def main():
             raise
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(executable_path=str(CHROME), headless=True,
+        browser = await pw.chromium.launch(executable_path=CHROME, headless=True,
                                            args=["--no-sandbox", "--disable-dev-shm-usage"])
         with Mock() as mock:
             url = mock.url
@@ -619,6 +610,11 @@ async def main():
                 await press(page, dialog(page).get_by_role("button", name="Cancel", exact=True))
                 await expect(page.locator(".sheet-panel")).to_have_count(0)
 
+            async def choose(name):
+                button = page.get_by_role("group", name="Settings sections").get_by_role("button", name=name, exact=True)
+                await press(page, button)
+                await expect(button).to_have_attribute("aria-pressed", "true")
+
             def account_row(name):
                 return section(page, "Accounts").get_by_role("button", name=f"Account {name}", exact=True)
 
@@ -636,27 +632,27 @@ async def main():
                 row = account_row("Codex-desk")
                 body = await row.inner_text()
                 check("Codex-desk" in body.splitlines()[0] and "Codex · plus" in body, f"the operator's label or the provider line is off: {body!r}")
-                check("Last 24 hours: 34 requests" in body, f"the account's figures do not name their period: {body!r}")
+                check("requests" not in body, f"the list repeats the account details: {body!r}")
                 body = await (account_row("Tiny Corp LLM")).inner_text()
                 check("OpenCode Go" in body and "OpenCode\n" not in body, f"the provider is not named OpenCode Go: {body!r}")
                 check("Tiny Corp LLM" in body.splitlines()[0], "an operator's label was overwritten by the provider's")
                 body = await (account_row("Acme Lab")).inner_text()
-                for piece in ("Custom", "api.acme.test", "No quota reported"):
+                for piece in ("Custom", "api.acme.test"):
                     check(piece in body, f"a custom account does not say {piece!r}: {body!r}")
                 body = await (account_row("Example Gateway")).inner_text()
                 check("Restart required" in body and "not registered" not in body, f"a pending provider does not read Restart required: {body!r}")
                 body = await (account_row("Headers Lab")).inner_text()
-                check("Custom · headers.example" in body and "Waiting for quota headers" in body,
-                      f"a custom account capturing headers without a snapshot does not say so: {body!r}")
+                check("Custom · headers.example" in body and "Waiting for quota headers" not in body,
+                      f"unexpected custom account summary: {body!r}")
                 body = await (account_row("Headers main")).inner_text()
                 check("Waiting for quota headers" not in body and "No quota reported" not in body,
                       f"a custom account with a header snapshot still says it is waiting: {body!r}")
                 banner = section(page, "Accounts").locator(".banner")
+                await press(page, banner.locator("summary"))
                 check("Restart required" in await banner.inner_text() and "sudo systemctl restart hangar" in await banner.inner_text(),
                       "the restart banner does not say what to do")
                 check("Tinygrad" not in text, "Tinygrad is still a picker entry or a label")
-            await step("a phone lands on Settings: an operator's label is kept, the provider's one name sits under it, figures say "
-                       "'Last 24 hours', a custom account says Custom, its host and No quota reported, and a pending one says Restart required",
+            await step("Settings keeps the account name and provider visible, with restart instructions available on demand",
                        arrives)
 
             async def settings_usage_agree():
@@ -675,6 +671,8 @@ async def main():
 
             # ---------- Access, Config file, Environments ----------
             async def access():
+                await choose("System")
+                await expect(section(page, "Access")).to_contain_text("Gateway")
                 text = await section(page, "Access").inner_text()
                 check("Sign-in" in text and re.search(r"Sign-in\s*\n?\s*Gateway", text), f"Access does not read Sign-in / Gateway: {text!r}")
                 check("Gateway trust" not in text, "the gateway row still repeats its label")
@@ -706,22 +704,30 @@ async def main():
                 ENGINE.hits.clear()
                 await press(page, sec.get_by_role("button", name="Save", exact=True))
                 alert = sec.get_by_role("alert")
-                await expect(alert).to_contain_text("config.yaml changed since it was loaded")
-                check(await box.input_value() == ENGINE.config_yaml, "a refused stale edit did not put the live file back")
+                await expect(alert).to_contain_text("Config changed elsewhere")
+                check("# typed over a stale revision" in await box.input_value(), "a refused edit lost the draft")
+                await choose("Accounts")
+                await choose("System")
+                check("# typed over a stale revision" in await box.input_value(), "switching sections lost the draft")
+                await expect(sec.get_by_role("button", name="Save", exact=True)).to_be_disabled()
                 puts = [h for h in ENGINE.hits if h["method"] == "PUT"]
                 check(len(puts) == 1 and json.loads(puts[0]["body"])["config_rev"] == "rev-1", f"the stale save did not send its revision: {puts}")
                 check("__HANGAR_MASKED__" in json.loads(puts[0]["body"])["config_yaml"], "the mask did not travel back on save")
                 await shot(page, "config-stale")
+                await press(page, sec.get_by_role("button", name="Discard and reload"))
+                await expect(box).to_have_value(ENGINE.config_yaml)
                 # and a save that lands
                 await box.click()
                 await page.keyboard.press("Control+End")
                 await page.keyboard.type("custom_providers: {}\n")
                 await press(page, sec.get_by_role("button", name="Save", exact=True))
                 await expect(sec.get_by_role("status")).to_contain_text("Saved. Restart hangar to apply providers")
-            await step("a stale edit is reported as a revision conflict with the live file shown; a fresh one saves and says a restart is needed",
+            await step("a revision conflict keeps the draft until explicitly discarded; a fresh one saves and says a restart is needed",
                        stale_edit)
 
             async def environments():
+                await choose("Keys & devices")
+                await expect(section(page, "Environments")).to_contain_text("server")
                 text = await section(page, "Environments").inner_text()
                 check("2,740 requests in total" in text, f"a machine's total does not say its own scope: {text!r}")
                 check("env-server" not in text and "env-desk" not in text, "an environment's key id is still in the list")
@@ -768,6 +774,7 @@ async def main():
             await step("an API key's Last used is a human date, and its request count names its period", key_dates)
 
             async def account_sheet():
+                await choose("Accounts")
                 await press(page, account_row("Example Gateway"))
                 d = dialog(page)
                 check(await d.locator(".sheet-sub").inner_text() == "Restart required", "a pending account does not read Restart required")
@@ -797,11 +804,13 @@ async def main():
                        "of a registry error, Last request and the 24-hour figures by name", account_sheet)
 
             async def page_a11y():
-                for title in ("Accounts", "API keys", "Access", "Config file", "Environments"):
-                    await a11y(section(page, title), title)
-                small = await page.locator("main section").evaluate_all(SECTION_TARGETS)
-                check(not small, f"touch targets under 44px in Settings: {small}")
-                check(await overflow(page) == 0, "Settings overflows sideways on a 390px phone")
+                for tab, titles in [("Keys & devices", ("API keys", "Environments")), ("System", ("Access", "Config file")), ("Accounts", ("Accounts", "Routing"))]:
+                    await choose(tab)
+                    for title in titles:
+                        await a11y(section(page, title), title)
+                    small = await page.locator("main section:visible").evaluate_all(SECTION_TARGETS)
+                    check(not small, f"touch targets under 44px in {tab}: {small}")
+                    check(await overflow(page) == 0, f"{tab} overflows sideways on a 390px phone")
             await step("Settings on a phone: text at least 12px and 4.5:1, touch targets at least 44px, no sideways overflow", page_a11y)
 
             # ---------- the picker is the engine's directory ----------
@@ -945,7 +954,7 @@ async def main():
                 row = account_row("Example Gateway 2")
                 await expect(row).to_be_visible()
                 body = await row.inner_text()
-                for piece in ("Custom", "api.rejected.test", "Restart required", "No quota reported"):
+                for piece in ("Custom", "api.rejected.test", "Restart required"):
                     check(piece in body, f"the new provider's row does not say {piece!r}: {body!r}")
                 banner = await section(page, "Accounts").locator(".banner").inner_text()
                 check("Example Gateway 2" in banner and "Example Gateway is" not in banner, f"the restart banner does not name the new provider: {banner!r}")
@@ -956,7 +965,7 @@ async def main():
                 check(all(SENTINEL not in h["body"] for h in settings_reads), "the key reached the settings data")
                 await page.evaluate("window.scrollTo(0, 0)")
                 await shot(page, "custom-added")
-            await step("a saved provider shows at once as a Custom row with its host, Restart required and No quota reported, under a "
+            await step("a saved provider shows at once as a Custom row with its host and Restart required, under a "
                        "restart banner; its key is never seen again: not in the page, not in the settings data, only in the one create",
                        custom_added)
 

@@ -2,14 +2,14 @@
 
 A model or provider unused on a day has no row for that day on either Usage
 chart, never an "N/A" placeholder; a day nothing measured says so once.
-Usage rows are mocked so every state is reached. Run like browser_smoke.py:
-an isolated 127.0.0.1:81xx instance and HANGAR_TEST_PASSWORD_FILE.
+Traffic comes from an isolated fixture server.
 """
 import asyncio, json
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlparse
 from playwright.async_api import async_playwright, expect
-from browser_smoke import BASE, CHROME, OUT, PASSWORD
+from browser_support import CHROME, OUT
+from mock_panel import COOKIE_NAME, MockPanel
 
 M = 1_000_000
 # days ago, model, provider, tokens in, tokens out, requests, latency ms sum, ttft ms sum, ttft samples
@@ -69,30 +69,20 @@ async def hover(page, chart, index, days):
     return await tip.evaluate("""el => ({
         head: el.children[0].innerText.replace(/\\s+/g, ' ').trim(),
         rows: [...el.children].slice(1).map(c => c.innerText.replace(/\\s+/g, ' ').trim()),
-        labels: [...el.querySelectorAll('.truncate')].map(s => s.innerText),
+        labels: [...el.querySelectorAll('.mark + span')].map(s => s.innerText),
         aria: el.getAttribute('aria-label')})""")
 
 
-async def main():
+async def main(panel):
     checks = []
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(executable_path=str(CHROME), headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        browser = await pw.chromium.launch(executable_path=CHROME, headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
         context = await browser.new_context(viewport={"width": 1440, "height": 900})
         page = await context.new_page()
+        page.set_default_timeout(8_000)
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
-        password = PASSWORD.read_text().strip()
-        await page.goto(BASE + "/login")
-        status = await (await page.request.get(BASE + "/api/admin/auth/status")).json()
-        if not status["password_set"]:
-            await page.get_by_label("New admin password", exact=True).fill(password)
-            await page.get_by_label("Confirm password", exact=True).fill(password)
-            await page.get_by_role("button", name="Set password", exact=True).click()
-        else:
-            await page.get_by_label("Admin password", exact=True).fill(password)
-            await page.get_by_role("button", name="Sign in", exact=True).click()
-        # the session must land before the page leaves /login
-        await expect(page.get_by_role("navigation", name="Views", exact=True)).to_be_visible()
+        await context.add_cookies([{"name": COOKIE_NAME, "value": "1", "url": panel.url}])
 
         async def usage(route):
             group_by = parse_qs(urlparse(route.request.url).query).get("group_by", [""])[0]
@@ -101,34 +91,25 @@ async def main():
         models = {"models": [{"provider": provider, "id": model, "visible": True} for model, provider in sorted({m[1:3] for m in TRAFFIC})], "unknown_hidden": []}
         await page.route("**/api/admin/usage?*", usage)
         await page.route("**/api/admin/models", lambda route: route.fulfill(json=models))
-        await page.goto(BASE + "/usage")
-        # The range menu dismisses on any scroll event, and a click that
-        # scrolls its trigger into view can land one just after it opens:
-        # open it on a still page, and open it again if that happened.
-        await expect(page.locator(".range-btn:visible").first).to_be_visible()
-        await page.evaluate("window.scrollTo(0, 0)")
-        await page.wait_for_timeout(500)
-        range_button = page.locator(".range-btn:visible").first
-        custom = page.get_by_role("button", name="Custom range", exact=False)
-        for _ in range(3):
-            if await range_button.get_attribute("aria-expanded") != "true":
-                await range_button.click()
-            try:
-                if await custom.is_visible():
-                    await custom.click(timeout=3000)
-                first = (datetime.now() - timedelta(days=DAYS - 1)).strftime("%Y-%m-%d")
-                last = datetime.now().strftime("%Y-%m-%d")
-                calendar = page.locator(".rcal")
-                await calendar.locator(f'[data-key="{first}"]').click(timeout=3000)
-                if not await calendar.locator(f'[data-key="{last}"]').count():
-                    await calendar.get_by_role("button", name="Next month").click()
-                await calendar.locator(f'[data-key="{last}"]').click()
-                break
-            except Exception:
-                await page.wait_for_timeout(300)
-        else:
-            raise AssertionError("the Range menu did not stay open")
-        speed = page.get_by_role("group", name="latency per model over the window", exact=True)
+        await page.goto(panel.url + "/#/")
+        await page.get_by_role("button", name="Time range").click()
+        await page.get_by_role("button", name="Custom range", exact=False).click()
+        first = (datetime.now() - timedelta(days=DAYS - 1)).strftime("%Y-%m-%d")
+        last = datetime.now().strftime("%Y-%m-%d")
+        calendar = page.locator(".rcal")
+        await expect(calendar).to_be_visible()
+        days = calendar.get_by_role("group", name="Days")
+        for date in (first, last):
+            target = days.locator(f'[data-key="{date}"]')
+            for _ in range(2):
+                if await target.count():
+                    break
+                keys = await days.locator("[data-key]").evaluate_all("els => els.map(el => el.dataset.key)")
+                await calendar.get_by_role("button", name="Next month" if date > max(keys) else "Previous month").click()
+            await target.click()
+        await expect(calendar).to_have_count(0)
+        await expect(page.locator("[data-main-chart] tbody tr")).to_have_count(DAYS)
+        speed = page.get_by_role("group", name="Response time per model over the window", exact=True)
         await expect(speed).to_be_visible()
 
         async def clean(tip, name):
@@ -139,13 +120,13 @@ async def main():
 
         # Response time per model: three lines, each named only on the days it ran
         tip = await hover(page, speed, 0, DAYS)
-        assert tip["labels"] == ["6.1 ALPHA", "5.3 GAMMA"], tip  # no 6.1 BETA row
-        assert tip["aria"].startswith("Scrubbing " + tip["head"] + ": 6.1 ALPHA ") and "5.3 GAMMA" in tip["aria"], tip["aria"]
+        assert tip["labels"] == ["gpt-6.1-alpha", "glm-5.3-gamma"], tip  # no gpt-6.1-beta row
+        assert tip["aria"].startswith("Scrubbing " + tip["head"] + ": gpt-6.1-alpha ") and "glm-5.3-gamma" in tip["aria"], tip["aria"]
         await clean(tip, "latency-two-of-three")
         tip = await hover(page, speed, 1, DAYS)
-        assert tip["labels"] == ["6.1 ALPHA", "6.1 BETA"], tip
+        assert tip["labels"] == ["gpt-6.1-alpha", "gpt-6.1-beta"], tip
         tip = await hover(page, speed, 2, DAYS)
-        assert tip["labels"] == ["5.3 GAMMA"], tip
+        assert tip["labels"] == ["glm-5.3-gamma"], tip
         for index in (3, 5):  # no traffic at all
             tip = await hover(page, speed, index, DAYS)
             assert tip["rows"] == ["No data"] and tip["labels"] == [], tip
@@ -155,29 +136,30 @@ async def main():
         await expect(cell).to_have_text("no data")
         checks.append("response time: unused models have no row that day; an empty day reads No data")
 
-        await page.get_by_role("navigation", name="Speed metric").get_by_role("button", name="TTFT", exact=True).click()
-        ttft = page.get_by_role("group", name="TTFT per model over the window", exact=True)
+        await page.get_by_role("navigation", name="Speed metric").get_by_role("button", name="Time to first token", exact=True).click()
+        ttft = page.get_by_role("group", name="Time to first token per model over the window", exact=True)
         tip = await hover(page, ttft, 2, DAYS)  # requests, but nothing measured
         assert tip["rows"] == ["No data"] and tip["labels"] == [], tip
         tip = await hover(page, ttft, 6, DAYS)
-        assert tip["labels"] == ["6.1 ALPHA"], tip
+        assert tip["labels"] == ["gpt-6.1-alpha"], tip
         await clean(tip, "ttft")
         checks.append("TTFT: a day with requests but no samples reads No data")
 
         # Usage by provider and by model: only what the day carried
         usage_chart = page.get_by_role("group", name="tokens by provider for the selected range", exact=True)
         tip = await hover(page, usage_chart, 0, DAYS)
-        assert tip["labels"] == ["Codex", "Zai"], tip
+        assert tip["labels"] == ["Codex", "Z.ai"], tip
         assert tip["head"].endswith("3.5M"), tip["head"]  # alpha 2M + gamma 1.5M
         tip = await hover(page, usage_chart, 3, DAYS)
         assert tip["labels"] == [] and tip["rows"] == [] and tip["head"].endswith("0"), tip
         await clean(tip, "usage-provider-empty-day")
-        await page.get_by_role("navigation", name="Series").get_by_role("button", name="Model", exact=True).click()
+        await page.get_by_role("button", name="Group by", exact=True).click()
+        await page.get_by_role("menuitemradio", name="Model", exact=True).click()
         by_model = page.get_by_role("group", name="tokens by model for the selected range", exact=True)
         tip = await hover(page, by_model, 0, DAYS)
-        assert tip["labels"] == ["6.1 ALPHA", "5.3 GAMMA"], tip
+        assert tip["labels"] == ["gpt-6.1-alpha", "glm-5.3-gamma"], tip
         tip = await hover(page, by_model, 2, DAYS)
-        assert tip["labels"] == ["5.3 GAMMA"], tip
+        assert tip["labels"] == ["glm-5.3-gamma"], tip
         await clean(tip, "usage-model")
         checks.append("usage by provider and by model: an unused series has no row that day")
         assert not errors, errors
@@ -186,4 +168,6 @@ async def main():
     print(json.dumps({"passed": checks, "browser_errors": errors}, indent=2))
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    with MockPanel(port=0) as panel:
+        asyncio.run(main(panel))

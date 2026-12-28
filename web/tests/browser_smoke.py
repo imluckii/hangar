@@ -1,398 +1,230 @@
-"""Browser regressions for a disposable loopback engine; never production."""
-
-import asyncio, json, os, pathlib, re, time
-from urllib.parse import urlparse
+"""Mutation and revision regressions against a disposable panel. No real credentials."""
+import asyncio
+import json
+import threading
 from playwright.async_api import async_playwright, expect
+from browser_support import CHROME, OUT, select_view
+from mock_panel import MockPanel
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-BASE = os.environ.get("HANGAR_TEST_BASE", "http://127.0.0.1:8199").rstrip("/")
-_target = urlparse(BASE)
-if (
-    _target.scheme != "http"
-    or _target.hostname != "127.0.0.1"
-    or _target.port is None
-    or not 8100 <= _target.port <= 8199
-    or _target.path
-    or _target.username
-    or _target.password
-    or _target.query
-    or _target.fragment
-):
-    raise ValueError("Browser tests require an isolated 127.0.0.1:81xx instance")
-CHROME = next(
-    pathlib.Path("/root/.t3/tools/chrome-headless-shell/linux64").glob(
-        "*/chrome-headless-shell"
-    )
-)
-OUT = pathlib.Path(os.environ.get("HANGAR_TEST_OUTPUT", "/tmp/hangar-ui-smoke"))
-OUT.mkdir(parents=True, exist_ok=True)
-PASSWORD = pathlib.Path(
-    os.environ.get("HANGAR_TEST_PASSWORD_FILE", str(ROOT / ".admin-secret"))
-)
+ROUTING = "/api/admin/routing"
+KEYS = "/api/admin/keys"
+MODELS = "/api/admin/models"
+CATALOG = {
+    "models": [
+        {"provider": "codex", "id": "test-1", "display_name": "North Star", "kind": "chat", "visible": True},
+        {"provider": "zai", "id": "test-2", "visible": False, "catalog_stale": True},
+        {"provider": "zai", "id": "vectors", "kind": "embedding", "visible": True},
+    ],
+    "providers": [{"provider": "zai", "state": "stale", "model_count": 2}],
+    "unknown_hidden": ["codex/gone"],
+    "unverified_hidden": ["zai/unknown"],
+    "relay_strays": {"example": ["old-id"]},
+}
+BASE_ROUTING = {
+    "rev": "r1", "strategy": "round-robin", "session_affinity": False, "affinity_ttl": "12h",
+    "failover": {"max_attempts": 3, "cooldown": "90s", "transient_statuses": [429, 502]},
+}
 
 
-async def extra_checks(p, results):
-    async def layout(name):
-        assert not await p.evaluate(
-            "document.documentElement.scrollWidth > innerWidth"
-        ), name
-        assert not await p.locator("[aria-busy=true]").count(), name
-        if p.viewport_size["width"] == 390:
-            assert await p.locator(
-                "input:visible, select:visible, textarea:visible"
-            ).evaluate_all(
-                "(elements) => elements.every(el => parseFloat(getComputedStyle(el).fontSize) >= 16)"
-            ), name
-        await p.screenshot(
-            path=str(OUT / f'{name}-{p.viewport_size["width"]}.png'),
-            mask=[p.locator("textarea")] if name == "settings-expanded" else [],
-            mask_color="#23292e",
-        )
-
-    # Empty collections must resolve to usable, bounded pages.
-    await p.route("**/api/admin/accounts", lambda r: r.fulfill(json={"accounts": []}))
-    await p.goto(BASE + "/accounts")
-    await expect(p.get_by_text("No accounts yet", exact=True)).to_be_visible()
-    await layout("empty-accounts")
-    await p.route("**/api/admin/usage?*", lambda r: r.fulfill(json={"rows": []}))
-    await p.goto(BASE + "/usage")
-    await expect(
-        p.get_by_text("No traffic in this range.", exact=False)
-    ).to_be_visible()
-    await layout("empty-usage")
-    await p.unroute("**/api/admin/usage?*")
-    await p.unroute("**/api/admin/accounts")
-    results.append("empty accounts and usage resolve with next steps")
-
-    # Long identifiers and large counts stay inside the mobile work surface.
-    long_id = "release-" + "model-identifier-" * 24
-    await p.route(
-        "**/api/admin/models",
-        lambda r: r.fulfill(
-            json={
-                "models": [{"provider": "codex", "id": long_id, "visible": True}],
-                "unknown_hidden": [],
-            }
-        ),
-    )
-    await p.goto(BASE + "/catalog")
-    await expect(p.get_by_role("switch")).to_be_visible()
-    await layout("long-model")
-    await p.unroute("**/api/admin/models")
-    await p.route(
-        "**/api/admin/keys",
-        lambda r: r.fulfill(
-            json={
-                "keys": [
-                    {
-                        "name": long_id,
-                        "key_hash": "test-hash",
-                        "disabled": False,
-                        "rpm": 9007199254740991,
-                        "accounts": [],
-                    }
-                ]
-            }
-        ),
-    )
-    await p.goto(BASE + "/keys")
-    await expect(p.get_by_role("switch")).to_be_visible()
-    await layout("long-key")
-    await p.unroute("**/api/admin/keys")
-    results.append("long model ids, key names and large numbers fit at 390px")
-
-    # A successful pause still waits for its read-back; failure labels stale data.
-    await p.goto(BASE + "/accounts")
-    pause = p.get_by_role("button", name="Pause", exact=True).first
-    await expect(pause).to_be_visible()
-    release = asyncio.Event()
-    reading = asyncio.Event()
-
-    async def delayed_read(route):
-        reading.set()
-        await release.wait()
-        await route.fulfill(
-            status=503,
-            json={"error": {"message": "The request failed (503). Try again."}},
-        )
-
-    await p.route(
-        "**/api/admin/accounts/*/pause", lambda r: r.fulfill(json={"ok": True})
-    )
-    await p.route("**/api/admin/accounts", delayed_read)
-    await pause.click()
-    await asyncio.wait_for(reading.wait(), timeout=5)
-    await expect(pause).to_be_disabled()
-    await expect(
-        p.get_by_text(re.compile(" paused$"))
-    ).to_be_visible()
-    release.set()
-    await expect(p.get_by_role("alert")).to_contain_text(
-        "Couldn’t refresh account usage"
-    )
-    await expect(pause).to_be_enabled()
-    await layout("stale-accounts")
-    await p.unroute("**/api/admin/accounts/*/pause")
-    await p.unroute("**/api/admin/accounts")
-    results.append(
-        "account controls stay pending until read-back; failed refresh is visible"
-    )
-
-    # Closing while login/start is pending cancels its late result without polling.
-    await p.goto(BASE + "/accounts")
-    await p.get_by_role("button", name="Add account", exact=True).first.click()
-    release = asyncio.Event()
-    started = asyncio.Event()
-    cancelled = asyncio.Event()
-    polls = []
-
-    async def delayed_start(route):
-        started.set()
-        await release.wait()
-        await route.fulfill(
-            json={
-                "device_code": "smoke-late",
-                "user_code": "TEST-1234",
-                "verification_url": "https://example.invalid/device",
-                "interval_sec": 1,
-            }
-        )
-
-    async def cancel_login(route):
-        assert route.request.post_data_json["device_code"] == "smoke-late"
-        cancelled.set()
-        await route.fulfill(json={"ok": True})
-
-    async def poll_login(route):
-        polls.append(route.request.url)
-        await route.fulfill(json={"status": "pending"})
-
-    await p.route("**/api/admin/accounts/login/start", delayed_start)
-    await p.route("**/api/admin/accounts/login/cancel", cancel_login)
-    await p.route("**/api/admin/accounts/login/poll", poll_login)
-    d = p.get_by_role("dialog")
-    await layout("add-account")
-    await d.get_by_role("button", name=re.compile("Codex")).click()
-    await asyncio.wait_for(started.wait(), timeout=5)
-    await d.get_by_role("button", name="Cancel", exact=True).click()
-    release.set()
-    await asyncio.wait_for(cancelled.wait(), timeout=5)
-    await expect(d).not_to_be_visible()
-    await p.wait_for_timeout(1200)
-    assert not polls, polls
-    await p.unroute("**/api/admin/accounts/login/start")
-    await p.unroute("**/api/admin/accounts/login/cancel")
-    await p.unroute("**/api/admin/accounts/login/poll")
-    results.append("late login start is cancelled after dialog closes, without polling")
-
-    # Saving either settings section submits both drafts and retains them on failure.
-    await p.goto(BASE + "/settings")
-    await p.get_by_role("button", name=re.compile("^Server address")).click()
-    await p.get_by_role("button", name=re.compile("^config.yaml")).click()
-    await p.get_by_label("Bind host", exact=False).fill("localhost")
-    yaml = p.get_by_role("textbox", name="config.yaml contents")
-    draft = await yaml.input_value() + "\n# browser smoke draft\n"
-    await yaml.fill(draft)
-    sent = []
-
-    async def reject_save(route):
-        sent.append(route.request.post_data_json)
-        await route.fulfill(
-            status=503,
-            json={"error": {"message": "Couldn’t save settings. Try again."}},
-        )
-
-    await p.route("**/api/admin/settings", reject_save)
-    save = p.get_by_role("button", name="Save changes", exact=True)
-    await expect(save.first).to_be_enabled()
-    await save.first.click()
-    await expect(save.first).to_be_enabled()
-    assert sent[0]["bind"]["host"] == "localhost" and sent[0]["config_yaml"] == draft
-    assert await yaml.input_value() == draft
-    await expect(p.get_by_label("Bind host", exact=False)).to_have_value("localhost")
-    for width, height in [(390, 844), (1440, 900)]:
-        await p.set_viewport_size({"width": width, "height": height})
-        await layout("settings-expanded")
-    await p.unroute("**/api/admin/settings")
-    await p.set_viewport_size({"width": 390, "height": 844})
-    results.append("combined settings drafts submit together and survive a failed save")
+def button(scope, name):
+    return scope.get_by_role("button", name=name, exact=True)
 
 
-async def main():
-    results = []
+async def main(panel):
+    panel.override("GET", MODELS, CATALOG)
+    panel.override("GET", ROUTING, BASE_ROUTING)
+    panel.override("GET", KEYS, {"keys": []})
+    errors = []
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(
-            executable_path=str(CHROME),
-            headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage"],
-        )
-        ctx = await b.new_context(
-            viewport={"width": 390, "height": 844},
-            permissions=["clipboard-read", "clipboard-write"],
-        )
-        p = await ctx.new_page()
-        errors = []
-        p.on("pageerror", lambda e: errors.append(str(e)))
-        await p.goto(BASE + "/login")
-        await p.get_by_label("Admin password", exact=True).fill(
-            PASSWORD.read_text().strip()
-        )
-        await p.get_by_role("button", name="Sign in", exact=True).click()
-        await expect(
-            p.get_by_role("heading", name="Dashboard", exact=True)
-        ).to_be_visible()
-        results.append("password login")
-        # Mobile More is a native modal: focus stays inside and returns to trigger.
-        await p.get_by_role("button", name="More pages").click()
-        d = p.get_by_role("dialog")
-        await expect(d).to_be_visible()
-        await p.keyboard.press("Shift+Tab")
-        assert await p.evaluate(
-            'document.querySelector("dialog").contains(document.activeElement)'
-        )
-        await p.keyboard.press("Escape")
-        await expect(d).not_to_be_visible()
-        results.append("mobile navigation focus and Escape")
-        # Mint a real key in the isolated config. Keep raw secret only in memory.
-        await p.goto(BASE + "/keys")
-        await p.get_by_role("button", name="Create key", exact=True).first.click()
-        d = p.get_by_role("dialog")
-        name = "polish-smoke-" + str(int(time.time()))
-        await d.get_by_label("Key name").fill(name)
-        rpm = d.get_by_label("Requests per minute", exact=True)
-        await rpm.fill("")
-        assert await rpm.input_value() == ""
-        await rpm.fill("15")
-        await rpm.press("Tab")
-        await d.get_by_role("button", name="Create key", exact=True).click()
-        await expect(d.get_by_role("heading", name="Copy your API key")).to_be_visible()
-        raw = await d.locator("code").inner_text()
-        await expect(d.get_by_role("button", name="Close", exact=True)).to_be_disabled()
-        await d.get_by_role("button", name="Copy key", exact=True).click()
-        assert await p.evaluate("navigator.clipboard.readText()") == raw
-        await d.get_by_role("button", name="Done", exact=True).click()
-        results.append("mint key, numeric raw input, one-time secret and copy")
-        try:
-            headers = {"Authorization": "Bearer " + raw}
-            model_state = await (await p.request.get(BASE + "/api/admin/models")).json()
-            original_hidden = [
-                f"{m['provider']}/{m['id']}"
-                for m in model_state["models"]
-                if not m["visible"]
-            ] + model_state.get("unknown_hidden", [])
-            row = next(
-                m
-                for m in model_state["models"]
-                if m["provider"] == "opencode-go" and m["visible"]
-            )
-            model = row["id"]
-            before = await (
-                await p.request.get(BASE + "/v1/models", headers=headers)
-            ).json()
-            assert model in [m["id"] for m in before["data"]]
-            try:
-                await p.goto(BASE + "/catalog")
-                await p.get_by_role("textbox", name="Search models by id or name").fill(model)
-                switch = p.get_by_role("switch").first
-                async with p.expect_response(
-                    lambda response: response.url.endswith("/api/admin/models/visibility") and response.request.method == "PUT"
-                ) as response:
-                    await switch.click()
-                assert (await response.value).status == 200
-                await expect(switch).to_be_enabled()
-                await expect(switch).to_have_attribute("aria-checked", "false")
-                hidden = await (
-                    await p.request.get(BASE + "/v1/models", headers=headers)
-                ).json()
-                assert model not in [m["id"] for m in hidden["data"]]
-                await p.screenshot(path=str(OUT / "model-hidden-390.png"))
-                async with p.expect_response(
-                    lambda response: response.url.endswith("/api/admin/models/visibility") and response.request.method == "PUT"
-                ) as response:
-                    await switch.click()
-                assert (await response.value).status == 200
-                await expect(switch).to_be_enabled()
-                await expect(switch).to_have_attribute("aria-checked", "true")
-                visible = await (
-                    await p.request.get(BASE + "/v1/models", headers=headers)
-                ).json()
-                assert model in [m["id"] for m in visible["data"]]
-                results.append(
-                    "immediate model visibility changes reflected in /v1/models"
-                )
-            finally:
-                await p.request.put(
-                    BASE + "/api/admin/models/visibility",
-                    data={"hidden": original_hidden},
-                )
-            await p.goto(BASE + "/keys")
-            article = p.locator("article").filter(has=p.get_by_text(name, exact=True))
-            await article.get_by_role("button", name="Revoke", exact=True).click()
-            await article.get_by_role("button", name="Revoke key?", exact=True).click()
-            await expect(article).not_to_be_visible()
-            assert (
-                await p.request.get(BASE + "/v1/models", headers=headers)
-            ).status == 401
-            results.append("revoke test key and reject it")
-            # Check NumField does not clamp until blur, then the real save uses the committed value.
-            await p.goto(BASE + "/routing")
-            n = p.get_by_label("Total attempts per request", exact=True)
-            await n.fill("")
-            assert await n.input_value() == ""
-            await n.fill("9999")
-            assert await n.input_value() == "9999"
-            await n.press("Tab")
-            assert await n.input_value() == "20"
-            await p.get_by_role("button", name="Discard", exact=True).click()
-            results.append("number clamp on blur only")
-            # Failure surfaces do not remain a loading skeleton.
-            for route, endpoint, title in [
-                ("/accounts", "accounts", "Accounts"),
-                ("/catalog", "models", "Models"),
-                ("/routing", "routing", "Routing"),
-                ("/keys", "keys", "API keys"),
-                ("/environments", "environments", "Environments"),
-                ("/settings", "settings", "Settings"),
-                ("/usage", "usage*", "Usage"),
-            ]:
-                pattern = "**/api/admin/" + endpoint
-                await p.route(
-                    pattern,
-                    lambda r: r.fulfill(
-                        status=503,
-                        content_type="application/json",
-                        body='{"error":{"message":"Temporary failure. Retry the request."}}',
-                    ),
-                )
-                await p.goto(BASE + route)
-                await expect(
-                    p.get_by_role("button", name="Try again", exact=True)
-                ).to_be_visible()
-                assert not await p.locator("[aria-busy=true]").count()
-                await p.unroute(pattern)
-            results.append("seven initial API failures have retry states")
-            # A permanently closed event feed is named and has a manual reconnect path.
-            await p.route("**/api/admin/events/stream", lambda r: r.fulfill(status=204))
-            await p.goto(BASE + "/feed")
-            await expect(p.get_by_text("Disconnected", exact=True)).to_be_visible(
-                timeout=18000
-            )
-            await expect(
-                p.get_by_role("button", name="Reconnect", exact=True)
-            ).to_be_visible()
-            await p.screenshot(path=str(OUT / "feed-disconnected-390.png"))
-            await p.unroute("**/api/admin/events/stream")
-            results.append("closed SSE feed shows Disconnected and Reconnect")
-            await extra_checks(p, results)
-            assert errors == [], errors
-        finally:
-            await p.request.delete(BASE + "/api/admin/keys/" + name)
-        await b.close()
-    (OUT / "results.json").write_text(
-        json.dumps({"passed": results, "page_errors": errors}, indent=2)
-    )
-    print(json.dumps({"passed": results, "page_errors": errors}, indent=2))
+        browser = await pw.chromium.launch(executable_path=CHROME)
+        context = await browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True,
+                                            permissions=["clipboard-read", "clipboard-write"])
+        page = await context.new_page()
+        page.set_default_timeout(8_000)
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        await page.goto(panel.url + "/#/ops")
+        password = page.get_by_label("Admin password")
+        await password.fill("fixture-password")
+        panel.fail("POST", "/api/admin/login", "Invalid password", 401)
+        await password.press("Enter")
+        await expect(page.get_by_role("alert")).to_contain_text("Invalid password")
+        panel.remove("POST", "/api/admin/login")
+        await password.fill("fixture-password")
+        await password.press("Enter")
+        await expect(page.get_by_role("heading", name="Routing")).to_be_visible()
+        assert page.url.endswith("#/settings")
+        assert not panel.hit_count("GET", MODELS) and not panel.hit_count("GET", KEYS)
+        print("ok   sign-in errors stay inline, aliases work, unrelated sections defer their reads")
+
+        sections = page.get_by_role("group", name="Settings sections")
+        cooldown = page.get_by_label("Cooldown", exact=True)
+        await expect(cooldown).to_have_value("90s")
+        await cooldown.fill("90")
+        await cooldown.blur()
+        await expect(cooldown).to_have_value("90")
+        await expect(button(page, "Save")).to_be_disabled()
+        await cooldown.fill("15s")
+        await button(sections, "System").click()
+        await button(sections, "Accounts").click()
+        await expect(cooldown).to_have_value("15s")
+        panel.override("GET", ROUTING, {**BASE_ROUTING, "rev": "r2"})
+        panel.fail("PUT", ROUTING, "Edited elsewhere", 409)
+        await button(page, "Save").click()
+        await expect(button(page, "Discard and reload")).to_be_visible()
+        await expect(cooldown).to_have_value("15s")
+        assert json.loads(panel.bodies[-1][1])["rev"] == "r1"
+        await button(page, "Discard and reload").click()
+        await expect(cooldown).to_have_value("90s")
+        panel.override("PUT", ROUTING, {**BASE_ROUTING, "rev": "r3"})
+        await page.get_by_label("Failover attempts").fill("4")
+        await button(page, "Save").click()
+        await expect(button(page, "Save")).to_be_disabled()
+        assert json.loads(panel.bodies[-1][1])["rev"] == "r2"
+        print("ok   duration accuracy, validation and routing conflict recovery")
+
+        login = "/api/admin/accounts/login/"
+        device = {"device_code": "only-a-fixture", "user_code": "FAKE-1234", "interval_sec": 60,
+                  "verification_url": "https://example.invalid/login"}
+        panel.override("POST", login + "cancel", {"ok": True})
+        release = threading.Event()
+
+        def start(_):
+            release.wait(timeout=6)
+            return device
+
+        panel.override("POST", login + "start", start)
+        await button(page, "Add account").click()
+        sheet = page.get_by_role("dialog", name="Add account")
+        async with page.expect_request("**/accounts/login/start"):
+            await sheet.get_by_role("button", name="Codex").click()
+        async with page.expect_response("**/accounts/login/cancel"):
+            await button(sheet, "Change").click()
+            release.set()
+        await expect(sheet.get_by_label("Sign-in code")).to_have_count(0)
+        await sheet.get_by_role("button", name="Codex").click()
+        await expect(sheet.get_by_label("Sign-in code")).to_have_text(device["user_code"])
+        async with page.expect_response("**/accounts/login/cancel"):
+            await page.go_back()
+        await expect(sheet).to_have_count(0)
+        assert panel.hit_count("POST", login + "cancel") == 2
+        assert json.loads(panel.bodies[-1][1]) == {"device_code": device["device_code"]}
+        print("ok   changing provider and Back cancel pending and active browser sign-ins")
+
+        await button(sections, "Keys & devices").click()
+        await button(page, "Create key").click()
+        key = {"name": "local-check", "disabled": False, "key_hash": "a" * 64}
+        panel.override("POST", KEYS, {"key": key, "raw": "test-secret"})
+        panel.override("GET", KEYS, {"keys": [key]})
+        await page.get_by_label("Key name").fill(key["name"])
+        await button(page, "Create").click()
+        await button(page, "Copy key").click()
+        await expect(button(page, "Copied")).to_be_visible()
+        assert await page.evaluate("navigator.clipboard.readText()") == "test-secret"
+        await button(page, "Done").click()
+        await expect(page.get_by_role("dialog")).to_have_count(0)
+        assert "test-secret" not in await page.content()
+        await button(page, "API key local-check").click()
+        panel.override("PATCH", KEYS + "/local-check", {"ok": True})
+        for action, disabled in [("Disable", True), ("Enable", False)]:
+            panel.override("GET", KEYS, {"keys": [{**key, "disabled": disabled}]})
+            await button(page, action).click()
+            await expect(page.locator(".sheet-sub")).to_have_text(action + "d")
+            assert json.loads(panel.bodies[-1][1]) == {"disabled": disabled}
+        panel.override("GET", KEYS, {"keys": []})
+        panel.override("DELETE", KEYS + "/local-check", {"ok": True})
+        await button(page, "Revoke").click()
+        await button(page.get_by_role("dialog", name="Revoke local-check?"), "Revoke").click()
+        await expect(page.get_by_role("dialog")).to_have_count(0)
+        await expect(button(page, "API key local-check")).to_have_count(0)
+        assert panel.hit_count("DELETE", KEYS + "/local-check") == 1
+        print("ok   mint, copy, dismiss, disable, enable and revoke a disposable key")
+
+        await button(page, "Connect machine").click()
+        await page.get_by_label("Machine name").fill("Test laptop")
+        panel.override("POST", "/api/admin/enroll-tokens", {"token": "disposable-token"})
+        await button(page, "Create token").click()
+        await button(page, "Copy command").click()
+        assert json.loads(panel.bodies[-1][1]) == {"name": "test-laptop"}
+        command = await page.evaluate("navigator.clipboard.readText()")
+        assert "HANGAR_ENROLL_TOKEN=disposable-token" in command and "FORCE=1" not in command
+        await button(page, "Done").click()
+        await expect(page.get_by_role("dialog")).to_have_count(0)
+        assert "disposable-token" not in await page.content()
+        print("ok   machine names, enrollment command and token dismissal")
+
+        await button(sections, "Models").click()
+        await expect(page.get_by_text("1 of 2 chat models enabled")).to_be_visible()
+        await expect(page.get_by_text("Using saved catalog", exact=False)).to_be_visible()
+        await button(page, "Edit Codex models").click()
+        scoped = page.get_by_role("dialog", name="Model visibility")
+        await expect(scoped.get_by_label("Provider", exact=True)).to_have_value("codex")
+        await expect(scoped.get_by_role("switch")).to_have_count(1)
+        await page.keyboard.press("Escape")
+        await expect(scoped).to_have_count(0)
+        await page.locator("summary", has_text="Hidden IDs").click()
+        unknown = page.locator(".row", has_text="zai/unknown")
+        await expect(unknown).to_contain_text("Unverified")
+        await expect(button(unknown, "Show")).to_have_count(0)
+        await expect(button(page.locator(".row", has_text="codex/gone"), "Show")).to_be_visible()
+        await button(page, "Edit visibility").click()
+        editor = page.get_by_role("dialog", name="Model visibility")
+        await expect(editor.get_by_text("Not offered to pickers")).to_be_visible()
+        search = editor.get_by_label("Search models")
+        await search.fill("north")
+        switch = editor.get_by_role("switch", name="Enable codex/test-1")
+        await expect(switch).to_be_visible()
+        await switch.click()
+        await switch.click()
+        await expect(button(editor, "Save")).to_be_disabled()
+        await search.fill("codex/test-1")
+        await switch.click()
+        await search.fill("missing")
+        await expect(editor.get_by_text("No matching models")).to_be_visible()
+        await button(editor, "Clear search").click()
+        await editor.get_by_label("Provider", exact=True).select_option("zai")
+        await editor.get_by_role("switch", name="Enable zai/test-2").click()
+        await page.screenshot(path=str(OUT / "visibility.png"))
+        await page.keyboard.press("Escape")
+        await button(page.get_by_role("dialog", name="Discard changes?"), "Cancel").click()
+        await expect(page.get_by_role("dialog", name="Discard changes?")).to_have_count(0)
+        gate = threading.Event()
+        updated = {**CATALOG, "models": [{**m, "visible": m["id"] != "test-1"} for m in CATALOG["models"]]}
+
+        def reply(_):
+            gate.wait(timeout=6)
+            return updated
+
+        panel.override("PUT", MODELS + "/visibility", reply)
+        await button(editor, "Save (2)").click()
+        await expect(button(editor, "Saving…")).to_be_disabled()
+        await page.keyboard.press("Escape")
+        await expect(editor.locator(".sheet-body > [inert]")).to_have_count(2)
+        gate.set()
+        await expect(editor).to_have_count(0)
+        assert json.loads(panel.bodies[-1][1]) == {"hide": ["codex/test-1"], "show": ["zai/test-2"]}
+        assert panel.hit_count("GET", MODELS) == 1
+        await page.locator("summary", has_text="OpenCode").click()
+        panel.override("DELETE", MODELS + "/relay-strays", {**updated, "relay_strays": {}})
+        await button(page, "Review").click()
+        assert not panel.hit_count("DELETE", MODELS)
+        await button(page, "Prune").click()
+        await expect(page.get_by_role("dialog")).to_have_count(0)
+        assert json.loads(panel.bodies[-1][1]) == {"block": "example", "ids": ["old-id"]}
+        await expect(button(page, "Review")).to_have_count(0)
+        print("ok   catalog search, safe visibility updates, confirmation and relay cleanup")
+
+        await select_view(page, "Live")
+        await expect(page.get_by_label("Search model, environment or account")).to_be_visible()
+        await page.go_back()
+        await expect(button(page, "Edit visibility")).to_be_visible()
+        await button(sections, "System").click()
+        await button(page, "Sign out").click()
+        await expect(page.get_by_label("Admin password")).to_be_visible()
+        assert not errors, errors
+        print("ok   browser Back and sign-out")
+        await browser.close()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    with MockPanel(port=0) as mock:
+        asyncio.run(main(mock))

@@ -1,9 +1,7 @@
 """A scripted stand-in for the panel's admin API, plus the built SPA.
 
-The browser suites point at an isolated 127.0.0.1:81xx engine. This module
-needs no engine: it serves web/dist and answers /api/admin/* from fixtures
-shaped like the engine's replies, so a headless check can drive the panel's
-read-only surfaces and reach states a live store rarely shows at once.
+Serves web/dist and answers /api/admin/* from test fixtures. The browser
+suites use disposable loopback ports and need no running engine.
 
     python3 web/tests/mock_panel.py             # serve until interrupted
     from mock_panel import MockPanel            # in-process
@@ -400,7 +398,7 @@ def fixtures(now: datetime) -> dict:
                                     "model_providers": {}},
         "GET /api/admin/settings": {"bind": {"host": "127.0.0.1", "port": 8080},
                                      "auth": {"auth_mode": "password", "has_secret": False},
-                                     "first_run": False, "config_yaml": "providers: {}\n"},
+                                     "first_run": False, "config_rev": "test-1", "config_yaml": "providers: {}\n"},
         "GET /api/admin/summary": {"requests_per_minute": 2, "active_sessions": 1,
                                     "keys": {"enabled": 1, "total": 1},
                                     "pool": {"strategy": "fill-first", "total_accounts": 5, "active_accounts": 5,
@@ -429,7 +427,7 @@ class MockPanel:
 
     def __init__(self, port: int = 8198):
         self.hits: list[str] = []
-        # every POST and PUT body, as "METHOD path" and its text
+        # every write body, as "METHOD path" and its text
         self.bodies: list[tuple[str, str]] = []
         self._overrides: dict[str, object] = {}
         self._lock = threading.Lock()
@@ -557,7 +555,7 @@ class MockPanel:
                 if url.path.startswith("/api/"):
                     return self._api("GET", url)
                 target = DIST / url.path.lstrip("/")
-                if url.path == "/" or not target.is_file():
+                if url.path == "/" or not target.resolve().is_relative_to(DIST.resolve()) or not target.is_file():
                     target = DIST / "index.html"
                 if not target.is_file():
                     return self._send(404, b"panel not built: run npm run build in web/", "text/plain")
@@ -580,17 +578,14 @@ class MockPanel:
                     data.extend(chunk)
                 return data.decode("utf-8", "replace")
 
-            def do_POST(self):
+            def _write(self):
+                url = urlparse(self.path)
                 body = self._body()
                 with panel._lock:
-                    panel.bodies.append(("POST " + urlparse(self.path).path, body))
-                return self._api("POST", urlparse(self.path))
+                    panel.bodies.append((f"{self.command} {url.path}", body))
+                return self._api(self.command, url)
 
-            def do_PUT(self):
-                body = self._body()
-                with panel._lock:
-                    panel.bodies.append(("PUT " + urlparse(self.path).path, body))
-                return self._api("PUT", urlparse(self.path))
+            do_POST = do_PUT = do_PATCH = do_DELETE = _write
 
             def _api(self, method: str, url) -> None:
                 key = f"{method} {url.path}"

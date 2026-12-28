@@ -6,7 +6,7 @@ import tailwindcss from "@tailwindcss/vite";
  * Local engine for dev/preview. The trust secret arrives through the
  * environment (HANGAR_TRUST) — never through this file.
  */
-const engine = "http://127.0.0.1:8080";
+const engine = process.env.HANGAR_DEV_ENGINE || "http://127.0.0.1:8099";
 
 type ProxyInstance = Parameters<NonNullable<ProxyOptions["configure"]>>[0];
 
