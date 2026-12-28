@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
-/** A phone in the hand: the viewport under 768px wide (the width the
- *  shell stops showing its rail at). */
+/** A phone in the hand: the viewport under 768px wide (the breakpoint
+ *  for the view menu). */
 const NARROW = "(max-width: 767px)";
 const matches = () => window.matchMedia(NARROW).matches;
 const subscribe = (onChange: () => void) => {

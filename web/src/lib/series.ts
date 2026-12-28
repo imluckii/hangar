@@ -7,7 +7,7 @@
  */
 
 /** Minimum selected-range tokens for a model series to appear in the Usage
- *  chart. Pins always override the threshold. */
+ *  chart. */
 export const MODEL_CHART_TOKEN_THRESHOLD = 1_000_000;
 
 export interface ThresholdOptions<T> {

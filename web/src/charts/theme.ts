@@ -31,17 +31,6 @@ export const RULE_STROKE = "rgb(255 255 255 / 0.14)";
 /** the short solid dash beside each y label, and under each x label */
 export const TICK_STROKE = "rgb(255 255 255 / 0.28)";
 
-/** A previous-period series as passed by UsageView (#3c5262 = 2.24:1 on the
- *  card) reads as a ghost next to the current series. Lifted to the palette's
- *  slate, which clears the 3:1 graphics floor; the view keeps passing the old
- *  value. */
-const LEGACY_GHOST = "#3c5262";
-export const PREV_SERIES_COLOR = "#7d94a6";
-
-export function seriesColor(color: string): string {
-  return color.trim().toLowerCase() === LEGACY_GHOST ? PREV_SERIES_COLOR : color;
-}
-
 /** Gradient/pattern id slug: aria labels carry spaces ("tokens for Last 30
  *  days") and a space inside url(#…) is an invalid reference — the fill
  *  silently drops to black. Everything that goes into an id goes through

@@ -61,7 +61,7 @@ export function ChartSkeleton({ note = false, tall = true }: { note?: boolean; t
 /** The figure band while its read is out: five cells, the first a hero. */
 export function KpiBandSkeleton({ labels }: { labels: string[] }) {
   return (
-    <div className="kpi-grid" aria-hidden="true">
+    <div className="kpi-grid kpi-grid--summary" aria-hidden="true">
       {labels.map((label, index) => (
         <div key={label} className={`card kpi sk${index === 0 ? " kpi--lead" : ""}`} data-kpi={label}>
           <span className="skeleton sk-text" />
@@ -77,10 +77,10 @@ export function UsageSkeleton() {
   const narrow = useNarrow();
   return (
     <>
-      <div className="sec-head">
+      <div className="sec-head usage-head">
         <h2 className="sec-title">Overview</h2>
       </div>
-      <KpiBandSkeleton labels={["Tokens", "Requests", "Response time", "Models", "Failures"]} />
+      <KpiBandSkeleton labels={["Tokens", "Requests", "Response time", "Models used", "Failures"]} />
       <div className="card chart-card chart-panel mt-4" data-main-chart="">
         <div className="chart-head">
           <div className="chart-head-row">
@@ -173,18 +173,10 @@ export function InsightsSkeleton() {
 export function SettingsSkeleton() {
   return (
     <div className="view view--settings boot" aria-busy="true">
-      <div className="duo settings-grid">
+      <span className="skeleton sk-ctrl" />
+      <div className="duo">
         <section className="sec span-7"><SkSecHead action /><Skeleton h={160} /></section>
         <section className="sec span-5"><SkSecHead action /><Skeleton h={80} /></section>
-        <section className="sec span-6">
-          <SkSecHead action />
-          <p className="sec-intro"><SkLine wide /></p>
-          <Skeleton h={140} />
-        </section>
-        <section className="sec span-6"><SkSecHead action /><Skeleton h={100} /></section>
-        <section className="sec span-12"><SkSecHead action /><Skeleton h={100} /></section>
-        <section className="sec span-5"><SkSecHead /><Skeleton h={80} /></section>
-        <section className="sec span-7"><SkSecHead action /><Skeleton h={160} /></section>
       </div>
     </div>
   );

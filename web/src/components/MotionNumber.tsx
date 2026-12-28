@@ -1,9 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { onFrame } from "../lib/frame";
-import { fmtInt } from "../lib/format";
 import { DATA_TWEEN_MS, easeOutProgress, reducedMotion } from "../lib/motion";
-
-export const wholeNumber = (value: number) => fmtInt(Math.round(value));
 
 export function MotionNumber({
   value, format,

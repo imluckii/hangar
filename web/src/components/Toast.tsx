@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ToastCtx } from "./useToast";
 import { Glyph } from "./ui";
 import { EASE_IN, EASE_OUT, BASE_MS, DATA_MS, canAnimate, cancelScripts, currentPose, currentTranslateY, reducedMotion } from "../lib/motion";
 
@@ -10,10 +11,6 @@ interface Toast {
   leaving?: boolean;
 }
 
-const ToastCtx = createContext<(kind: "ok" | "err", text: string) => void>(() => {});
-
-export const useToast = () => useContext(ToastCtx);
-
 /** How long a toast stays before it leaves on its own. */
 const TOAST_MS = 3600;
 /** How long its exit takes. */
@@ -21,8 +18,7 @@ const EXIT_MS = 140;
 
 /**
  * A toast: a floating card that drops in at the top of the screen, says its
- * one line, and leaves — by its timer, or by a tap. Never modal, never in
- * the way of the bottom dock. A toast that leaves is taken out of the
+ * one line, and leaves — by its timer, or by a tap. Never modal, never in the tab order. A toast that leaves is taken out of the
  * stack at once (pinned where it stood while it fades) so the ones under it
  * slide up to close the gap while it is still on its way out, not after.
  */

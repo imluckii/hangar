@@ -1,14 +1,12 @@
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { MotionNumber, wholeNumber } from "../components/MotionNumber";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { Account } from "../api/types";
 import { fmtClock, fmtCompact, fmtInt, fmtMs } from "../lib/format";
 import { providerColor, providerLabel } from "../lib/palette";
-import { Empty, Glyph, MenuButton, SearchField, Segmented, Skeleton } from "../components/ui";
+import { Empty, Glyph, SearchField, Sheet, Switch, Skeleton } from "../components/ui";
 import { displayAccountName, displayKeyName } from "../lib/identity";
-import { useScrollFade } from "../useScrollFade";
-import { useOverlayInterval } from "../charts/overlay";
-import { EASE_OUT, BASE_MS, DATA_MS, canAnimate, currentTranslateY, reducedMotion, scrollAtLastPaint, scrollSettled, useFlowPresence } from "../lib/motion";
+import { overlayOpen, useOverlayInterval } from "../charts/overlay";
+import { EASE_OUT, DATA_MS, canAnimate, currentTranslateY, reducedMotion, scrollAtLastPaint, scrollSettled, useFlowPresence } from "../lib/motion";
 import type { FeedLamp } from "../App";
 import {
   FEED_START,
@@ -16,7 +14,6 @@ import {
   eventClock,
   eventId,
   eventKey,
-  eventMs,
   failureClass,
   failureReason,
   firstTokenMs,
@@ -37,8 +34,6 @@ import {
 
 /** Rows the feed keeps. */
 const CAP = 150;
-/** A connected feed that says nothing for this long is probably stalled. */
-const STALL_MS = 45_000;
 /** A stream the browser is still reconnecting is a blip for this long
  *  before the feed says it is reconnecting (LOG-10). */
 const RECONNECT_GRACE_MS = 2_000;
@@ -49,8 +44,60 @@ const DRAIN_STEP_MS = 60;
  *  within this, the step shrinking as the queue grows. */
 const DRAIN_MAX_MS = 1000;
 
-/** A menu card is on screen (a portal on <body>, kept through its exit). */
-const menuOnScreen = () => document.querySelector(".menu-card") !== null;
+const NO_FILTERS = { provider: "", key_name: "", model: "", account_id: "", errorsOnly: false };
+type Filters = typeof NO_FILTERS;
+const FILTER_FIELDS = [
+  ["provider", "Provider"], ["key_name", "Environment"], ["account_id", "Account"], ["model", "Model"],
+] as const;
+
+function FilterSheet({ filters, events, accountLabel, onApply, onClose }: {
+  filters: Filters;
+  events: LiveEvent[];
+  accountLabel: (id: string, provider?: string) => string;
+  onApply: (next: Filters) => void;
+  onClose: () => void;
+}) {
+  const [draft, setDraft] = useState(filters);
+  const [close, setClose] = useState(0);
+  return (
+    <Sheet title="Filter requests" onClose={onClose} closeRequest={close} footer={
+      <>
+        <button className="btn btn-secondary" onClick={() => setDraft(NO_FILTERS)}>Reset</button>
+        <button className="btn btn-primary" onClick={() => { onApply(draft); setClose(1); }}>Apply</button>
+      </>
+    }>
+      <div className="live-filter-fields">
+        <label className="flex items-center justify-between">
+          Errors only
+          <Switch label="Errors only" checked={draft.errorsOnly} onChange={(errorsOnly) => setDraft({ ...draft, errorsOnly })} />
+        </label>
+        {FILTER_FIELDS.map(([field, label]) => {
+          const values = new Map<string, { label: string; count: number }>();
+          for (const event of events) {
+            const id = event[field];
+            if (!id) continue;
+            const name = field === "provider" ? providerLabel(id) : field === "account_id" ? accountLabel(id, event.provider)
+              : field === "key_name" ? displayKeyName(id) : id;
+            values.set(id, { label: name, count: (values.get(id)?.count ?? 0) + 1 });
+          }
+          return (
+            <label key={field} className="grid gap-1">
+              {label}
+              <select className="field" aria-label={label} value={draft[field]}
+                onChange={(e) => setDraft({ ...draft, [field]: e.target.value })}>
+                <option value="">All ({events.length})</option>
+                {draft[field] && !values.has(draft[field]) && <option value={draft[field]}>No longer in feed (0)</option>}
+                {[...values].sort((a,b) => a[1].label.localeCompare(b[1].label)).map(([id, value]) => (
+                  <option key={id} value={id}>{value.label} ({value.count})</option>
+                ))}
+              </select>
+            </label>
+          );
+        })}
+      </div>
+    </Sheet>
+  );
+}
 
 /** The engine's request ID, as the logging contract spells it. */
 const REQUEST_ID = /^req_[0-9a-f]{32}$/;
@@ -66,6 +113,7 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
    *  status line must not announce the feed under a different page. */
   active?: boolean;
 }) {
+  const [gap, setGap] = useState(0);
   const [events, setEvents] = useState<LiveEvent[] | null>(null);
   /** The connection, as the stream's signals make it (lib/live-events.ts). */
   const [conn, setConn] = useState<FeedConn>(FEED_START);
@@ -75,45 +123,34 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
   /** What the one auth probe of this outage found: the session stands
    *  (true), is gone (false), or could not be read (null). */
   const [authed, setAuthed] = useState<boolean | null>(null);
-  const [errorsOnly, setErrorsOnly] = useState(false);
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [paused, setPaused] = useState(false);
   const [buffered, setBuffered] = useState(0);
   /** The feed renders a window; older rows load on demand. */
   const [rowLimit, setRowLimit] = useState(50);
-  const [providerFilter, setProviderFilter] = useState<string | null>(null);
-  /** The environment is the key a request came in on. */
-  const [envFilter, setEnvFilter] = useState<string | null>(null);
-  const [modelFilter, setModelFilter] = useState<string | null>(null);
-  /** The account that served (or last tried) a request. */
-  const [accountFilter, setAccountFilter] = useState<string | null>(null);
   /** Rows whose failure details are open. */
   const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
   /** The pool's accounts, for an account's name and its filter. */
   const [accounts, setAccounts] = useState<Account[] | null>(null);
-  /** The filter row's right edge fades while more chips wait past it. */
-  const filtersFade = useScrollFade<HTMLDivElement>();
   const [search, setSearch] = useState("");
   /** Bumped by Reconnect to tear down the old stream and open a fresh one. */
   const [attempt, setAttempt] = useState(0);
 
   const pausedRef = useRef(false);
-  const liveRef = useRef(false);
   /** A menu card is on screen: the ledger holds still under it. */
   const menuRef = useRef(false);
   /** Rows received while held (paused, or under a menu), oldest first. */
   const queue = useRef<LiveEvent[]>([]);
   const drainTimer = useRef(0);
-  const lastEvent = useRef(0);
   /** The auth probe this outage has run (see FeedConn.probe). */
   const probed = useRef(0);
 
   useEffect(() => {
     let dead = false;
-    lastEvent.current = Date.now();
 
     const signal = (s: FeedSignal) => {
       if (dead) return;
-      liveRef.current = s !== "retry" && s !== "closed" && s !== "reset";
       setConn((c) => nextConn(c, s));
     };
 
@@ -121,8 +158,6 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
       onSignal: signal,
       onEvent: (e) => {
         if (dead) return;
-        lastEvent.current = Date.now();
-        setStale(false);
         signal("event");
         if (pausedRef.current || menuRef.current) {
           queue.current = [...queue.current, e].slice(-CAP);
@@ -134,24 +169,14 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
         setEvents((prev) => mergeEvents(prev ?? [], [e], CAP));
       },
       onGap: () => {
-        // Replay was incomplete (a slow consumer, a server restart): reconcile with the persisted recent log.
-        api.eventsRecent(CAP).then((rows) => {
-          if (!dead) setEvents((prev) => mergeEvents(prev ?? [], rows as LiveEvent[], CAP));
-        }).catch(() => { if (!dead) setStale(true); });
+        if (!dead) setGap((v) => v + 1);
       },
     });
     signal("reset");
 
-    const watchdog = window.setInterval(() => {
-      if (dead || !liveRef.current) return;
-      if (Date.now() - lastEvent.current > STALL_MS) setStale(true);
-    }, 5_000);
-
     return () => {
       dead = true;
-      liveRef.current = false;
       close();
-      window.clearInterval(watchdog);
     };
   }, [attempt]);
 
@@ -163,6 +188,8 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
     return () => window.clearTimeout(timer);
   }, [conn.phase]);
   if (conn.phase !== "retrying" && graceOver) setGraceOver(false);
+
+  const handled = useRef("");
 
   // The one auth probe of an outage (at closed, or the third retry with no
   // recovery): a closed stream is usually an expired session, and the
@@ -185,7 +212,7 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
   }, [conn.probe]);
 
   useEffect(() => {
-    if (!showLedger) return;
+    if (!showLedger || paused || filterOpen || handled.current === gap + ":" + attempt) return;
     let dead = false;
     // The store answers oldest→newest; the feed reads newest-first, so the
     // backlog is reversed exactly once, then merged with anything already here.
@@ -193,14 +220,19 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
       .eventsRecent(CAP)
       .then((rows) => {
         if (dead) return;
-        setEvents((prev) => mergeEvents(prev ?? [], [...rows].reverse() as LiveEvent[], CAP));
+        handled.current = gap + ":" + attempt;
+        setStale(false);
+        setEvents((prev) => mergeEvents(prev ?? [], [...(rows ?? [])].reverse(), CAP));
       })
       .catch(() => {
         // Keep the live rows if the stream already delivered some.
-        if (!dead) setEvents((prev) => prev ?? []);
+        if (!dead) {
+          setEvents((prev) => prev ?? []);
+          setStale(true);
+        }
       });
     return () => { dead = true; };
-  }, [showLedger, attempt]);
+  }, [showLedger, attempt, gap, paused, filterOpen]);
 
   // An account's name comes from the pool's account list (its label, or
   // its provider's name); the feed never prints an account's internal id.
@@ -218,9 +250,7 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
     if (!showLedger) return;
     void loadAccounts();
   }, [showLedger, attempt, loadAccounts]);
-  useOverlayInterval(() => {
-    if (showLedger) void loadAccounts();
-  }, 60_000);
+  useOverlayInterval(loadAccounts, 60_000, active && showLedger);
 
   /** Let the held rows in, one commit each. Stops the moment the feed is
    *  held again (Pause, a menu opening): what is left stays in the queue and
@@ -248,7 +278,7 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
   // card is a direct child of <body> from its opening to the end of its exit).
   useEffect(() => {
     const sync = () => {
-      const open = menuOnScreen();
+      const open = overlayOpen();
       if (open === menuRef.current) return;
       menuRef.current = open;
       if (open) return;
@@ -276,12 +306,10 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
   }
 
   function reconnect() {
-    liveRef.current = false;
     setConn(FEED_START);
     setGraceOver(false);
     setStale(false);
     setAuthed(null);
-    lastEvent.current = Date.now();
     setAttempt((a) => a + 1);
   }
 
@@ -302,7 +330,7 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
     lamp.current?.({ conn: lampConn, paused, buffered, stale });
   }, [lampConn, paused, buffered, stale]);
 
-  const merged = showLedger ? events ?? [] : [];
+  const merged = active && showLedger ? events ?? [] : [];
   const accountById = new Map((accounts ?? []).map((a) => [a.id, a]));
   /** An account as the feed names it: its label, else its provider's name;
    *  never its internal id (the ids carry people's names). */
@@ -311,27 +339,16 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
     const own = accountById.get(id);
     return displayAccountName(own?.label, own?.provider ?? provider);
   };
-  // Filter after the merge, cap after the filter: an Errors view is never
-  // handed a pre-sliced list that happens to contain no failures.
-  const filtered = merged.filter(
-    (e) =>
-      (!providerFilter || e.provider === providerFilter) &&
-      (!envFilter || e.key_name === envFilter) &&
-      (!modelFilter || e.model === modelFilter) &&
-      (!accountFilter || e.account_id === accountFilter) &&
-      (!search ||
-        e.model.toLowerCase().includes(search.toLowerCase()) ||
-        (e.key_name ?? "").toLowerCase().includes(search.toLowerCase()) ||
-        accountLabel(e.account_id, e.provider).toLowerCase().includes(search.toLowerCase())),
+  const query = search.trim().toLowerCase();
+  const filtered = merged.filter((e) =>
+    FILTER_FIELDS.every(([field]) => !filters[field] || filters[field] === e[field]) &&
+    (!query || (e.model ?? "").toLowerCase().includes(query) ||
+      (e.key_name ?? "").toLowerCase().includes(query) ||
+      displayKeyName(e.key_name ?? "").toLowerCase().includes(query) ||
+      accountLabel(e.account_id, e.provider).toLowerCase().includes(query)),
   );
-  // Errors lists server-side failures only: a client cancel is not an error
-  // and gets its own count in the summary line.
-  const shown = (errorsOnly ? filtered.filter(isFailure) : filtered).slice(0, CAP);
-  const providersInFeed = [...new Set(merged.map((e) => e.provider).filter(Boolean))];
-  const envsInFeed = [...new Set(merged.map((e) => e.key_name).filter(Boolean))].sort();
-  const modelsInFeed = [...new Set(merged.map((e) => e.model).filter(Boolean))].sort();
-  const accountsInFeed = [...new Set(merged.map((e) => e.account_id).filter(Boolean))]
-    .sort((a, b) => accountLabel(a).localeCompare(accountLabel(b)) || a.localeCompare(b));
+  const filterCount = Object.values(filters).filter(Boolean).length;
+  const shown = filters.errorsOnly ? filtered.filter(isFailure) : filtered;
 
   // The ledger makes room: when a request lands, the rows under it have moved
   // by the time React commits, and this slides each one from where it was to
@@ -423,7 +440,7 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
   // no banner (gone, or on its way out): the next arrival reports again
   if (banner === null && noticeIn) setNoticeIn(false);
   const noticeEntered = useCallback(() => setNoticeIn(true), []);
-  const notice = useFlowPresence(showLedger && banner !== null, { onEntered: noticeEntered });
+  const notice = useFlowPresence(active && showLedger && banner !== null, { onEntered: noticeEntered });
 
   // One polite status for the feed (BOTH-06): the ledger itself is quiet,
   // and this one line changes only when the connection does.
@@ -436,7 +453,7 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
       : retrying
         ? "Live feed reconnecting."
         : stale
-          ? "No events for 45 seconds, the feed may be stalled."
+          ? "Could not reload missing requests."
           : conn.phase === "live"
             ? "Live feed connected."
             : "Live feed connecting.";
@@ -444,95 +461,34 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
     ? <p role="status" className="sr-only" data-feed-status>{announce}</p>
     : null;
 
-  if (!showLedger) return status;
+  if (!active || !showLedger) return status;
 
   return (
     <div className="view">
       <h1 className="sr-only">Live</h1>
       {status}
-      {/* the controls: a 320px search, All | Errors, the pause, then the
-          four filters. One row on a wide desk; on a phone the search has
-          the first row, All | Errors and the pause the second, the filters
-          a chip row of their own (see .live-controls). */}
       <div className="live-controls">
         <SearchField
           value={search}
           onChange={setSearch}
-          placeholder="Search"
+          placeholder="Search requests"
           ariaLabel="Search model, environment or account"
           className="live-search"
         />
-        <Segmented
-          ariaLabel="Status"
-          options={[
-            { value: "all", label: "All" },
-            { value: "errors", label: "Errors" },
-          ]}
-          value={errorsOnly ? "errors" : "all"}
-          onChange={(v) => setErrorsOnly(v === "errors")}
-        />
-        <button
-          onClick={togglePause}
-          aria-pressed={paused}
-          aria-label={paused ? `Resume${buffered > 0 ? ` · ${buffered} held` : ""}` : "Pause"}
-          title={paused ? (buffered > 0 ? `Resume · ${buffered} held` : "Resume") : "Pause"}
-          className="btn btn-secondary btn-icon"
-        >
-          <Glyph name={paused ? "play" : "pause"} />
+        <button className="btn btn-secondary live-filter" aria-haspopup="dialog" aria-expanded={filterOpen}
+          onClick={() => setFilterOpen(true)}>
+          <Glyph name="filter" /> Filter{filterCount ? ` (${filterCount})` : ""}
         </button>
-
-        {/* the four filters after the pause, one anatomy each: a label and
-            a chevron. The label is the noun (Providers, Environments,
-            Accounts, Models) until that filter is set, then the value on
-            show. The row is one line at every width and fades its right
-            edge when it scrolls. */}
-        <div className="live-filters" ref={filtersFade}>
-          <MenuButton
-            ariaLabel="Provider"
-            faceLabel={providerFilter ? providerLabel(providerFilter) : "Providers"}
-            items={[{ value: "", label: "All providers" }, ...providersInFeed.map((p) => ({ value: p, label: providerLabel(p) }))]}
-            value={providerFilter ?? ""}
-            onChange={(v) => setProviderFilter(v === "" ? null : v)}
-          />
-          <MenuButton
-            ariaLabel="Environment"
-            faceLabel={envFilter ? displayKeyName(envFilter) : "Environments"}
-            width={230}
-            items={[
-              { value: "", label: "All environments" },
-              ...envsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: displayKeyName(a) })),
-            ]}
-            value={envFilter ?? ""}
-            onChange={(v) => setEnvFilter(v === "" ? null : v)}
-          />
-          <MenuButton
-            ariaLabel="Account"
-            faceLabel={accountFilter ? accountLabel(accountFilter) : "Accounts"}
-            width={230}
-            items={[
-              { value: "", label: "All accounts" },
-              ...accountsInFeed.filter((a): a is string => Boolean(a)).map((a) => ({ value: a, label: accountLabel(a) })),
-            ]}
-            value={accountFilter ?? ""}
-            onChange={(v) => setAccountFilter(v === "" ? null : v)}
-          />
-          <MenuButton
-            ariaLabel="Model"
-            faceLabel={modelFilter ? modelFilter : "Models"}
-            width={260}
-            items={[
-              { value: "", label: "All models" },
-              ...modelsInFeed.filter((m): m is string => Boolean(m)).map((m) => ({ value: m, label: m })),
-            ]}
-            value={modelFilter ?? ""}
-            onChange={(v) => setModelFilter(v === "" ? null : v)}
-          />
-        </div>
+        <RecentLine events={filtered} />
+        <button onClick={togglePause} aria-pressed={paused}
+          aria-label={paused ? `Resume${buffered > 0 ? `, ${buffered} held` : ""}` : "Pause"}
+          title={paused ? "Resume" : "Pause"} className="btn btn-secondary live-pause">
+          <Glyph name={paused ? "play" : "pause"} />
+          <span>{paused ? "Resume" : "Pause"}</span>
+        </button>
       </div>
-
-      {/* the status line belongs with the log under it: close below the
-          controls and close above the card */}
-      <RecentLine events={merged} />
+      {filterOpen && <FilterSheet filters={filters} events={merged} accountLabel={accountLabel}
+        onApply={setFilters} onClose={() => setFilterOpen(false)} />}
 
       {notice.mounted && (
         <FeedBanner
@@ -550,7 +506,7 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
               : retrying
                 ? "Reconnecting"
                 : stale
-                  ? "No events for 45s. Feed may be stalled"
+                  ? "Some requests are missing. Reconnect to reload the feed"
                   : ""
           }
           action={
@@ -576,9 +532,9 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
         <div className="card">
           <Empty
             note={
-              errorsOnly
+              filters.errorsOnly
                 ? (() => {
-                    const cancels = merged.filter((e) => isCancel(e)).length;
+                    const cancels = filtered.filter((e) => isCancel(e)).length;
                     return cancels > 0
                       ? `No server errors · ${fmtInt(cancels)} client cancels`
                       : "No server errors";
@@ -600,34 +556,16 @@ export default function TowerView({ onLamp, showLedger = true, active = true }: 
             <span role="columnheader" className="feed-status">Status</span>
             <span role="columnheader" className="feed-more-head">Details</span>
           </div>
-          {shown.slice(0, rowLimit).map((e, i) => {
-            const prev = shown[i - 1];
-            const sep =
-              prev && Math.floor(eventMs(prev) / 300_000) !== Math.floor(eventMs(e) / 300_000)
-                ? rowClock(e).slice(0, 5)
-                : null;
-            return (
-              // Fragment: the sep and the row must be DIRECT children of the
-              // feed so the hairline rule and row padding stay uniform — a
-              // wrapper div here is what produced the phantom gaps.
-              <Fragment key={eventKey(e)}>
-                {sep && (
-                  <div role="presentation" className="row ledger-sep" data-key={`sep:${eventKey(e)}`}>
-                    <span>{sep}</span>
-                  </div>
-                )}
-                <TowerRow
-                  e={e}
-                  account={accountLabel(e.account_id, e.provider)}
-                  open={openRows.has(eventKey(e))}
-                  onToggle={() => toggleRow(eventKey(e))}
-                />
-              </Fragment>
-            );
-          })}
+          {shown.slice(0, rowLimit).map((e) => (
+            <TowerRow key={eventKey(e)} e={e}
+              account={accountLabel(e.account_id, e.provider)}
+              open={openRows.has(eventKey(e))}
+              onToggle={() => toggleRow(eventKey(e))}
+            />
+          ))}
           {shown.length > rowLimit && (
             <button onClick={() => setRowLimit((n) => n + 50)} className="link-btn">
-              Show 50 more of <MotionNumber value={shown.length} format={wholeNumber} />
+              Show {Math.min(50, shown.length - rowLimit)} more
             </button>
           )}
         </div>
@@ -678,14 +616,7 @@ function FeedBanner({
   );
 }
 
-/** Failures and client cancels among the rows the feed has loaded. The
- *  label says exactly that (LOG-21): the feed keeps 150 rows, which at a
- *  busy hour is less than five minutes, so "the last 5 min" undercounted.
- *  Its clock is a state that moves twice a minute, never a `Date.now()` read
- *  in a render: the line used to be recomputed from the clock on every row
- *  (and every keystroke), so its output depended on the time of day without
- *  anything subscribing to it. Events still reach it the moment they land,
- *  since a new failure is news. */
+/** Counts cover the requests in the filtered feed. */
 const RecentLine = memo(function RecentLine({ events }: { events: readonly LiveEvent[] }) {
   if (events.length === 0) return null;
   let err = 0;
@@ -694,20 +625,11 @@ const RecentLine = memo(function RecentLine({ events }: { events: readonly LiveE
     if (isFailure(e)) err++;
     else if (isCancel(e)) cancels++;
   }
-  const loaded = `${fmtInt(events.length)} loaded ${events.length === 1 ? "row" : "rows"}`;
-  const text = err + cancels === 0
-    ? `No errors or cancels in ${loaded}`
-    : [
-        err > 0 ? `${fmtInt(err)} ${err === 1 ? "error" : "errors"}` : "",
-        cancels > 0 ? `${fmtInt(cancels)} ${cancels === 1 ? "cancel" : "cancels"}` : "",
-      ].filter(Boolean).join(" · ") + ` in ${loaded}`;
   return (
-    <p
-      className="text-footnote tnum mt-2"
-      title="Errors and client cancels among the rows this feed has loaded (it keeps the latest 150)"
-      style={{ color: err + cancels > 0 ? "var(--color-warn)" : "var(--color-ink-3)" }}
-    >
-      {text}
+    <p data-feed-counts className="feed-counts">
+      <span>{fmtInt(events.length)} {events.length === 1 ? "request" : "requests"}</span>
+      {err > 0 && <span className="text-bad-ink">{fmtInt(err)} {err === 1 ? "error" : "errors"}</span>}
+      {cancels > 0 && <span>{fmtInt(cancels)} cancelled</span>}
     </p>
   );
 });
@@ -751,21 +673,6 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
     return word ? `${e.status} ${word}` : String(e.status);
   })();
   const tone = pillTone(e);
-  const mark = useRef<HTMLDivElement>(null);
-  const previous = useRef(statusText);
-  useLayoutEffect(() => {
-    const changed = previous.current !== statusText;
-    previous.current = statusText;
-    if (!changed || reducedMotion()) return;
-    mark.current?.querySelectorAll(".feed-status").forEach((el) => {
-      if (!el.getClientRects().length) return;
-      const from = getComputedStyle(el).transform;
-      el.getAnimations().forEach((animation) => animation.cancel());
-      el.animate([{ transform: from }, { transform: "scale(1.08)", offset: 0.38 }, { transform: "none" }], {
-        duration: BASE_MS, easing: EASE_OUT,
-      });
-    });
-  }, [statusText]);
   // a bordered "200" on every row was noise: only what wants a look is a pill
   const status = tone === "ok" ? (
     <span className="ledger-status">{statusText}</span>
@@ -801,7 +708,6 @@ const TowerRow = memo(function TowerRow({ e, account, open, onToggle }: {
 
   return (
     <div
-      ref={mark}
       className={`row ledger-row${open ? " ledger-row--open" : ""}`}
       data-key={eventKey(e)}
       // the strip's leading edge is its provider's mark

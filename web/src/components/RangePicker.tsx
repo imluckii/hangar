@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { EASE_IN, EASE_OUT, FAST_MS, BASE_MS, canAnimate, cancelScripts, currentPose, openPopover, reducedMotion } from "../lib/motion";
+import { EASE_IN, EASE_OUT, FAST_MS, BASE_MS, canAnimate, cancelScripts, currentPose, dismissOnViewportChange, openPopover, reducedMotion } from "../lib/motion";
 import { RETAINED_DAYS, daysAgo, spanDays } from "../lib/calendar";
 import {
   RANGES,
@@ -19,7 +19,7 @@ import { RangeCalendar } from "./RangeCalendar";
 import { Glyph, Sheet } from "./ui";
 
 /** Under this width the picker is one bottom sheet, not a card under the
- * trigger (a phone, wherever the shell shows its dock). */
+ * trigger (a narrow viewport). */
 const SHEET_BELOW = "(max-width: 767px)";
 
 /**
@@ -199,12 +199,9 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
       return;
     }
     place();
-    const dismiss = () => close();
-    window.addEventListener("resize", dismiss);
-    window.addEventListener("scroll", dismiss, { passive: true });
+    const unsubscribe = dismissOnViewportChange(() => close());
     return () => {
-      window.removeEventListener("resize", dismiss);
-      window.removeEventListener("scroll", dismiss);
+      unsubscribe();
       window.clearTimeout(exitTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -285,7 +282,7 @@ export function RangePicker({ range, presentation, onChange, presets = RANGES }:
 
   return (
     <>
-      <div ref={rootRef}>
+      <div ref={rootRef} className="range-anchor">
         <button
           ref={btnRef}
           type="button"

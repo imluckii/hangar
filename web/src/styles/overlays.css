@@ -511,7 +511,7 @@
      the band holds its height while its reads are still out */
   .kpi.sk,
   .kpi-grid > .sk {
-    min-height: 152px;
+    min-height: 116px;
     justify-content: flex-start;
     gap: 16px;
   }
@@ -678,7 +678,7 @@
   }
   /* what the store holds against the range on screen, when the two differ */
   .coverage {
-    margin: -2px 0 8px;
+    margin: 0;
     font-size: 12px;
     line-height: 16px;
     color: var(--color-ink-3);

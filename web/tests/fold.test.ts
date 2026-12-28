@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BOARD_FOLD_MIN_ROWS, BOARD_FOLD_TOKENS, foldBoard } from "../src/lib/fold.ts";
+import { BOARD_FOLD_MIN_ROWS, BOARD_FOLD_TOKENS, foldBoard, showMore } from "../src/lib/fold.ts";
 
 const M = 1_000_000;
 const names = (rows: { name: string }[]) => rows.map((r) => r.name);
@@ -87,4 +87,13 @@ test("both halves keep board order, whatever the floors single out", () => {
   const { shown, hidden } = foldBoard(rows, { tokensOf: (r) => r.tokens, floor: 250 * M });
   assert.deepEqual(names(shown), ["m1", "m3", "m5"]);
   assert.deepEqual(names(hidden), ["m0", "m2", "m4", "m6"]);
+});
+
+test("the disclosure counts only the rows still hidden on this screen", () => {
+  const rows = board([8, 7, 6, 5, 4, 3]);
+  for (const [minRows, label] of [[4, "Show 2 more models"], [5, "Show 1 more model"]] as const) {
+    const { shown, hidden } = foldBoard(rows, { tokensOf: (r) => r.tokens, floor: BOARD_FOLD_TOKENS.model, minRows });
+    assert.equal(shown.length, minRows);
+    assert.equal(showMore(hidden.length, "model"), label);
+  }
 });

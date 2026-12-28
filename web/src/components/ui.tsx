@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { providerColor, quotaLamp, lampBar, lampInk } from "../lib/palette";
 import { Sparkline } from "../charts/Sparkline";
-import { useNarrow } from "../useNarrow";
-import { EASE_IN, EASE_OUT, FAST_MS, BASE_MS, DATA_MS, batchLayout, canAnimate, cancelScripts, currentPose, currentTranslateY, openPopover, reducedMotion, staggerItems, useFlipPosition, useSelectionThumb } from "../lib/motion";
+import { EASE_IN, EASE_OUT, FAST_MS, BASE_MS, DATA_MS, canAnimate, cancelScripts, currentPose, dismissOnViewportChange, currentTranslateY, openPopover, reducedMotion, staggerItems, useFlipPosition, useSelectionThumb } from "../lib/motion";
 
 /*
    One glyph vocabulary on a 24 grid, rounded caps, inherited color. Every
@@ -12,42 +11,24 @@ import { EASE_IN, EASE_OUT, FAST_MS, BASE_MS, DATA_MS, batchLayout, canAnimate, 
 */
 const ICONS = {
   trend: "M3 20h18 M3 20V4 M6 15l4.5-5 3.5 3 5-6.5",
-  live: "M12 12m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0 M8.6 8.6a4.8 4.8 0 0 0 0 6.8 M15.4 8.6a4.8 4.8 0 0 1 0 6.8 M5.8 5.8a8.8 8.8 0 0 0 0 12.4 M18.2 5.8a8.8 8.8 0 0 1 0 12.4",
-  gear: "M12 8.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7 M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.61.66 1.05 1.29 1.09H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z",
   chevron: "M6.5 9.5 12 15l5.5-5.5",
-  chevrons: "M7.5 10.5 12 15l4.5-4.5 M7.5 13.5 12 9l4.5 4.5",
   check: "M5 12.5l4.5 4.5L19 7",
   search: "M10.5 3.5a7 7 0 1 0 0 14a7 7 0 1 0 0-14 M15.6 15.6 21 21",
   pause: "M8.5 5v14 M15.5 5v14",
   play: "M8 5.5v13l10.5-6.5Z",
   close: "M6.5 6.5l11 11 M17.5 6.5l-11 11",
   plus: "M12 5.5v13 M5.5 12h13",
-  key: "M15.5 3.5a5.5 5.5 0 1 0-4.9 8L9.4 12.7H6.6V9.9L3.5 6.8 6.8 3.5l3.1 3.1a5.5 5.5 0 0 1 5.6-3.1Z M16.5 8m-.9 0a.9.9 0 1 0 1.8 0a.9.9 0 1 0 -1.8 0",
-  layers: "M12 3 3 8l9 5 9-5-9-5Z M3 13l9 5 9-5 M3 17.5l9 5 9-5",
-  users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75",
-  gauge: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z M12 2a10 10 0 1 0 10 10 M12 12l3.5-4",
-  shield: "M12 3l7 2.8v6.1c0 4.4-3 7.6-7 9.1-4-1.5-7-4.7-7-9.1V5.8Z",
-  server: "M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z M3.3 7 12 12l8.7-5 M12 22V12",
-  route: "M5 19m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0 M19 5m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0 M6.8 19H13a4 4 0 0 0 0-8H9a4 4 0 0 1 0-8h4.2",
   clock: "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18 M12 7.5V12l3 2",
   retry: "M3.5 12a8.5 8.5 0 1 0 2.5-6 M6 3v4h4",
   alert: "M12 4 2.8 20h18.4Z M12 10v4 M12 17.2v.3",
-  wrench: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z",
-  tower: "M5 21h14 M8 21V6l4-4 4 4v15 M11 10h2 M11 14h2",
-  lock: "M7 11V8a5 5 0 0 1 10 0v3 M5.5 11h13v10h-13Z M12 15v2",
-  eye: "M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0 M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0",
-  eyeOff: "M10.73 5.08a10.74 10.74 0 0 1 11.21 6.57 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-1.44 2.49 M14.08 14.16a3 3 0 0 1-4.24-4.24 M17.48 17.5a10.75 10.75 0 0 1-15.42-5.15 1 1 0 0 1 0-.7 10.75 10.75 0 0 1 4.45-5.14 M2 2l20 20",
   grip: "M9 6h.01 M9 12h.01 M9 18h.01 M15 6h.01 M15 12h.01 M15 18h.01",
   copy: "M9 9h10v12H9Z M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
-  pin: "M9 4h6 M12 4v6 M8 10h8l-1 4v3l2 3H7l2-3v-3Z",
   external: "M7 17 17 7 M9.5 7H17v7.5",
   calendar: "M8 3.5v4 M16 3.5v4 M4.5 9.5h15 M7 5h10a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3Z",
   select: "M8.5 9.5 12 6l3.5 3.5 M8.5 14.5 12 18l3.5-3.5",
   filter: "M4 5h16l-6 7v5.5l-4 2V12Z",
   arrowUpRight: "M6 18 18 6 M9 6h9v9",
   arrowDownRight: "M6 6l12 12 M18 9v9H9",
-  // three dots: drawn with a heavy stroke they read solid (a "..." button)
-  more: "M5.5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M18.5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0",
   /* the four destinations. Usage: bars on a baseline. Insights: a radar
      sweep. Settings: sliders. Live: a pulse. */
   bars: "M4 20h16 M7.5 20v-6 M12 20V5.5 M16.5 20v-9",
@@ -67,21 +48,8 @@ export function Glyph({ name, size = 16, strokeWidth = 1.5 }: { name: IconName; 
   );
 }
 
-/**
- * The product's own mark, redrawn from the favicon: a hangar with its door
- * slats, the lower one lit. Flat, two inks, no tile. The door light is the
- * one brand hue the shell ever wears.
- */
 export function BrandMark({ size = 24 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}
-      strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
-      <path d="M3 10.2 12 4l9 6.2V20H3Z" />
-      <path d="M7 13h10" opacity={0.55} />
-      {/* the door light: its length is normalized, so a style can draw it in */}
-      <path d="M7 16.5h10" stroke="var(--color-brand)" pathLength={1} className="brand-door" />
-    </svg>
-  );
+  return <img src="/hangar.svg" width={size} height={size} alt="" className="shrink-0" />;
 }
 
 /** The lockup: the mark and the wordmark. */
@@ -89,7 +57,7 @@ export function Brand({ size = 24 }: { size?: number }) {
   return (
     <span className="brand">
       <BrandMark size={size} />
-      <span className="brand-name">hangar</span>
+      <span className="brand-name">Hangar</span>
     </span>
   );
 }
@@ -115,48 +83,7 @@ export function Dot({ color, className = "" }: { color: string; className?: stri
   return <i className={`dot ${className}`} style={{ background: color }} aria-hidden="true" />;
 }
 
-/* ---------- type helpers ---------- */
-
-/* ---------- grouped list primitives ---------- */
-
-/** One figure: a quiet label, the number, and a line saying what it compares to. */
-export function Figure({
-  label,
-  value,
-  sub,
-  big = true,
-  className = "",
-}: {
-  label: ReactNode;
-  value: ReactNode;
-  sub?: ReactNode;
-  big?: boolean;
-  className?: string;
-}) {
-  return (
-    <div className={`stat ${className}`}>
-      <div className="stat-label">{label}</div>
-      <div className={`stat-figure tnum ${big ? "stat-figure--hero" : ""}`}>
-        {value}
-      </div>
-      {sub != null && <div className="stat-sub">{sub}</div>}
-    </div>
-  );
-}
-
-/**
- * One row of a bar list: the name on the left (it wraps, it is never cut),
- * its quiet detail, a 4px track whose fill is proportional to the value, and
- * the figure, right-aligned. The track is the accent — or the provider's own
- * color when the row is a provider.
- *
- * Two idioms share one row: wide (one line) and narrow (the identity and the
- * figure, then the detail, then the track) — the `.list-cq` container picks
- * by content width. `className` is appended to the row (an indent for rows
- * nested under a group header); `barColor` colors the track on its own, for
- * a meter that is not a provider. `meta` and `pct` are the quiet detail
- * beside the name; `sub` is a line written under it.
- */
+/** One grid reflows the same name, detail and value at every width. */
 export function RankRow({
   color,
   barColor,
@@ -200,155 +127,19 @@ export function RankRow({
       </span>
     );
   // a provider's mark leads its row, in its series color
-  const mark =
-    icon || color ? <Mark color={icon ? providerColor(icon) : (color as string)} /> : null;
-  const pctText =
-    pct != null ? (
-      <span className="rk-pct tnum">{pct > 0 && pct < 0.001 ? "<0.1" : (pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%</span>
-    ) : null;
-  const hasExtra = Boolean(meta) || pctText != null;
-  const text = (
-    <span className="rk-text">
-      {title}
-      {sub && <span className="rk-sub">{sub}</span>}
-    </span>
+  const detail = pct == null ? meta : (
+    pct > 0 && pct < 0.001 ? "<0.1%" : `${(pct * 100).toFixed(pct < 0.1 ? 1 : 0)}%`
   );
   return (
     <div ref={row} className={`row rank-row ${className}`}>
-      <div className="rk-wide">
-        <span className="rk-title">
-          {mark}
-          {text}
-        </span>
-        {hasExtra && (
-          <span className="rk-extra">
-            {meta && <span className="rk-meta">{meta}</span>}
-            {pctText}
-          </span>
-        )}
-        {track}
-        {value != null && <span className="rk-value tnum">{value}</span>}
-      </div>
-      <div className="rk-narrow">
-        <div className="rk-line">
-          {mark}
-          <span className="rk-title">{text}</span>
-          {value != null && <span className="rk-value tnum">{value}</span>}
-        </div>
-        {hasExtra && (
-          <div className="rk-line">
-            {meta && <span className="rk-meta">{meta}</span>}
-            {pctText}
-          </div>
-        )}
-        {track}
-      </div>
+      <span className="rk-title">
+        {(icon || color) && <Mark color={icon ? providerColor(icon) : color!} />}
+        <span className="rk-text">{title}{sub && <span className="rk-sub">{sub}</span>}</span>
+      </span>
+      {detail != null && <span className="rk-meta">{detail}</span>}
+      {track}
+      <span className="rk-value">{value}</span>
     </div>
-  );
-}
-
-/* ---------- fold ---------- */
-
-/**
- * A list's tail behind a fold, expanded in place: the Errors ledger's
- * collapse, shared with the Usage boards and the Insights lists. Collapsed,
- * the tail is inert, so its rows (the Models board's are pin switches) never
- * take focus while clipped away.
- *
- * What the collapsed fold keeps is either `collapsedPx` (a ledger: a row and
- * a fade over what follows) or `peekRows` (a board: that many WHOLE rows of
- * the tail, measured off the rows themselves, so nothing is ever cut in
- * half under the button).
- */
-export function Fold({
-  open,
-  collapsedPx,
-  peekRows,
-  moreLabel,
-  lessLabel,
-  onToggle,
-  children,
-}: {
-  open: boolean;
-  /** Height the tail keeps while collapsed, under the fade. */
-  collapsedPx?: number;
-  /** Whole rows of the tail kept while collapsed (a board). */
-  peekRows?: number;
-  moreLabel: string;
-  lessLabel: string;
-  /** Omitted where the tail is never long enough to fold. */
-  onToggle?: () => void;
-  children: ReactNode;
-}) {
-  const foldRef = useRef<HTMLDivElement>(null);
-  const toggleRef = useFlipPosition<HTMLButtonElement>();
-  const lastHeight = useRef(0);
-  const entrance = useRef<Animation | null>(null);
-  const innerRef = useRef<HTMLDivElement>(null);
-  /** The tail's natural height — what `open` animates to. */
-  const [fullH, setFullH] = useState(0);
-  /** The height of the first `peekRows` rows, as laid out right now. */
-  const [peekH, setPeekH] = useState(0);
-
-  // Read from the tail's own size, never on click: a refresh can add rows
-  // and a resize can switch the row idiom while the fold is open. The
-  // observer's first notice is the initial measurement.
-  useEffect(() => {
-    const el = innerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const measure = () => batchLayout(() => {
-      const height = Math.ceil(el.offsetHeight);
-      let peek = 0;
-      if (peekRows != null) {
-        const rows = el.children;
-        for (let i = 0; i < Math.min(peekRows, rows.length); i++) peek += (rows[i] as HTMLElement).offsetHeight;
-      }
-      return () => {
-        setFullH(height);
-        if (peekRows != null) setPeekH(peek);
-      };
-    });
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [peekRows]);
-  const whole = peekRows != null;
-
-  useLayoutEffect(() => batchLayout(() => {
-    const fold = foldRef.current;
-    if (!fold) return;
-    const before = lastHeight.current;
-    const after = fold.offsetHeight;
-    lastHeight.current = after;
-    if (!open || !before || before === after || reducedMotion()) return;
-    const current = entrance.current?.playState === "running" ? getComputedStyle(fold).clipPath : null;
-    return () => {
-      entrance.current?.cancel();
-      entrance.current = fold.animate([
-        { clipPath: current ?? `inset(0 0 ${Math.max(0, after - before)}px 0)` },
-        { clipPath: "inset(0)" },
-      ], { duration: BASE_MS, easing: EASE_OUT });
-    };
-  }), [open, fullH, peekH]);
-
-  return (
-    <>
-      <div
-        ref={foldRef}
-        className={`expandable${open ? "" : " clamped"}${whole ? " expandable--whole" : ""}`}
-        inert={!open}
-        style={{ maxHeight: open ? fullH || undefined : whole ? peekH || undefined : collapsedPx }}
-      >
-        <div ref={innerRef}>{children}</div>
-        {/* the fade over the tail's bottom edge (see .fold-fade) */}
-        {!whole && <span className="fold-fade" aria-hidden />}
-      </div>
-      {onToggle && (
-        <button ref={toggleRef} type="button" onClick={onToggle} aria-expanded={open} className="link-btn link-btn--quiet">
-          {open ? lessLabel : moreLabel}
-        </button>
-      )}
-    </>
   );
 }
 
@@ -472,53 +263,6 @@ export function Notice({
   );
 }
 
-/** Status word with its meaning: on / attention / failure. */
-export function statusColor(state: string): string {
-  switch (state) {
-    case "active":
-      return "var(--color-ok)";
-    case "paused":
-      return "var(--color-warn)";
-    case "cooldown":
-      return "var(--color-ink-2)";
-    case "error":
-      return "var(--color-bad)";
-    default:
-      return "var(--color-ink-3)";
-  }
-}
-
-/* ---------- stat strip ---------- */
-
-/** A labelled row of figures, each on its own card: "Tool calls" over four
- *  numbers. No sparkline: these are totals, not series. */
-export function StatStrip({
-  label,
-  cells,
-}: {
-  label: ReactNode;
-  cells: { label: string; value: ReactNode; tone?: string }[];
-}) {
-  return (
-    <div className="stat-strip">
-      <div className="stat-strip-label">{label}</div>
-      {/* four cards that fill their row, never a fifth column left empty */}
-      <div className="kpi-grid kpi-grid--even">
-        {cells.map((c) => (
-          <div key={c.label} className="card kpi kpi--bare">
-            <div className="kpi-label">{c.label}</div>
-            <div className="kpi-line">
-              <div className="kpi-figure" style={c.tone ? { color: c.tone } : undefined}>
-                {c.value}
-              </div>
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 /* ---------- KPI card ---------- */
 
 /**
@@ -598,33 +342,7 @@ export function KpiCard({
     );
   }
   return (
-    <KpiReady label={label} figure={figure} delta={delta} caption={caption} series={series} partial={partial} tone={tone} place={place} about={about} />
-  );
-}
-
-function KpiReady({
-  label,
-  figure,
-  delta,
-  caption,
-  series,
-  partial,
-  tone,
-  place,
-  about,
-}: {
-  label: string;
-  figure: ReactNode;
-  delta?: { pct: number; text: string; vs?: string } | null;
-  caption?: ReactNode;
-  series?: (number | null)[];
-  partial: number;
-  tone?: string;
-  place: string;
-  about?: string;
-}) {
-  return (
-    <div className={`card kpi${place}${series ? "" : " kpi--bare"}`} data-kpi={label}>
+    <div className={`card kpi${place}${series ? "" : " kpi--bare"}`} data-kpi={label} title={about ? `${label}: ${about}` : undefined}>
       <div className="kpi-body">
         <div className="kpi-label">{label}</div>
         <div className="kpi-line">
@@ -645,66 +363,9 @@ function KpiReady({
             </span>
           )}
         </div>
-        {caption && <KpiCaption label={label} lines={place ? 2 : 1} about={about}>{caption}</KpiCaption>}
+        {caption && <div className="kpi-cap">{caption}</div>}
       </div>
       {series && <Sparkline values={series} partial={partial} />}
-    </div>
-  );
-}
-
-/**
- * A KPI card's caption: its quiet lines under the figure. The card's
- * tooltip carries every line, so each is readable without the room to
- * stand.
- *
- * On a phone a card is one caption line tall (the hero: two). When the
- * lines would need more than that, the secondary ones go first, those
- * marked `data-secondary` (the "Today ..." lines). A line that qualifies
- * the figure never drops: it stays, and the card grows a line if it must.
- * Anywhere else a caption wraps as it pleases and nothing drops.
- */
-function KpiCaption({ children, lines, label, about }: { children: ReactNode; lines: number; label: string; about?: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const narrow = useNarrow();
-  const fit = useCallback(() => batchLayout(() => {
-    const el = ref.current;
-    const own = el?.closest<HTMLElement>(".kpi");
-    if (!el || !own) return;
-    const items = [...el.children] as HTMLElement[];
-    const text = items.map((item) => item.textContent?.trim()).filter(Boolean).join(" · ");
-    const secondary = items.filter((item) => item.hasAttribute("data-secondary"));
-    const gap = Number.parseFloat(getComputedStyle(el).columnGap) || 0;
-    const width = el.clientWidth;
-    let used = 1;
-    let line = 0;
-    for (const item of items) {
-      const w = item.offsetWidth;
-      if (line && line + gap + w > width) {
-        used++;
-        line = 0;
-      }
-      line += (line ? gap : 0) + w;
-    }
-    const hide = narrow && width > 0 && used > lines;
-    return () => {
-      own.title = about
-        ? `${label}: ${about}${text ? ` · ${text}` : ""}`
-        : text ? `${label} · ${text}` : label;
-      el.setAttribute("data-caption-fit", "");
-      for (const item of secondary) item.toggleAttribute("data-caption-hidden", hide);
-    };
-  }), [label, lines, narrow, about]);
-  useLayoutEffect(fit);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(fit);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [fit]);
-  return (
-    <div ref={ref} className={label === "Response time" ? "kpi-cap kpi-cap--response" : "kpi-cap"}>
-      {children}
     </div>
   );
 }
@@ -730,7 +391,7 @@ function focusSibling(from: HTMLElement | null, dir: 1 | -1): void {
 }
 
 /** Segmented control: arrow keys rove inside the group, Tab stays free. */
-export function segArrowNav(e: React.KeyboardEvent<HTMLElement>) {
+function segArrowNav(e: React.KeyboardEvent<HTMLElement>) {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
   const btns = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
   const i = btns.indexOf(document.activeElement as HTMLButtonElement);
@@ -945,11 +606,15 @@ export function MenuButton({
   /** Where the focus goes when the card opens from the keyboard, or when an
    *  arrow enters it from the trigger: the selected item, else the first
    *  (the last, for an arrow up). */
+  const focusItem = (button: HTMLButtonElement) => {
+    button.focus({ preventScroll: true });
+    button.scrollIntoView({ block: "nearest" });
+  };
   const land = (last = false) => {
     const els = itemsOf();
     if (els.length === 0) return;
     const selected = els.find((el) => el.getAttribute("aria-checked") === "true");
-    (selected ?? (last ? els[els.length - 1] : els[0])).focus({ preventScroll: true });
+    focusItem(selected ?? (last ? els[els.length - 1] : els[0]));
   };
 
   /** Arrows walk the items, wrapping at either end. */
@@ -957,7 +622,7 @@ export function MenuButton({
     const els = itemsOf();
     if (els.length === 0) return;
     const i = els.indexOf(document.activeElement as HTMLButtonElement);
-    els[i < 0 ? (dir > 0 ? 0 : els.length - 1) : (i + dir + els.length) % els.length].focus({ preventScroll: true });
+    focusItem(els[i < 0 ? (dir > 0 ? 0 : els.length - 1) : (i + dir + els.length) % els.length]);
   };
 
   // the next mount is a fresh entrance
@@ -975,12 +640,9 @@ export function MenuButton({
       return;
     }
     place();
-    const dismiss = () => close();
-    window.addEventListener("resize", dismiss);
-    window.addEventListener("scroll", dismiss, { passive: true });
+    const unsubscribe = dismissOnViewportChange(() => close());
     return () => {
-      window.removeEventListener("resize", dismiss);
-      window.removeEventListener("scroll", dismiss);
+      unsubscribe();
       window.clearTimeout(exitTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1002,13 +664,13 @@ export function MenuButton({
     const h = card.offsetHeight;
     const left = Math.min(Math.max(margin, pos.left), Math.max(margin, vw - w - margin));
     const top = Math.min(
-      Math.max(margin, below >= h + gap ? trigger.bottom + gap : trigger.top - h - gap),
+      Math.max(margin, below >= h ? trigger.bottom + gap : trigger.top - h - gap),
       Math.max(margin, vh - h - margin),
     );
     if (Math.abs(left - pos.left) > 0.5 || Math.abs(top - pos.top) > 0.5) setPos({ left, top });
     // the card unfolds from the corner of its trigger: a top corner when it
     // opens below the trigger, a bottom corner when it had to open above
-    card.style.transformOrigin = `${align === "right" ? "right" : "left"} ${below >= h + gap ? "top" : "bottom"}`;
+    card.style.transformOrigin = `${align === "right" ? "right" : "left"} ${below >= h ? "top" : "bottom"}`;
     // opened from the keyboard: the focus goes in with the card, once it is
     // placed, so Enter finds an item under it and the arrows work at once
     if (keyboard.current && !landed.current) {
@@ -1087,7 +749,10 @@ export function MenuButton({
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown" || e.key === "ArrowUp") keyboard.current = true;
-            if (e.key === "ArrowDown" && open) {
+            if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !open) {
+              e.preventDefault();
+              openMenu();
+            } else if (e.key === "ArrowDown" && open) {
               e.preventDefault();
               land();
             } else if (e.key === "ArrowUp" && open) {
@@ -1136,7 +801,6 @@ export function MenuButton({
               type="button"
               role="menuitemradio"
               aria-checked={it.value === value}
-              aria-selected={it.value === value}
               aria-disabled={it.disabled || undefined}
               className="menu-item"
               onClick={() => {
@@ -1163,183 +827,6 @@ export function MenuButton({
     </>
   );
 }
-/**
- * A square "..." button that opens a small card from its own corner and
- * STAYS open while its controls are used (the strip's Cumulative toggle). The
- * card is placed, enters and leaves exactly like MenuButton's: fixed off the
- * trigger's rect, every way of closing runs the same exit from wherever the
- * card is, and a press on the trigger mid-exit turns it around in place.
- */
-export function KebabMenu({ label, children }: { label: string; children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-  const closing = useRef(false);
-  const entered = useRef(false);
-  const exitTimer = useRef(0);
-  const id = useId();
-
-  const close = useCallback(() => {
-    const card = cardRef.current;
-    if (!card || reducedMotion() || !canAnimate(card)) {
-      setOpen(false);
-      return;
-    }
-    if (closing.current) return;
-    closing.current = true;
-    // a ghost takes no focus and no taps from the first frame of its exit
-    card.inert = true;
-    card.setAttribute("aria-hidden", "true");
-    const { transform: pose } = currentPose(card);
-    cancelScripts(card);
-    const anim = card.animate([{ transform: pose }, { transform: "translateY(5px) scale(.96)" }], {
-      duration: FAST_MS,
-      easing: EASE_IN,
-      fill: "forwards",
-    });
-    anim.onfinish = () => {
-      if (closing.current) setOpen(false);
-    };
-    window.clearTimeout(exitTimer.current);
-    exitTimer.current = window.setTimeout(() => {
-      if (closing.current) setOpen(false);
-    }, 1000);
-  }, []);
-
-  const openCard = () => {
-    if (!closing.current) {
-      setOpen(true);
-      return;
-    }
-    // reopened during its exit: the card turns around where it is
-    closing.current = false;
-    window.clearTimeout(exitTimer.current);
-    const card = cardRef.current;
-    if (!card) return;
-    const { transform: pose } = currentPose(card);
-    cancelScripts(card);
-    card.inert = false;
-    card.removeAttribute("aria-hidden");
-    if (canAnimate(card)) {
-      card.animate([{ transform: pose }, { transform: "none" }], { duration: BASE_MS, easing: EASE_OUT });
-    }
-  };
-
-  // the next mount is a fresh entrance
-  useEffect(() => {
-    if (!open) {
-      entered.current = false;
-      closing.current = false;
-    }
-  }, [open]);
-
-  useLayoutEffect(() => {
-    if (!open) {
-      setPos(null);
-      return;
-    }
-    const btn = btnRef.current;
-    if (btn) {
-      const r = btn.getBoundingClientRect();
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const w = Math.max(220, r.width);
-      const left = Math.min(Math.max(8, r.right - w), vw - w - 8);
-      let top = r.bottom + 6;
-      if (top + 120 > vh - 8) top = Math.max(8, r.top - 120 - 6);
-      setPos({ left, top });
-    }
-    const dismiss = () => close();
-    window.addEventListener("resize", dismiss);
-    window.addEventListener("scroll", dismiss, { passive: true });
-    return () => {
-      window.removeEventListener("resize", dismiss);
-      window.removeEventListener("scroll", dismiss);
-      window.clearTimeout(exitTimer.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, close]);
-
-  // once measured, keep the card inside the viewport and unfold it from the
-  // trigger's corner; focus lands on its first control
-  useLayoutEffect(() => {
-    if (!open || !pos || !cardRef.current || !btnRef.current) return;
-    const card = cardRef.current;
-    const trigger = btnRef.current.getBoundingClientRect();
-    const vw = document.documentElement.clientWidth;
-    const vh = window.innerHeight;
-    const gap = 6;
-    const margin = 8;
-    const below = Math.max(0, vh - trigger.bottom - gap - margin);
-    const w = card.offsetWidth;
-    const h = card.offsetHeight;
-    const left = Math.min(Math.max(margin, pos.left), Math.max(margin, vw - w - margin));
-    const top = Math.min(
-      Math.max(margin, below >= h + gap ? trigger.bottom + gap : trigger.top - h - gap),
-      Math.max(margin, vh - h - margin),
-    );
-    if (Math.abs(left - pos.left) > 0.5 || Math.abs(top - pos.top) > 0.5) setPos({ left, top });
-    card.style.transformOrigin = `right ${below >= h + gap ? "top" : "bottom"}`;
-    // the keyboard lands on the card's first control the moment it is there
-    card.querySelector<HTMLElement>("button, input, select, textarea, [tabindex]")?.focus({ preventScroll: true });
-    if (entered.current || reducedMotion() || !canAnimate(card)) return;
-    entered.current = true;
-    cancelScripts(card);
-    openPopover(card, ".kebab-row");
-  }, [open, pos]);
-
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: PointerEvent) => {
-      const target = e.target as Node;
-      if (rootRef.current?.contains(target) || cardRef.current?.contains(target)) return;
-      close();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        close();
-        btnRef.current?.focus();
-      }
-    };
-    document.addEventListener("pointerdown", away);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", away);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open, close]);
-
-  return (
-    <>
-      <div ref={rootRef}>
-        <button
-          ref={btnRef}
-          type="button"
-          className="menu-btn strip-btn strip-btn--icon"
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          aria-controls={open ? id : undefined}
-          aria-label={label}
-          title={label}
-          onClick={() => (open && !closing.current ? close() : openCard())}
-        >
-          <Glyph name="more" strokeWidth={2.5} />
-        </button>
-      </div>
-      {open &&
-        pos &&
-        createPortal(
-          <div ref={cardRef} id={id} className="menu-card kebab-card" role="group" aria-label={label} style={{ left: pos.left, top: pos.top }}>
-            {children}
-          </div>,
-          document.body,
-        )}
-    </>
-  );
-}
-
 /* ---------- sheet: bottom sheet on phone, dialog on desktop ---------- */
 
 let activeSheetLocks = 0;
@@ -1472,10 +959,7 @@ export function Sheet({
   sub?: ReactNode;
   onClose: () => void;
   children: ReactNode;
-  /** The sheet's controls. A function receives the animated close, so a
-   *  footer button that dismisses (Cancel) leaves the way the X and Escape
-   *  do instead of popping out. */
-  footer?: ReactNode | ((close: () => void) => ReactNode);
+  footer?: ReactNode;
   wide?: boolean;
   label?: string;
   /** Left text button (defaults to "Cancel"); pass "" to hide. */
@@ -1537,21 +1021,6 @@ export function Sheet({
     const panel = panelRef.current;
     if (!panel) return;
     return followHeight(panel);
-  }, []);
-
-  // Escape closes (every sheet must be dismissable); a caller needing a
-  // confirm-first policy (unsaved drafts) intercepts via onEscapeKey.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      const sheets = document.querySelectorAll(".sheet-panel");
-      if (sheets[sheets.length - 1] !== panelRef.current) return;
-      e.stopPropagation();
-      if (escapeKeyRef.current) escapeKeyRef.current();
-      else requestClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
   }, []);
 
   // focus lands inside; Tab stays inside.
@@ -1660,6 +1129,21 @@ export function Sheet({
     leave();
     return true;
   }, [leave]);
+
+  // Escape closes (every sheet must be dismissable); a caller needing a
+  // confirm-first policy (unsaved drafts) intercepts via onEscapeKey.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const sheets = document.querySelectorAll(".sheet-panel");
+      if (sheets[sheets.length - 1] !== panelRef.current) return;
+      e.stopPropagation();
+      if (escapeKeyRef.current) escapeKeyRef.current();
+      else requestClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [requestClose]);
 
   // The caller's close (see `closeRequest`): not a gesture, so the busy lock
   // does not hold it back; the veto still can.
@@ -1819,7 +1303,7 @@ export function Sheet({
           </div>
         </div>
         <div className="sheet-body">{children}</div>
-        {footer && <div className="sheet-foot">{typeof footer === "function" ? footer(requestClose) : footer}</div>}
+        {footer && <div className="sheet-foot">{footer}</div>}
       </div>
     </div>,
     document.body,
@@ -1903,9 +1387,9 @@ export function ConfirmSheet({
       closeRequest={leave}
       label={title}
       closeLabel=""
-      footer={(close) => (
+      footer={
         <>
-          <button type="button" className="btn btn-secondary btn-full" onClick={close} disabled={busy || pending}>
+          <button type="button" className="btn btn-secondary btn-full" onClick={() => setLeave((n) => n + 1)} disabled={busy || pending}>
             Cancel
           </button>
           <button
@@ -1918,7 +1402,7 @@ export function ConfirmSheet({
             {busy || pending ? busyLabel ?? confirmLabel : confirmLabel}
           </button>
         </>
-      )}
+      }
     >
       <p className="text-footnote text-ink-2 leading-5 py-2">{message}</p>
     </Sheet>

@@ -2,7 +2,7 @@ import { useId, useMemo, useRef } from "react";
 import { XLabels, YGrid } from "./axis";
 import { axisMax } from "./scale";
 import { areaPath, runPath, type Point } from "./smooth";
-import { axisLabel, CHART_MARGIN, durationTicks, seriesColor, DOT_RING, axisLeft, MORPH_MS, gidSlug } from "./theme";
+import { axisLabel, CHART_MARGIN, durationTicks, DOT_RING, axisLeft, MORPH_MS, gidSlug } from "./theme";
 import { GRID_LINES } from "./theme";
 import { useMeasure } from "./useMeasure";
 import { useChartScrub, useOwnedTouch } from "./scrub";
@@ -11,8 +11,6 @@ export interface Line {
   key: string;
   label: string;
   color: string;
-  /** Provider id — the tooltip row names the series with its mark. */
-  icon?: string;
   /** null = no data at that x (gap in the line) */
   values: (number | null)[];
 }
@@ -102,7 +100,7 @@ export function LineChart({ groups, lines, height = 200, measuredWidth, valueFmt
           runs.pop();
         }
       }
-      return { key: l.key, color: seriesColor(l.color), runs, rest };
+      return { key: l.key, color: l.color, runs, rest };
     });
   }, [lines, groups.length, band, yMax, plotH, m.left, m.top, partial]);
   // the wash under a lone line: its runs closed on the baseline
@@ -115,7 +113,7 @@ export function LineChart({ groups, lines, height = 200, measuredWidth, valueFmt
     for (const line of lines) {
       const value = line.values[index];
       if (!hasValue(value)) continue;
-      const color = seriesColor(line.color);
+      const color = line.color;
       rows.push({ label: line.label, color, value: valueFmt(value) });
       dots.push({ color, y: y(value) });
     }
@@ -123,7 +121,7 @@ export function LineChart({ groups, lines, height = 200, measuredWidth, valueFmt
   }, DOT_RING, 4);
 
   const accessibleData = useMemo(() => (
-      <table className="sr-only">
+      <table>
         <caption>{ariaLabel ?? "Chart data"}</caption>
         <thead>
           <tr>
@@ -273,7 +271,7 @@ export function LineChart({ groups, lines, height = 200, measuredWidth, valueFmt
       <span id={hintId} className="sr-only">
         Use the left and right arrow keys to inspect each bucket.
       </span>
-      {accessibleData}
+      <div className="sr-only">{accessibleData}</div>
     </div>
   );
 }

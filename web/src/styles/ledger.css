@@ -6,78 +6,30 @@
 @layer components {
   .live-controls {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    min-width: 0;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
   }
   .live-search {
-    flex: 1 1 260px;
     min-width: 0;
+    flex: 1;
+    max-width: 400px;
   }
-  /* the filters: one anatomy each, a label and a chevron (the noun until
-     the filter is set, then the value), opening its own list. A name is
-     never cut inside its button: a row too narrow for all of them scrolls,
-     with its right edge fading (useScrollFade). */
-  .live-filters {
-    display: flex;
-    flex: 1 1 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-    align-items: center;
-    gap: 8px;
+  .live-pause { margin-left: auto; }
+  .live-filter-fields {
+    display: grid;
+    gap: 16px;
+  }
+  .live-filter-fields label,
+  .live-filter-fields select {
     min-width: 0;
+    width: 100%;
   }
-  .live-filters::-webkit-scrollbar {
-    display: none;
-  }
-  .live-filters > div {
-    min-width: 0;
-    max-width: 100%;
-  }
-  .live-filters .menu-btn {
-    max-width: 100%;
-    padding: 0 8px 0 12px;
-    gap: 4px;
-    white-space: nowrap;
-    text-align: left;
-    font-weight: 400;
-    color: var(--color-ink-2);
-  }
-  .live-filters .menu-btn > .mi-caret {
-    margin-left: auto;
-  }
-  @media (min-width: 1024px) {
-    .live-controls {
-      flex-wrap: nowrap;
-    }
-    .live-search {
-      flex: 0 0 280px;
-    }
-    .live-filters {
-      flex: 1 1 auto;
-      flex-wrap: nowrap;
-      min-width: 0;
-      justify-content: flex-end;
-    }
-    .live-filters .menu-btn {
-      flex: none;
-    }
-  }
-  @media (max-width: 767px) {
-    .live-search {
-      flex: 1 1 100%;
-    }
-    .live-filters {
-      flex-wrap: nowrap;
-      /* the chip row runs out to the page's edges; past them it scrolls */
-      margin-inline: -16px;
-      padding-inline: 16px;
-    }
-    .live-filters .menu-btn {
-      flex: none;
-      max-width: calc(100vw - 32px);
-    }
+  @media (max-width: 520px) {
+    .live-pause { width: 44px; padding: 0; }
+    .live-pause span { display: none; }
+    .live-filter { padding-inline: 8px; }
   }
 
   /* the board */
@@ -114,7 +66,7 @@
   .feed-cols {
     /* the strip line's nine columns; the column head reuses the list under
        a wide panel (below) */
-    --feed-cols: 56px minmax(0, 2.1fr) minmax(0, 1fr) minmax(0, 1.1fr) 80px 104px 84px minmax(108px, auto) 36px;
+    --feed-cols: 56px minmax(0, 2.1fr) minmax(0, 1fr) minmax(0, 1.1fr) 80px 104px 92px 144px 44px;
     grid-template-columns: var(--feed-cols);
     gap: 12px;
     align-items: center;
@@ -180,7 +132,7 @@
   .row.ledger-row {
     flex-wrap: wrap;
     row-gap: 4px;
-    min-height: 40px;
+    min-height: 48px;
     padding-top: 2px;
     padding-bottom: 2px;
     --edge: var(--color-ink-3);
@@ -197,17 +149,17 @@
   .ledger-row[data-fresh] {
     animation: live-tint 1200ms var(--ease-out) forwards;
   }
-  /* a time separator is a label, not a strip: tight, quiet */
-  .ledger-sep {
-    justify-content: flex-start;
-    min-height: 28px;
-    padding-top: 8px;
-    padding-bottom: 4px;
-    font-size: 12px;
-    line-height: 16px;
-    font-weight: 500;
-    color: var(--color-ink-3);
+  .feed-counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin-inline-start: 12px;
+    color: var(--color-ink-2);
+    font-size: var(--text-ui);
     font-variant-numeric: tabular-nums;
+  }
+  @container view (width < 900px) {
+    .feed-counts { order: 1; width: 100%; margin: 4px 0 0; }
   }
   /* a plain answer (2xx) is plain text: a tag on every strip was noise */
   .ledger-status {
@@ -273,11 +225,14 @@
     font-variant-numeric: tabular-nums;
   }
   .feed-meta > * {
+    max-width: 100%;
+    overflow-wrap: anywhere;
     flex: none;
     min-width: 0;
   }
   .row.ledger-row .feed-compact {
-    padding: 8px 0;
+    gap: 4px;
+    padding: 12px 0;
   }
   /* the wide board's figures sit over their heads, on the right */
   .feed-cols > .feed-num,
@@ -460,13 +415,5 @@
     .ledger-copy:hover {
       box-shadow: inset 0 0 0 1px var(--color-ink-3);
     }
-  }
-
-  /* a row that scrolls sideways: its right edge fades while more of it is
-     out of view (the useScrollFade hook sets the mark), and nothing fades
-     at the end of the row */
-  [data-more-right] {
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
-    mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
   }
 }

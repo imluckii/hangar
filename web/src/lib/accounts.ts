@@ -12,7 +12,7 @@ export type ReauthMode = "device" | "key" | null;
 
 const AUTH_COOLDOWN_RE = /authentication failed|invalid_grant|\b(401|403)\b/i;
 const AUTH_QUOTA_RE = /status\s+(401|403)\b/i;
-const NOT_REGISTERED_RE = /not registered/i;
+const CREDENTIAL_ERROR_RE = /auth file|credential|token (?:expired|refresh)|sign.in required|invalid (?:api )?key/i;
 const MISSING_FILE_RE = /auth file missing/i;
 
 /** Reports whether an account's stored credentials appear stale, rejected or
@@ -25,7 +25,7 @@ export function isAuthStale(a: Account): boolean {
     if (a.cooldown_class === "auth") return true;
     if (!a.cooldown_class && AUTH_COOLDOWN_RE.test(a.reason ?? "")) return true;
   }
-  if (a.state === "error" && !NOT_REGISTERED_RE.test(a.reason ?? "")) {
+  if (a.state === "error" && (CREDENTIAL_ERROR_RE.test(a.reason ?? "") || AUTH_COOLDOWN_RE.test(a.reason ?? ""))) {
     return true;
   }
   if (a.quota?.stale && AUTH_QUOTA_RE.test(a.quota.error ?? "")) {

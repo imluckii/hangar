@@ -1,35 +1,8 @@
-/**
- * Typed reads for the Insights page: the three section routes of the
- * Insights API contract (decisions-data.md, "Insights API contract for the
- * panel"), plus the two support reads the page keeps — account labels and
- * the quota forecast.
- *
- * The page downloads only what it shows. Nothing here calls the legacy
- * `/api/admin/insights` aggregate, its `all` window, or Overview, so a
- * range change re-reads two small section replies and never a payload the
- * page would parse and drop.
- *
- * Credentials are the shared client's own: the same-origin session cookie
- * and the same request headers. A 401 raises the same `hangar:unauthed`
- * event, so the shell re-checks its gate exactly as it does for any other
- * read. Each read composes the caller's AbortSignal with a request deadline
- * and tells the two apart: the caller's cancel rejects with `Cancelled` and
- * is never shown as an error, a deadline rejects with the `ApiError(0)`
- * every timeout in this panel is (resilience.ts's `isTimeout`).
- *
- * The section replies are bounded by the contract (at most 200 model rows,
- * 20 names per model), so they parse on the main thread: the worker the
- * shared client keeps for multi-megabyte analytics would cost more than it
- * saves at this size.
- *
- * What is pure lives where Node's type stripping can load it, with a test
- * of its own: the path a read goes to (lib/ranges.ts) and the composing of
- * a caller's cancel with a deadline (lib/insights.ts). What is left here is
- * the request itself; the browser suite drives it against the mock.
- */
-import { ApiError } from "../api/client";
+/** Insights uses the shared request, auth and deadline handling. Each
+ * section keeps its own refresh cadence and cancellation signal. */
+import { get } from "../api/client";
 import type { Account } from "../api/types";
-import { Cancelled, deadlineSignal } from "./insights";
+import { Cancelled } from "./insights";
 import { sectionPath, type Range } from "./ranges";
 
 export { Cancelled, isCancelled } from "./insights";
@@ -207,89 +180,13 @@ export type AccountsReply = { accounts: Account[] };
 export const INSIGHTS_TIMEOUT_MS = 15_000;
 
 /** Several parallel reads fail at once on an expired session; one event is enough. */
-const UNAUTHED_DEDUPE_MS = 250;
-let lastUnauthedAt = 0;
-
-function unauthed(path: string): void {
-  if (typeof window === "undefined") return;
-  const now = Date.now();
-  if (now - lastUnauthedAt < UNAUTHED_DEDUPE_MS) return;
-  lastUnauthedAt = now;
-  window.dispatchEvent(new CustomEvent("hangar:unauthed", { detail: { path } }));
-}
-
-/** The engine sends JSON errors, but a gateway's 502 is text/plain and a
- *  proxy's error page is HTML; each must still produce a readable line. */
-async function errorMessage(res: Response): Promise<string> {
-  const fallback = res.statusText || `HTTP ${res.status}`;
-  let text = "";
+async function readJson<T>(path: string, { signal }: { signal?: AbortSignal }): Promise<T> {
+  if (signal?.aborted) throw new Cancelled();
   try {
-    text = await res.text();
-  } catch {
-    return fallback;
-  }
-  if (!text.trim()) return fallback;
-  try {
-    const body = JSON.parse(text) as {
-      error?: { message?: string } | string;
-      message?: string;
-    };
-    const nested = typeof body?.error === "object" ? body.error?.message : undefined;
-    const flat = typeof body?.error === "string" ? body.error : undefined;
-    const m = nested ?? flat ?? (typeof body?.message === "string" ? body.message : undefined);
-    if (m) return m;
-  } catch {
-    /* not JSON — plain text or an HTML error page */
-  }
-  if (/^\s*</.test(text)) return fallback;
-  return text.trim().slice(0, 300) || fallback;
-}
-
-async function attempt<T>(path: string, signal: AbortSignal): Promise<T> {
-  const res = await fetch(path, {
-    signal,
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-  });
-  if (!res.ok) {
-    const message = await errorMessage(res);
-    if (res.status === 401) unauthed(path);
-    throw new ApiError(res.status, message);
-  }
-  const text = await res.text();
-  if (text.trim() === "") return undefined as T;
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    throw new ApiError(res.status, "the engine's reply was not JSON");
-  }
-}
-
-export interface ReadOptions {
-  /** The caller's cancel: a range change, the view hidden, the page gone. */
-  signal?: AbortSignal;
-  /** How long to wait before the read counts as timed out. */
-  timeoutMs?: number;
-}
-
-/**
- * One GET. The fetch's signal is the caller's and the deadline's together:
- * whichever comes first aborts the request, and the rejection names which.
- */
-export async function readJson<T>(path: string, options: ReadOptions = {}): Promise<T> {
-  if (options.signal?.aborted) throw new Cancelled(); // never reaches the network
-  const timeoutMs = options.timeoutMs ?? INSIGHTS_TIMEOUT_MS;
-  const deal = deadlineSignal(options.signal, timeoutMs);
-  try {
-    return await attempt<T>(path, deal.signal);
-  } catch (err) {
-    // the caller's reason wins over a deadline that fired at the same moment
-    const outcome = deal.outcome();
-    if (outcome === "cancelled") throw new Cancelled();
-    if (outcome === "expired") throw new ApiError(0, `engine did not answer in ${Math.round(timeoutMs / 1000)}s`);
-    throw err;
-  } finally {
-    deal.dispose();
+    return await get<T>(path, { signal, timeoutMs: INSIGHTS_TIMEOUT_MS });
+  } catch (error) {
+    if (signal?.aborted) throw new Cancelled();
+    throw error;
   }
 }
 

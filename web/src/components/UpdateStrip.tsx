@@ -3,7 +3,7 @@ import { ApiError } from "../api/client";
 import { useFlowPresence } from "../lib/motion";
 import { useUpdate } from "../lib/useUpdate";
 import type { UpdateNotice } from "../lib/update";
-import { useToast } from "./Toast";
+import { useToast } from "./useToast";
 import { Dot, Glyph } from "./ui";
 
 /**

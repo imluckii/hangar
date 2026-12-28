@@ -1,60 +1,35 @@
-/**
- * Popups over the analytics views, and what may run underneath them.
- *
- * A menu card and a sheet panel are fixed, composited surfaces. Text that
- * changes under one of those (a countdown ticking, a quota row re-rendering)
- * can leave stale tiles on the owner's Android phone. So the views' clocks
- * and polls stop while one is on screen, and tick once the moment it closes
- * so nothing shown is older than the pause.
- */
 import { useEffect, useLayoutEffect, useRef } from "react";
 
-/** The fixed surfaces: a MenuButton card, a Sheet panel. */
-const OVERLAY = ".menu-card, .sheet-panel";
+/** Menus and sheets are portalled directly under body. */
+export const overlayOpen = () => Boolean(document.querySelector(".menu-card, .sheet-panel"));
 
-/** True while a menu card or a sheet panel is on screen. */
-export const overlayOpen = (): boolean => Boolean(document.body.querySelector(OVERLAY));
-
-/**
- * `fn` every `ms`, paused while any popup covers the page and resumed (with
- * one tick at once) when the last one closes. A closing card stays mounted
- * for its exit, so the pause lasts until it is really gone.
- */
-export function useOverlayInterval(fn: () => void, ms: number): void {
+/** Keep mounted views quiet while hidden. Resume once if a tick was missed,
+ * without polling again for every menu that opens and closes. */
+export function useOverlayInterval(fn: () => void, ms: number, active: boolean): void {
   const run = useRef(fn);
-  useLayoutEffect(() => {
-    run.current = fn;
-  });
+  const due = useRef(0);
+  useLayoutEffect(() => { run.current = fn; });
   useEffect(() => {
+    if (!active) return;
     let timer = 0;
-    let paused = false;
-    const start = () => {
-      timer = window.setInterval(() => run.current(), ms);
-    };
-    const stop = () => {
-      window.clearInterval(timer);
-      timer = 0;
-    };
-    if (typeof MutationObserver === "undefined") {
-      start();
-      return stop;
-    }
-    start();
-    const mo = new MutationObserver(() => {
-      const open = overlayOpen();
-      if (open === paused) return;
-      paused = open;
-      if (open) {
-        stop();
-        return;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (document.hidden || overlayOpen()) return;
+      const now = Date.now();
+      if (due.current <= now) {
+        if (due.current) run.current();
+        due.current = now + ms;
       }
-      run.current();
-      start();
-    });
-    mo.observe(document.body, { childList: true, subtree: true });
-    return () => {
-      mo.disconnect();
-      stop();
+      timer = window.setTimeout(schedule, due.current - now);
     };
-  }, [ms]);
+    const observer = new MutationObserver(schedule);
+    observer.observe(document.body, { childList: true });
+    document.addEventListener("visibilitychange", schedule);
+    schedule();
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", schedule);
+      window.clearTimeout(timer);
+    };
+  }, [ms, active]);
 }

@@ -36,6 +36,9 @@ test("isAuthStale detects auth cooldowns, credential errors and 401/403 quota po
     isAuthStale(base({ state: "cooldown", cooldown_class: "quota", reason: "rate limited (429), clears in 4m" })),
     false,
   );
+  assert.equal(isAuthStale(base({ state: "error", reason: "quota check timed out" })), false);
+  assert.equal(isAuthStale(base({ state: "error", reason: "provider not registered" })), false);
+  assert.equal(isAuthStale(base({ state: "error", reason: "invalid API key" })), true);
   // Explicit class=auth cooldown is stale auth.
   assert.equal(
     isAuthStale(base({ state: "cooldown", cooldown_class: "auth", reason: "authentication failed (401), retry after 5m0s" })),

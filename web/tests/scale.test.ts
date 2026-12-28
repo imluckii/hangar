@@ -23,3 +23,8 @@ test("axisMax keeps the 5% headroom rule on a clean top", () => {
   // a flat zero series still yields a usable scale
   assert.equal(axisMax([0], 3), 1);
 });
+
+test("the four-interval chart keeps headroom without doubling the scale", () => {
+  assert.equal(axisMax([104e6], 4), 120e6);
+  assert.equal(axisMax([1520], 4), 1600);
+});

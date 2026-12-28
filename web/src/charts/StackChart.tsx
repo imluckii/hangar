@@ -1,7 +1,7 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useId, useMemo, useRef } from "react";
 import { XLabels, YGrid } from "./axis";
-import { axisTop } from "./scale";
-import { CHART_MARGIN, seriesColor, SCRUB_COLOR, axisLeft } from "./theme";
+import { axisMax } from "./scale";
+import { CHART_MARGIN, SCRUB_COLOR, axisLeft } from "./theme";
 import { GRID_LINES, MORPH_MS } from "./theme";
 import { useMeasure } from "./useMeasure";
 import { useChartScrub, useOwnedTouch } from "./scrub";
@@ -10,8 +10,6 @@ export interface Stack {
   key: string;
   label: string;
   color: string;
-  /** Provider id — the tooltip row names the series with its mark. */
-  icon?: string;
   values: (number | null)[];
 }
 
@@ -26,20 +24,11 @@ interface Props {
   /** How many of the trailing buckets are still filling in (0 or 1): the
    *  last bar is drawn as an outline, the bucket it has not finished. */
   partial?: number;
-  /** True while this is the page's one reveal: every bar rises out of the
-   *  baseline, a step apart from its neighbour, once. */
-  draw?: boolean;
 }
 
 /** A finite, non-negative bucket value; anything else counts as empty. */
 const pos = (v: number | null | undefined): number =>
   typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
-
-/** The draw is the page's one reveal: only the first chart mounted in a
- * page session draws itself in. A chart that mounts later (a range change
- * re-mounts it behind its skeleton) starts settled and morphs. The chart
- * that owns it is remembered once it has committed. */
-let drawOwner: string | null = null;
 
 /** A bar with a softly rounded top. */
 function barPath(x: number, y: number, w: number, h: number, r: number): string {
@@ -80,18 +69,7 @@ export function StackChart({
   valueFmt,
   ariaLabel,
   partial = 0,
-  draw: initialDraw = false,
 }: Props) {
-  const uid = useId();
-  const [draw, setDraw] = useState(initialDraw && drawOwner === null);
-  // The draw is claimed when this chart commits, never while it renders: a
-  // reply that lands mid-render makes React render the mount again, and a
-  // claim made while rendering spent the draw on a chart that never mounted.
-  useLayoutEffect(() => {
-    if (!draw) return;
-    if (drawOwner !== null && drawOwner !== uid) setDraw(false);
-    else drawOwner = uid;
-  }, [draw, uid]);
   const [wrapRef, observedWidth] = useMeasure<HTMLDivElement>(measuredWidth === undefined);
   const width = measuredWidth ?? observedWidth;
   const hitRef = useRef<SVGRectElement>(null);
@@ -103,7 +81,7 @@ export function StackChart({
     [groups, stacks],
   );
 
-  const yMax = useMemo(() => axisTop(Math.max(...totals, 0) * 1.05, GRID_LINES), [totals]);
+  const yMax = useMemo(() => axisMax(totals, GRID_LINES), [totals]);
 
   // the gutter grows to fit the widest compact tick — labels never clip left
   const m = { ...CHART_MARGIN, left: axisLeft(yMax, GRID_LINES) };
@@ -126,7 +104,7 @@ export function StackChart({
       total: valueFmt(totals[index] ?? 0),
       rows: rows.map((series) => ({
         label: series.label,
-        color: seriesColor(series.color),
+        color: series.color,
         value: series.values[index] == null ? "Unavailable" : valueFmt(pos(series.values[index])),
       })),
       // the bar under the pointer is its own marker; no dots on it
@@ -134,12 +112,8 @@ export function StackChart({
     };
   }, "var(--color-card)", 3.5);
 
-  const onBarsEnd = (e: React.AnimationEvent<SVGGElement>) => {
-    if ((e.target as Element).classList?.contains("chart-draw")) setDraw(false);
-  };
-
   const accessibleData = useMemo(() => (
-    <table className="sr-only">
+    <table>
       <caption>{ariaLabel ?? "Chart data"}</caption>
       <thead>
         <tr>
@@ -184,7 +158,7 @@ export function StackChart({
         <svg width={width} height={height} aria-hidden="true" focusable="false" style={{ contain: "paint", overflow: "visible" }}>
           <YGrid width={width} left={m.left} right={m.right} yMax={yMax} y={y} />
 
-          <g onAnimationEnd={draw ? onBarsEnd : undefined}>
+          <g>
             {groups.map((g, gi) => {
               // a bucket still filling in is an outline, not a fill
               const open = partial > 0 && gi === groups.length - 1;
@@ -194,9 +168,8 @@ export function StackChart({
               return (
                 <g
                   key={g.key}
-                  className={draw ? "chart-layer chart-draw" : "chart-layer"}
+                  className="chart-layer"
                   data-scrub-bucket={gi}
-                  style={draw ? ({ "--i": Math.min(gi, 40) } as CSSProperties) : undefined}
                 >
                   {segs.map(({ st, v }, si) => {
                     const y0 = y(acc);
@@ -209,7 +182,7 @@ export function StackChart({
                     const rr = isTop ? Math.min(TOP_RADIUS, barW / 2) : 0;
                     const top = y1 + gap;
                     const d = barPath(x, top, barW, Math.max(0, hgt - gap), rr);
-                    const color = seriesColor(st.color);
+                    const color = st.color;
                     if (open) {
                       return (
                         <path
@@ -250,7 +223,7 @@ export function StackChart({
             })}
           </g>
 
-          <XLabels draw={draw} groups={groups} band={band} left={m.left} y={height - 8} axisY={base} width={width - m.right} />
+          <XLabels groups={groups} band={band} left={m.left} y={height - 8} axisY={base} width={width - m.right} />
 
           {/* the scrub's mark: a tick under the baseline at the bucket it reads */}
           <g ref={cursor} className="chart-cursor" display="none">
@@ -294,7 +267,7 @@ export function StackChart({
       <span id={hintId} className="sr-only">
         Use the left and right arrow keys to inspect each bucket.
       </span>
-      {accessibleData}
+      <div className="sr-only">{accessibleData}</div>
     </div>
   );
 }

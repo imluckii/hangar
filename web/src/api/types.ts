@@ -30,6 +30,8 @@ export interface UsageReply {
   bucket: string;
   group_by: string;
   rows: AggRow[];
+  /** Added when the local-day worker approximates missing sample counts. */
+  ttftEstimated?: boolean;
   /** The store's row cap cut the result short: totals are partial. */
   truncated: boolean;
   /** Oldest retained request, unix ms; 0 = empty store. */
@@ -213,7 +215,10 @@ export interface Environment {
 
 export interface ModelInfo {
   id: string;
-  display_name: string;
+  display_name?: string;
+  kind?: "chat" | "embedding" | "decision" | "other";
+  pickable?: boolean;
+  relay?: "in_block" | "missing_from_block" | "no_block" | "not_synced" | "not_applicable";
   provider: string;
   /** The provider's display name, as the directory reports it. */
   provider_label?: string;
@@ -232,13 +237,33 @@ export interface ModelInfo {
 export interface ModelsReply {
   models: ModelInfo[];
   unknown_hidden: string[];
+  unverified_hidden?: string[];
+  providers?: {
+    provider: string;
+    state: "ok" | "stale" | "error" | "none";
+    model_count: number;
+    age_s?: number | null;
+    error?: string;
+  }[];
+  relay_strays?: Record<string, string[]>;
+  pickers?: {
+    managed_blocks: string[] | null;
+    passthrough: string[] | null;
+    passthrough_implicit: string[] | null;
+    unmanaged_hidden: Record<string, number>;
+  };
+  sync?: {
+    t3: { prefs_written_at: string | null; cache_checked_at: string | null };
+    blocks: Record<string, { status: string; cause?: string }>;
+  };
+  config_rev?: string;
 }
 
 /**
  * PUT /api/admin/models/visibility accepts either a full replace
  * (`{hidden:[...]}`) or a merge delta (`{hide:[],show:[]}`).
  */
-export type VisibilityUpdate = { hidden: string[] } | { hide: string[]; show: string[] };
+export type VisibilityUpdate = { hide: string[]; show: string[] };
 
 export interface Routing {
   /** The config revision this document was read at (config.Revision). Every
@@ -288,15 +313,6 @@ export interface Settings {
 export interface SettingsSaveReply extends Settings {
   restart_required: boolean;
   restart_reasons?: string[];
-}
-
-/** POST /api/admin/settings/auth — the GET shape plus the new secret, which
- *  appears only on a mint/rotate reply. */
-export interface AuthUpdateReply {
-  bind: Bind;
-  auth: { auth_mode: string; has_secret: boolean; gateway_secret?: string };
-  first_run: boolean;
-  config_yaml?: string;
 }
 
 export interface AuthStatus {
@@ -419,12 +435,6 @@ export interface RequestEvent {
   seq?: number;
 }
 
-/** One frame off the live feed: the server sequence and the decoded event. */
-export interface StreamEvent {
-  seq: number | null;
-  event: RequestEvent;
-}
-
 /** `event: gap` payload — rows were lost, the backlog must be re-fetched.
  *  `server_restarted`: the browser's Last-Event-ID is ahead of this
  *  process, which replayed what its ring holds and moved the cursor on. */
@@ -435,480 +445,13 @@ export interface StreamGap {
   last_id: number;
 }
 
-export interface QuotaHistory {
-  window?: string;
-  accounts: {
-    account_id: string;
-    ts: string;
-    primary_used: number;
-    primary_resets_s: number;
-    secondary_used: number;
-    secondary_resets_s: number;
-  }[];
-  pooled?: { remaining_pct: number; total_pct?: number; accounts: number; drain_per_hour: number };
-  pooled_weekly?: { remaining_pct: number; total_pct?: number; accounts: number; drain_per_hour: number };
-  series: { ts: string; remaining_pct: number; total_pct: number; drain_per_hour?: number }[];
-  /** First series point actually present (window start when the store is empty). */
-  series_from?: string;
-  /** The store's row cap stopped the scan early. */
-  truncated?: boolean;
-}
-
-/* ---------- insights read model: GET /api/admin/insights?window=24h|7d|30d|all ---------- */
-
-/** One model's performance story in the window. Latency and TTFT
- *  percentiles come from successful requests only; the context fields stay
- *  absent when the catalog has no size for the model. */
-export interface ModelInsight {
-  provider: string;
-  model: string;
-  requests: number;
-  errors: number;
-  input_tokens: number;
-  output_tokens: number;
-  latency_p50_ms: number;
-  latency_p95_ms: number;
-  ttft_p50_ms: number;
-  ttft_p95_ms: number;
-  output_tokens_per_sec: number;
-  context_window?: number;
-  context_fill_pct?: number;
-  context_fill_max_pct?: number;
-}
-
-export interface SessionInsight {
-  session: string;
-  key_name?: string;
-  environment?: string;
-  requests: number;
-  input_tokens: number;
-  output_tokens: number;
-  first_ts: string;
-  last_ts: string;
-  span_seconds: number;
-}
-
-export interface EnvironmentInsight {
-  key_name?: string;
-  environment?: string;
-  sessions: number;
-  requests: number;
-  input_tokens: number;
-  output_tokens: number;
-  first_ts: string;
-  last_ts: string;
-  span_seconds: number;
-}
-
-export interface ClientVersionInsight {
-  version?: string;
-  requests: number;
-  input_tokens: number;
-  output_tokens: number;
-  first_seen: string;
-  last_seen: string;
-}
-
-export interface ClientInsight {
-  client: string;
-  requests: number;
-  versions: ClientVersionInsight[];
-}
-
-/** One model's streaming quality in the window. Only streamed requests
- *  with a measurable gap count (`streams`): a single-token reply has no gap
- *  and no throughput. A stall is a gap over two seconds. */
-export interface StreamInsight {
-  provider: string;
-  model: string;
-  streams: number;
-  /** Streams that stalled at least once. */
-  stall_requests: number;
-  stalls: number;
-  gap_p50_ms: number;
-  gap_p95_ms: number;
-  tps_p50: number;
-}
-
-/** One tool name under a model: real call total, and how many requests used it. */
-export interface ToolCount {
-  name: string;
-  calls: number;
-  requests: number;
-}
-
-/** One model's tool calls in the window. `tools` holds at most 20 names;
- *  `calls` still covers every call. */
-export interface ToolInsight {
-  provider: string;
-  model: string;
-  /** Requests that called at least one tool. */
-  requests: number;
-  calls: number;
-  tools: ToolCount[];
-}
-
-/** A quota window as the pollers last saw it: observed percent used, the
- *  reset instant and length the provider reported, when the current cycle
- *  was first seen, and how many samples back it. No absolute allowance is
- *  inferred — an upstream that publishes only a percentage reports exactly
- *  that. */
-export interface PlanLimitWindow {
-  account_id: string;
-  provider: string;
-  window_key: string;
-  window_label: string;
-  window_seconds?: number;
-  percent_used: number;
-  resets_at?: string;
-  since_ts: string;
-  observations: number;
-}
-
-/** One completed reset-to-reset span of a window, with the traffic that
- *  landed inside it and the highest percent used seen. */
-export interface PlanLimitCycle {
-  account_id: string;
-  provider: string;
-  window_key: string;
-  start_ts: string;
-  end_ts: string;
-  peak_percent: number;
-  requests: number;
-  input_tokens: number;
-  output_tokens: number;
-}
-
-/** One add / remove / length / label change the pollers observed. The
- *  engine writes the kinds `window_added`, `window_removed`,
- *  `window_length_changed` and `label_changed`; `lib/insights.ts` also
- *  accepts the bare spellings. */
-export interface PlanLimitEvent {
-  ts: string;
-  account_id: string;
-  provider: string;
-  window_key: string;
-  kind: string;
-  old_value?: string;
-  new_value?: string;
-}
-
-/** Always the quota retention horizon (30 days), whatever the window. */
-export interface PlanLimits {
-  windows: PlanLimitWindow[];
-  /** Newest cycle first. */
-  cycles: PlanLimitCycle[];
-  /** Newest first; the engine keeps the latest 50. */
-  events: PlanLimitEvent[];
-}
-
-export interface InsightsReply {
-  window: string;
-  /** RFC3339; empty on `window=all`. */
-  from: string;
-  to: string;
-  /** unix ms of the oldest retained request, 0 = empty store */
-  data_start: number;
-  models: ModelInsight[];
-  sessions: SessionInsight[];
-  session_count: number;
-  sessions_truncated?: boolean;
-  environments: EnvironmentInsight[];
-  clients: ClientInsight[];
-  streams: StreamInsight[];
-  tools: ToolInsight[];
-  plan_limits: PlanLimits;
-}
-
-/* ---------- insights sections: the split reads ---------- */
-//
-// GET /api/admin/insights/overview, /streams and /tools each answer one
-// windowed section; GET /api/admin/insights/plan-limits is always the last
-// 30 days and takes no parameters; GET /api/admin/forecast stays the 48-hour
-// projection. Each read fails on its own, so one section's 504 never takes
-// another's data with it. Arrays are always arrays; a nullable field is
-// present as null when it was not measured.
-
-/** Common header of every windowed section. */
-export interface WindowMeta {
-  window: "24h" | "7d" | "30d" | "custom";
-  /** UTC RFC3339, from inclusive and to exclusive. */
-  from: string;
-  to: string;
-  /** When the engine computed the reply. */
-  as_of: string;
-  /** Earliest retained HTTP inference event, unix ms; 0 when none. */
-  data_start: number;
-  /** Compute time of the original (uncached) read, integer ms. */
-  server_ms: number;
-}
-
-/** Request counts and token totals over the window. `requests` is all HTTP
- *  inference outcomes, local rejections included. WebSocket connections are
- *  Live's, not Insights'. */
-export interface Counts {
-  requests: number;
-  ok_requests: number;
-  errors: number;
-  cancelled_requests: number;
-  rejected_requests: number;
-  interrupted_requests: number;
-  /** A subset of `errors`: a stream that ended before its terminal marker. */
-  incomplete_requests: number;
-  usage_reported_requests: number;
-  usage_unknown_requests: number;
-  input_tokens: number;
-  output_tokens: number;
-  /** A subset of input_tokens. */
-  cached_tokens: number;
-  cancelled_input_tokens: number;
-  cancelled_output_tokens: number;
-  cancelled_cached_tokens: number;
-  /** cached_tokens / reported input_tokens; null on a zero denominator. */
-  cache_read_pct: number | null;
-  /** errors / (ok + errors); null on a zero denominator. */
-  error_rate_pct: number | null;
-  /** Sums to `errors`; unrecognized kinds count as unknown. */
-  errors_by_kind: {
-    quota: number;
-    auth: number;
-    client: number;
-    transient: number;
-    stream: number;
-    incomplete: number;
-    unknown: number;
-  };
-  /** Sums to `rejected_requests`. */
-  rejections_by_code: {
-    invalid_key: number;
-    key_rate_limited: number;
-    model_hidden: number;
-    model_out_of_scope: number;
-    invalid_request: number;
-  };
-}
-
-/** End-to-end latency and time to first token over successful HTTP
- *  inference. A percentile is approximate (bucketed, 1 ms wide under a
- *  second); null when nothing qualified. Zero is a measured value. */
-export interface Speed {
-  latency_samples: number;
-  latency_p50_ms: number | null;
-  latency_p95_ms: number | null;
-  ttft_samples: number;
-  ttft_p50_ms: number | null;
-  ttft_p95_ms: number | null;
-}
-
-/** A window's totals: every count and both timing measures. */
-export interface OverviewTotals extends Counts, Speed {}
-
-/** One model's requests, tokens, error classes and timing in the window.
- *  An empty provider and model is traffic nobody can attribute. */
-export interface OverviewModelRow extends Counts, Speed {
-  /** Raw provider id as the traffic was recorded. */
-  provider: string;
-  model: string;
-}
-
-export interface OverviewReply extends WindowMeta {
-  totals: OverviewTotals;
-  /** Sorted by requests descending, at most 200 rows. Totals cover all rows. */
-  models: OverviewModelRow[];
-  models_truncated: boolean;
-}
-
-export interface StreamRow {
-  /** Raw provider id as the traffic was recorded. */
-  provider: string;
-  model: string;
-  /** HTTP streams in ok or error outcomes. */
-  streams: number;
-  /** Streams that could be measured for gaps (a gap over 0 ms, or two
-   *  emissions with a measured 0 ms gap). */
-  measured_streams: number;
-  /** Streams with at least one pause over two seconds. */
-  stall_requests: number;
-  /** Every pause over two seconds, counted. */
-  stalls: number;
-  /** 100 * stall_requests / measured_streams; null on a zero denominator. */
-  stall_rate_pct: number | null;
-  /** An approximate percentile of each measured stream's largest pause:
-   *  "the longest pause in 95% of measured replies". Null when unmeasured. */
-  gap_max_p95_ms: number | null;
-  throughput_samples: number;
-  /** 1000 * sum(output tokens) / sum(generation ms) over successful streams
-   *  with positive output and at least 250 ms of generation; null under 20
-   *  samples. Never rank a null. */
-  output_tokens_per_sec: number | null;
-}
-
-export interface StreamsReply extends WindowMeta {
-  /** Sorted by stream count descending, at most 200 rows. */
-  streams: StreamRow[];
-  models_truncated: boolean;
-}
-
-/** One tool name: how many times it ran, and how many requests called it. */
-export interface ToolRow {
-  name: string;
-  calls: number;
-  requests: number;
-}
-
-/** One model's tool calls. `calls` covers every call; `tools` holds at most
- *  20 names (calls descending, then name). */
-export interface ToolModel {
-  provider: string;
-  model: string;
-  /** Requests that called a tool at least once. */
-  requests: number;
-  calls: number;
-  tools: ToolRow[];
-  /** A 21st distinct name exists. */
-  tool_names_truncated: boolean;
-}
-
-export interface ToolsReply extends WindowMeta {
-  /** Exact totals over every row, named tools or not. */
-  totals: { requests: number; calls: number };
-  /** Across all models before any per-model cut: at most 20 names. */
-  top_tools: ToolRow[];
-  tool_names_truncated: boolean;
-  /** Sorted by calls descending, at most 200 rows. */
-  tools: ToolModel[];
-  models_truncated: boolean;
-}
-
-/** fixed: a window with a known length and reset. rolling: a moving window
- *  (the `rolling` key). unknown: neither. Only fixed windows get cycles and
- *  a projection. */
-export type WindowKind = "fixed" | "rolling" | "unknown";
-
-/** A quota window's identity: the three fields every plan row is joined on. */
-export type Identity = {
-  account_id: string;
-  provider: string;
-  window_key: string;
-};
-
-/** One quota window as the pollers last saw it. Percent is observed; no
- *  absolute allowance is inferred. Stale: the last observation is over ten
- *  minutes old. */
-export interface QuotaWindow {
-  account_id: string;
-  provider: string;
-  window_key: string;
-  window_label: string;
-  kind: WindowKind;
-  /** Seconds; 0 when unknown. */
-  window_seconds: number;
-  /** 0-100. */
-  percent_used: number;
-  /** Null for rolling or unknown windows, or when no reset was reported. */
-  resets_at: string | null;
-  /** When the current cycle was first observed. */
-  since_ts: string;
-  last_seen_ts: string;
-  observations: number;
-  freshness: "current" | "stale";
-}
-
-/** One completed reset-to-reset span of a fixed window. `requests` and the
- *  token totals include the cancelled subtotals. */
-export interface QuotaCycle {
-  account_id: string;
-  provider: string;
-  window_key: string;
-  /** Observed boundary instants, not inferred ones. */
-  start_ts: string;
-  end_ts: string;
-  /** Observed; no inferred cap. */
-  peak_percent: number;
-  requests: number;
-  input_tokens: number;
-  output_tokens: number;
-  cancelled_requests: number;
-  cancelled_input_tokens: number;
-  cancelled_output_tokens: number;
-}
-
-/** A change the pollers observed in a window's definition. Length changes
- *  carry decimal-second strings; the missing side of an add or remove is null. */
-export interface PlanEvent {
-  account_id: string;
-  provider: string;
-  window_key: string;
-  ts: string;
-  kind: "window_added" | "window_removed" | "window_length_changed" | "label_changed";
-  old_value: string | null;
-  new_value: string | null;
-}
-
-/** GET /api/admin/insights/plan-limits: the fixed last 30 days. */
-export interface PlanLimitsReply {
-  from: string;
-  to: string;
-  as_of: string;
-  server_ms: number;
-  windows: QuotaWindow[];
-  /** At most 200, newest first. */
-  cycles: QuotaCycle[];
-  /** At most 50, newest first. */
-  events: PlanEvent[];
-  cycles_truncated: boolean;
-}
-
-/* ---------- quota forecast: GET /api/admin/forecast[?account=<id>] ---------- */
-
-export type ProjectionStatus =
-  | "projected"
-  | "full"
-  | "resets_before_full"
-  | "insufficient"
-  | "stale"
-  | "rolling"
-  | "unknown";
-
-/** One account's projection for one quota window, fitted over the last 48
- *  hours and restarted at the most recent reset. Optional fields are omitted
- *  when they do not apply: a rolling or unknown window has no reset instant,
- *  no hours_to_full and no projected_full_at. */
-export interface ForecastRow {
-  account_id: string;
-  provider: string;
-  window_key: string;
-  window_label: string;
-  kind: WindowKind;
-  window_seconds?: number;
-  percent_used: number;
-  resets_at?: string;
-  since_ts: string;
-  /** Newest observation behind the projection: a stale snapshot shows. */
-  last_seen_ts: string;
-  /** Samples backing the fit. */
-  samples: number;
-  confidence: "high" | "low";
-  /** Rise in percent-used per hour over the current cycle. */
-  slope_per_hour: number;
-  /** Absent when flat, or when the window resets first. */
-  hours_to_full?: number;
-  projected_full_at?: string;
-  /** Only in its matching status (`resets_before_full`). */
-  resets_before_full?: boolean;
-  projection_status: ProjectionStatus;
-}
-
-/** The name the legacy Insights read model knows ForecastRow by. */
-export type ForecastWindow = ForecastRow;
-
-export interface ForecastReply {
-  from: string;
-  to: string;
-  forecast: ForecastRow[];
-}
+// The Insights section API owns the current quota and projection shapes.
+export type { ForecastRow as ForecastWindow } from "../lib/insightsClient";
 
 export interface Summary {
+  uptime_seconds?: number;
+  today?: { requests: number; errors: number; tokens_in: number; tokens_out: number; cached?: number };
+  window_5m?: { requests: number; errors: number; error_rate: number } | null;
   requests_per_minute: number;
   active_sessions: number;
   keys: { enabled: number; total: number };

@@ -3,12 +3,22 @@
    -------------------------------------------------------------------------- */
 
 @layer components {
+  .view--settings .duo[hidden] { display: none; }
+  .view--settings .row-btn { min-height: 60px; padding-block: 12px; }
+  .view--settings .row-main { display: grid; gap: 2px; }
+  .view--settings .banner:has(details) { align-items: flex-start; padding-block: 6px; }
+  .view--settings .banner:has(details) > svg { margin-top: 14px; }
+  .view--settings .banner summary { min-height: 44px; padding-block: 12px; cursor: pointer; }
+  .view--settings .banner details { color: var(--color-warn); }
+  .view--settings .banner details code { color: var(--color-ink); }
+  .view--settings .banner details p { margin-bottom: 12px; }
+
   /* One block per setting: its name and its control on one row (the control
      at the right edge), what it does under the name. */
   .setting {
     position: relative;
     min-width: 0;
-    padding: 12px var(--pad, 16px) 12px 18px;
+    padding: 16px var(--pad, 16px);
   }
   .setting:not(:first-child)::before {
     content: "";
@@ -61,9 +71,9 @@
     text-align: left;
   }
   .setting-desc {
-    font-size: 12px;
-    line-height: 16px;
-    color: var(--color-ink-3);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--color-ink-2);
     overflow-wrap: anywhere;
   }
   @media (max-width: 639px) {
@@ -164,6 +174,7 @@
 
   /* the config file */
   .config-field {
+    border-radius: var(--radius-ctrl);
     display: block;
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
@@ -175,4 +186,15 @@
     padding: 16px;
     tab-size: 2;
   }
+}
+
+@layer components {
+  .model-details { border-top: 1px solid var(--color-line); }
+  .model-details > summary {
+    cursor: pointer;
+    padding: 14px var(--pad);
+    font-size: var(--text-ui);
+    color: var(--color-ink-2);
+  }
+  .model-details > summary:hover { color: var(--color-ink); }
 }

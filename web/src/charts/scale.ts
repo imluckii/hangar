@@ -18,13 +18,17 @@ function isCleanStep(v: number): boolean {
   return CLEAN_STEPS.some((m) => Math.abs(v / base - m) < 1e-9);
 }
 
-/** The smallest chart top that clears v AND divides by `lines` into tick
- *  steps that read clean. A nice top like 2B over three gridlines ticks at
- *  1.33B and 667M — numbers nobody should have to read off an axis — so a
- *  2B scale becomes 3B and the ticks land on whole units. The default
- *  `lines` mirrors the charts' GRID_LINES (theme). */
+/** For four gridlines, choose a readable tick interval directly. Requiring
+ * the top to also be a round step can waste half the plotting area. */
 export function axisTop(v: number, lines = 3): number {
   if (!Number.isFinite(v) || v <= 0) return 1;
+  if (lines === 4) {
+    const base = 10 ** Math.floor(Math.log10(v / lines));
+    for (const step of CLEAN_STEPS) {
+      const top = step * base * lines;
+      if (top >= v) return top;
+    }
+  }
   const exp = Math.floor(Math.log10(v));
   for (let e = exp; e <= exp + 1; e++) {
     const base = Math.pow(10, e);
@@ -62,7 +66,7 @@ export function clampHover(idx: number | null, count: number): number | null {
 }
 
 /** Label spacing that keeps a label's width plus padding between ticks.
- *  Geist Mono at 11px is ~6.6px per character; the caller passes the widest
+ *  Funnel Sans at 12px averages about 7px per character; the caller passes the widest
  *  label on the axis so a 5-character day stamp and a 3-character hour both
  *  get a density that fits. */
 export function tickEvery(band: number, labelWidth = 40): number {

@@ -50,9 +50,8 @@
   .ins-summary {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    margin-bottom: 24px;
-    padding: 16px;
+    gap: 14px;
+    margin: 24px 0 32px;
   }
   .ins-finding {
     position: relative;
@@ -87,7 +86,7 @@
 
   /* ---------- sections ---------- */
   .ins-sec + .ins-sec {
-    margin-top: 32px;
+    margin-top: 40px;
   }
   .ins-sec-head {
     display: flex;
@@ -98,8 +97,8 @@
     margin-bottom: 8px;
   }
   .ins-sec-title {
-    font-size: 15px;
-    line-height: 20px;
+    font-size: var(--text-display);
+    line-height: 24px;
     font-weight: 500;
     color: var(--color-ink);
     min-width: 0;
@@ -260,8 +259,8 @@
     display: grid;
     grid-template-columns: 100px minmax(0, 1fr);
     column-gap: 8px;
-    row-gap: 0;
-    padding: 12px var(--pad);
+    row-gap: 4px;
+    padding: 16px var(--pad);
   }
   .ins-sr-model {
     grid-column: 1 / -1;
@@ -736,7 +735,7 @@
     .ins-sr {
       align-items: center;
       column-gap: 12px;
-      padding: 8px var(--pad);
+      padding: 14px var(--pad);
     }
     .ins-sr-model {
       grid-column: auto;
@@ -763,6 +762,7 @@
       align-items: center;
       padding: 8px var(--pad);
     }
+    .ins-tl-cols > :nth-last-child(-n+2),
     .ins-tl-calls {
       text-align: right;
     }
@@ -783,7 +783,7 @@
       column-gap: 12px;
       row-gap: 0;
       align-items: center;
-      padding: 12px var(--pad) 12px 18px;
+      padding: 16px var(--pad);
     }
     /* "Used" names the meter and its percent together */
     .ins-qw-cols > :nth-child(3) {
@@ -798,8 +798,10 @@
     }
     /* a reset with its day and time holds one line; "Window timing
        unavailable" is the wider phrase and wraps rather than overruns */
+    .ins-qw-cols > :nth-child(5) { padding-left: 8px; }
     .ins-qw-reset {
       grid-area: reset;
+      text-align: left;
       min-width: 0;
     }
 

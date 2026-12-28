@@ -222,6 +222,20 @@ export function useFlipPosition<T extends HTMLElement>() {
 }
 
 
+/** Ignore a queued scroll event from bringing the trigger into view. */
+export function dismissOnViewportChange(close: () => void): () => void {
+  const { scrollX, scrollY } = window;
+  const scroll = () => {
+    if (window.scrollX !== scrollX || window.scrollY !== scrollY) close();
+  };
+  window.addEventListener("resize", close);
+  window.addEventListener("scroll", scroll, { passive: true });
+  return () => {
+    window.removeEventListener("resize", close);
+    window.removeEventListener("scroll", scroll);
+  };
+}
+
 /** Portalled controls use the same entrance and settle as the dashboard. */
 export function openPopover(card: HTMLElement, items: string): void {
   if (reducedMotion() || !canAnimate(card)) return;

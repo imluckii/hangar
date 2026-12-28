@@ -1,16 +1,14 @@
-import { lazy, Suspense, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api, broadcastAuth, subscribeAuthSignal } from "./api/client";
 import type { AuthStatus } from "./api/types";
-import { afterPaint } from "./lib/frame";
 import { ToastHost } from "./components/Toast";
 import { UpdateStrip } from "./components/UpdateStrip";
-import { Brand, BrandMark, Glyph, KebabMenu, Switch, type IconName } from "./components/ui";
+import { Brand, BrandMark, Glyph, MenuButton, type IconName } from "./components/ui";
 import { RangePicker } from "./components/RangePicker";
 import { InsightsSkeleton, LiveSkeleton, SettingsSkeleton, UsageSkeleton } from "./components/Boot";
 import { useNarrow } from "./useNarrow";
 import { fmtInt } from "./lib/format";
-import { dissolveRemovedSkeletons, type SkeletonDissolve } from "./dissolve";
-import { EASE_OUT, FAST_MS, guardCssAnimations, reducedMotion, scrollAtLastPaint, useFlowPresence, useSelectionThumb } from "./lib/motion";
+import { guardCssAnimations, useFlowPresence } from "./lib/motion";
 import { DEFAULT_RANGE, INSIGHTS_DEFAULT_RANGE, INSIGHTS_RANGES, RANGES, rangeKey, type Range, type RangePresentation } from "./lib/ranges";
 guardCssAnimations();
 
@@ -38,16 +36,6 @@ const NAV: [Shell, string, IconName][] = [
   ["ops", "Settings", "sliders"],
   ["tower", "Live", "pulse"],
 ];
-
-/** The rail shows from here up; under it the destinations sit in the dock
- *  and the bar carries the wordmark. One breakpoint, written once. */
-const RAIL_AT = "(min-width: 768px)";
-const railShown = () => window.matchMedia(RAIL_AT).matches;
-const subscribeRail = (onChange: () => void) => {
-  const mq = window.matchMedia(RAIL_AT);
-  mq.addEventListener("change", onChange);
-  return () => mq.removeEventListener("change", onChange);
-};
 
 /** What the top bar's lamp shows of the live feed (TowerView owns the
  *  stream and reports; the lamp only reads). */
@@ -93,12 +81,6 @@ function gateFor(s: AuthStatus): Gate {
  *  errors) are one probe. */
 const AUTH_RECHECK_MS = 250;
 
-function retireEntrance(e: AnimationEvent) {
-  if (e.animationName !== "layer-in" && e.animationName !== "list-in") return;
-  const el = e.target;
-  if (el instanceof Element) (el as HTMLElement | SVGElement).style.animation = "none";
-}
-
 /** Our marks on history entries: a sheet's entry is the one Back steps over
  *  to close it. */
 type Entry = { hangar?: "sheet" };
@@ -124,16 +106,12 @@ export default function App() {
   const onInsights = shell === "insights";
   const selection = onInsights ? insightsSelection : range;
   const activeRange = shell === "usage" ? usageRange : insightsRange;
-  const requested = rangeKey(range);
   const shownRequested = rangeKey(selection);
   // Insights is pending until its own selection settles, the first time
   // too; Usage waits, as ever, for a change from its default
   const rangePending = onInsights
     ? activeRange?.requested !== shownRequested
     : shownRequested !== (activeRange?.requested ?? rangeKey(DEFAULT_RANGE));
-  // The Usage chart's cumulative drawing. Its switch sits beside the range
-  // (the strip's "..." card); the chart it shapes reads it from here.
-  const [cumulative, setCumulative] = useState(false);
   // the top bar's lamp: the live feed's state, reported by TowerView
   const [streamEnabled, setStreamEnabled] = useState(false);
   useEffect(() => {
@@ -143,106 +121,15 @@ export default function App() {
   }, [gate]);
   const [feed, setFeed] = useState<FeedLamp>({ conn: "connecting", paused: false, buffered: 0, stale: false });
 
-  // The list and chart entrances play only once for a mounted element.
-  useEffect(() => {
-    scrollAtLastPaint();
-    document.addEventListener("animationend", retireEntrance);
-    return () => document.removeEventListener("animationend", retireEntrance);
+  // Keep the visited views mounted, including unsaved edits. A new view
+  // starts at the top even when the previous view was deeply scrolled.
+  const switchShell = useCallback((next: Shell) => {
+    setShell(next);
+    setOpened((views) => views.has(next) ? views : new Set([...views, next]));
   }, []);
-
-  const hosts = useRef<Partial<Record<Shell, HTMLDivElement | null>>>({});
-  // Skeletons dissolve under the content that replaces them (dissolve.ts).
-  const dissolveRef = useRef<SkeletonDissolve | null>(null);
-  const holdSkeletons = useCallback((node: HTMLElement | null): (() => void) => {
-    dissolveRef.current = node ? dissolveRemovedSkeletons(node) : null;
-    return () => {
-      dissolveRef.current?.disconnect();
-      dissolveRef.current = null;
-    };
-  }, []);
-  const leaving = useRef<{ node: HTMLElement; animation: Animation } | null>(null);
-  const nextLeave = useRef<HTMLElement | null>(null);
-  const entered = useRef(new Set<Shell>());
-  // The first range change ends every view's entrance: from then on a data
-  // reply morphs the content that is already on screen.
-  const firstRange = useRef(true);
-  useEffect(() => {
-    if (firstRange.current) {
-      firstRange.current = false;
-      return;
-    }
-    for (const host of Object.values(hosts.current)) host?.removeAttribute("data-entrance");
-  }, [requested]);
-
-  const releaseLeaving = useCallback(() => {
-    const flight = leaving.current;
-    if (!flight) return;
-    leaving.current = null;
-    flight.animation.cancel();
-    const el = flight.node;
-    el.removeAttribute("aria-hidden");
-    el.inert = false;
-    delete el.dataset.entrance;
-    const s = el.style;
-    s.display = s.position = s.top = s.left = s.width = s.zIndex = s.pointerEvents = s.background = "";
-  }, []);
-
-  const switchShell = useCallback(
-    (next: Shell) => {
-      if (next === shell) return;
-      nextLeave.current = hosts.current[shell] ?? null;
-      setShell(next);
-    },
-    [shell],
-  );
-
-  useEffect(() => {
-    if (opened.has(shell)) return;
-    return afterPaint(() => startTransition(() => setOpened((views) => new Set([...views, shell]))));
-  }, [shell, opened]);
-
   useLayoutEffect(() => {
-    const out = nextLeave.current;
-    nextLeave.current = null;
-    const host = hosts.current[shell];
-    if (!host) return;
-    if (out) {
-      releaseLeaving();
-      const scroll = scrollAtLastPaint();
-      if (scroll) window.scrollTo({ top: 0, behavior: "instant" });
-      dissolveRef.current?.clear();
-      if (!reducedMotion() && typeof out.animate === "function") {
-        // Both views fill the same main column. The overlay uses that shared
-        // geometry and the scroll offset saved by the passive scroll listener.
-        Object.assign(out.style, {
-          display: "block", position: "absolute", top: `${-scroll}px`, left: "0", width: "100%",
-          zIndex: "30", pointerEvents: "none", background: "var(--color-canvas)",
-        });
-        out.setAttribute("aria-hidden", "true");
-        out.inert = true;
-        const fade = out.animate([
-          { clipPath: "inset(0)" },
-          { transform: "translateY(-4px)", clipPath: "inset(0 100% 0 0)" },
-        ], { duration: FAST_MS, easing: EASE_OUT, fill: "forwards" });
-        leaving.current = { node: out, animation: fade };
-        fade.onfinish = releaseLeaving;
-      } else {
-        delete out.dataset.entrance;
-      }
-    }
-    if (!entered.current.has(shell)) {
-      entered.current.add(shell);
-      host.dataset.entrance = shell === initial ? "boot" : "fast";
-      // The entrance belongs to the view's first showing. It retires at the
-      // first range change (below), or on a long timer, so a later data reply
-      // (a range change swaps a card's skeleton for its content) does not
-      // replay the cascade, the sparkline draw and the chart rise.
-      const kind = host.dataset.entrance;
-      window.setTimeout(() => {
-        if (host.dataset.entrance === kind) delete host.dataset.entrance;
-      }, kind === "boot" ? 5000 : 1500);
-    }
-  }, [shell, initial, releaseLeaving]);
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [shell]);
 
   // Listeners outlive renders; the gate must be readable without re-binding.
   const gateRef = useRef<Gate>("loading");
@@ -265,17 +152,19 @@ export default function App() {
       const p = api
         .authStatus()
         .then((s) => {
+          if (inflight.current !== p) return;
           applyGate(gateFor(s));
           setStale(false);
         })
         .catch(() => {
+          if (inflight.current !== p) return;
           // A blip (or a dev-server reload) keeps the last good gate and the
           // data already on screen; only a cold start reports offline.
           if (gateRef.current === "loading") applyGate("offline");
           else setStale(true);
         })
         .finally(() => {
-          inflight.current = null;
+          if (inflight.current === p) inflight.current = null;
         });
       inflight.current = p;
       return p;
@@ -283,25 +172,10 @@ export default function App() {
     [applyGate],
   );
 
-  // Back/Forward must drive the UI, not just the address bar, and take
-  // the same crossfade as a tap (the handler is bound once, so it reads
-  // the switch through a ref instead of closing over a stale shell).
-  const switchRef = useRef(switchShell);
   const shellRef = useRef(shell);
-  useLayoutEffect(() => {
-    switchRef.current = switchShell;
-    shellRef.current = shell;
-  });
+  useLayoutEffect(() => { shellRef.current = shell; }, [shell]);
 
-  // A tap on a tab is a navigation step: it PUSHES a history entry, so the
-  // phone's back gesture (the owner's main navigation) walks back through
-  // the views instead of leaving the panel. Every view
-  // change used to replace the entry, and Back had nothing to return to.
-  // Every switch starts at the top, Back and Forward included (the views stay
-  // mounted and would otherwise carry their old offset over); the outgoing
-  // view is scrolled there BEFORE its entry is left, so the offset the
-  // browser saves for that entry is the top too and its own restore, a frame
-  // later, lands on the same place.
+  // Browser Back walks the views in visit order.
   const navigate = useCallback(
     (next: Shell) => {
       if (next === shell) return;
@@ -350,7 +224,7 @@ export default function App() {
       if (!(h === "#/" && window.location.hash === "") && window.location.hash !== h) {
         window.history.replaceState(window.history.state, "", h);
       }
-      switchRef.current(next);
+      switchShell(next);
     };
     if (entryMark()?.hangar === "sheet") selfTraverse();
     else follow(); // the first URL only: an alias is normalised, the view is already this one
@@ -396,7 +270,7 @@ export default function App() {
       window.removeEventListener("hashchange", onHash);
       window.clearTimeout(selfBackTimer);
     };
-  }, []);
+  }, [switchShell]);
 
   useEffect(() => {
     check(true);
@@ -436,13 +310,6 @@ export default function App() {
   // the page under it follows (useFlowPresence in lib/motion.ts)
   const strip = useFlowPresence(stale);
 
-  // the shell's two widths, read live (both before any gate returns: a hook
-  // cannot sit below one)
-  const rail = useSyncExternalStore(subscribeRail, railShown, () => true);
-  // a phone keeps the chart's Cumulative switch inside the chart card, so
-  // the bar carries no "..." card there
-  const narrow = useNarrow();
-
   if (gate === "offline") {
     return <Splash note="Engine unreachable. Check the service" retry={retry} />;
   }
@@ -457,7 +324,7 @@ export default function App() {
   if (gate === "gateway") {
     return (
       <Splash
-        note="Not signed in through the gateway. Sign in at hangar.example.com"
+        note="Sign in through your gateway, then retry"
         retry={retry}
       />
     );
@@ -466,84 +333,42 @@ export default function App() {
   const authed = gate === "ok";
   const analytics = shell === "usage" || shell === "insights";
   const tools: ReactNode = analytics ? (
-    <>
-      <RangePicker
+    <RangePicker
         range={selection}
         presentation={activeRange}
         onChange={onInsights ? setInsightsSelection : setRange}
         presets={onInsights ? INSIGHTS_RANGES : RANGES}
-      />
-      {shell === "usage" && !narrow && (
-        <KebabMenu label="Chart options">
-          <div className="kebab-row">
-            <span>Cumulative</span>
-            <Switch checked={cumulative} onChange={setCumulative} label="Cumulative graph" />
-          </div>
-        </KebabMenu>
-      )}
-    </>
+    />
   ) : null;
 
   return (
     <ToastHost>
       <div className="app">
-        <Rail view={shell} navigate={navigate} feed={rail ? feed : undefined} />
-        <div className="main">
-          <TopBar view={shell} navigate={navigate} tools={tools} feed={rail ? undefined : feed} pending={analytics && rangePending} />
-          {strip.mounted && <StaleStrip setNode={strip.setNode} onRetry={retry} />}
-          {/* only once authed: the gate screens have no engine to ask */}
-          {authed && <UpdateStrip onRecovered={() => check(true)} />}
-          {/* all four views stay mounted — a tab switch back never refetches
-              or re-skeletons what is already on the client. Insights reads its
-              sections the first time it is shown, and aborts them whenever it
-              is hidden. The bar is this column's first child, not a wrapper
-              of its own: a sticky element sticks only inside its parent. */}
-          <main ref={holdSkeletons} className="relative flex-1 min-h-0">
-            <div ref={(el) => {
-                hosts.current.usage = el;
-              }} className={`view-host${shell === "usage" ? "" : " hidden"}`}>
-              {opened.has("usage") && (authed ? (
-                <Suspense fallback={<BootView view="usage" range={range} />}>
-                  <UsageView range={range} cumulative={cumulative} setCumulative={setCumulative} onRangeApplied={setUsageRange} />
-                </Suspense>
-              ) : <BootView view="usage" range={range} />)}
-              {!opened.has("usage") && shell === "usage" && <BootView view="usage" range={range} />}
-            </div>
-            <div ref={(el) => {
-                hosts.current.insights = el;
-              }} className={`view-host${shell === "insights" ? "" : " hidden"}`}>
-              {opened.has("insights") && (authed ? (
-                <Suspense fallback={<BootView view="insights" range={range} />}>
-                  <InsightsView
-                    active={shell === "insights"}
-                    range={insightsSelection}
-                    onRangeChange={setInsightsSelection}
-                    onRangeApplied={setInsightsRange}
-                  />
-                </Suspense>
-              ) : <BootView view="insights" range={range} />)}
-              {!opened.has("insights") && shell === "insights" && <BootView view="insights" range={range} />}
-            </div>
-            <div ref={(el) => {
-                hosts.current.ops = el;
-              }} className={`view-host${shell === "ops" ? "" : " hidden"}`}>
-              {opened.has("ops") && (authed ? (
-                <Suspense fallback={<BootView view="ops" range={range} />}><OpsView /></Suspense>
-              ) : <BootView view="ops" range={range} />)}
-              {!opened.has("ops") && shell === "ops" && <BootView view="ops" range={range} />}
-            </div>
-            <div ref={(el) => {
-                hosts.current.tower = el;
-              }} className={`view-host${shell === "tower" ? "" : " hidden"}`}>
-              {authed && (streamEnabled || opened.has("tower")) ? (
-                <Suspense fallback={shell === "tower" ? <BootView view="tower" range={range} /> : null}>
-                  <TowerView onLamp={setFeed} showLedger={opened.has("tower")} active={shell === "tower"} />
-                </Suspense>
-              ) : shell === "tower" && <BootView view="tower" range={range} />}
-            </div>
-          </main>
-        </div>
-        <Dock view={shell} navigate={navigate} />
+        <TopBar view={shell} navigate={navigate} tools={tools} feed={feed} pending={analytics && rangePending} />
+        {strip.mounted && <StaleStrip setNode={strip.setNode} onRetry={retry} />}
+        {authed && <UpdateStrip onRecovered={() => check(true)} />}
+        <main className="relative flex-1 min-h-0">
+          {NAV.map(([id]) => {
+            const active = shell === id;
+            const visited = opened.has(id);
+            if (!visited && !(id === "tower" && streamEnabled)) return null;
+            const loading = active ? <BootView view={id} /> : null;
+            return (
+              <div key={id} className={active ? "view-host" : "view-host hidden"}>
+                {authed ? (
+                  <Suspense fallback={loading}>
+                    {id === "usage" && <UsageView active={active} range={range} onRangeApplied={setUsageRange} />}
+                    {id === "insights" && (
+                      <InsightsView active={active} range={insightsSelection} onRangeChange={setInsightsSelection} onRangeApplied={setInsightsRange} />
+                    )}
+                    {id === "ops" && <OpsView active={active} />}
+                    {id === "tower" && <TowerView onLamp={setFeed} showLedger={visited} active={active} />}
+                  </Suspense>
+                ) : loading}
+              </div>
+            );
+          })}
+        </main>
       </div>
     </ToastHost>
   );
@@ -551,7 +376,7 @@ export default function App() {
 
 /** The page before its first read answers: the shape of what is coming
  *  (components/Boot.tsx), so the view that replaces it moves nothing. */
-function BootView({ view }: { view: Shell; range: Range }) {
+function BootView({ view }: { view: Shell }) {
   if (view === "tower") return <LiveSkeleton />;
   if (view === "usage") {
     return (
@@ -578,128 +403,58 @@ function StaleStrip({ setNode, onRetry }: { setNode: (node: HTMLElement | null) 
   );
 }
 
-/** The rail (a desk): the mark, the four destinations, the live feed's lamp
- *  at its foot. The selection is one surface that travels between the tiles,
- *  with a tick on the rail's own edge saying where you are. */
-function Rail({ view, navigate, feed }: { view: Shell; navigate: (v: Shell) => void; feed?: FeedLamp }) {
-  const { groupRef, thumb } = useSelectionThumb(view);
-  return (
-    <nav className="rail" aria-label="Views">
-      <button type="button" className="rail-brand" aria-label="Hangar" title="Hangar" onClick={() => navigate("usage")}>
-        <BrandMark size={24} />
-      </button>
-      <div ref={groupRef} className="rail-group">
-        <span ref={thumb} className="rail-thumb" aria-hidden />
-        {NAV.map(([id, label, icon]) => {
-          const on = view === id;
-          return (
-            <button key={id} type="button" className="rail-item" aria-pressed={on} aria-current={on ? "page" : undefined} onClick={() => navigate(id)}>
-              <Glyph name={icon} size={18} />
-              <span className="rail-label">{label}</span>
-            </button>
-          );
-        })}
-      </div>
-      {feed && (
-        <div className="rail-foot">
-          <LiveLamp feed={feed} rail />
-        </div>
-      )}
-    </nav>
-  );
-}
-
-/** The dock (a phone): the same four destinations under the thumb. */
-function Dock({ view, navigate }: { view: Shell; navigate: (v: Shell) => void }) {
-  const { groupRef, thumb } = useSelectionThumb(view);
-  return (
-    <nav className="dock" aria-label="Views">
-      <div ref={groupRef} className="dock-group">
-        <span ref={thumb} className="dock-thumb" aria-hidden />
-        {NAV.map(([id, label, icon]) => {
-          const on = view === id;
-          return (
-            <button key={id} type="button" className="dock-item" aria-pressed={on} aria-current={on ? "page" : undefined} onClick={() => navigate(id)}>
-              <Glyph name={icon} size={18} />
-              <span className="dock-label">{label}</span>
-            </button>
-          );
-        })}
-      </div>
-    </nav>
-  );
-}
-
-/** The bar: the view's name at the left (the wordmark on a phone, where the
- *  rail is not there to say it), and at the right whatever shapes the view
- *  on screen — the range on the two analytics views, each with its own
- *  presets and its own selection, and the chart's "..." on Usage. On a phone
- *  it carries the live lamp too, the rail's foot being out of reach. */
 function TopBar({ view, navigate, tools, feed, pending }: {
   view: Shell;
   navigate: (v: Shell) => void;
   tools: ReactNode;
-  feed?: FeedLamp;
+  feed: FeedLamp;
   pending: boolean;
 }) {
-  const title = NAV.find(([id]) => id === view)?.[1] ?? "";
+  const narrow = useNarrow();
   return (
     <header className="topbar">
       <div className="topbar-row">
-        <button type="button" className="topbar-brand" aria-label="Hangar" title="Hangar" onClick={() => navigate("usage")}>
-          <BrandMark size={24} />
-        </button>
-        <div className="view-title" aria-hidden="true">{title}</div>
-        {feed && <LiveLamp feed={feed} />}
-        {tools && <div className="topbar-tools">{tools}</div>}
+        {!narrow && (
+          <button type="button" className="home" onClick={() => navigate("usage")}>
+            <Brand size={32} />
+          </button>
+        )}
+        <nav className="views" aria-label="Views">
+          {narrow ? (
+            <MenuButton
+              ariaLabel={`Switch view, currently ${NAV.find(([id]) => id === view)?.[1]}`}
+              className="view-title"
+              lead={<BrandMark size={28} />}
+              items={NAV.map(([value, label, icon]) => ({ value, label, icon }))}
+              value={view}
+              onChange={(v) => navigate(v as Shell)}
+            />
+          ) : NAV.map(([id, label, icon]) => (
+            <button key={id} type="button" className={id === view ? "view-title" : undefined}
+              aria-current={id === view ? "page" : undefined} onClick={() => navigate(id)}>
+              <Glyph name={icon} />
+              {label}
+            </button>
+          ))}
+        </nav>
+        <LiveLamp feed={feed} />
+        {tools}
         {pending && <div className="range-progress" role="progressbar" aria-label="Updating time range"><span /></div>}
       </div>
     </header>
   );
 }
 
-/** The live feed's lamp: a dot in its state's color and a word. */
-function LiveLamp({ feed, rail = false }: { feed: FeedLamp; rail?: boolean }) {
-  // paused or stalled is worth a look (yellow); a closed stream is a fault
-  const tone =
-    feed.paused || feed.stale
-      ? "var(--color-warn)"
-      : feed.conn === "live"
-        ? "var(--color-ok)"
-        : feed.conn === "disconnected"
-          ? "var(--color-bad)"
-          : "var(--color-warn)";
-  const word =
-    feed.paused
-      ? feed.buffered > 0
-        ? `paused, ${fmtInt(feed.buffered)} held`
-        : "paused"
-      : feed.conn === "live"
-        ? "live"
-        : feed.conn === "disconnected"
-          ? "disconnected"
-          : "connecting";
-  // the rail is 64px wide: its lamp says the same state in a word that fits,
-  // and the whole of it in its tooltip
-  const short = feed.paused
-    ? feed.buffered > 0
-      ? `${fmtInt(feed.buffered)} held`
-      : "paused"
-    : feed.conn === "live"
-      ? "live"
-      : feed.conn === "disconnected"
-        ? "offline"
-        : "connecting";
+function LiveLamp({ feed }: { feed: FeedLamp }) {
+  const live = feed.conn === "live" && !feed.paused && !feed.stale;
+  const tone = live ? "ok" : feed.conn === "disconnected" ? "bad" : "warn";
+  const word = feed.paused
+    ? feed.buffered ? `paused, ${fmtInt(feed.buffered)} held` : "paused"
+    : live ? "connected" : feed.stale && feed.conn === "live" ? "stale" : feed.conn;
   return (
-    <span
-      key={word}
-      className={`live-lamp${rail ? " live-lamp--rail" : ""}`}
-      data-live={feed.conn === "live" && !feed.paused && !feed.stale ? "" : undefined}
-      role="status"
-      title={`Live view: ${word}`}
-    >
-      <i className="dot" style={{ background: tone }} />
-      {rail ? short : word}
+    <span className="live-lamp" role="status" aria-label={`Live feed: ${word}`} title={`Live feed: ${word}`}>
+      <i className="dot" style={{ background: `var(--color-${tone})` }} />
+      <span>{word}</span>
     </span>
   );
 }

@@ -24,6 +24,7 @@ import { ModelTitle, ProviderName } from "./ModelTitle";
  * measurement prints "No gap measured".
  */
 export function StreamSection({ ranking }: { ranking: StreamRanking }) {
+  const [samples, setSamples] = useState(false);
   const [toggled, setToggled] = useState<boolean | null>(null);
   const id = useId();
   // with nothing well-sampled the small rows are the section: shown open
@@ -43,7 +44,7 @@ export function StreamSection({ ranking }: { ranking: StreamRanking }) {
       <span className="ins-sr-label">{label}</span>
       <span className="ins-sr-fig">
         {fig}
-        {note && <span className="ins-sr-note">{note}</span>}
+        {samples && note && <span className="ins-sr-note">{note}</span>}
       </span>
     </div>
   );
@@ -77,7 +78,7 @@ export function StreamSection({ ranking }: { ranking: StreamRanking }) {
         <ModelTitle model={s.model} provider={s.provider} />
         <ProviderName id={s.provider} />
       </div>
-      {cell("Stalled replies", stallCounts(s), " replies stalled")}
+      {cell("Stalled replies", `${stallCounts(s)} replies stalled`)}
       {cell("Longest pause", fmtGapMs(s.gapP95Ms), ` · ${pauses(s)}`)}
       {cell(
         "Output speed",
@@ -105,6 +106,10 @@ export function StreamSection({ ranking }: { ranking: StreamRanking }) {
           No model has {MIN_MEASURED_STREAMS} measured replies in this range; none is ranked
         </p>
       )}
+      <button type="button" className="ins-toggle ins-toggle--foot" aria-pressed={samples} onClick={() => setSamples(!samples)}>
+        <Glyph name="bars" />
+        {samples ? "Hide sample counts" : "Show sample counts"}
+      </button>
       {ranking.few.length > 0 && (
         <>
           <button

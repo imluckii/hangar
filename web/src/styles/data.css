@@ -5,22 +5,12 @@
 
 @layer components {
   /* ---------- the figure band: five figures on one panel ---------- */
-  /* One panel, divided by hairlines — never five cards. Laid out by the
-      width the view actually has, so a cell is never narrower than its own
-      caption can say in two lines:
-        - 1164 and up: five cells in one row (232 each at the least), the
-          lead figure a step larger;
-        - 760 to 1163: the lead as a hero row on top (its bars fill the right
-          half), then the other four in one row;
-        - under 760: the hero row, then a 2x2.
-      Nothing is ever orphaned, and on a phone the band never pushes the main
-      chart below the first screen. */
   .kpi-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 1px;
     min-width: 0;
-    background: var(--color-line);
+    background: var(--color-line-2);
     border-radius: var(--radius-card);
     box-shadow: 0 0 0 1px rgb(255 255 255 / 0.035);
     overflow: clip;
@@ -28,26 +18,16 @@
   .kpi-grid > * {
     min-width: 0;
   }
-  /* a cell is a panel's surface with the lit top edge of one, and no
-     outline or corner of its own: the band is the panel. Keyed on the
-     cell's own class, so a cell carries its shape wherever it is drawn (a
-     loading cell's fading ghost is drawn outside the band). */
   .card.kpi {
     border-radius: 0;
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05);
+    box-shadow: none;
   }
-  .kpi-grid > .card:first-child {
-    border-top-left-radius: var(--radius-card);
-  }
-  .kpi-grid > .card:last-child {
-    border-top-right-radius: var(--radius-card);
-  }
-  @container view (width >= 760px) {
+  @container view (width >= 620px) {
     .kpi-grid {
       grid-template-columns: repeat(4, minmax(0, 1fr));
     }
   }
-  @container view (width >= 1164px) {
+  @container view (width >= 980px) {
     .kpi-grid {
       grid-template-columns: repeat(5, minmax(0, 1fr));
     }
@@ -56,28 +36,10 @@
   .kpi-grid > .sk.kpi--lead {
     grid-column: 1 / -1;
   }
-  @container view (width >= 1164px) {
+  @container view (width >= 980px) {
     .kpi-grid > .kpi--lead,
     .kpi-grid > .sk.kpi--lead {
       grid-column: auto;
-    }
-  }
-  /* a band with no lead cell (four figures that fill their row) */
-  .kpi-grid--even {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  @container view (width >= 760px) {
-    .kpi-grid--even {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
-  }
-  /* inside a narrow column four figures read as a 2x2 */
-  @container view (width >= 880px) {
-    .span-4 .kpi-grid,
-    .span-3 .kpi-grid,
-    .span-4 .kpi-grid--even,
-    .span-3 .kpi-grid--even {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
   .kpi {
@@ -89,16 +51,13 @@
     overflow: hidden;
   }
   .kpi-body {
-    /* the words' own room is a query container: how many caption lines a
-       cell keeps is read off it, not the viewport's width. Its floor is the
-       least room there is between the words and the bars under them. */
     container: kpi / inline-size;
     min-width: 0;
     padding-bottom: 8px;
   }
   .kpi-label {
-    font-size: 12px;
-    line-height: 16px;
+    font-size: var(--text-ui);
+    line-height: 20px;
     font-weight: 500;
     color: var(--color-ink-2);
     overflow-wrap: anywhere;
@@ -161,13 +120,12 @@
     }
   }
   .kpi-cap {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 12px;
-    margin: 4px 0 0;
-    font-size: 12px;
-    line-height: 16px;
-    color: var(--color-ink-3);
+    display: grid;
+    gap: 4px;
+    margin-top: 10px;
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--color-ink-2);
     font-variant-numeric: tabular-nums;
     min-width: 0;
   }
@@ -177,12 +135,6 @@
     /* a line that must wrap breaks evenly, so a figure never dangles alone
        under its label */
     text-wrap: balance;
-  }
-  /* the trailing "Today ..." lines may drop on a phone: they stay in the
-     cell's tooltip (KpiCaption marks the hidden ones) */
-  .kpi-cap > [data-caption-hidden] {
-    position: absolute;
-    visibility: hidden;
   }
   /* the bars sit inside the cell's own padding, on the same left edge as
      its label, and at its foot: in a row of cells every band of bars shares
@@ -201,18 +153,43 @@
     inset: 0;
     display: block;
   }
-  /* a cell with no bars keeps the padding all round */
-  .kpi--bare {
-    padding-bottom: var(--pad, 16px);
-    justify-content: center;
+  .usage-head {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
   }
-  /* a figure whose read failed: its label over a dash (and "Unavailable"
-     for a screen reader), the height of the cell it was going to be, so the
-     band does not jump between its loading and its failed state */
-  .kpi.kpi--failed {
-    padding-bottom: var(--pad, 16px);
-    min-height: 136px;
+  .usage-head .sec-title {
+    font-size: var(--text-code);
+    line-height: 32px;
   }
+  @media (max-width: 767px) {
+    .usage-head .sec-title { display: none; }
+  }
+  .trend-toggle {
+    margin-left: auto;
+    color: var(--color-ink-2);
+  }
+  .trend-toggle:is(:hover, [aria-pressed="true"]) {
+    color: var(--color-ink);
+    background: var(--color-raised);
+  }
+  .kpi.kpi--bare { padding: 20px; }
+  /* A summary only needs space for a label and a number. Reserve the
+     taller first row for the expanded trend charts on tablets. */
+  @container view (width >= 700px) {
+    .kpi-grid--summary { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .kpi-grid--summary > .kpi.kpi--lead {
+      grid-column: auto;
+      min-height: 0;
+    }
+    .kpi-grid--summary .kpi--lead .kpi-figure {
+      font-size: 28px;
+      line-height: 32px;
+    }
+    .kpi-grid--summary .kpi.kpi--bare { padding: 18px clamp(12px, 1.6cqw, 20px); }
+  }
+  .kpi--bare .kpi-body { padding: 0; }
+  .kpi.kpi--failed, .kpi.sk { min-height: 92px; }
   .kpi--failed .kpi-figure {
     color: var(--color-ink-3);
   }
@@ -243,7 +220,7 @@
     min-height: 56px;
     margin: 0;
   }
-  @container view (width >= 1164px) {
+  @container view (width >= 980px) {
     .kpi--lead {
       flex-direction: column;
       gap: 0;
@@ -265,10 +242,6 @@
   .chart-card {
     padding: var(--pad) var(--pad) 12px;
   }
-  /* the head of a chart panel: the title and its controls on one line, the
-     key under them. On a phone the first line holds the title and the
-     metric, the second is ONE row that scrolls (Group by, then the key), and
-     a third carries the range and the Cumulative switch. */
   .chart-head {
     display: flex;
     flex-direction: column;
@@ -290,18 +263,6 @@
     gap: 8px 12px;
     min-width: 0;
   }
-  .chart-head-row--scroll {
-    flex-wrap: nowrap;
-    gap: 12px;
-    /* the row scrolls out to the panel's edges, under its padding */
-    margin-inline: calc(-1 * var(--pad));
-    padding-inline: var(--pad);
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .chart-head-row--scroll::-webkit-scrollbar {
-    display: none;
-  }
   .chart-head-row--sub {
     margin-top: -2px;
   }
@@ -309,7 +270,7 @@
     margin-top: 0;
   }
   .card-title {
-    font-size: 13px;
+    font-size: var(--text-lead);
     line-height: 20px;
     font-weight: 500;
     color: var(--color-ink);
@@ -338,6 +299,9 @@
     font-size: 12px;
     line-height: 16px;
     color: var(--color-ink-3);
+  }
+  @container view (width < 340px) {
+    .groupby > span { display: none; }
   }
   .groupby > .menu-btn {
     min-width: 116px;
@@ -372,7 +336,7 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 4px 16px;
+    gap: 8px 20px;
     min-width: 0;
     font-size: 12px;
     line-height: 16px;
@@ -385,34 +349,10 @@
     gap: 8px;
     min-width: 0;
     max-width: 100%;
-    white-space: nowrap;
+    flex-wrap: wrap;
     /* the panel's own surface: a chip that FLIPs past its neighbour (a
        metric change re-orders the key) covers it instead of printing over it */
     background: var(--color-card);
-  }
-  /* on a phone the key is one run of chips that never wraps. In a head row
-     that scrolls itself it keeps its natural width; alone in a panel's head
-     (the Reliability chart's) it is the row that scrolls, out to the panel's
-     edges. */
-  .legend--scroll {
-    flex: 0 0 auto;
-    flex-wrap: nowrap;
-    gap: 16px;
-    margin-top: 0;
-    min-width: 0;
-  }
-  .legend--scroll > span {
-    flex: none;
-    max-width: none;
-  }
-  .chart-head > .legend--scroll {
-    overflow-x: auto;
-    scrollbar-width: none;
-    margin-inline: calc(-1 * var(--pad));
-    padding-inline: var(--pad);
-  }
-  .chart-head > .legend--scroll::-webkit-scrollbar {
-    display: none;
   }
   .legend-name {
     min-width: 0;
@@ -504,198 +444,102 @@
     }
   }
 
-  /* ---------- ranked rows: leaderboards and rankings ---------- */
-  /* A bar-list panel has no padding of its own: its rows run edge to edge,
-     so a hovered row lights the panel's whole width, and its title sits on
-     the same inner edge as the rows' text. */
+  .usage-breakdowns { min-width: 0; }
+  .usage-breakdowns .sec:first-child { margin-top: 0; }
+  .usage-breakdowns .rankings {
+    container: rankings / inline-size;
+    margin-top: 24px;
+  }
+  .rankings .section-picker button { padding-inline: 10px; }
+  @container rankings (width < 490px) {
+    .section-picker { width: 100%; gap: 0; }
+    .rankings .section-picker button { flex: 1 1 auto; padding-inline: 6px; font-size: var(--text-body); }
+  }
+  @container view (680px <= width < 880px) {
+    .usage-breakdowns {
+      display: grid;
+      grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+      gap: 20px;
+    }
+    .usage-breakdowns .rankings { margin-top: 0; }
+  }
+  @container view (width >= 880px) {
+    .speed-chart .chart-fill { height: 312px; }
+  }
+
+  /* Ranked lists and charts keep a common figure column. */
+  .list-cq { container-type: inline-size; }
   .barlist {
     display: flex;
     flex-direction: column;
-    --value-w: 64px; /* the figure's column: one width across a row of panels */
+    padding-block: 4px;
+    overflow: clip;
   }
-  .barlist > .list-head,
-  .barlist > .list-foot {
-    flex: none;
-  }
-  .barlist .list-head {
-    min-height: 0;
-    padding: 12px var(--pad) 8px;
-  }
-  .barlist .row {
+  .barlist .rank-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title value" "meta meta" "track track";
+    gap: 0 12px;
+    min-height: 36px;
     padding: 8px var(--pad);
+    font-size: var(--text-body);
+    font-variant-numeric: tabular-nums;
   }
-  /* ranked rows read as one list: no hairline between them, the hover says
-     which row is under the pointer */
-  .barlist .row::before {
-    content: none;
-  }
-  .barlist .list-foot {
-    padding: 12px var(--pad);
-  }
-  /* one row, two idioms: `.rk-wide` and `.rk-narrow`; the `.list-cq`
-     container picks by the panel's own width */
-  .rank-row {
-    display: block;
-    min-height: 32px;
-  }
-  .rank-row:last-child {
-    border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
-  }
-  /* a row that no longer takes traffic (a revoked key) steps back a role,
-     and stays readable: dimming by opacity would take it under 4.5:1 */
-  .rank-row--muted .rk-title,
-  .rank-row--muted .rk-value {
-    color: var(--color-ink-2);
-  }
-  .rank-row--muted .rk-track > i {
-    background: var(--color-ink-3);
-  }
+  .barlist .rank-row::before { content: none; }
   @media (hover: hover) {
-    .barlist .rank-row:hover {
-      background: var(--color-raised);
-    }
-    .barlist .rank-row:hover::before {
-      background: transparent;
-    }
+    .rank-row:hover { background: var(--color-raised); }
   }
-  /* wide (the `.list-cq` container decides): the name, its quiet detail, the
-     track, the figure. The track takes its full width first and gives it up
-     before the name is squeezed under its floor. */
-  .rk-wide {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    width: 100%;
-    min-width: 0;
-  }
-  .rk-title {
-    flex: 1 1 0;
-    min-width: 112px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 13px;
-    line-height: 20px;
-    color: var(--color-ink);
-    min-height: 20px;
-  }
-  /* the name itself (and whatever is written under it) */
-  .rk-text {
-    display: block;
-    flex: 1 1 0;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .rk-extra {
-    flex: none;
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    /* as wide as the panel can spare: a wide one keeps a long detail on one
-       line, a narrow one lets it fold under itself */
-    max-width: clamp(150px, 26cqw, 240px);
-    font-size: 12px;
-    line-height: 16px;
+  .rk-title { grid-area: title; display: flex; align-items: center; gap: 8px; }
+  .rk-text, .rk-meta { min-width: 0; overflow-wrap: anywhere; }
+  .rk-meta, .rk-sub {
     color: var(--color-ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .rk-meta,
-  .rk-pct {
-    font-size: 12px;
+    font-size: var(--text-caption);
     line-height: 16px;
-    color: var(--color-ink-3);
-    min-width: 0;
-    overflow-wrap: anywhere;
   }
-  .rk-value {
-    flex: 0 0 auto;
-    min-width: 64px;
-    /* a bar list fixes it (--value-w): one width across a row of panels;
-       any other list lets the figure take its own */
-    width: var(--value-w, auto);
-    /* "2291 tok/s" is one figure: never two lines */
-    white-space: nowrap;
-    font-size: 13px;
-    line-height: 20px;
-    font-weight: 500;
-    color: var(--color-ink);
-    font-variant-numeric: tabular-nums;
-    text-align: right;
-  }
-  /* the track: a 6px rail with a fill proportional to the value */
+  .rk-meta { grid-area: meta; }
+  .rk-sub { display: block; }
+  .rk-value { grid-area: value; font-weight: 500; text-align: right; white-space: nowrap; }
+  .rank-row--muted { color: var(--color-ink-2); }
   .rk-track {
-    flex: 0 1 150px;
     display: block;
     height: 6px;
     border-radius: 2px;
     background: var(--color-fill-2);
     overflow: hidden;
-    min-width: 48px;
   }
-  /* a sub-line under the name (a key's last use and scope) */
-  .rk-sub {
-    display: block;
-    font-size: 12px;
-    line-height: 16px;
-    color: var(--color-ink-3);
+  .rank-row .rk-track { grid-area: track; margin-top: 8px; }
+  .errors-list .rank-row {
+    grid-template-columns: minmax(0, 1fr) minmax(48px, 34%) minmax(36px, auto);
+    grid-template-areas: "title track value";
   }
-  .rk-line {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 0 8px;
-    width: 100%;
-    min-width: 0;
-  }
-  .rk-line .rk-title {
-    flex: 1 1 0;
-    min-width: 0;
-  }
-  /* narrow: the identity and the figure, then the detail, then the track */
-  .rk-narrow .rk-extra {
-    max-width: none;
-  }
-  .rk-narrow .rk-track {
-    flex: none;
-    display: block;
-    width: 100%;
-    margin-top: 8px;
-  }
-  .rk-narrow .rk-value {
-    width: auto;
-  }
-  .list-cq {
-    container-type: inline-size;
-  }
-  .rk-wide {
-    display: none;
-  }
-  .rk-narrow {
-    display: block;
-  }
-  @container (width >= 420px) {
-    .rk-wide {
-      display: flex;
+  .errors-list .rk-track { margin-top: 0; }
+  @container (width >= 350px) {
+    .rankings .rank-row {
+      grid-template-columns: minmax(0, 1fr) 24% 54px;
+      grid-template-areas: "title track value" "meta track value";
     }
-    .rk-narrow {
-      display: none;
+    .rankings .rk-track { margin-top: 0; }
+    .rankings .rk-meta { padding-left: 11px; }
+  }
+  @container (width >= 490px) {
+    .rankings .rank-row {
+      grid-template-columns: minmax(0, 1fr) auto 27% 64px;
+      grid-template-areas: "title meta track value";
     }
+    .rankings .rk-meta { padding-left: 0; }
   }
 
   /* ---------- quota: one panel per account, one line per window ---------- */
+  /* Keep the same columns across quota rows. Each meter needs room
+     between the account's window label and the reset time. */
   .quota-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 328px), 1fr));
     gap: 12px;
-    /* the panels of one row share one height: a row of accounts reads as a
-       row, not as a skyline of whatever each account reports */
-    align-items: stretch;
     min-width: 0;
   }
-  /* as many panels across as fit 270px each: four on a wide desk, three on
-     a small one, two on a tablet, one on a phone */
-  .quota-grid--fill {
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 272px), 1fr));
+  @container view (width >= 1008px) {
+    .quota-grid:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   .quota-card {
     padding: 12px 16px 12px 18px;
@@ -778,31 +622,6 @@
       grid-template-columns: 100px minmax(32px, 1fr) 40px 60px;
       column-gap: 8px;
     }
-  }
-
-  /* ---------- the fold: a list's tail behind a fade, expanded in place ---------- */
-  .expandable {
-    position: relative;
-    overflow: hidden;
-  }
-  .fold-fade {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: var(--fold-band, 41%);
-    background: linear-gradient(to top, var(--color-card) 8%, transparent);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity var(--motion-data) linear;
-  }
-  .expandable.clamped .fold-fade {
-    opacity: 1;
-  }
-  /* a fold that keeps whole rows has no fade: nothing under the button is
-     half seen */
-  .expandable--whole.clamped {
-    overflow: hidden;
   }
 
   /* a disclosure: a text row with a chevron */

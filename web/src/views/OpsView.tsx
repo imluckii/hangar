@@ -1,5 +1,5 @@
-import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { afterPaint } from "../lib/frame";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useOverlayInterval } from "../charts/overlay";
 import { ApiError, api } from "../api/client";
 import { checkLine } from "../lib/update";
 import { refreshUpdateStatus, useUpdateStatus } from "../lib/useUpdate";
@@ -10,8 +10,6 @@ import type {
   ApiKey,
   CustomProviderCreated,
   Environment,
-  ModelInfo,
-  ModelsReply,
   ProviderLogin,
   Routing,
   Settings,
@@ -28,8 +26,8 @@ import {
   subscribeProviders,
   type ProviderMeta,
 } from "../lib/palette";
-import { ConfirmSheet, Empty, Glyph, Mark, MenuButton, QuotaWindowRow, SearchField, Sheet, Skeleton, Switch, statusColor } from "../components/ui";
-import { useToast } from "../components/Toast";
+import { ConfirmSheet, Empty, Glyph, Mark, MenuButton, QuotaWindowRow, Sheet, Skeleton, Switch } from "../components/ui";
+import { useToast } from "../components/useToast";
 import { CustomProviderStep, CustomProviderSubmit, type CustomProviderSent } from "./CustomProviderSheet";
 
 /**
@@ -37,7 +35,17 @@ import { CustomProviderStep, CustomProviderSubmit, type CustomProviderSent } fro
  * one page. Every section owns its load state, so a single failing endpoint
  * says "broken" instead of pretending the fleet is empty.
  */
-const OpsView = memo(function OpsView() {
+const ModelsSection = lazy(() => import("./ModelsSection"));
+
+const sections = [
+  ["accounts", "Accounts"],
+  ["keys", "Keys & devices"],
+  ["models", "Models"],
+  ["system", "System"],
+] as const;
+
+const OpsView = memo(function OpsView({ active }: { active: boolean }) {
+  const [section, setSection] = useState<(typeof sections)[number][0]>("accounts");
   const [uptime, setUptime] = useState<number | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
@@ -67,54 +75,40 @@ const OpsView = memo(function OpsView() {
   // prints a provider's name re-renders when the engine's name arrives.
   const directory = useSyncExternalStore(subscribeProviders, providerDirectory, providerDirectory);
 
-  // The 30s refresh holds while a sheet is open: rows that change under a
-  // composited overlay (the backdrop, the veil of a sheet under another) can
-  // leave stale tiles on the owner's Android, and nothing behind a sheet
-  // needs the refresh that second. It runs once as soon as the last sheet
-  // has gone, so nothing waits for the next tick.
-  const held = useRef(false);
-  const poll = useCallback(() => {
-    if (document.querySelector(".sheet-panel")) {
-      held.current = true;
-      return;
-    }
-    held.current = false;
-    void loadAccounts();
+  const fleet = active && section === "accounts";
+  const clients = active && section === "keys";
+  const system = active && section === "system";
+  useOverlayInterval(loadAccounts, 30_000, fleet || clients);
+  useOverlayInterval(() => {
     void loadKeys();
     void loadEnvs();
-  }, [loadAccounts, loadKeys, loadEnvs]);
-  useEffect(() => {
-    // sheets are portalled straight under <body>, so its own children changing
-    // is one sheet mounting or leaving and nothing else on the page
-    const sheets = new MutationObserver(() => {
-      if (held.current && !document.querySelector(".sheet-panel")) poll();
-    });
-    sheets.observe(document.body, { childList: true });
-    return () => sheets.disconnect();
-  }, [poll]);
+  }, 30_000, clients);
 
   useEffect(() => {
     void loadAccounts();
+    void loadDirectory();
+  }, [loadAccounts, loadDirectory]);
+  useEffect(() => {
+    if (fleet) void loadRouting();
+  }, [fleet, loadRouting]);
+  useEffect(() => {
+    if (!clients) return;
     void loadKeys();
     void loadEnvs();
-    void loadModels();
-    void loadRouting();
+  }, [clients, loadKeys, loadEnvs]);
+  useEffect(() => {
+    if (active && section === "models") void loadModels();
+  }, [active, section, loadModels]);
+  useEffect(() => {
+    if (!system) return;
     void loadSettings();
     void loadStatus();
-    void loadDirectory();
-    api
-      .summary()
-      .then((s) => {
-        // uptime lives on the summary, not on auth/status.
-        const up = (s as unknown as { uptime_seconds?: number }).uptime_seconds;
-        if (typeof up === "number" && Number.isFinite(up)) setUptime(up);
-      })
-      .catch(() => {
-        /* version still shows; uptime is a nicety */
-      });
-    const timer = setInterval(poll, 30_000);
-    return () => clearInterval(timer);
-  }, [loadAccounts, loadKeys, loadEnvs, loadModels, loadRouting, loadSettings, loadStatus, loadDirectory, poll]);
+    let current = true;
+    api.summary().then((s) => {
+      if (current && Number.isFinite(s.uptime_seconds)) setUptime(s.uptime_seconds ?? null);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [system, loadSettings, loadStatus]);
 
   const signOut = async () => {
     setSigningOut(true);
@@ -126,14 +120,18 @@ const OpsView = memo(function OpsView() {
     window.location.reload();
   };
 
-  // The page is its panels: two columns on a desk, each row a pair that
-  // belongs together (the fleet and how it is routed; who may call, and the
-  // machines that do; the panel's own door, and the file under it), and the
-  // catalog on a row of its own. One column, in this order, on a phone.
+  // Keep the editors mounted so changing sections never loses an edit.
   return (
     <div className="view view--settings">
       <h1 className="sr-only">Settings</h1>
-      <div className="duo settings-grid">
+      <div className="section-picker" role="group" aria-label="Settings sections">
+        {sections.map(([key, title]) => (
+          <button type="button" key={key} aria-pressed={section === key} onClick={() => setSection(key)}>
+            {title}
+          </button>
+        ))}
+      </div>
+      <div className="duo" hidden={section !== "accounts"}>
         <section className="sec span-7">
           <MemoAccountsSection
             res={accounts}
@@ -145,10 +143,12 @@ const OpsView = memo(function OpsView() {
           />
         </section>
         <section className="sec span-5">
-          <MemoRoutingSection res={routing} accounts={accounts} reloadAccounts={loadAccounts} directory={directory} />
+          <MemoRoutingSection active={fleet} res={routing} accounts={accounts} reloadAccounts={loadAccounts} directory={directory} />
         </section>
+      </div>
+      <div className="duo" hidden={section !== "keys"}>
         <section className="sec span-6">
-          <MemoKeysSection res={keys} reload={loadKeys} accounts={accounts} />
+          <MemoKeysSection active={clients} res={keys} reload={loadKeys} accounts={accounts} />
         </section>
         <section className="sec span-6">
           <MemoEnvironmentsSection
@@ -160,9 +160,18 @@ const OpsView = memo(function OpsView() {
             }}
           />
         </section>
-        <section className="sec span-12">
-          <MemoModelsSection res={models} directory={directory} />
+      </div>
+      {section === "models" && (
+        <section className="sec">
+          {models.error && <ErrorStrip text={models.error} busy={models.busy} onRetry={() => void loadModels()} />}
+          {models.data ? (
+            <Suspense fallback={<Skeleton rows={3} />}>
+              <ModelsSection data={models.data} set={models.set} refresh={loadModels} busy={models.busy} />
+            </Suspense>
+          ) : !models.error && <Skeleton rows={3} />}
         </section>
+      )}
+      <div className="duo" hidden={section !== "system"}>
         <section className="sec span-5 access-col">
           <MemoAccessSection res={settings} version={status.data?.version ?? ""} uptime={uptime} />
           <MemoUpdateCheck />
@@ -175,7 +184,7 @@ const OpsView = memo(function OpsView() {
           </div>
         </section>
         <section className="sec span-7">
-          <MemoConfigSection res={settings} onSaved={() => void loadRouting()} />
+          <MemoConfigSection res={settings} />
         </section>
       </div>
     </div>
@@ -200,38 +209,15 @@ interface Resource<T> {
  * 30s poll issues `load()`, and a reply that lands after an action's reload is
  * dropped instead of painting the pre-action world back over the new one.
  */
-const resourceCommits: (() => void)[] = [];
-let commitScheduled = false;
-
-function queueResourceCommit(commit: () => void): Promise<void> {
-  return new Promise((resolve) => {
-    resourceCommits.push(() => {
-      startTransition(commit);
-      resolve();
-    });
-    if (commitScheduled) return;
-    commitScheduled = true;
-    const next = () => {
-      resourceCommits.shift()?.();
-      if (resourceCommits.length) afterPaint(next);
-      else commitScheduled = false;
-    };
-    afterPaint(next);
-  });
-}
-
 function useResource<T>(loader: () => Promise<T>): Resource<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
-  const loadedOnce = useRef(false);
-  const loaderRef = useRef(loader);
-  useEffect(() => {
-    loaderRef.current = loader;
-  });
-
   const set = useCallback((v: T | null) => {
+    // A mutation or draft supersedes a pending GET, even its delayed commit.
+    generation.current++;
+    setBusy(false);
     setData(v);
     if (v !== null) setError(null);
   }, []);
@@ -239,26 +225,17 @@ function useResource<T>(loader: () => Promise<T>): Resource<T> {
   const load = useCallback(async () => {
     const mine = ++generation.current;
     setBusy(true);
-    const apply = async (change: () => void) => {
-      const commit = () => {
-        if (mine !== generation.current) return;
-        loadedOnce.current = true;
-        change();
-        setBusy(false);
-      };
-      if (loadedOnce.current) commit();
-      else await queueResourceCommit(commit);
-    };
     try {
-      const value = await loaderRef.current();
-      await apply(() => {
-        setData(value);
-        setError(null);
-      });
+      const value = await loader();
+      if (mine !== generation.current) return;
+      setData(value);
+      setError(null);
     } catch (e) {
-      await apply(() => setError(errText(e, "Engine unreachable")));
+      if (mine === generation.current) setError(errText(e, "Engine unreachable"));
+    } finally {
+      if (mine === generation.current) setBusy(false);
     }
-  }, []);
+  }, [loader]);
 
   return useMemo(() => ({ data, error, busy, set, load }), [data, error, busy, set, load]);
 }
@@ -297,6 +274,22 @@ function SectionHead({ title, action, sub }: { title: string; action?: ReactNode
 }
 
 /* ---------- accounts ---------- */
+
+/** Status word with its meaning: on / attention / failure. */
+function statusColor(state: string): string {
+  switch (state) {
+    case "active":
+      return "var(--color-ok)";
+    case "paused":
+      return "var(--color-warn)";
+    case "cooldown":
+      return "var(--color-ink-2)";
+    case "error":
+      return "var(--color-bad)";
+    default:
+      return "var(--color-ink-3)";
+  }
+}
 
 /** An account's state as one word and one lamp. A provider that is recorded
  *  but not serving yet reads "Restart required" whatever the pool says about
@@ -342,44 +335,29 @@ function accountLine(a: Account): string {
   const name = displayAccountName(a.label, a.provider);
   const provider = providerLabel(a.provider);
   const parts: string[] = [];
-  if (provider !== name) parts.push(provider);
+  const label = ` ${name.toLowerCase()} `;
+  const includes = (part: string) => label.includes(` ${part.toLowerCase()} `);
+  if (!includes(provider)) parts.push(provider);
   if (isCustomAccount(a)) {
     parts.push("Custom");
     if (a.base_host) parts.push(a.base_host);
-  } else if (a.plan) {
+  } else if (a.plan && !includes(a.plan)) {
     parts.push(a.plan);
   }
   if (a.activation === "restart_required") parts.push("Restart required");
   return parts.join(" · ");
 }
 
-/** The account's last day. The period is named, so it is never read as a
- *  lifetime figure. */
-function activityLine(a: Account): string {
-  const requests = a.requests_24h ?? 0;
-  const use =
-    requests > 0
-      ? `Last 24 hours: ${count(requests, "request")} · ${fmtCompact((a.tokens_in_24h ?? 0) + (a.tokens_out_24h ?? 0))} tokens`
-      : "Last 24 hours: no requests";
-  const note = quotaNote(a);
-  return note ? `${use} · ${note}` : use;
-}
-
-/** A recorded provider serves nothing until the engine restarts: said once,
- *  with both ways to do it (a service, or a process started by hand). */
 function RestartNote({ names = [] }: { names?: string[] }) {
-  const listed = names.length > 2 ? `${names.length} providers (${names.join(", ")})` : names.join(" and ");
+  const who = names.length > 2 ? count(names.length, "provider") : names.join(" and ");
   return (
     <div className="banner banner--warn items-start">
       <Glyph name="alert" />
-      <span className="flex-1 min-w-0">
-        {listed && <span className="block">Restart required</span>}
-        <span className="block text-ink-2">
-          {listed ? `${listed} saved. ` : "Saved. "}Restart to serve requests
-        </span>
-        <code className="mono block break-words mt-1 text-ink">sudo systemctl restart hangar</code>
-        <span className="block text-ink-2">Started by hand? Stop and start Hangar</span>
-      </span>
+      <details className="flex-1 min-w-0" open={!who}>
+        <summary>Restart required{who ? ` for ${who}` : ""}</summary>
+        <code className="mono block break-words my-2">sudo systemctl restart hangar</code>
+        <p className="text-ink-2">If you started Hangar manually, stop and start it again.</p>
+      </details>
     </div>
   );
 }
@@ -575,13 +553,13 @@ function AccountsSection({
                   onClick={() => setDetailId(a.id)}
                   aria-label={`Account ${name}`}
                 >
-                  <span className="w-4 flex-none flex">
-                    <i className="dot" style={{ background: state.color }} title={state.word} />
-                  </span>
+                  <i className="dot" style={{ background: state.color }} title={state.word} />
                   <span className="row-main">
                     <span className="row-title">{name}</span>
                     {line && <span className="row-sub">{line}</span>}
-                    <span className="row-sub tnum">{activityLine(a)}</span>
+                    {!staleHint && a.activation !== "restart_required" && a.state !== "active" && (
+                      <span className="row-sub" style={{ color: state.color }}>{state.word}</span>
+                    )}
                     {staleHint && <span className="row-sub text-bad-ink">{staleHint}</span>}
                   </span>
                   <span className="chev flex flex-none" aria-hidden>
@@ -1250,8 +1228,8 @@ function AddAccount({
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" className="btn btn-secondary btn-sm btn-icon" aria-label="Add account" title="Add account" onClick={() => setOpen(true)}>
-        <Glyph name="plus" size={16} />
+      <button type="button" className="btn btn-secondary btn-sm" aria-label="Add account" onClick={() => setOpen(true)}>
+        <Glyph name="plus" size={16} /> Add account
       </button>
       {open && (
         <AddAccountSheet
@@ -1724,7 +1702,7 @@ function modeOf(id: string, directory: ProviderMeta[]): StepMode {
 /* ---------- api keys ---------- */
 
 function KeysSection(
-  { res, reload, accounts }: { res: Resource<ApiKey[]>; reload: () => void; accounts: Resource<Account[]> },
+  { res, reload, accounts, active }: { active: boolean; res: Resource<ApiKey[]>; reload: () => void; accounts: Resource<Account[]> },
 ) {
   // Scopes read as account labels; an id only shows for an account that
   // is no longer configured.
@@ -1738,33 +1716,35 @@ function KeysSection(
   const [busy, setBusy] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<ApiKey | null>(null);
-  const [detail, setDetail] = useState<ApiKey | null>(null);
+  const [detailName, setDetailName] = useState<string | null>(null);
+  const detail = clientKeys.find((key) => key.name === detailName);
   const [minted, setMinted] = useState<{ raw: string; name: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [overwrite, setOverwrite] = useState(false);
   /** Request counts joined from the usage store (last 7 days, by key). */
-  const [reqCounts, setReqCounts] = useState<Map<string, number>>(new Map());
+  const [reqCounts, setReqCounts] = useState<Map<string, number> | null>(null);
 
   useEffect(() => {
+    if (!active) return;
     let dead = false;
     api
-      .usage({ window: "7d", bucket: "day", group_by: "key" } as never)
+      .usage({ window: "7d", bucket: "day", group_by: "key" })
       .then((r) => {
         if (dead) return;
         const m = new Map<string, number>();
-        for (const row of (r as { rows?: { group?: string; requests: number }[] }).rows ?? []) {
+        for (const row of r.rows ?? []) {
           if (!row.group) continue;
           m.set(row.group, (m.get(row.group) ?? 0) + row.requests);
         }
         setReqCounts(m);
       })
       .catch(() => {
-        /* counts are a nicety — the sheet works without them */
+        if (!dead) setReqCounts(null);
       });
     return () => {
       dead = true;
     };
-  }, [reload]);
+  }, [active]);
 
   const dismissKey = () => {
     setMinted(null);
@@ -1829,11 +1809,18 @@ function KeysSection(
 
   /** One key action. Resolves false when it did not go through (the toast
    *  has said why), so a confirm that asked with it stays open. */
-  const act = async (keyName: string, done: string, fn: () => Promise<unknown>): Promise<boolean> => {
+  const act = async (keyName: string, disabled: boolean | null): Promise<boolean> => {
     setBusyKey(keyName);
     try {
-      await fn();
-      toast("ok", done);
+      if (disabled === null) {
+        await api.revokeKey(keyName);
+        setDetailName(null);
+        res.set((res.data ?? []).filter((key) => key.name !== keyName));
+      } else {
+        await api.setKeyDisabled(keyName, disabled);
+        res.set((res.data ?? []).map((key) => key.name === keyName ? { ...key, disabled } : key));
+      }
+      toast("ok", disabled === null ? "Key revoked" : disabled ? "Key disabled" : "Key enabled");
       reload();
       return true;
     } catch (e) {
@@ -1856,7 +1843,7 @@ function KeysSection(
         }
       />
       <p className="sec-intro">
-        Machine keys live under Environments; other keys live here
+        Manage machine keys under Environments.
       </p>
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
       {res.data === null ? (
@@ -1871,6 +1858,7 @@ function KeysSection(
                 placeholder="Key name"
                 disabled={busy}
                 className="field w-64 max-w-full"
+                autoFocus
                 aria-label="Key name"
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !busy) void create();
@@ -1888,7 +1876,7 @@ function KeysSection(
                   key={k.name}
                   type="button"
                   className="row row-btn"
-                  onClick={() => setDetail(k)}
+                  onClick={() => setDetailName(k.name)}
                   aria-label={`API key ${displayKeyName(k.name)}`}
                 >
                   <span className="w-4 flex-none flex">
@@ -1923,7 +1911,8 @@ function KeysSection(
         <Sheet
           title={displayKeyName(detail.name)}
           sub={detail.disabled ? "Disabled" : "Enabled"}
-          onClose={() => setDetail(null)}
+          dismissible={busyKey === null}
+          onClose={() => setDetailName(null)}
           label={`API key ${displayKeyName(detail.name)}`}
           footer={
             <>
@@ -1932,7 +1921,7 @@ function KeysSection(
                 className="btn btn-secondary btn-full"
                 disabled={busyKey !== null}
                 onClick={() =>
-                  act(detail.name, detail.disabled ? "Enabled" : "Disabled", () => api.setKeyDisabled(detail.name, !detail.disabled))
+                  act(detail.name, !detail.disabled)
                 }
               >
                 {detail.disabled ? "Enable" : "Disable"}
@@ -1969,7 +1958,7 @@ function KeysSection(
               </div>
               <div className="row">
                 <span className="row-sub flex-1">Requests, last 7 days</span>
-                <span className="text-footnote text-ink tnum">{fmtInt(reqCounts.get(detail.name) ?? 0)}</span>
+                <span className="text-footnote text-ink tnum">{reqCounts ? fmtInt(reqCounts.get(detail.name) ?? 0) : "Unavailable"}</span>
               </div>
               <div className="row">
                 <span className="row-sub flex-1">Last used</span>
@@ -2030,7 +2019,7 @@ function KeysSection(
           busy={busyKey === confirmRevoke.name}
           onClose={() => setConfirmRevoke(null)}
           // the confirm leaves through its own exit once this resolves
-          onConfirm={() => act(confirmRevoke.name, "Key revoked", () => api.revokeKey(confirmRevoke.name))}
+          onConfirm={() => act(confirmRevoke.name, null)}
         />
       )}
     </>
@@ -2430,288 +2419,17 @@ function ConnectMachineSheet({
   );
 }
 
-/* ---------- models ---------- */
-
-const NO_MODELS: ModelInfo[] = [];
-const NO_IDS: string[] = [];
-
-function ModelsSection({ res, directory }: { res: Resource<ModelsReply>; /** Read only to re-render when the engine renames a provider. */ directory: ProviderMeta[] }) {
-  void directory;
-  const toast = useToast();
-  const [drawer, setDrawer] = useState(false);
-  const [draft, setDraft] = useState<Map<string, boolean>>(new Map());
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const [tab, setTab] = useState<string>("all");
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  /** Bumped to send the drawer out through its own exit (see Sheet's
-   *  `closeRequest`): after a save went through, and after the discard
-   *  confirm has finished leaving. */
-  const [drawerClose, setDrawerClose] = useState(0);
-  /** Set by Discard; read when the confirm has left, so only that close (not
-   *  Cancel, Escape or the backdrop) takes the drawer with it. */
-  const discardChosen = useRef(false);
-
-  const catalog = res.data?.models ?? NO_MODELS;
-  const unknownHidden = res.data?.unknown_hidden ?? NO_IDS;
-  const visibleOf = (m: ModelInfo) => draft.get(qualified(m)) ?? m.visible;
-  // Counts the draft, so a toggle moves the count before anything is saved.
-  const visibleCount = catalog.filter(visibleOf).length;
-  const hiddenCount = catalog.length - visibleCount;
-
-  const providers = useMemo(() => {
-    const seen: string[] = [];
-    for (const m of catalog) if (!seen.includes(m.provider)) seen.push(m.provider);
-    return seen;
-  }, [catalog]);
-
-  const byProvider = useMemo(() => {
-    const groups = new Map<string, ModelInfo[]>();
-    for (const m of catalog) {
-      const list = groups.get(m.provider) ?? [];
-      list.push(m);
-      groups.set(m.provider, list);
-    }
-    return groups;
-  }, [catalog]);
-
-  const q = query.trim().toLowerCase();
-  const shownProviders = tab === "all" ? providers : providers.filter((p) => p === tab);
-  const matches = (m: ModelInfo) => !q || qualified(m).toLowerCase().includes(q);
-
-  const toggle = (id: string, current: boolean) => {
-    setDraft((prev) => {
-      const next = new Map(prev);
-      next.set(id, !current);
-      return next;
-    });
-  };
-
-  const requestClose = () => setDrawer(false);
-  // Every close gesture (X, backdrop, Escape, drag, a route change) asks the
-  // sheet first: with unsaved toggles the drawer stays exactly as it is and
-  // the discard confirm rises over it. Passing this as `onClose` let the
-  // sheet's exit run BEFORE the app decided, and the filled, inert panel
-  // then trapped the screen behind the confirm (audit 2026-11-29).
-  const beforeClose = () => {
-    if (draft.size > 0) {
-      setConfirmDiscard(true);
-      return false;
-    }
-    return true;
-  };
-
-  // Only the delta goes out: hide/show merge server-side, so a model the
-  // browser never loaded can never be un-hidden by this page.
-  const save = async () => {
-    const hide = catalog.filter((m) => m.visible && visibleOf(m) === false).map(qualified);
-    const show = catalog.filter((m) => !m.visible && visibleOf(m) === true).map(qualified);
-    if (hide.length + show.length === 0) {
-      setDraft(new Map());
-      toast("ok", "No visibility changes");
-      return;
-    }
-    setSaving(true);
-    setSaveError(null);
-    try {
-      res.set(await api.setModelsVisibility({ hide, show }));
-      setDraft(new Map());
-      toast("ok", `${count(hide.length + show.length, "model")} updated`);
-      void res.load(); // refresh the catalog itself
-      // the draft is gone, so `beforeClose` lets the drawer leave - through
-      // its exit, not in a pop behind the toast
-      setDrawerClose((n) => n + 1);
-    } catch (e) {
-      setSaveError(errText(e, "Could not save visibility"));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const unhide = async (id: string) => {
-    setSaving(true);
-    setSaveError(null);
-    try {
-      res.set(await api.setModelsVisibility({ hide: [], show: [id] }));
-      toast("ok", `${id} can be served again`);
-      void res.load();
-    } catch (e) {
-      setSaveError(errText(e, "Could not save visibility"));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  // Every close gesture is routed through the Sheet, which asks `beforeClose`
-  // first: with a draft the drawer stays put and the discard confirm opens.
-
-  return (
-    <>
-      <SectionHead
-        title="Models"
-        action={
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={() => {
-              setSaveError(null);
-              setConfirmDiscard(false);
-              setDrawer(true);
-            }}
-            disabled={saving}
-          >
-            Edit visibility
-          </button>
-        }
-      />
-      {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
-      {res.data === null ? (
-        !res.error && <Skeleton h={100} />
-      ) : catalog.length === 0 ? (
-        <div className="card">
-          <Empty
-            note="No models listed. Provider catalogs returned nothing"
-            action={
-              <button className="btn btn-secondary btn-sm" onClick={() => void res.load()}>
-                Retry
-              </button>
-            }
-          />
-        </div>
-      ) : (
-        <div className="card">
-          <div className="row">
-            <span className="row-title flex-1">
-              {visibleCount} of {fmtInt(catalog.length)} enabled
-            </span>
-          </div>
-          {/* what is hidden and what it costs, said only while something is:
-              a fully enabled catalog has nothing to explain */}
-          {(hiddenCount > 0 || unknownHidden.length > 0) && (
-            <div className="row row--top">
-              <span className="row-main">
-                <span className="row-sub block whitespace-normal">
-                  {hiddenCount > 0 &&
-                    `${fmtInt(hiddenCount)} ${hiddenCount === 1 ? "model" : "models"} hidden; ${hiddenCount === 1 ? "it errors" : "they error"} if requested`}
-                  {hiddenCount > 0 && unknownHidden.length > 0 && " · "}
-                  {unknownHidden.length > 0 && `${fmtInt(unknownHidden.length)} enabled ${unknownHidden.length === 1 ? "ID" : "IDs"} not in any catalog`}
-                </span>
-                {unknownHidden.length > 0 && (
-                  <span className="block mt-3">
-                    {unknownHidden.map((id) => (
-                      <span key={id} className="flex items-center justify-between gap-4 py-1">
-                        <span className="mono text-footnote text-ink-2 min-w-0 break-all">{id}</span>
-                        <button className="btn btn-secondary btn-sm shrink-0" onClick={() => void unhide(id)} disabled={saving}>
-                          Show
-                        </button>
-                      </span>
-                    ))}
-                  </span>
-                )}
-              </span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* visibility sheet — search, provider chips, one switch per model */}
-      {drawer && (
-        <Sheet
-          wide
-          title="Model visibility"
-          sub={`${visibleCount} of ${catalog.length} enabled${draft.size > 0 ? ` · ${draft.size} unsaved` : ""}`}
-          onClose={requestClose}
-          beforeClose={beforeClose}
-          closeRequest={drawerClose}
-          label="Model visibility"
-          action={{
-            label: saving ? "Saving…" : draft.size > 0 ? `Save (${draft.size})` : "Save",
-            onClick: () => void save(),
-            disabled: saving || draft.size === 0,
-          }}
-        >
-          <div className="sheet-sticky">
-            <SearchField value={query} onChange={setQuery} placeholder="Search models" ariaLabel="Search models" />
-            <div className="flex flex-wrap gap-2">
-              <button className={`chip${tab === "all" ? " on" : ""}`} aria-pressed={tab === "all"} onClick={() => setTab("all")}>
-                All
-              </button>
-              {providers.map((p) => (
-                <button key={p} className={`chip${tab === p ? " on" : ""}`} aria-pressed={tab === p} onClick={() => setTab(p)}>
-                  {providerLabel(p)}
-                </button>
-              ))}
-            </div>
-            {saveError && (
-              <p className="text-footnote text-bad-ink" role="alert">
-                {saveError}
-              </p>
-            )}
-          </div>
-          <div className="stack">
-            {shownProviders.map((prov) => {
-              const list = (byProvider.get(prov) ?? []).filter(matches);
-              if (list.length === 0) return null;
-              return (
-                <div key={prov}>
-                  <div className="flex items-center gap-2 min-h-8 text-footnote text-ink-3">
-                    <Mark color={providerColor(prov)} />
-                    {providerLabel(prov)}
-                  </div>
-                  <div>
-                    {list.map((m) => (
-                      <label key={qualified(m)} className="row cursor-pointer">
-                        <span className="row-main">
-                          <span className="mono text-footnote text-ink break-all block" title={qualified(m)}>{qualified(m)}</span>
-                        </span>
-                        <Switch label={`Enable ${qualified(m)}`} checked={visibleOf(m)} onChange={() => toggle(qualified(m), visibleOf(m))} />
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </Sheet>
-      )}
-
-      {confirmDiscard && (
-        <ConfirmSheet
-          title="Discard changes?"
-          message={`${draft.size} unsaved ${draft.size === 1 ? "change" : "changes"}`}
-          confirmLabel="Discard"
-          busy={saving}
-          onClose={() => {
-            setConfirmDiscard(false);
-            // the confirm has left; now the drawer does, the same way
-            if (discardChosen.current) {
-              discardChosen.current = false;
-              setDrawerClose((n) => n + 1);
-            }
-          }}
-          onConfirm={() => {
-            // cleared first, so the drawer's `beforeClose` lets the close
-            // through once the confirm has gone
-            discardChosen.current = true;
-            setDraft(new Map());
-          }}
-        />
-      )}
-    </>
-  );
-}
-
-const qualified = (m: ModelInfo) => `${m.provider}/${m.id}`;
-
 /* ---------- routing ---------- */
 
 function RoutingSection({
   res,
+  active,
   accounts,
   reloadAccounts,
   directory,
 }: {
   res: Resource<Routing>;
+  active: boolean;
   /** The pool's accounts, for the fill order sheet. */
   accounts: Resource<Account[]>;
   reloadAccounts: () => void;
@@ -2722,15 +2440,22 @@ function RoutingSection({
   const toast = useToast();
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [cooldownEdit, setCooldownEdit] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
   const [orderOpen, setOrderOpen] = useState(false);
 
-  const routing = res.data;
+  const [draft, setDraft] = useState<Routing | null>(null);
+  const routing = draft ?? res.data;
+  const reload = res.load;
+  useEffect(() => {
+    if (!active) return;
+    const refresh = () => {
+      if (!document.hidden && !draft && !saving && !orderOpen) void reload();
+    };
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, [active, draft, saving, orderOpen, reload]);
   const accountList = accounts.data ?? [];
-  // The engine's own spelling ("5m0s", "1h") is what goes back on save; a
-  // field nobody touched is never re-serialized. The local override only
-  // exists while the operator is typing.
-  const cooldown = cooldownEdit ?? routing?.failover.cooldown ?? "";
+  const cooldown = routing?.failover.cooldown ?? "";
 
   /** Saves a fill-first order: every account id, flattened group by group,
    *  as the sheet shows it. Resolves false when the engine refused it, so
@@ -2744,7 +2469,12 @@ function RoutingSection({
     try {
       const engine = await api.routing();
       const reply = await api.updateRouting({ ...engine, account_order: ids });
-      res.set({ ...(res.data ?? reply), account_order: reply.account_order ?? ids });
+      res.set(reply);
+      // Only carry an unsaved draft forward if the base was still current.
+      // Otherwise retain its revision so a later save cannot overwrite a concurrent edit.
+      setDraft((d) => d && d.rev === engine.rev
+        ? { ...d, rev: reply.rev, account_order: reply.account_order ?? ids }
+        : d);
       reloadAccounts();
       toast("ok", "Order saved");
       return true;
@@ -2763,15 +2493,17 @@ function RoutingSection({
     setSaving(true);
     setSaveError(null);
     try {
-      const next = await api.updateRouting({ ...routing, failover: { ...routing.failover, cooldown } });
+      const next = await api.updateRouting({ ...routing, failover: { ...routing.failover, cooldown: cooldown.trim() } });
       res.set(next);
-      setCooldownEdit(null); // show the engine's normalized spelling
+      setDraft(null);
       toast("ok", "Routing saved");
     } catch (e) {
-      setSaveError(errText(e, "Could not save routing"));
-      // A refused save (409: routing changed since it was loaded) means this
-      // form's base is stale: refresh it so the next save carries the live rev.
-      void res.load();
+      if (e instanceof ApiError && e.status === 409) {
+        setConflict(true);
+        await res.load();
+      } else {
+        setSaveError(errText(e, "Could not save routing"));
+      }
     } finally {
       setSaving(false);
     }
@@ -2792,13 +2524,22 @@ function RoutingSection({
       <SectionHead
         title="Routing"
         action={
-          <button className="btn btn-secondary btn-sm" onClick={() => void save()} disabled={saving}>
+          <button className="btn btn-secondary btn-sm" onClick={() => void save()} disabled={!draft || saving || res.busy || conflict || !isDuration(cooldown)}>
             {saving ? "Saving…" : "Save"}
           </button>
         }
       />
       {res.error && <ErrorStrip text={res.error} busy={res.busy} onRetry={() => void res.load()} />}
-      <div className="card">
+      {conflict && (
+        <div className="banner banner--bad" role="alert">
+          <span className="flex-1">Routing changed elsewhere. Your edits are still shown.</span>
+          <button className="btn btn-secondary" disabled={res.busy || !!res.error} onClick={() => {
+            setDraft(null);
+            setConflict(false);
+          }}>Discard and reload</button>
+        </div>
+      )}
+      <div className="card" inert={saving}>
         {saveError && (
           <p className="row text-footnote text-bad-ink" role="alert">
             {saveError}
@@ -2817,7 +2558,7 @@ function RoutingSection({
                   { value: "round-robin", label: "Rotate accounts" },
                 ]}
                 value={routing.strategy}
-                onChange={(v) => res.set({ ...routing, strategy: v })}
+                onChange={(v) => setDraft({ ...routing, strategy: v })}
               />
               {/* the order only means something while one account fills
                   first, and only with more than one to order */}
@@ -2841,30 +2582,28 @@ function RoutingSection({
             <Switch
               label="One account per session"
               checked={routing.session_affinity}
-              onChange={(v) => res.set({ ...routing, session_affinity: v })}
+              onChange={(v) => setDraft({ ...routing, session_affinity: v })}
             />
           }
         />
         <Setting
           title="Failover attempts"
-          sub="Per request before returning an error"
           control={
             <NumField
               value={routing.failover.max_attempts}
               min={1}
-              onChange={(v) => res.set({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
+              onChange={(v) => setDraft({ ...routing, failover: { ...routing.failover, max_attempts: v } })}
             />
           }
         />
         <Setting
           title="Retry short rate limits"
-          sub="On a 429"
           control={
             <Switch
               label="Retry short rate limits"
               checked={routing.failover.hold_throttle?.enabled ?? false}
               onChange={(v) =>
-                res.set({
+                setDraft({
                   ...routing,
                   failover: {
                     ...routing.failover,
@@ -2877,12 +2616,11 @@ function RoutingSection({
         />
         <Setting
           title="Report the earliest reset"
-          sub="On a usage limit"
           control={
             <Switch
               label="Report the earliest reset"
               checked={routing.earliest_limit_reset ?? true}
-              onChange={(v) => res.set({ ...routing, earliest_limit_reset: v })}
+              onChange={(v) => setDraft({ ...routing, earliest_limit_reset: v })}
             />
           }
         />
@@ -2897,14 +2635,9 @@ function RoutingSection({
           control={
             <input
               id="fo-cooldown"
-              value={cooldownEdit ?? shortCooldown(routing?.failover.cooldown ?? "")}
-              onFocus={() => setCooldownEdit(routing?.failover.cooldown ?? "")}
-              onBlur={() => setCooldownEdit(null)}
-              onChange={(e) => {
-                const text = e.target.value;
-                setCooldownEdit(text);
-                if (routing && isDuration(text)) res.set({ ...routing, failover: { ...routing.failover, cooldown: text } });
-              }}
+              value={cooldown}
+              onChange={(e) => setDraft({ ...routing, failover: { ...routing.failover, cooldown: e.target.value } })}
+              aria-invalid={!isDuration(cooldown)}
               placeholder="5m"
               className={`field w-24 mono text-right ${isDuration(cooldown) ? "" : "field--bad"}`}
             />
@@ -3203,20 +2936,6 @@ function isDuration(v: string): boolean {
   return DURATION_RE.test(v.trim());
 }
 
-/** The engine's spelling ("5m0s") rendered as one clean unit ("5 min"). */
-function shortCooldown(v: string): string {
-  if (!isDuration(v)) return v;
-  let total = 0;
-  for (const part of v.matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/g)) {
-    const n = Number(part[1]);
-    total += part[2] === "h" ? n * 3600 : part[2] === "m" ? n * 60 : part[2] === "s" ? n : n / 1000;
-  }
-  if (total <= 0) return v;
-  if (total >= 3600 && total % 3600 === 0) return `${total / 3600} hr`;
-  if (total >= 60) return `${Math.round(total / 60)} min`;
-  return `${Math.round(total)} s`;
-}
-
 /** Integer field that never turns a cleared box into a zero: an empty input
  *  keeps the previous value (max_attempts 0 would silently kill failover). */
 function NumField({
@@ -3352,19 +3071,21 @@ function UpdateCheck() {
 
 /* ---------- raw config ---------- */
 
-function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () => void }) {
+function ConfigSection({ res }: { res: Resource<Settings> }) {
   const toast = useToast();
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{ text: string; rev: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
   const [notice, setNotice] = useState<{ text: string; restart: boolean } | null>(null);
 
   const loaded = res.data?.config_yaml ?? "";
-  // A save writes the normalized reply back into draft; until then the
-  // textarea follows the loaded document without an effect.
-  const text = draft ?? loaded;
+  // A focus refresh can finish after the first keystroke. Never pair an
+  // edited document with a newer revision than the one the user saw.
+  const text = draft?.text ?? loaded;
 
   const save = async () => {
+    if (!draft || saving) return;
     if (!text.trim()) {
       setError("Config is empty. Save skipped");
       return;
@@ -3373,9 +3094,9 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
     setError(null);
     setNotice(null);
     try {
-      const reply = await api.saveConfig(text, res.data?.config_rev);
+      const reply = await api.saveConfig(text, draft.rev);
       res.set(reply);
-      setDraft(reply.config_yaml ?? text);
+      setDraft(null);
       const reasons = reply.restart_reasons ?? [];
       if (reply.restart_required) {
         setNotice({
@@ -3387,18 +3108,13 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
         setNotice({ text: "Saved and applied", restart: false });
         toast("ok", "Config saved");
       }
-      onSaved();
     } catch (e) {
-      // The draft was read before the config last changed (an account logged
-      // in, a key was minted): its save was refused. The box now shows the
-      // live file and the reason stays until the next edit.
       if (e instanceof ApiError && e.status === 409) {
-        setDraft(null);
+        setConflict(true);
         await res.load();
+      } else {
+        setError(errText(e, "Could not save the config"));
       }
-      setError(e instanceof ApiError && e.status === 409 && e.message.startsWith("config.yaml changed since it was loaded")
-        ? "config.yaml changed since it was loaded. Reapply edits to the live file"
-        : errText(e, "Could not save the config"));
     } finally {
       setSaving(false);
     }
@@ -3409,7 +3125,7 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
       <SectionHead
         title="Config file"
         action={
-          <button className="btn btn-secondary btn-sm" onClick={() => void save()} disabled={saving || res.data === null}>
+          <button className="btn btn-secondary btn-sm" onClick={() => void save()} disabled={saving || conflict || !draft || !draft.rev || (draft.text === loaded && draft.rev === res.data?.config_rev)}>
             {saving ? "Saving…" : "Save"}
           </button>
         }
@@ -3426,13 +3142,16 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
             aria-label="config.yaml"
             spellCheck={false}
             value={text}
+            readOnly={saving}
             onFocus={() => {
               // the moment editing begins: take the live file, unless a
               // draft is already in progress (its rev must stay its own)
               if (draft === null) void res.load();
             }}
             onChange={(e) => {
-              setDraft(e.target.value);
+              if (!res.data) return;
+              setDraft({ text: e.target.value, rev: draft?.rev ?? res.data.config_rev });
+              setError(null);
               setNotice(null);
             }}
             className="config-field w-full"
@@ -3441,6 +3160,16 @@ function ConfigSection({ res, onSaved }: { res: Resource<Settings>; onSaved: () 
           <p className="text-caption text-ink-3 mt-3">
             Saving preserves masked credentials
           </p>
+          {conflict && (
+            <div className="banner banner--bad" role="alert">
+              <span className="flex-1">Config changed elsewhere. Copy your edits before loading the current file</span>
+              <button className="btn btn-secondary" disabled={res.busy || !!res.error} onClick={() => {
+                setDraft(null);
+                setConflict(false);
+                setError(null);
+              }}>Discard and reload</button>
+            </div>
+          )}
           {error && (
             <p className="notice text-bad-ink mt-2" role="alert">
               <Glyph name="alert" />
@@ -3482,7 +3211,6 @@ function fmtUptime(seconds: number): string {
 
 const MemoAccountsSection = memo(AccountsSection);
 const MemoKeysSection = memo(KeysSection);
-const MemoModelsSection = memo(ModelsSection);
 const MemoRoutingSection = memo(RoutingSection);
 const MemoAccessSection = memo(AccessSection);
 const MemoUpdateCheck = memo(UpdateCheck);

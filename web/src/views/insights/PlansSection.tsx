@@ -70,6 +70,10 @@ export function PlansSection({
   /** The page clock, epoch ms. */
   now: number;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  // Keep all urgent windows in view, even on a large fleet.
+  const limit = Math.max(4, rows.filter((r) => r.group !== "fine" && r.group !== "unsettled").length);
+  const hidden = rows.length - limit;
   const [changesOpen, setChangesOpen] = useState(false);
   const [changesShown, setChangesShown] = useState(CHANGES_SHOWN);
   const changesId = useId();
@@ -128,7 +132,7 @@ export function PlansSection({
           <span />
         </div>
         <ul className="ins-rows">
-          {rows.map((row) => (
+          {(expanded ? rows : rows.slice(0, limit)).map((row) => (
             <QuotaItem
               key={row.key}
               row={row}
@@ -141,6 +145,11 @@ export function PlansSection({
           ))}
         </ul>
 
+        {hidden > 0 && (
+          <button type="button" className="link-btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? "Show fewer limits" : `Show ${hidden} more ${hidden === 1 ? "limit" : "limits"}`}
+          </button>
+        )}
         {changes.length === 0 ? (
           <p className="ins-pad ins-note">No plan changes in the last 30 days</p>
         ) : (

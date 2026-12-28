@@ -1,18 +1,13 @@
 /* --------------------------------------------------------------------------
    A screen held in one hand. Two things change: under a coarse pointer every
    control is a real 44px target (a phone, and a tablet in any orientation);
-   under 768px the page edge comes in, the dock takes the foot of the
-   screen, and the figures are a step smaller.
+   under 768px the page edge comes in.
    -------------------------------------------------------------------------- */
 
 @layer components {
   @media (pointer: coarse) {
     .row {
       min-height: 44px;
-    }
-    /* a time separator is a label, not a control: it stays tight */
-    .row.ledger-sep {
-      min-height: 28px;
     }
     .link-btn {
       min-height: 44px;
@@ -22,8 +17,7 @@
       min-height: 44px;
     }
     .btn.btn-icon,
-    .btn.btn-icon.btn-sm,
-    .menu-btn.strip-btn--icon {
+    .btn.btn-icon.btn-sm {
       width: 44px;
       height: 44px;
     }
@@ -52,8 +46,7 @@
       height: 44px;
       min-width: 44px;
     }
-    .card-tools .menu-btn,
-    .live-filters .menu-btn {
+    .card-tools .menu-btn {
       height: 44px;
       min-height: 44px;
     }
@@ -156,37 +149,18 @@
       min-height: 44px;
     }
   }
-  /* A board row is not a control (nothing to tap): under a coarse pointer
-     too it keeps the desk's 40px. (Last in the layer, so it wins over the
-     `.row` rule above.) */
-  @media (pointer: coarse) {
-    .row.ledger-row {
-      min-height: 40px;
-    }
-  }
-
   /* ---------- under 768: the phone and the narrow tablet ---------- */
   @media (max-width: 767px) {
     html {
       --bar-h: 52px;
     }
-    /* the dock is 64px and the safe area; the page ends 16 above it */
     .view {
-      padding: 12px 16px calc(80px + env(safe-area-inset-bottom, 0px));
+      padding: 16px 16px calc(32px + env(safe-area-inset-bottom, 0px));
     }
     .card {
       --pad: 16px;
     }
-    .topbar-row {
-      gap: 8px;
-      padding-inline: 16px;
-    }
-    .topbar-brand {
-      display: flex;
-    }
-    .topbar .view-title {
-      display: block;
-    }
+    .topbar-row { padding-inline: 16px; }
     .sheet-body {
       padding-inline: 16px;
     }
@@ -198,16 +172,12 @@
     .sheet-foot {
       padding-inline: 16px;
     }
-    .sec-title {
-      font-size: 15px;
-    }
+    .sec-title { font-size: var(--text-section); }
     .duo {
-      gap: 12px;
+      gap: 24px;
       margin-top: 24px;
     }
-    .sec {
-      margin-top: 24px;
-    }
+    .duo > .sec { margin-top: 0; }
     /* figure cells: a hero row, then a 2x2 (see the band) */
     .kpi {
       --kpi-x: 16px;
@@ -221,6 +191,7 @@
       font-size: 36px;
       line-height: 40px;
     }
+    .kpi.kpi--bare { padding: 14px; }
     .kpi-line {
       margin-top: 2px;
     }
@@ -233,44 +204,15 @@
     .kpi--lead {
       min-height: 92px;
     }
-    .kpi.kpi--failed {
-      min-height: 128px;
-    }
-    .kpi.sk,
-    .kpi-grid > .sk {
-      min-height: 144px;
-    }
-    .kpi.sk.kpi--lead,
-    .kpi-grid > .sk.kpi--lead {
-      min-height: 120px;
-    }
-    /* the narrowest phones: the grid gaps 1px stay, the caption's items sit
-       6px apart so two figures hold one line */
-    @media (max-width: 379px) {
-      .kpi-cap {
-        gap: 0 8px;
-      }
-    }
-    .chart-card {
-      padding-bottom: 8px;
-    }
-    .chart-phone .chart-fill {
-      height: 224px;
-    }
-    /* quota rows: the label column holds "5-hour window" on one line, the
-       row is a finger's height, and the percent and the reset time sit in
-       fixed right-aligned columns so every panel lines up */
+    .chart-card { padding-bottom: 8px; }
+    .chart-phone .chart-fill { height: 224px; }
     .quota-row {
       grid-template-columns: 108px minmax(40px, 1fr) 48px 64px;
       column-gap: 8px;
       min-height: 40px;
     }
-    .quota-card {
-      padding-left: 16px;
-    }
-    .edge {
-      width: 2px;
-    }
+    .quota-card { padding-left: 16px; }
+    .edge { width: 2px; }
     /* the narrowest phones (under 360): the label column gives, so every
        meter still starts and ends on the same x inside its panel */
     @media (max-width: 359px) {

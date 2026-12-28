@@ -1,6 +1,5 @@
 import type { AggRow, UsageReply } from "../api/types";
 
-type UsageRow = AggRow & { ttft_count?: number };
 const sumFields = ["requests", "errors", "input_tokens", "output_tokens", "cached_tokens", "latency_ms_sum", "ttft_ms_sum"] as const;
 
 /** Sum hours into local days before structured-cloning the response. The
@@ -8,8 +7,9 @@ const sumFields = ["requests", "errors", "input_tokens", "output_tokens", "cache
 function byLocalDay(reply: UsageReply): UsageReply {
   if (!reply.rows?.length) return reply;
   const days = new Map<string, string>();
-  const groups = new Map<string, Map<string, UsageRow>>();
-  for (const row of reply.rows as UsageRow[]) {
+  const groups = new Map<string, Map<string, AggRow>>();
+  let estimated = false;
+  for (const row of reply.rows) {
     let day = days.get(row.bucket);
     if (!day) {
       const t = new Date(row.bucket);
@@ -21,6 +21,7 @@ function byLocalDay(reply: UsageReply): UsageReply {
     let buckets = groups.get(group);
     if (!buckets) groups.set(group, buckets = new Map());
     const total = buckets.get(day);
+    if (row.ttft_count == null) estimated = true;
     const ttft = row.ttft_count ?? (row.ttft_ms_sum > 0 ? row.requests : 0);
     if (!total) {
       buckets.set(day, { ...row, group, bucket: day, ttft_count: ttft });
@@ -29,7 +30,7 @@ function byLocalDay(reply: UsageReply): UsageReply {
     for (const field of sumFields) total[field] += row[field];
     total.ttft_count = (total.ttft_count ?? 0) + ttft;
   }
-  return { ...reply, rows: [...groups.values()].flatMap((buckets) => [...buckets.values()]) };
+  return { ...reply, ttftEstimated: estimated, rows: [...groups.values()].flatMap((buckets) => [...buckets.values()]) };
 }
 
 self.addEventListener("message", ({ data }: MessageEvent<{ id: number; bytes: ArrayBuffer; localDays: boolean }>) => {

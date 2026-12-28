@@ -7,7 +7,7 @@
  * band above the plot) is page: a swipe there scrolls the page like anywhere
  * else.
  */
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { onFrame } from "../lib/frame";
 import { tipPlacement } from "./theme";
 
@@ -70,7 +70,7 @@ export function useChartScrub(
   const rect = useRef<DOMRect | undefined>(undefined);
   const pending = useRef<(() => void) | undefined>(undefined);
 
-  function hide() {
+  const hide = useCallback(() => {
     pending.current?.();
     pending.current = undefined;
     current.current = null;
@@ -82,9 +82,9 @@ export function useChartScrub(
       tip.current.hidden = true;
       tip.current.classList.remove("tip");
     }
-    wrap.current?.removeAttribute("data-scrubbing");
-  }
-  useLayoutEffect(hide, [signature, width, left, band]);
+    cursor.current?.closest("[data-scrubbing]")?.removeAttribute("data-scrubbing");
+  }, []);
+  useLayoutEffect(() => hide(), [hide, signature, width, left, band]);
   useEffect(() => {
     const invalidate = () => { rect.current = undefined; };
     const away = (event: PointerEvent) => {
@@ -102,7 +102,7 @@ export function useChartScrub(
       window.removeEventListener("resize", invalidate);
       pending.current?.();
     };
-  }, [hit, wrap]);
+  }, [hit, wrap, hide]);
 
   function select(index: number) {
     const crosshair = cursor.current;

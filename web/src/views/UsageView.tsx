@@ -3,7 +3,7 @@ import { ApiError, api } from "../api/client";
 import { BOARD_FOLD_TOKENS, foldBoard, showMore } from "../lib/fold";
 import type { AggRow } from "../lib/ranges";
 import { isAll, parseDay, periodName, periodShort, previousWindow, rangeKey, resolveWindow, sumRows, windowDays, type Range, type RangePresentation, type Window } from "../lib/ranges";
-import type { Account, AggRow as WireRow, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
+import type { Account, AggRow as Row, UsageReply, ApiKey, LimitWindow, ModelInfo, QuotaReport, Summary, UsageWindow } from "../api/types";
 import type { Stack } from "../charts/StackChart";
 import type { Line } from "../charts/LineChart";
 import { afterPaint } from "../lib/frame";
@@ -11,12 +11,11 @@ import { useBox } from "../charts/useMeasure";
 import { useOverlayInterval } from "../charts/overlay";
 import { providerColor, providerLabel, providerOrder, SERIES } from "../lib/palette";
 import { displayAccountName, displayAccountScope, displayKeyName } from "../lib/identity";
-import { Empty, Failed, Fold, Glyph, KpiCard, Mark, MenuButton, Notice, QuotaWindowRow, RankRow, Segmented, Skeleton, Switch } from "../components/ui";
+import { Empty, Failed, Glyph, KpiCard, Mark, MenuButton, Notice, QuotaWindowRow, RankRow, Segmented, Skeleton, Switch } from "../components/ui";
 import { EASE_OUT, DATA_MS, DATA_MORPH_MS, batchLayout, reducedMotion, useFlipPosition } from "../lib/motion";
-import { MotionNumber, wholeNumber } from "../components/MotionNumber";
+import { MotionNumber } from "../components/MotionNumber";
 import { ChartSkeleton, SkLine, SkLines } from "../components/Boot";
 import { useNarrow } from "../useNarrow";
-import { useScrollFade } from "../useScrollFade";
 import { FALLBACK_RANGE, failureNote, isMonth, isTimeout } from "../resilience";
 import { fmtCompact, fmtDay, fmtInt, fmtMs, fmtPct, fmtRate, localDayKey, localMidnight, resetSpan, shortDuration, startOfHour } from "../lib/format";
 import { cumulativeStacks, cumulativeTotal, eligibleModelGroups, MODEL_CHART_TOKEN_THRESHOLD } from "../lib/series";
@@ -39,20 +38,11 @@ const StackChart = lazy(() => loadStackChart().then(({ StackChart }) => ({ defau
 const loadLineChart = () => import("../charts/LineChart");
 const LineChart = lazy(() => loadLineChart().then(({ LineChart }) => ({ default: LineChart })));
 
+const wholeNumber = (value: number) => fmtInt(Math.round(value));
 const CHART_COLORS = Object.values(SERIES);
 
 type Metric = "tokens" | "requests";
 type GroupBy = "none" | "provider" | "model" | "key" | "account" | "error_kind";
-
-/** Wire row plus the fields the new contract carries but api/types may lag on. */
-type Row = WireRow & { ttft_count?: number };
-
-interface UsageReply {
-  rows?: Row[];
-  truncated?: boolean;
-  /** unix ms of the oldest retained request, 0 = empty store */
-  data_start?: number;
-}
 
 type PartName = "provider" | "model" | "key" | "account" | "errorKind";
 
@@ -121,14 +111,6 @@ function coverageNote(range: Range, win: Window, dataStart: number): string | nu
   // the store holds more than this range reads ("All time" reads a fixed span)
   return isAll(range) ? `Data since ${since} · this view reads ${windowDays(win)}` : null;
 }
-
-/** summary() grew today/window_5m; keep the panel compiling against either. */
-type SummaryX = Summary & {
-  today?: { requests: number; errors: number; tokens_in: number; tokens_out: number; cached?: number };
-  window_5m?: { requests: number; errors: number; error_rate: number } | null;
-};
-
-type UsageArgs = Parameters<typeof api.usage>[0];
 
 /** The previous equal span, only when the store holds all of it: what the
  *  KPI deltas are measured against. */
@@ -210,15 +192,6 @@ function delta(cur: number, before: number | null | undefined, period: string, v
   return { pct, text: `${pct > 0 ? "+" : "−"}${Math.abs(pct)}% from ${period}`, vs };
 }
 
-/**
- * One usage query, typed against the new contract. The cast bridges
- * api/types.ts while it is being retyped in parallel (group_by gained
- * error_kind, replies gained data_start/truncated, rows gained ttft_count).
- */
-function fetchUsage(q: { from: Date; to: Date; bucket: Window["bucket"]; group_by: GroupBy; localDays?: boolean }) {
-  return api.usage(q as unknown as UsageArgs) as unknown as Promise<UsageReply>;
-}
-
 /** Engine error kinds, in words people can read at a glance. "Quota" the
  *  error kind is a 429 rate limit — the limit windows keep the Quota name. */
 const KIND_BUCKET: Record<string, string> = {
@@ -234,36 +207,22 @@ const KIND_BUCKET: Record<string, string> = {
 
 const UsageView = memo(function UsageView({
   range,
-  cumulative,
-  setCumulative,
+  active,
   onRangeApplied,
 }: {
   range: Range;
-  cumulative: boolean;
-  setCumulative: (v: boolean) => void;
+  active: boolean;
   onRangeApplied: (presentation: RangePresentation) => void;
 }) {
-  const [clock, setClock] = useState(0);
-  const lastReadAt = useRef<Date | undefined>(undefined);
-  useOverlayInterval(() => {
-    const now = new Date();
-    const last = lastReadAt.current;
-    // A just-selected range already read through now. Closing its sheet
-    // should not launch a second search for the same window.
-    if (!last || now.getTime() - last.getTime() >= 60_000 || localDayKey(now) !== localDayKey(last)) {
-      setClock((tick) => tick + 1);
-    }
-  }, 60_000);
-
-  // the range is the shell's: Usage and Insights read the same window. When
-  // a month's series overran the engine's budget the page reads this week
-  // once and says so; the range itself is not changed.
+  const [clock, setClock] = useState(() => new Date());
+  const [cumulative, setCumulative] = useState(false);
   const key = rangeKey(range);
   const [fallbackFor, setFallbackFor] = useState<string | null>(null);
-  useEffect(() => setFallbackFor((prior) => prior === key ? prior : null), [key]);
   const fallen = fallbackFor === key && isMonth(range);
+  if (fallbackFor && fallbackFor !== key) setFallbackFor(null);
   const shownRange: Range = fallen ? FALLBACK_RANGE : range;
-  const win = useMemo(() => resolveWindow(shownRange, new Date()), [shownRange, clock]);
+  const win = useMemo(() => resolveWindow(shownRange, clock), [shownRange, clock]);
+  useOverlayInterval(() => setClock(new Date()), 60_000, active);
 
   const [display, setDisplay] = useState<{ range: Range; win: Window; requested: string } | null>(null);
   const visibleRange = display?.range ?? shownRange;
@@ -282,19 +241,19 @@ const UsageView = memo(function UsageView({
   const [staleParts, setStaleParts] = useState<ReadonlyMap<PartName, string | null>>(() => new Map());
   /** Which reads came from an engine that sends no first-token sample count. */
   const [ttftEstimated, setTtftEstimated] = useState<Partial<Record<PartName, boolean>>>({});
-  const [nonce, setNonce] = useState(0);
   const [metric, setMetric] = useState<Metric>("tokens");
   const [groupBy, setGroupBy] = useState<ChartGroup>("provider");
   const [speedMetric, setSpeedMetric] = useState<SpeedMetric>("latency");
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [quotaReporters, setQuotaReporters] = useState<QuotaReport[]>([]);
   const [accountsError, setAccountsError] = useState(false);
-  const [keys, setKeys] = useState<ApiKey[] | null>(null);
+  const [keys, setKeys] = useState<ApiKey[] | null>();
   const [models, setModels] = useState<ModelInfo[] | null>(null);
-  const [summary, setSummary] = useState<SummaryX | null>(null);
+  const [summary, setSummary] = useState<Summary | null>(null);
   const visibleSince = useRef(0);
-  const [prev, setPrev] = useState<(Prev & { from: number; range: string }) | null>(null);
+  const [prev, setPrev] = useState<(Prev & { from: number; to: number; range: string }) | null>(null);
   const periodRef = useRef("");
+  const periodAbort = useRef<AbortController | null>(null);
   /** The fallback notice's Retry: the two series reads of that range get
    *  no fallback, once each. */
   const insist = useRef<{ key: string; left: number } | null>(null);
@@ -306,48 +265,56 @@ const UsageView = memo(function UsageView({
   /** The window the figures on screen belong to; set by its first settled read. */
   const shownRef = useRef<string | null>(null);
 
-  // accounts: the first read on mount, then every 30 s, paused while a popup
-  // covers the page
-  const accountsAlive = useRef(true);
-  const loadAccounts = useCallback(
-    () =>
-      api
-        .accounts()
-        .then((r) => {
-          if (!accountsAlive.current) return;
-          setAccounts(r.accounts);
-          setQuotaReporters(r.quota_reporters ?? []);
-          setAccountsError(false);
-        })
-        .catch(() => {
-          if (accountsAlive.current) setAccountsError(true);
-        }),
-    [],
-  );
-  useOverlayInterval(loadAccounts, 30_000);
+  const accountRead = useRef<AbortController | null>(null);
+  const loadAccounts = useCallback(() => {
+    if (accountRead.current) return;
+    const controller = new AbortController();
+    accountRead.current = controller;
+    void api.accounts({ signal: controller.signal }).then((r) => {
+      if (controller.signal.aborted) return;
+      setAccounts(r.accounts ?? []);
+      setQuotaReporters(r.quota_reporters ?? []);
+      setAccountsError(false);
+    }).catch(() => {
+      if (!controller.signal.aborted) setAccountsError(true);
+    }).finally(() => {
+      if (accountRead.current === controller) accountRead.current = null;
+    });
+  }, []);
+  useOverlayInterval(loadAccounts, 30_000, active);
 
   useEffect(() => {
-    accountsAlive.current = true;
-    // both chart chunks are asked for at mount: fetched on first use, the
-    // Response time chart arrived a third of a second into the wake-up
     void loadStackChart();
     void loadLineChart();
+  }, []);
+
+  // Settings may have changed labels, scopes or visibility while Usage was hidden.
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    const opts = { signal: controller.signal };
     void loadAccounts();
-    // null keeps the "revoked" tag honest: an unreadable key list is unknown
-    api.keys().then(setKeys).catch(() => setKeys(null));
-    api.models().then(setModels).catch(() => setModels([]));
+    api.keys(opts).then((value) => {
+      if (!opts.signal.aborted) setKeys(value);
+    }).catch(() => { if (!opts.signal.aborted) setKeys(null); });
+    api.modelsState(opts).then((r) => {
+      if (!opts.signal.aborted) setModels(r.models);
+    }).catch(() => {});
     return () => {
-      accountsAlive.current = false;
+      controller.abort();
+      accountRead.current?.abort();
+      accountRead.current = null;
     };
-  }, [loadAccounts]);
+  }, [active, loadAccounts]);
 
   // refresh when the tab regains focus — a dashboard left in a background
   // tab should not keep showing numbers from an hour ago
   useEffect(() => {
-    const onFocus = () => setNonce((n) => n + 1);
+    if (!active) return;
+    const onFocus = () => setClock(new Date());
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, []);
+  }, [active]);
 
   /**
    * Reads one sub-query for the window on screen, or joins the read of it
@@ -365,7 +332,7 @@ const UsageView = memo(function UsageView({
     fetchNo.current[name] = fetch;
     const q = { from: w.from, to: w.to, bucket: "hour" as const, localDays: w.bucket === "day" };
     const slot: { promise: Promise<Answer> | null } = { promise: null };
-    const promise: Promise<Answer> = fetchUsage({ ...q, group_by: GROUP_OF[name] })
+    const promise: Promise<Answer> = api.usage({ ...q, group_by: GROUP_OF[name], signal: periodAbort.current?.signal })
       .then(
         (reply): Answer => ({ name, window: windowKey, fetch, ok: true, reply }),
         (err: unknown): Answer => ({
@@ -394,7 +361,6 @@ const UsageView = memo(function UsageView({
 
   const read = useCallback(
     (names: PartName[]) => {
-      lastReadAt.current = new Date();
       const windowKey = windowRef.current;
       if (!windowKey) return;
       for (const name of names) void startRead(name, win, windowKey).then((a) => settleRef.current(a));
@@ -431,7 +397,7 @@ const UsageView = memo(function UsageView({
       const before = partsRef.current;
       let next = before;
       if (a.ok) {
-        const flag = { estimated: false };
+        const flag = { estimated: a.reply.ttftEstimated ?? false };
         next = { ...before, [a.name]: { kind: "ready", value: normalize(a.reply.rows, flag) } };
         estimates.current[a.name] = flag.estimated;
         meta.current.truncated[a.name] = Boolean(a.reply.truncated);
@@ -469,24 +435,28 @@ const UsageView = memo(function UsageView({
   useEffect(() => {
     // A minute tick moves `to` but not the period: refresh quietly instead of
     // flashing a skeleton every 60 seconds.
-    const periodKey = `${rangeKey(shownRange)}|${win.from.getTime()}`;
+    const periodKey = `${rangeKey(shownRange)}|${win.from.getTime()}|${win.bucket}`;
     if (periodRef.current !== periodKey) {
       // Keep the displayed window together until the new period's first read
       // settles.
       periodRef.current = periodKey;
+      periodAbort.current?.abort();
+      periodAbort.current = new AbortController();
       meta.current = { start: 0, truncated: {} };
       partsRef.current = LOADING;
       stale.current.clear();
-      shownRef.current = null;
       inflight.current.clear();
-      setStaleParts(new Map());
+      estimates.current = {};
     }
+    shownRef.current = null;
     windowRef.current = periodKey;
     read(ALL_PARTS);
     return () => {
       windowRef.current = null; // what this window started is no longer wanted
     };
-  }, [win, shownRange, nonce, read]);
+  }, [win, shownRange, read]);
+
+  useEffect(() => () => periodAbort.current?.abort(), []);
 
   // today's figures: one cheap row from summary()
   useEffect(() => {
@@ -494,7 +464,7 @@ const UsageView = memo(function UsageView({
     api
       .summary()
       .then((s) => {
-        if (!dead) setSummary(s as SummaryX);
+        if (!dead) setSummary(s);
       })
       .catch(() => {
         if (!dead) setSummary(null);
@@ -502,19 +472,18 @@ const UsageView = memo(function UsageView({
     return () => {
       dead = true;
     };
-  }, [clock, nonce]);
+  }, [clock]);
 
   // Honest period deltas: the previous equal window, fetched from the same
   // usage API. Shown only when retention actually covers the previous window
   // and it held traffic — otherwise the line is omitted, never guessed.
   useEffect(() => {
-    setPrev(null);
     if (!display || isAll(visibleRange) || visibleWindow.from >= visibleWindow.to) return; // nothing upstream of "All" to compare with
     const bounds = previousWindow(visibleWindow);
     if (dataStart > 0 && dataStart > bounds.from.getTime()) return;
     let dead = false;
     let publishTimer = 0;
-    fetchUsage({ ...bounds, bucket: "hour", group_by: "none" })
+    api.usage({ ...bounds, bucket: "hour", group_by: "none" })
       .then((r) => {
         if (dead || r.truncated) return;
         const t = sumRows(normalize(r.rows).map(toAgg));
@@ -528,6 +497,7 @@ const UsageView = memo(function UsageView({
           period: periodName(visibleRange, visibleWindow.to),
           vs: periodShort(visibleRange, visibleWindow.to),
           from: visibleWindow.from.getTime(),
+          to: visibleWindow.to.getTime(),
           range: rangeKey(visibleRange),
         };
         publishTimer = window.setTimeout(() => {
@@ -541,9 +511,9 @@ const UsageView = memo(function UsageView({
       dead = true;
       window.clearTimeout(publishTimer);
     };
-  }, [display, visibleWindow, visibleRange, dataStart, nonce]);
+  }, [display, visibleWindow, visibleRange, dataStart]);
 
-  const reload = () => setNonce((n) => n + 1);
+  const reload = () => setClock(new Date());
   /** The month was swapped for a week: read the month again, as asked, with
    *  no fallback for the two series reads this time. */
   const tryAgain = () => {
@@ -623,7 +593,7 @@ const UsageView = memo(function UsageView({
         keys={keys}
         models={models}
         summary={summary}
-        prev={prev?.from === visibleWindow.from.getTime() && prev.range === rangeKey(visibleRange) ? prev : null}
+        prev={prev?.from === visibleWindow.from.getTime() && prev.to === visibleWindow.to.getTime() && prev.range === rangeKey(visibleRange) ? prev : null}
       />
     </div>
   );
@@ -669,9 +639,7 @@ const Body = memo(function Body({
   setGroupBy: (g: ChartGroup) => void;
   speedMetric: SpeedMetric;
   setSpeedMetric: (m: SpeedMetric) => void;
-  /** Cumulative graph: each series' running total over the selected range,
-   *  stacked. The switch lives in the tab strip (App); the caption that says
-   *  what the drawing shows stays with the chart. */
+  /** Stack each series' running total over the selected range. */
   cumulative: boolean;
   setCumulative: (v: boolean) => void;
   /** Every sub-query's data, each on its own clock. */
@@ -688,9 +656,9 @@ const Body = memo(function Body({
   accounts: Account[] | null;
   accountsError: boolean;
   quotaReporters: QuotaReport[];
-  keys: ApiKey[] | null;
+  keys: ApiKey[] | null | undefined;
   models: ModelInfo[] | null;
-  summary: SummaryX | null;
+  summary: Summary | null;
   prev: Prev | null;
 }) {
   const [stage, setStage] = useState(0);
@@ -738,10 +706,8 @@ const Body = memo(function Body({
   // a phone in the hand shows fewer whole rows, and the chart's controls on
   // their own lines
   const narrow = useNarrow();
-  // the two chip rows that scroll on a phone (the main chart's head and the
-  // Reliability chart's key) fade their right edge while more is past it
-  const chartHeadFade = useScrollFade<HTMLDivElement>();
-  const speedLegendFade = useScrollFade<HTMLDivElement>();
+  const [ranking, setRanking] = useState<ChartGroup>("model");
+  const [trends, setTrends] = useState(false);
   // a section draws on the rows its own sub-query brought; until they
   // arrive (or if they never do) it shows its own state, not another's zeros
   const rows = (name: PartName): Row[] => (parts[name].kind === "ready" ? parts[name].value : []);
@@ -808,67 +774,50 @@ const Body = memo(function Body({
     if (groupProvider.get(g) == null) groupProvider.set(g, attributeModel(g, attribution));
   }
   const providerForModel = (id: string): string | null => groupProvider.get(id) ?? attributeModel(id, attribution);
-  const byVolume = [...modelBoardAll].sort((a, b) => tok(b) - tok(a));
-  const modelTokensSum = modelBoardAll.reduce((s, r) => s + tok(r), 0);
-  const fav = byVolume[0];
-
-  /* --- latency series selection: the top 4 models by range token share.
-        Automatic and honest: the four models the range actually used most. --- */
-  const top4 = byVolume.slice(0, 4).map((r) => r.group);
-  const seriesKeys: string[] = top4;
-
-  /* board: the models with traffic in the range, by volume */
   const modelBoard = [...modelBoardAll].sort((a, b) => tok(b) - tok(a));
+  const modelTokensSum = modelBoard.reduce((s, r) => s + tok(r), 0);
+  const fav = modelBoard[0];
+  const seriesKeys = modelBoard.slice(0, 4).map((r) => r.group);
+  // Two lines from the same provider still need distinct legend swatches.
+  const seenColors = new Map<string, number>();
+  const modelColors = new Map(modelBoard.map(({ group }) => {
+    const provider = providerForModel(group);
+    const base = providerColor(provider ?? undefined);
+    const index = seenColors.get(base) ?? 0;
+    if (provider && base !== SERIES.slate) seenColors.set(base, index + 1);
+    const tint = [0, 48, 24, 68][index % 4];
+    return [group, tint ? `color-mix(in srgb, ${base}, white ${tint}%)` : base];
+  }));
 
   const providerBoard = mergeRows(provRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const providerSum = providerBoard.reduce((s, r) => s + tok(r), 0);
-  /* --- first view: every row over its board's token floor in the selected
-        range; the rest folds behind the fade. --- */
-  const modelFold = foldBoard(modelBoard, {
-    tokensOf: tok,
-    floor: BOARD_FOLD_TOKENS.model,
-  });
-  const providerFold = foldBoard(providerBoard, { tokensOf: tok, floor: BOARD_FOLD_TOKENS.provider });
-
   const accountById = new Map((accounts ?? []).map((a) => [a.id, a]));
   // Key scopes resolve to account labels; absent ids use a neutral provider
   // name instead of exposing the internal identifier.
   const scopeName = (id: string): string => displayAccountScope(id, accountById.get(id)?.label);
 
-  /* --- api keys: one board from the key list, traffic joined in. Revoked
-        and disabled keys collapse; usage rows without a key entry fall back. */
-  const usageKeyRows = mergeRows(keyRows).filter((r) => r.requests > 0);
+  // Include historical traffic even if the key no longer appears in Settings.
   const keyMeta = new Map((keys ?? []).map((k) => [k.name, k]));
-  const keysBoard: { group: string; lastUsed: string; scope: string; tok: number }[] = (() => {
-    if (keys === null) {
-      return usageKeyRows
-        .sort((a, b) => tok(b) - tok(a))
-        .map((r) => ({ group: r.group, lastUsed: "—", scope: "—", tok: tok(r) }));
-    }
-    const fromList = keys.map((k) => {
-      const u = usageKeyRows.find((r) => r.group === k.name);
-      return {
-        group: k.name,
-        lastUsed: k.last_used ? humanStamp(new Date(k.last_used)) : "never",
-        scope: k.accounts && k.accounts.length > 0 ? `only ${k.accounts.map(scopeName).join(", ")}` : "all clients",
-        tok: u ? tok(u) : 0,
-      };
-    });
-    return fromList.sort((a, b) => b.tok - a.tok || a.group.localeCompare(b.group));
-  })();
-  // every key's track is a share of the busiest key's traffic
-  const keyTop = keysBoard.reduce((m, k) => Math.max(m, k.tok), 0);
-  const activeKeys = keysBoard.filter((k) => {
-    const meta = keyMeta.get(k.group);
-    return keys === null || !meta?.disabled;
-  });
-  const revokedKeys = keysBoard.filter((k) => keyMeta.get(k.group)?.disabled);
+  const keyTokens = new Map(mergeRows(keyRows).filter((r) => r.requests > 0).map((r) => [r.group, tok(r)]));
+  const keysBoard = [...new Set([...keyMeta.keys(), ...keyTokens.keys()])].map((group) => {
+    const key = keyMeta.get(group);
+    const scope = key?.accounts?.length ? `only ${key.accounts.map(scopeName).join(", ")}` : "all accounts";
+    return {
+      group,
+      tok: keyTokens.get(group) ?? 0,
+      disabled: key?.disabled ?? false,
+      detail: key ? `Last used ${key.last_used ? humanStamp(new Date(key.last_used)) : "never"} · ${scope}`
+        : keys ? "No longer listed" : keys === null ? "Key details unavailable" : "",
+    };
+  }).sort((a, b) => b.tok - a.tok || a.group.localeCompare(b.group));
+  const keyTop = keysBoard[0]?.tok ?? 0;
+  const activeKeys = keysBoard.filter((k) => !k.disabled);
+  const disabledKeys = keysBoard.filter((k) => k.disabled);
   const [showAllKeys, setShowAllKeys] = useState(false);
-  const [showRevokedKeys, setShowRevokedKeys] = useState(false);
+  const [showDisabledKeys, setShowDisabledKeys] = useState(false);
 
   const accountBoard = mergeRows(acctRows).filter((r) => r.requests > 0).sort((a, b) => tok(b) - tok(a));
   const accountSum = accountBoard.reduce((s, r) => s + tok(r), 0);
-  const accountFold = foldBoard(accountBoard, { tokensOf: tok, floor: BOARD_FOLD_TOKENS.account });
   const providerForAccount = (id: string, acct?: Account): string | undefined => {
     if (acct?.provider) return acct.provider;
     const low = (id || "").toLowerCase();
@@ -983,7 +932,6 @@ const Body = memo(function Body({
   const kindRows = [...errAgg.entries()]
     .map(([key, errors]) => ({
       key,
-      raw: key,
       label: key === "quota" ? "Rate limit (429)" : key.charAt(0).toUpperCase() + key.slice(1),
       errors,
     }))
@@ -1019,27 +967,23 @@ const Body = memo(function Body({
     : 0;
   const partial = lastEnd > win.to.getTime() ? 1 : 0;
 
-  /* --- the KPI strip: each metric's own series over the range's buckets --- */
-  const bucketIndex = new Map(groups.map((g, i) => [g.key, i]));
-  const seriesOf = (fold: (acc: number, r: Row) => number, rows: Row[] = provRows) => {
-    const out = groups.map(() => 0);
-    for (const r of rows) {
-      const i = bucketIndex.get(keyOf(r));
-      if (i !== undefined) out[i] = fold(out[i], r);
+  // Build small histories only when requested. A model can occur in many
+  // buckets, so deduplicate within a bucket, never across the whole period.
+  const history = trends ? groups.map(() => ({ tokens: 0, requests: 0, latency: 0, errors: 0, models: new Set<string>() })) : null;
+  if (history) {
+    const byKey = new Map(groups.map((g, i) => [g.key, history[i]]));
+    for (const r of provRows) {
+      const bucket = byKey.get(keyOf(r));
+      if (!bucket) continue;
+      bucket.tokens += tok(r);
+      bucket.requests += r.requests;
+      bucket.latency += r.latency_ms_sum;
+      bucket.errors += r.errors;
     }
-    return out;
-  };
-  const tokensSeries = seriesOf((s, r) => s + tok(r));
-  const requestsSeries = seriesOf((s, r) => s + r.requests);
-  const errorsSeries = seriesOf((s, r) => s + r.errors);
-  const latencySeries = seriesOf((s, r) => s + r.latency_ms_sum).map((lat, i) => (requestsSeries[i] > 0 ? lat / requestsSeries[i] : null));
-  // models with traffic in each bucket, from the deduped model rows
-  const modelsSeen = groups.map(() => new Set<string>());
-  for (const r of modelBoardAll) {
-    const i = bucketIndex.get(keyOf(r));
-    if (i !== undefined) modelsSeen[i].add(r.group);
+    for (const r of modelRows) {
+      if (r.requests > 0 && r.group) byKey.get(keyOf(r))?.models.add(dedupeModelKey(r.group));
+    }
   }
-  const modelsSeries = modelsSeen.map((s) => s.size);
   const period = prev?.period ?? "";
   const vs = prev?.vs ?? "";
 
@@ -1061,16 +1005,16 @@ const Body = memo(function Body({
       // a model is its id, as on Insights and Live: never a second,
       // upper-case spelling of the same name
       chartStacks = stackSet(modelChartRows, bucketKeys, keyOf, pick,
-        (g) => g, (g) => providerColor(providerForModel(g) ?? undefined), (g) => providerForModel(g) ?? undefined);
+        (g) => g, (g) => modelColors.get(g) ?? SERIES.slate);
       break;
     case "key":
       chartStacks = stackSet(keyRows, bucketKeys, keyOf, pick,
-        displayKeyName, (_, index) => CHART_COLORS[index % CHART_COLORS.length], () => undefined);
+        displayKeyName, (_, index) => CHART_COLORS[index % CHART_COLORS.length]);
       break;
     case "account":
       chartStacks = stackSet(acctRows, bucketKeys, keyOf, pick,
         (g) => displayAccountName(accountById.get(g)?.label, providerForAccount(g, accountById.get(g))),
-        (_, index) => CHART_COLORS[index % CHART_COLORS.length], () => undefined);
+        (_, index) => CHART_COLORS[index % CHART_COLORS.length]);
       break;
     default:
       chartStacks = stackSet(provRows, bucketKeys, keyOf, pick);
@@ -1133,8 +1077,7 @@ const Body = memo(function Body({
           // the id keeps its family, so two models never read alike
           label: key,
           provider,
-          color: providerColor(provider ?? undefined),
-          icon: provider ?? undefined,
+          color: modelColors.get(key) ?? SERIES.slate,
           values,
           avg: measure(whole),
         };
@@ -1197,7 +1140,7 @@ const Body = memo(function Body({
           <p className="row text-footnote text-ink-2">No quota reported</p>
         </div>
       ) : (
-        <div className="quota-grid quota-grid--fill">
+        <div className="quota-grid">
           {quotaReported.map((q) => (
             <QuotaCard key={q.id} account={q} />
           ))}
@@ -1235,20 +1178,15 @@ const Body = memo(function Body({
     </div>
   );
 
-  /** One leaderboard: its title in the head, whole rows under it, the rest
-   *  behind "Show more". A section still loading holds its card; one whose
-   *  read failed says so where the rows would be. */
   const board = (
-    name: PartName,
-    title: string,
-    emptyNote: string,
-    rows: ReactNode[],
-    hidden: ReactNode[],
+    name: keyof typeof BOARD_FOLD_TOKENS,
+    entries: Row[],
+    renderRow: (r: Row) => ReactNode,
     open: boolean,
     toggle: () => void,
-    more: string,
-    rest?: ReactNode,
   ) => {
+    const title = `Top ${name}s`;
+    const { shown, hidden } = foldBoard(entries, { tokensOf: tok, floor: BOARD_FOLD_TOKENS[name], minRows: shownRows });
     const part = parts[name];
     if (part.kind === "loading") return <Skeleton rows={4} />;
     if (part.kind === "failed") {
@@ -1257,33 +1195,17 @@ const Body = memo(function Body({
       const own = !outage && name !== "provider" && name !== "model";
       return <Failed note={<>{title} didn’t load{why(part)}</>} onRetry={own ? () => retry([name]) : undefined} />;
     }
-    if (rows.length + hidden.length === 0) {
-      return (
-        <div className="card">
-          <Empty note={emptyNote} />
-        </div>
-      );
-    }
+    if (!entries.length) return <div className="card"><Empty note="No traffic" /></div>;
     return (
       <div className="card barlist list-cq">
-        <div className="list-head">
-          <span>{title}</span>
-        </div>
-        {rows}
+        <h3 className="sr-only">{title}</h3>
+        {shown.map(renderRow)}
+        {open && hidden.map(renderRow)}
         {hidden.length > 0 && (
-          <Fold
-            open={open}
-            // whole rows only, up to the count this screen shows: never a
-            // half row under the button
-            peekRows={Math.max(1, shownRows - rows.length)}
-            moreLabel={more}
-            lessLabel="Show fewer"
-            onToggle={toggle}
-          >
-            {hidden}
-          </Fold>
+          <button type="button" className="link-btn link-btn--quiet" aria-expanded={open} onClick={toggle}>
+            {open ? "Show fewer" : showMore(hidden.length, name)}
+          </button>
         )}
-        {rest}
       </div>
     );
   };
@@ -1294,7 +1216,9 @@ const Body = memo(function Body({
     const part = parts.key;
     if (part.kind === "loading") return <Skeleton rows={4} />;
     if (part.kind === "failed") return <Failed note={<>Top keys didn’t load{why(part)}</>} onRetry={outage ? undefined : () => retry(["key"])} />;
-    if (activeKeys.length === 0 && revokedKeys.length === 0) {
+    if (!keysBoard.length && keys === undefined) return <Skeleton rows={3} />;
+    if (!keysBoard.length && keys === null) return <Failed note="Key details unavailable" />;
+    if (!keysBoard.length) {
       return (
         <div className="card">
           <Empty note="No keys yet" />
@@ -1303,31 +1227,28 @@ const Body = memo(function Body({
     }
     return (
       <div className="card barlist list-cq">
-        <div className="list-head">
-          <span>Top keys</span>
-        </div>
+        <h3 className="sr-only">Top keys</h3>
         {(showAllKeys ? activeKeys : activeKeys.slice(0, shownRows)).map((r) => (
           <KeyRow key={r.group || "unknown"} row={r} top={keyTop} />
         ))}
         {activeKeys.length > shownRows && (
-          <button onClick={() => setShowAllKeys((v) => !v)} className="link-btn link-btn--quiet">
+          <button aria-expanded={showAllKeys} onClick={() => setShowAllKeys((v) => !v)} className="link-btn link-btn--quiet">
             {showAllKeys ? "Show fewer" : `Show all ${fmtInt(activeKeys.length)} keys`}
           </button>
         )}
-        {revokedKeys.length > 0 && (
-          <button onClick={() => setShowRevokedKeys((v) => !v)} className="link-btn link-btn--quiet">
-            {showRevokedKeys ? "Hide" : "Show"} {fmtInt(revokedKeys.length)} revoked
+        {disabledKeys.length > 0 && (
+          <button aria-expanded={showDisabledKeys} onClick={() => setShowDisabledKeys((v) => !v)} className="link-btn link-btn--quiet">
+            {showDisabledKeys ? "Hide" : "Show"} {fmtInt(disabledKeys.length)} disabled {disabledKeys.length === 1 ? "key" : "keys"}
           </button>
         )}
-        {showRevokedKeys && revokedKeys.map((r) => <KeyRow key={r.group || "unknown"} row={r} top={keyTop} revoked />)}
-        <p className="list-foot list-foot--line">Revoke or enable in Settings</p>
+        {showDisabledKeys && disabledKeys.map((r) => <KeyRow key={r.group || "unknown"} row={r} top={keyTop} />)}
       </div>
     );
   }
 
   /* --- the main chart's key: dot, name, value, one chip per series --- */
   const chartLegend = chartEmpty ? null : (
-    <div className={`legend${narrow ? " legend--scroll" : ""}`}>
+    <div className="legend">
       {chartStacks.map((st, i) => (
         <LegendChip
           key={`${groupBy}:${st.key}`}
@@ -1349,13 +1270,17 @@ const Body = memo(function Body({
     <div ref={bodyRef}>
       {/* 1 · overview — the range in five figures, each over its own series. */}
       <section>
-        <div className="sec-head">
+        <div className="sec-head usage-head">
           <h2 className="sec-title">Overview</h2>
+          {coverage && <span className="coverage">{coverage}</span>}
           {truncated && (
             <span role="status" className="text-caption tnum text-warn" title="The store's row cap cut this result short: the totals are partial">
               Partial data
             </span>
           )}
+          <button type="button" className="btn trend-toggle" aria-pressed={trends} onClick={() => setTrends(!trends)}>
+            <Glyph name="trend" /> {trends ? "Hide details" : "Show details"}
+          </button>
         </div>
         {/* A read behind these figures that did not load gets one line, with
             that read's one Retry (BOTH-02). The figures it left blank keep
@@ -1366,15 +1291,14 @@ const Body = memo(function Body({
             {STRIP_READS[name]} didn’t load{why(parts[name])}
           </Notice>
         ))}
-        {coverage && <p className="coverage">{coverage}</p>}
-        <div className="kpi-grid">
+        <div className={trends ? "kpi-grid" : "kpi-grid kpi-grid--summary"}>
           <KpiCard
             lead
             label="Tokens"
             figure={<MotionNumber value={tokenTotal} format={fmtCompact} />}
             state={state("provider")}
             delta={delta(tokenTotal, prev?.tokens, period, vs)}
-            caption={
+            caption={trends &&
               <>
                 {totals.cached > 0 && (
                   <span title={`${fmtCompact(freshTokens)} uncached`}>
@@ -1393,7 +1317,7 @@ const Body = memo(function Body({
                 )}
               </>
             }
-            series={tokensSeries}
+            series={history?.map((b) => b.tokens)}
             partial={partial}
           />
           <KpiCard
@@ -1401,7 +1325,7 @@ const Body = memo(function Body({
             figure={<MotionNumber value={totals.requests} format={wholeNumber} />}
             state={state("provider")}
             delta={delta(totals.requests, prev?.requests, period, vs)}
-            caption={
+            caption={trends &&
               <>
                 {/* every usage total leaves client cancels out, said once here */}
                 <span title="Requests, failures, tokens and response time all leave out requests the client cancelled">
@@ -1415,7 +1339,7 @@ const Body = memo(function Body({
                 )}
               </>
             }
-            series={requestsSeries}
+            series={history?.map((b) => b.requests)}
             partial={partial}
           />
           <KpiCard
@@ -1424,7 +1348,7 @@ const Body = memo(function Body({
             figure={meanLatency == null ? "—" : <MotionNumber value={meanLatency} format={fmtMs} />}
             state={state("provider")}
             delta={meanLatency == null ? null : delta(meanLatency, prev && prev.requests > 0 ? prev.latencySum / prev.requests : null, period, vs)}
-            caption={
+            caption={trends &&
               <>
                 <span title={ttftNote}>
                   {METRIC_LABELS.ttft} {ttftAvg == null ? "—" : fmtMs(ttftAvg)}
@@ -1434,18 +1358,18 @@ const Body = memo(function Body({
                 </span>
               </>
             }
-            series={latencySeries}
+            series={history?.map((b) => b.requests ? b.latency / b.requests : null)}
             partial={partial}
           />
           <KpiCard
-            label="Models"
+            label="Models used"
             figure={<MotionNumber value={modelBoard.length} format={wholeNumber} />}
             state={state("model")}
             // the figure is the models that served traffic in this range and
             // the caption says so (BOTH-04: it used to show Settings' enabled
             // count, a different population, under this figure)
-            caption={<span title="Models that served traffic in this range">with traffic</span>}
-            series={modelsSeries}
+            caption={trends && <span title="Models that served traffic in this range">with traffic</span>}
+            series={history?.map((b) => b.models.size)}
             partial={partial}
           />
           <KpiCard
@@ -1453,7 +1377,7 @@ const Body = memo(function Body({
             figure={<MotionNumber value={totals.errors} format={wholeNumber} />}
             state={state("provider")}
             delta={delta(totals.errors, prev?.errors, period, vs)}
-            caption={
+            caption={trends &&
               <>
                 <span>{fmtPct(totals.errors, totals.requests, 1)} of requests</span>
                 {today && (
@@ -1463,27 +1387,21 @@ const Body = memo(function Body({
                 )}
               </>
             }
-            series={errorsSeries}
+            series={history?.map((b) => b.errors)}
             partial={partial}
           />
         </div>
       </section>
 
-      {/* 2 · the main chart, the whole row. Desk: its controls on one line,
-          the key under them. Phone: the title and the metric on the first
-          line, Group by and the key as one row that scrolls, then the days
-          and the Cumulative switch (the strip's "..." card has no room
-          there). The title names the chart once; the metric and the
-          grouping are the controls' own words, beside it. */}
       <div className="card chart-card chart-panel mt-4" data-main-chart="">
         <div className="chart-head">
           <div className="chart-head-row">
             <div className="card-title">
-              Over time
+              Traffic
               {!narrow && rangeCaption && <span className="range-cap range-cap--desktop tnum">{rangeCaption}</span>}
             </div>
             <div className="card-tools">
-              {narrow ? null : groupByControl}
+              {!narrow && groupByControl}
               <Segmented
                 ariaLabel="Metric"
                 options={[
@@ -1495,28 +1413,19 @@ const Body = memo(function Body({
               />
             </div>
           </div>
-          {/* a phone's row always stands (it carries Group by); a desk's
-              only while it has a key or the line where the key is arriving,
-              so an empty chart leaves no blank row under its controls */}
-          {(narrow || legendRow) && (
-            <div ref={chartHeadFade} className={`chart-head-row${narrow ? " chart-head-row--scroll" : ""}`}>
-              {narrow && groupByControl}
-              {legendRow}
-            </div>
-          )}
+          <div className="chart-head-row">
+            {narrow ? groupByControl : legendRow}
+            <label className="cum-toggle">
+              Cumulative
+              <Switch checked={cumulative} onChange={setCumulative} label="Cumulative graph" />
+            </label>
+          </div>
+          {narrow && rangeCaption && <span className="range-cap tnum">{rangeCaption}</span>}
+          {narrow && legendRow && <div className="chart-head-row">{legendRow}</div>}
           {cumulative && !chartEmpty && (
             <p className="legend-note">
               Total {metric === "tokens" ? `${fmtCompact(shownTotal)} tokens` : `${fmtInt(shownTotal)} requests`}
             </p>
-          )}
-          {narrow && (
-            <div className="chart-head-row chart-head-row--sub">
-              {rangeCaption && <span className="range-cap tnum">{rangeCaption}</span>}
-              <label className="cum-toggle">
-                Cumulative
-                <Switch checked={cumulative} onChange={setCumulative} label="Cumulative graph" />
-              </label>
-            </div>
           )}
         </div>
         {(!chartReady || chartData.kind === "loading") ? (
@@ -1544,10 +1453,7 @@ const Body = memo(function Body({
         )}
       </div>
 
-      {/* 3 · reliability: what was slow (the four models the range used
-          most), and beside it what failed — or, on a good day, that nothing
-          did. The column is always there: nothing below moves when the
-          answer arrives. */}
+      {/* Keep the two short breakdowns beside the timing chart on wide screens. */}
       <div className="duo">
         <section className="sec span-7">
           <div className="sec-head">
@@ -1564,7 +1470,7 @@ const Body = memo(function Body({
               <Empty note="No replies to time" />
             </div>
           ) : (
-            <div className="card chart-card">
+            <div className="card chart-card speed-chart">
               <div className="chart-head">
                 <div className="chart-head-row">
                   <div className="card-title">{speedTitle}</div>
@@ -1589,7 +1495,7 @@ const Body = memo(function Body({
                       below keeps the whole card width for its lines. A model
                       is its id, which keeps its family (BOTH-12), then the
                       provider it belongs to. */}
-                  <div ref={speedLegendFade} className={`legend${narrow ? " legend--scroll" : ""}`}>
+                  <div className="legend">
                     {speedLines.map((line) => {
                       const measured = line.values.some((v) => typeof v === "number" && Number.isFinite(v));
                       return (
@@ -1623,25 +1529,47 @@ const Body = memo(function Body({
           )}
         </section>
 
-        <section className="sec span-5">
-          <div className="sec-head">
-            <h2 className="sec-title">Errors by kind</h2>
-            {errorPart.kind === "ready" && kindRows.length > 0 && state("provider") !== "ready" && (
-              <span className="sec-note" title="The failures total comes from the provider read, which didn’t load">Total unavailable</span>
-            )}
-          </div>
-          {(!detailReady || errorPart.kind === "loading") ? (
-            <Skeleton rows={4} />
-          ) : errorPart.kind === "failed" ? (
-            <Failed note={<>Failures by kind didn’t load{why(errorPart)}</>} onRetry={outage ? undefined : () => retry(["errorKind"])} />
-          ) : kindRows.length === 0 ? (
-            <div className="card">
-              <Empty note="No failed requests" />
+        <div className="span-5 usage-breakdowns">
+          <section className="sec">
+            <div className="sec-head">
+              <h2 className="sec-title">Errors by kind</h2>
+              {errorPart.kind === "ready" && kindRows.length > 0 && state("provider") !== "ready" && (
+                <span className="sec-note" title="The failures total comes from the provider read, which didn’t load">Total unavailable</span>
+              )}
             </div>
-          ) : (
-            <ErrorsCard kindRows={kindRows.filter((r) => r.errors > 0)} narrow={narrow} />
-          )}
-        </section>
+            {(!detailReady || errorPart.kind === "loading") ? (
+              <Skeleton rows={4} />
+            ) : errorPart.kind === "failed" ? (
+              <Failed note={<>Failures by kind didn’t load{why(errorPart)}</>} onRetry={outage ? undefined : () => retry(["errorKind"])} />
+            ) : kindRows.length === 0 ? (
+              <div className="card">
+                <Empty note="No failed requests" />
+              </div>
+            ) : (
+              <ErrorsCard kindRows={kindRows} narrow={narrow} />
+            )}
+          </section>
+
+          <section className="sec rankings">
+            <div className="sec-head flex-wrap">
+              <h2 className="sec-title">Ranked by tokens</h2>
+              <div className="section-picker" role="group" aria-label="Rankings">
+                {(["model", "provider", "account", "key"] as const).map((group) => (
+                  <button key={group} aria-pressed={ranking === group} onClick={() => setRanking(group)}>
+                    {group[0].toUpperCase() + group.slice(1)}s
+                    {state(group) === "failed" && <span className="text-warn ml-1" aria-label="Unavailable">!</span>}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {!boardsReady ? <Skeleton rows={4} /> : (
+              ranking === "model" ? board("model", modelBoard, modelRow, modelsOpen, () => setModelsOpen((v) => !v)) :
+              ranking === "provider" ? board("provider", providerBoard, providerRow, providersOpen, () => setProvidersOpen((v) => !v)) :
+              ranking === "account" ? board("account", accountBoard, accountRow, accountsOpen, () => setAccountsOpen((v) => !v)) :
+              keysCard()
+            )}
+          </section>
+        </div>
       </div>
 
       {/* 4 · quota: every account that reports a window, one panel each,
@@ -1658,7 +1586,7 @@ const Body = memo(function Body({
           )}
         </div>
         {!detailReady || (accounts === null && !accountsError) ? (
-          <div className="quota-grid quota-grid--fill">
+          <div className="quota-grid">
             <Skeleton rows={2} />
             <Skeleton rows={3} />
             <Skeleton rows={2} />
@@ -1668,32 +1596,6 @@ const Body = memo(function Body({
           quota
         )}
       </section>
-
-      <div>
-      {boardsReady ? (
-        <>
-          {/* 5 · models + providers — one row, one row component. */}
-          <div className="duo">
-            <section className="sec span-6">
-              {board("model", "Top models", "No traffic", modelFold.shown.map(modelRow), modelFold.hidden.map(modelRow), modelsOpen, () => setModelsOpen((v) => !v), showMore(modelFold.hidden.length, "model"))}
-            </section>
-            <section className="sec span-6">
-              {board("provider", "Top providers", "No traffic", providerFold.shown.map(providerRow), providerFold.hidden.map(providerRow), providersOpen, () => setProvidersOpen((v) => !v), showMore(providerFold.hidden.length, "provider"))}
-            </section>
-          </div>
-
-          {/* 6 + 7 · accounts, and the keys that traffic came in on. */}
-          <div className="duo">
-            <section className="sec span-6">
-              {board("account", "Top accounts", "No traffic", accountFold.shown.map(accountRow), accountFold.hidden.map(accountRow), accountsOpen, () => setAccountsOpen((v) => !v), showMore(accountFold.hidden.length, "account"))}
-            </section>
-            <section className="sec span-6">
-              {keysCard()}
-            </section>
-          </div>
-        </>
-      ) : <Skeleton rows={4} className="mt-4" />}
-      </div>
     </div>
   );
 });
@@ -1750,7 +1652,6 @@ function UsageChart({
           valueFmt={valueFmt}
           ariaLabel={ariaLabel}
           partial={partial}
-          draw
         />
       )}
     </Plot>
@@ -1804,60 +1705,37 @@ function humanStamp(d: Date): string {
 /** A key as one bar-list row: its name, then when it was last used and what
  *  it can reach, and the traffic it carried (its track is a share of the
  *  busiest key's). */
-function KeyRow({ row, top, revoked }: { row: { group: string; lastUsed: string; scope: string; tok: number }; top: number; revoked?: boolean }) {
-  const name = displayKeyName(row.group);
+function KeyRow({ row, top }: { row: { group: string; detail: string; tok: number; disabled: boolean }; top: number }) {
   return (
     <RankRow
-      className={revoked ? "rank-row--muted" : ""}
-      title={name}
-      sub={`Last used ${row.lastUsed} · ${row.scope}`}
-      value={row.tok > 0 ? fmtCompact(row.tok) : "—"}
+      className={row.disabled ? "rank-row--muted" : ""}
+      title={displayKeyName(row.group)}
+      sub={row.detail}
+      value={fmtCompact(row.tok)}
       share={top > 0 ? row.tok / top : 0}
       bar
     />
   );
 }
 
-/* ---------- fold ---------- */
-
-/** Whole rows before "Show more" on a phone; a desk shows one more. */
-const ERROR_ROWS_PHONE = 3;
-const ERROR_ROWS_DESK = 4;
-
-/** The failures as a bar list: every kind on one line, its count, and a
- *  track proportional to the worst kind — whole rows, then "Show more",
- *  expanding in place. A list that fits shows no toggle. Its figures (the
- *  total, its share of requests) sit in the section's head. */
 function ErrorsCard({ kindRows, narrow }: {
-  kindRows: { key: string; raw: string; label: string; errors: number }[];
+  kindRows: { key: string; label: string; errors: number }[];
   narrow: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const shown = narrow ? ERROR_ROWS_PHONE : ERROR_ROWS_DESK;
+  const shown = narrow ? 3 : 4;
   const most = kindRows[0]?.errors ?? 1;
-
   return (
-    <div className="card barlist list-cq">
-      <Fold
-        open={open || kindRows.length <= shown}
-        peekRows={shown}
-        moreLabel="Show more"
-        lessLabel="Show less"
-        onToggle={kindRows.length > shown ? () => setOpen((v) => !v) : undefined}
-      >
-        {kindRows.map((r) => (
-          <RankRow
-            key={r.key}
-            title={
-              <span title={r.raw}>{r.label}</span>
-            }
-            value={fmtInt(r.errors)}
-            share={r.errors / most}
-            bar
-            barColor="var(--color-bad)"
-          />
-        ))}
-      </Fold>
+    <div className="card barlist list-cq errors-list">
+      {(open ? kindRows : kindRows.slice(0, shown)).map((r) => (
+        <RankRow key={r.key} title={r.label} value={fmtInt(r.errors)}
+          share={r.errors / most} bar barColor="var(--color-bad)" />
+      ))}
+      {kindRows.length > shown && (
+        <button type="button" className="link-btn link-btn--quiet" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? "Show less" : "Show more"}
+        </button>
+      )}
     </div>
   );
 }
@@ -2000,7 +1878,7 @@ function bucketGroups(win: Window): { key: string; label: string }[] {
 }
 
 /** One series per group over an explicit key axis (empty buckets stay 0).
- *  labelOf/colorOf/iconOf let the same builder stack by provider or by
+ *  labelOf/colorOf let the same builder stack by provider or by
  *  model — the provider rides with the series. */
 function stackSet(
   rows: Row[],
@@ -2009,7 +1887,6 @@ function stackSet(
   pick: (r: Row) => number,
   labelOf: (group: string) => string = providerLabel,
   colorOf: (group: string, index: number) => string = providerColor,
-  iconOf: (group: string) => string | undefined = (g) => g,
 ): Stack[] {
   const byGroup = new Map<string, Map<string, number>>();
   for (const r of rows) {
@@ -2032,7 +1909,6 @@ function stackSet(
       key: group,
       label: labelOf(group),
       color: colorOf(group, index),
-      icon: iconOf(group),
       values: keys.map((k) => m.get(k) ?? 0),
     }));
 }
