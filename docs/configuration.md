@@ -266,7 +266,7 @@ provider id used by accounts, model selectors and usage history. The panel's
 | `models` | list | `[]` | exact allowlist intersected with the gateway's `/models`; empty = full catalog |
 | `context_windows` | map | `{}` | positive token counts per exact model id when the catalog publishes none |
 | `quota` | string | `none` | `none` or `openai-headers` (read remaining quota from OpenAI-style headers) |
-| `responses_compat` | string | *(empty)* | `chat-passthrough` only, and only for the `tinygrad` migration id |
+| `responses_compat` | string | *(empty)* | `native` forwards the Responses API untouched to `<base_url>/responses` (for a gateway that serves it itself); `chat-passthrough` is the tinygrad translation, accepted for the `tinygrad` migration id only. Empty = chat completions only |
 
 IDs must match `^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`. Built-in ids and
 `cursor`, `custom`, `other`, `opencode`, `openai` and `anthropic` are

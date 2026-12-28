@@ -109,6 +109,34 @@ func TestProductionShapeDualSchemaExplicitWins(t *testing.T) {
 	}
 }
 
+// TestResponsesCompatNativeAcceptedForAnyID pins the two Responses modes:
+// native is any operator's to declare and survives a save, while the
+// chat-passthrough translation stays closed to the tinygrad migration.
+func TestResponsesCompatNativeAcceptedForAnyID(t *testing.T) {
+	raw := strings.Replace(productionShape(t), "models:\n",
+		"custom_providers:\n  acme:\n    label: Acme\n    base_url: \"https://gateway.example/v1\"\n    auth: bearer\n    responses_compat: native\n    models:\n      - gpt-x\nmodels:\n", 1)
+	cfg := mustParse(t, raw)
+	acme := cfg.EffectiveCustomProviders()["acme"]
+	if acme.ResponsesCompat != ResponsesCompatNative {
+		t.Fatalf("native lost: %q", acme.ResponsesCompat)
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	disk, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := disk.EffectiveCustomProviders()["acme"].ResponsesCompat; got != ResponsesCompatNative {
+		t.Errorf("round trip: responses_compat = %q, want native", got)
+	}
+	bad := strings.Replace(raw, "responses_compat: native", "responses_compat: chat-passthrough", 1)
+	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "tinygrad") {
+		t.Errorf("chat-passthrough on acme should be refused with the migration hint, got %v", err)
+	}
+}
+
 func TestProductionShapeCustomOnlyMigrationOmitsLegacy(t *testing.T) {
 	// The operator rewrote providers.tinygrad into custom_providers.tinygrad
 	// while keeping every account, key pin, hidden entry and context pin.

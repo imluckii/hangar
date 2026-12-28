@@ -20,6 +20,9 @@ const (
 	CustomProviderQuotaNone     = "none"
 	CustomProviderQuotaHeaders  = "openai-headers"
 	ResponsesCompatChatPassthru = "chat-passthrough"
+	// ResponsesCompatNative forwards the Responses API to an upstream
+	// that serves it itself, untouched, instead of translating to chat.
+	ResponsesCompatNative = "native"
 
 	// LegacyTinygradProvider is the old first-class tinygrad identity. It is
 	// no longer a built-in, but it remains a known selector qualifier and can
@@ -93,8 +96,10 @@ type CustomProvider struct {
 	ContextWindows map[string]int64 `yaml:"context_windows,omitempty"`
 	// Quota is none or openai-headers. Empty defaults to none.
 	Quota string `yaml:"quota,omitempty"`
-	// ResponsesCompat is chat-passthrough only, and only for the tinygrad
-	// compatibility identity.
+	// ResponsesCompat is empty (chat completions only), native (the
+	// upstream serves the Responses API itself and receives it untouched)
+	// or chat-passthrough (the tinygrad compatibility translation, accepted
+	// for the tinygrad identity alone).
 	ResponsesCompat string `yaml:"responses_compat,omitempty"`
 }
 
@@ -149,13 +154,15 @@ func (p CustomProvider) Validate(id string) error {
 	default:
 		return fmt.Errorf("quota %q: want %q or %q", p.Quota, CustomProviderQuotaNone, CustomProviderQuotaHeaders)
 	}
-	if p.ResponsesCompat != "" {
-		if p.ResponsesCompat != ResponsesCompatChatPassthru {
-			return fmt.Errorf("responses_compat %q: want %q", p.ResponsesCompat, ResponsesCompatChatPassthru)
-		}
+	switch p.ResponsesCompat {
+	case "", ResponsesCompatNative:
+	case ResponsesCompatChatPassthru:
 		if id != LegacyTinygradProvider {
-			return fmt.Errorf("responses_compat is only accepted for the %s migration", LegacyTinygradProvider)
+			return fmt.Errorf("responses_compat %q is only accepted for the %s migration; use %q for an upstream that serves the Responses API itself",
+				ResponsesCompatChatPassthru, LegacyTinygradProvider, ResponsesCompatNative)
 		}
+	default:
+		return fmt.Errorf("responses_compat %q: want %q or %q (or leave it unset)", p.ResponsesCompat, ResponsesCompatNative, ResponsesCompatChatPassthru)
 	}
 	for i, model := range p.Models {
 		model = strings.TrimSpace(model)

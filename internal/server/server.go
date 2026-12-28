@@ -1830,9 +1830,10 @@ func (s *Server) visibleScope(asked requestModel, scope []string) ([]string, boo
 
 // faceCapable reports whether a provider client can serve one client face.
 // Built-in OpenAI faces translate across dialects; custom clients pass chat
-// through and serve Responses only in the tinygrad chat-passthrough mode.
-// Custom Messages is refused locally instead of reaching an executor that
-// would reject it.
+// through and serve Responses by definition: natively (the upstream serves
+// it itself) or in the tinygrad chat-passthrough translation. Custom
+// Messages is refused locally instead of reaching an executor that would
+// reject it.
 func (s *Server) faceCapable(id string, face provider.Face) bool {
 	if isBuiltinProvider(id) {
 		if face == provider.FaceResponses {
@@ -1845,7 +1846,7 @@ func (s *Server) faceCapable(id string, face provider.Face) bool {
 		return false
 	case provider.FaceResponses:
 		settings, ok := s.customSettings(id)
-		return ok && settings.ResponsesCompat == config.ResponsesCompatChatPassthru
+		return ok && (settings.ResponsesCompat == config.ResponsesCompatChatPassthru || settings.ResponsesCompat == config.ResponsesCompatNative)
 	}
 	return true
 }

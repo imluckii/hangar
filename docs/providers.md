@@ -121,6 +121,7 @@ Supported options:
 - optional `models` allowlist and `context_windows` overrides
 - `quota: none` or `quota: openai-headers`
 - `allow_private: true` (YAML only) for a trusted private HTTPS endpoint or loopback HTTP
+- `responses_compat: native` (YAML only) when the gateway serves the OpenAI Responses API itself: Hangar forwards `/v1/responses` to it byte for byte, so Responses-native agents (Codex CLI, OpenCode's `@ai-sdk/openai` driver) work through the gateway's own policy. An example is OpenHands' `llm-proxy.app.all-hands.dev`, which refuses chat completions and accepts Responses only in the shape its clients send.
 
 Adding a custom provider requires a restart; the panel notes when one is needed.
 

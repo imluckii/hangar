@@ -9,16 +9,21 @@
 //
 // # Responses compatibility mode
 //
-// A definition may opt into responses_compat: chat-passthrough. That mode is
-// accepted only for the legacy tinygrad identity, where the operator keeps
-// the account the old built-in used. It is a deliberately small translation:
-// text input and instructions are rewritten to chat messages and the
-// response comes back in the upstream's chat format, not as a Responses
-// object. Tool calling, structured output, reasoning controls, non-text
-// inputs and conversation continuation are refused with a terminal 400
-// before any inference request is sent, because a chat-only upstream cannot
-// represent them faithfully. Clients that need those features must use a
-// provider that implements the Responses API natively.
+// A definition may set responses_compat to one of two modes. native is for
+// a gateway that serves the OpenAI Responses API itself: the client's
+// request is forwarded byte for byte to the gateway's own /responses, so
+// tool calls, structured output, reasoning controls and a proxy policy
+// that inspects the request shape all see exactly what the client sent.
+// chat-passthrough is accepted only for the legacy tinygrad identity, where
+// the operator keeps the account the old built-in used. It is a
+// deliberately small translation: text input and instructions are rewritten
+// to chat messages and the response comes back in the upstream's chat
+// format, not as a Responses object. Tool calling, structured output,
+// reasoning controls, non-text inputs and conversation continuation are
+// refused with a terminal 400 before any inference request is sent, because
+// a chat-only upstream cannot represent them faithfully. Clients that need
+// those features must use a provider that implements the Responses API
+// natively.
 package custom
 
 import (
@@ -45,6 +50,9 @@ const (
 	// chatPath is the OpenAI-compatible completion endpoint, appended to the
 	// configured base (which already carries its version segment).
 	chatPath = "/chat/completions"
+	// responsesPath is the OpenAI Responses endpoint, for a definition in
+	// native responses mode (the gateway serves it itself).
+	responsesPath = "/responses"
 	// modelsPath is the catalog endpoint used for probes and routing.
 	modelsPath = "/models"
 
@@ -155,8 +163,9 @@ func (c *Client) Refresh(context.Context, provider.Account) error { return nil }
 // Execute proxies the request to the gateway. Chat completions are passed
 // through unchanged, including SSE bytes, so the upstream's own status,
 // headers and error bodies reach the caller exactly as sent. Responses is
-// served only by a definition in chat-passthrough mode; Messages and any
-// other face are refused locally.
+// served one of two ways by definition: native forwards it untouched to the
+// gateway's own /responses; chat-passthrough (tinygrad alone) translates
+// it to chat completions. Messages and any other face are refused locally.
 func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provider.Request) (*provider.Response, error) {
 	auth, err := c.LoadAuth(acct.AuthFile)
 	if err != nil {
@@ -164,22 +173,32 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 	}
 
 	body := req.Body
+	path := chatPath
 	switch req.Face {
 	case provider.FaceChatCompletions:
 		// Native passthrough.
 	case provider.FaceResponses:
-		if c.settings.ResponsesCompat != config.ResponsesCompatChatPassthru {
+		switch c.settings.ResponsesCompat {
+		case config.ResponsesCompatNative:
+			// Native passthrough: the gateway serves the Responses API
+			// itself and sees the client's body byte for byte, so a proxy
+			// policy that reads the request shape (system prompt as a
+			// developer message inside input[], no instructions field)
+			// sees exactly what the client sent.
+			path = responsesPath
+		case config.ResponsesCompatChatPassthru:
+			body, err = chatBodyFromResponses(req.Body)
+			if err != nil {
+				return nil, err
+			}
+		default:
 			return nil, errorResponse(http.StatusBadRequest, "this provider does not serve the Responses API")
-		}
-		body, err = chatBodyFromResponses(req.Body)
-		if err != nil {
-			return nil, err
 		}
 	default:
 		return nil, errorResponse(http.StatusBadRequest, fmt.Sprintf("provider %q does not serve the %s API", c.id, req.Face))
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+chatPath, bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}

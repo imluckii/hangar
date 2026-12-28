@@ -30,14 +30,16 @@ import (
 // customGateway is a minimal OpenAI-compatible gateway: one model in its
 // catalog and one chat completion endpoint.
 type customGateway struct {
-	srv       *httptest.Server
-	chats     atomic.Int32
-	models    atomic.Int32
-	wsDials   atomic.Int32
-	stale     atomic.Bool
-	lastAuth  atomic.Value // string
-	lastBody  atomic.Value // string
-	catalogBy atomic.Value // map[string][]string keyed by Authorization
+	srv        *httptest.Server
+	chats      atomic.Int32
+	responses  atomic.Int32
+	models     atomic.Int32
+	wsDials    atomic.Int32
+	stale      atomic.Bool
+	lastAuth   atomic.Value // string
+	lastBody   atomic.Value // string
+	catalogBy  atomic.Value // map[string][]string keyed by Authorization
+	lastRespIn atomic.Value // the /responses request body, verbatim
 }
 
 func (g *customGateway) setCatalog(byAuth map[string][]string) {
@@ -90,6 +92,14 @@ func newCustomGateway(t *testing.T) *customGateway {
 		g.lastBody.Store(string(body))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"from acme"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`))
+	})
+	mux.HandleFunc("POST /responses", func(w http.ResponseWriter, r *http.Request) {
+		g.responses.Add(1)
+		g.lastAuth.Store(r.Header.Get("Authorization"))
+		body, _ := io.ReadAll(r.Body)
+		g.lastRespIn.Store(string(body))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"resp_1","object":"response","model":"acme-model","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"from acme"}]}],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}`))
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
@@ -283,6 +293,26 @@ func TestCustomResponsesNeedsCompat(t *testing.T) {
 		}
 		if h.gw.chats.Load() != 1 {
 			t.Fatalf("gateway chats = %d, want the translated call", h.gw.chats.Load())
+		}
+	})
+
+	t.Run("native compat forwards responses untouched", func(t *testing.T) {
+		h := newCustomHarness(t, "acme", func(c *config.CustomProvider) {
+			c.ResponsesCompat = config.ResponsesCompatNative
+		})
+		body := `{"model":"acme-model","input":[{"role":"developer","content":[{"type":"input_text","text":"You are acme's agent."}]},{"role":"user","content":"hi"}],"tools":[{"type":"function","name":"ls","parameters":{"type":"object"}}],"reasoning":{"effort":"high"}}`
+		w := h.post(t, "/v1/responses", body)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"object":"response"`) {
+			t.Fatalf("responses = %d %s", w.Code, w.Body.String())
+		}
+		if h.gw.responses.Load() != 1 || h.gw.chats.Load() != 0 || h.codex.Load() != 0 {
+			t.Fatalf("gateway responses=%d chats=%d codex=%d, want one untouched responses call", h.gw.responses.Load(), h.gw.chats.Load(), h.codex.Load())
+		}
+		if got, _ := h.gw.lastRespIn.Load().(string); got != body {
+			t.Fatalf("upstream body rewritten:\n got %s\nwant %s", got, body)
+		}
+		if got, _ := h.gw.lastAuth.Load().(string); got != "Bearer sk-acme" {
+			t.Fatalf("upstream auth = %q", got)
 		}
 	})
 }

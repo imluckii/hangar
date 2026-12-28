@@ -202,6 +202,127 @@ func responsesCompat(t *testing.T, baseURL string) (*Client, string) {
 	return c, testAuth(t, dir, "tinygrad", "legacy-key", "Tinygrad")
 }
 
+// responsesNative builds a client in native Responses mode plus its
+// credential: an operator gateway that serves the Responses API itself.
+func responsesNative(t *testing.T, baseURL string) (*Client, string) {
+	t.Helper()
+	settings := testSettings(baseURL + "/v1")
+	settings.ResponsesCompat = config.ResponsesCompatNative
+	dir := t.TempDir()
+	c := New("acme", settings, dir)
+	return c, testAuth(t, dir, "acme", "native-key", "Acme")
+}
+
+// TestExecuteResponsesNativeForwardsUntouched pins the native mode: the
+// client's Responses body reaches the gateway's own /responses byte for
+// byte (tools, developer message, reasoning, no rewrite), under the
+// configured bearer, and the gateway's Responses object comes back as is.
+func TestExecuteResponsesNativeForwardsUntouched(t *testing.T) {
+	var gotPath, gotAuth, gotCT, gotAccept string
+	var gotBody []byte
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotAuth, gotCT, gotAccept = r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("Content-Type"), r.Header.Get("Accept")
+		gotBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Upstream", "kept")
+		_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","model":"gpt-x","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4}}`)
+	}))
+	defer up.Close()
+
+	c, authPath := responsesNative(t, up.URL)
+	body := []byte(`{"model":"gpt-x","input":[{"role":"developer","content":[{"type":"input_text","text":"You are Acme's agent."}]},{"role":"user","content":[{"type":"input_text","text":"hi"}]}],"tools":[{"type":"function","name":"ls","description":"list","parameters":{"type":"object","properties":{}}}],"reasoning":{"effort":"high"},"store":false,"stream":false}`)
+	resp, err := c.Execute(context.Background(), provider.Account{AuthFile: authPath},
+		&provider.Request{Face: provider.FaceResponses, Model: "gpt-x", Body: body})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	defer resp.Body.Close()
+	if gotPath != "/v1/responses" {
+		t.Errorf("path = %q, want /v1/responses", gotPath)
+	}
+	if gotAuth != "Bearer native-key" {
+		t.Errorf("auth = %q", gotAuth)
+	}
+	if string(gotBody) != string(body) {
+		t.Errorf("body rewritten:\n got %s\nwant %s", gotBody, body)
+	}
+	if gotCT != "application/json" || gotAccept != "application/json" {
+		t.Errorf("headers: content-type=%q accept=%q", gotCT, gotAccept)
+	}
+	if resp.ContentType != "application/json" || resp.Header.Get("X-Upstream") != "kept" {
+		t.Errorf("response head not relayed: %q %v", resp.ContentType, resp.Header)
+	}
+	if resp.Stream {
+		t.Errorf("non-stream request flagged as stream")
+	}
+	out, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(out), `"object":"response"`) || !strings.Contains(string(out), `"total_tokens":4`) {
+		t.Errorf("responses object not relayed: %s", out)
+	}
+}
+
+// TestExecuteResponsesNativeStreamsSSE covers a streamed Responses call:
+// the SSE bytes flow through unchanged.
+func TestExecuteResponsesNativeStreamsSSE(t *testing.T) {
+	var gotAccept string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAccept = r.Header.Get("Accept")
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"a\"}\n\n")
+		_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\"}}\n\n")
+	}))
+	defer up.Close()
+
+	c, authPath := responsesNative(t, up.URL)
+	resp, err := c.Execute(context.Background(), provider.Account{AuthFile: authPath},
+		&provider.Request{Face: provider.FaceResponses, Model: "gpt-x", Stream: true,
+			Body: []byte(`{"model":"gpt-x","input":"hi","stream":true}`)})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	defer resp.Body.Close()
+	if gotAccept != "text/event-stream" {
+		t.Errorf("accept = %q", gotAccept)
+	}
+	if !resp.Stream || !strings.HasPrefix(resp.ContentType, "text/event-stream") {
+		t.Fatalf("stream flags lost: stream=%v type=%q", resp.Stream, resp.ContentType)
+	}
+	out, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(out), "response.completed") {
+		t.Errorf("sse body not relayed: %s", out)
+	}
+}
+
+// TestExecuteResponsesNativeKeepsChatAndRefusesMessages: a native definition
+// still proxies chat completions (the gateway answers those itself) and
+// still refuses Messages locally.
+func TestExecuteResponsesNativeKeepsChatAndRefusesMessages(t *testing.T) {
+	var calls int32
+	var gotPath string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer up.Close()
+
+	c, authPath := responsesNative(t, up.URL)
+	if _, err := c.Execute(context.Background(), provider.Account{AuthFile: authPath},
+		&provider.Request{Face: provider.FaceChatCompletions, Model: "gpt-x", Body: []byte(`{"model":"gpt-x","messages":[]}`)}); err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	_, err := c.Execute(context.Background(), provider.Account{AuthFile: authPath},
+		&provider.Request{Face: provider.FaceMessages, Model: "gpt-x", Body: []byte(`{"model":"gpt-x","messages":[]}`)})
+	var se *provider.StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusBadRequest {
+		t.Fatalf("messages: err = %v, want 400 StatusError", err)
+	}
+	if calls != 1 || gotPath != "/v1/chat/completions" {
+		t.Errorf("upstream saw %d calls, last path %q; want one chat completions call", calls, gotPath)
+	}
+}
+
 // TestExecuteResponsesCompatTranslates pins the legacy text rewrite.
 func TestExecuteResponsesCompatTranslates(t *testing.T) {
 	var gotPath, gotAuth, gotBody string
