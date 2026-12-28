@@ -28,7 +28,7 @@ Needs Linux with systemd (`x86_64` or `arm64`), `curl`, `jq` and `sudo`. No Go o
    ssh -N -L 8080:127.0.0.1:8080 <user>@<server>
    ```
 
-   Set your admin password, add an account under **Settings -> Accounts**, and create a key under **Settings -> API keys**. If you prefer the terminal, `hangar login` is documented in [docs/providers.md](docs/providers.md).
+   Set your admin password, add an account under **Settings -> Accounts**, and create a key under **Settings -> Keys & devices -> Create key**. If you prefer the terminal, `hangar login` is documented in [docs/providers.md](docs/providers.md).
 
 3. **Point your tool at Hangar**
 
@@ -74,7 +74,7 @@ More in [docs/security.md](docs/security.md).
 
 ## Updates and operating it
 
-From v1.2.0, the panel shows when a newer version is available and updates with one button under **Settings** (`updates.check: false` disables update checks; `updates.repo` points at a fork).
+From v1.2.0, the panel shows when a newer version is available and updates with one button in the panel (`updates.check: false` disables update checks; `updates.repo` points at a fork).
 
 From the terminal:
 

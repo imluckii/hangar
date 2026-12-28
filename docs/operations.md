@@ -10,7 +10,7 @@ The installer leaves a fresh instance loopback-only (`http://127.0.0.1:8080`) un
 ssh -N -L 8080:127.0.0.1:8080 <ssh-user>@<server>
 ```
 
-Open `http://127.0.0.1:8080` in your browser, set the admin password, add an account under **Settings -> Accounts**, and create a consumer key under **Settings -> API keys**.
+Open `http://127.0.0.1:8080` in your browser, set the admin password, add an account under **Settings -> Accounts**, and create a consumer key under **Settings -> Keys & devices -> Create key**.
 
 Codex and Claude are on by default since v1.2.0. To add Grok, OpenCode Go or Z.ai, set `providers.<id>.enabled: true` in `/var/lib/hangar/config.yaml` (owned by `hangar:hangar`) and restart with `sudo systemctl restart hangar` first.
 
@@ -77,9 +77,17 @@ The token goes only to the configured GitHub API origin and is not forwarded on 
 
 ## The panel
 
-- **Usage** and **Insights**: token volume, request counts, latency, speed, errors, quota windows, burn forecasts, streaming quality and tool usage.
-- **Live**: real-time request feed with request IDs, outcomes, timings and token counts.
-- **Settings**: Accounts (sign-in, re-authentication, pause/resume, custom providers), Routing (strategy, fill order, session affinity, failover), API keys, Environments (per-machine enrollment), Models (visibility), Access (auth mode, address, version, uptime and, from v1.2.0, one-button updates) and the `config.yaml` editor (credentials redacted).
+Use the top bar to switch views. On phones, tap the current view name.
+
+| Task | Where to go |
+|---|---|
+| Check traffic, speed, failures or quota | **Usage**. Choose a time range and use **Show details** for definitions and trends. |
+| Find accounts near a limit, review stalls or inspect tool use | **Insights**. Open a row for its evidence. |
+| Investigate a request | **Live**. Filter by account or search for a model. Open a failure for the request ID. |
+| Connect a provider, manage accounts or change routing | **Settings → Accounts** |
+| Create a key or connect a machine | **Settings → Keys & devices** |
+| Choose which models appear in pickers | **Settings → Models** |
+| Check the version, edit configuration or sign out | **Settings → System** |
 
 Panel edits write `config.yaml` and hot-reload on save. An invalid edit keeps the last good snapshot and shows the error. Boot-only fields (`server.bind`, `data_dir`, `usage.retention`, `providers`, `custom_providers`) need a restart; the panel tells you when one is required.
 
@@ -101,7 +109,7 @@ custom_providers:
 
 ## Connect another machine
 
-Each machine gets its own key. In **Settings -> Environments -> Connect machine**, mint a single-use token, then run the printed command on that machine:
+Each machine gets its own key. In **Settings -> Keys & devices -> Connect machine**, mint a single-use token, then run the printed command on that machine:
 
 ```sh
 curl -fsSL https://<hangar-host>/connect.sh | \
@@ -165,7 +173,7 @@ sudo hangar uninstall          # stop and remove; keeps config and data unless -
 
 ### Updates
 
-From v1.2.0, the panel checks GitHub's release list for a newer version and updates with one button under **Settings** (`updates.check: false` turns checks off; `updates.repo` points at a fork).
+From v1.2.0, the panel checks GitHub's release list for a newer version and updates with one button in the panel (`updates.check: false` turns checks off; `updates.repo` points at a fork).
 
 From the terminal, `sudo hangar update` backs up the current binary, verifies the new SHA-256 and version, restarts the unit within a 30 s budget, polls `/health`, and rolls back on failure. `--force` skips only the version check. Re-running `install.sh` replaces the binary and restarts the unit without overwriting `config.yaml` or the unit file unless `FORCE=1` (which backs up the unit first).
 
