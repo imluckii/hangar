@@ -44,11 +44,45 @@ func Validate(tag string) error {
 	return nil
 }
 
+// describeRe is a build named by git describe: a stable tag, the commits
+// since it, and the commit (v1.2.1-42-g614e6c2, optionally -dirty).
+var describeRe = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-g[0-9a-f]{7,40}(-dirty)?$`)
+
+// parseDescribe splits a git-describe build into its base tag and the
+// number of commits since that tag.
+func parseDescribe(tag string) (base string, ahead int, ok bool) {
+	if !describeRe.MatchString(tag) {
+		return "", 0, false
+	}
+	parts := strings.SplitN(strings.TrimPrefix(tag, "v"), "-", 3)
+	n, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return "", 0, false
+	}
+	return "v" + parts[0], n, true
+}
+
 // IsNewer reports whether latest > current, comparing v-prefixed dotted
-// integers componentwise (v1.10.0 > v1.9.2). Anything non-numeric (a dev
-// build, a git-describe string like v0.3.1-4-gabc) falls back to "any
-// different release is newer", so odd builds still update exactly once.
+// integers componentwise (v1.10.0 > v1.9.2). A build described from its
+// tag (v1.2.1-42-g614e6c2) is that tag plus 42 commits, so the tag itself
+// is never newer than it; only a later tag is. Anything else non-numeric
+// (a dev build) falls back to "any different release is newer", so odd
+// builds still update exactly once.
 func IsNewer(latest, current string) bool {
+	lb, la, lok := parseDescribe(latest)
+	cb, ca, cok := parseDescribe(current)
+	if cok && (lok || Stable(latest)) {
+		if !lok {
+			lb, la = latest, 0
+		}
+		switch tagCompare(lb, cb) {
+		case 1:
+			return true
+		case -1:
+			return false
+		}
+		return la > ca // the same base: whichever is further along
+	}
 	l, lerr := ParseTag(latest)
 	c, cerr := ParseTag(current)
 	if lerr != nil || cerr != nil {
@@ -60,6 +94,21 @@ func IsNewer(latest, current string) bool {
 		}
 	}
 	return false
+}
+
+// tagCompare is -1, 0 or 1 for two stable tags.
+func tagCompare(a, b string) int {
+	x, _ := ParseTag(a)
+	y, _ := ParseTag(b)
+	for i := range x {
+		if x[i] != y[i] {
+			if x[i] < y[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
 }
 
 // ParseTag parses "v1.2.3" (2 or 3 components) into comparable ints.

@@ -39,11 +39,17 @@ func TestStableAndIsNewer(t *testing.T) {
 		{"v0.9.9", "v1.0.0", false},
 		{"v1.10.0", "v1.9.2", true}, // numeric, not lexicographic
 		{"v1.2.3", "v1.2.3", false},
-		{"v2.0", "v1.9.9", true},          // two-component tags
-		{"v1.2", "v1.2.1", false},         // missing components are zero
-		{"v1.2.3", "dev", true},           // a dev build updates to any release
-		{"v1.2.3", "v0.3.1-4-gabc", true}, // git-describe builds update once
-		{"", "v1.0.0", false},             // nothing beats something
+		{"v2.0", "v1.9.9", true},                      // two-component tags
+		{"v1.2", "v1.2.1", false},                     // missing components are zero
+		{"v1.2.3", "dev", true},                       // a dev build updates to any release
+		{"v1.2.3", "v0.3.1-4-gabc", true},             // git-describe builds update to a later tag
+		{"v1.2.1", "v1.2.1-42-g614e6c2", false},       // a build past its tag is ahead of it, not behind
+		{"v1.2.1", "v1.2.1-42-g614e6c2-dirty", false}, // a dirty stamp changes nothing
+		{"v1.2.2", "v1.2.1-42-g614e6c2", true},        // a later tag still updates
+		{"v1.2.0", "v1.2.1-42-g614e6c2", false},
+		{"v1.2.1-50-gabc1234", "v1.2.1-42-gdef5678", true}, // two builds of one tag: the further one wins
+		{"v1.2.1-3-gabc1234", "v1.2.1-42-gdef5678", false},
+		{"", "v1.0.0", false}, // nothing beats something
 	}
 	for _, c := range cases {
 		if got := IsNewer(c.latest, c.current); got != c.want {

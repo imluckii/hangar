@@ -83,13 +83,14 @@ func (g *fakeGitHub) setFail(code int, reset string) {
 // updateRig is a server with every file the update flow touches under one
 // temp directory, and the check pointed at a fake GitHub.
 type updateRig struct {
-	t       *testing.T
-	srv     *Server
-	capture *auditCapture
-	mgr     *config.Manager
-	gh      *fakeGitHub
-	root    string
-	paths   *UpdatePaths
+	t         *testing.T
+	srv       *Server
+	capture   *auditCapture
+	mgr       *config.Manager
+	gh        *fakeGitHub
+	root      string
+	paths     *UpdatePaths
+	systemctl string
 }
 
 func newUpdateRig(t *testing.T, tag string, mutate func(*config.Config)) *updateRig {
@@ -119,13 +120,17 @@ func newUpdateRig(t *testing.T, tag string, mutate func(*config.Config)) *update
 		t.Fatal(err)
 	}
 	gh := newFakeGitHub(t, tag)
-	rig := &updateRig{t: t, capture: capture, mgr: mgr, gh: gh, root: dir}
+	// the systemctl every rig hands its requests to: a test running as
+	// root must never reach the box's real one and start its helper
+	systemctl := fakeSystemctl(t, dir)
+	rig := &updateRig{t: t, capture: capture, mgr: mgr, gh: gh, root: dir, systemctl: systemctl}
 	rig.paths = &UpdatePaths{
-		Systemd: filepath.Join(dir, "run", "systemd", "system"),
-		UnitDir: filepath.Join(dir, "etc", "systemd", "system"),
-		FlagDir: filepath.Join(dir, "run", "hangar"),
-		Status:  filepath.Join(dir, "state", "update-status.json"),
-		DataDir: cfg.DataDir,
+		Systemd:   filepath.Join(dir, "run", "systemd", "system"),
+		UnitDir:   filepath.Join(dir, "etc", "systemd", "system"),
+		FlagDir:   filepath.Join(dir, "run", "hangar"),
+		Status:    filepath.Join(dir, "state", "update-status.json"),
+		DataDir:   cfg.DataDir,
+		Systemctl: systemctl,
 	}
 	rig.srv = New(Options{
 		Config: mgr, Version: "v1.0.0", Logger: logger,
@@ -137,6 +142,29 @@ func newUpdateRig(t *testing.T, tag string, mutate func(*config.Config)) *update
 // installed makes the rig look like a complete install: systemd present,
 // the helper's two units in place (pinned to what the rig checks), and a
 // runtime directory the service can write to.
+// fakeSystemctl is the systemctl a rig hands its requests to, recording
+// each call's words in <path>.args and exiting with the number in
+// <path>.exit (0 when there is none).
+func fakeSystemctl(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "systemctl")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"" + path + ".args\"\nexit \"$(cat \"" + path + ".exit\" 2>/dev/null || echo 0)\"\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// starts is what the rig's systemctl was asked, one line per call.
+func (rig *updateRig) starts() []string {
+	rig.t.Helper()
+	data, err := os.ReadFile(rig.systemctl + ".args")
+	if err != nil {
+		return nil
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
 func (rig *updateRig) installed() {
 	rig.t.Helper()
 	for _, d := range []string{rig.paths.Systemd, rig.paths.UnitDir, rig.paths.FlagDir} {
@@ -383,6 +411,13 @@ func TestUpdateCantSentences(t *testing.T) {
 	if _, v, _ := rig.get(); !v.CanUpdate || v.CantUpdate != "" {
 		t.Errorf("a lined-up install can update: %+v", v)
 	}
+	// the path unit is optional: the service starts the helper itself
+	if err := os.Remove(filepath.Join(rig.paths.UnitDir, release.HelperPath("hangar"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, v, _ := rig.get(); !v.CanUpdate || v.CantUpdate != "" {
+		t.Errorf("without a path unit the panel can still update: %+v", v)
+	}
 }
 
 func (rig *updateRig) mkdir(dirs ...string) {
@@ -480,6 +515,57 @@ func TestUpdateRequestFlagStatusAndOutcome(t *testing.T) {
 	}
 	if code, _ := rig.post(""); code != 202 {
 		t.Fatalf("a failed attempt must not block the next: %d", code)
+	}
+}
+
+func TestUpdateRequestStartsTheHelperItself(t *testing.T) {
+	rig := newUpdateRig(t, "v2.0.0", nil)
+	rig.installed()
+	rig.checked()
+	// the path unit is the part that dies silently; the service need not lean on it
+	if err := os.Remove(filepath.Join(rig.paths.UnitDir, release.HelperPath("hangar"))); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := rig.post(""); code != 202 {
+		t.Fatalf("POST = %d %s", code, body)
+	}
+	if got := rig.starts(); len(got) != 1 || got[0] != "start --no-block hangar-update.service" {
+		t.Fatalf("the helper was asked: %q", got)
+	}
+	if recs := rig.capture.recordsFor("update_helper_started"); len(recs) != 1 || recs[0].level != slog.LevelInfo {
+		t.Errorf("started record = %+v", recs)
+	}
+	if rig.flag() == nil {
+		t.Error("the flag is still written, for installs where only a path unit may start the helper")
+	}
+
+	// refused, as on an install.sh box where the service user may not
+	// start units: the flag carries the request, and only when nothing
+	// comes for it does the refusal reach the panel, in the panel's words
+	saved := updateFlagStale
+	updateFlagStale = 40 * time.Millisecond
+	t.Cleanup(func() { updateFlagStale = saved })
+	for _, c := range []struct{ exit, want, reason string }{
+		{"1", "The service user may not start hangar-update.service (systemctl exit 1)", "exit_1"},
+		{"5", "systemd has no hangar-update.service loaded", "exit_5"},
+	} {
+		rig := newUpdateRig(t, "v2.0.0", nil)
+		rig.installed()
+		rig.checked()
+		if err := os.WriteFile(rig.systemctl+".exit", []byte(c.exit+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := rig.post(""); code != 202 {
+			t.Fatalf("POST (exit %s) = %d %s", c.exit, code, body)
+		}
+		time.Sleep(60 * time.Millisecond)
+		_, v, _ := rig.get()
+		if v.Pending || v.Last == nil || !strings.HasPrefix(v.Last.Error, "Nothing started the update. "+c.want) {
+			t.Fatalf("exit %s: the refusal is in the answer: %+v last=%+v", c.exit, v, v.Last)
+		}
+		if recs := rig.capture.recordsFor("update_helper_not_started"); len(recs) != 1 || recs[0].level != slog.LevelWarn || recs[0].attrs["reason"] != c.reason {
+			t.Errorf("exit %s: refusal record = %+v", c.exit, recs)
+		}
 	}
 }
 

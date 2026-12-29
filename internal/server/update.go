@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,14 +23,18 @@ import (
 
 // The panel's Update button.
 //
-// The service is unprivileged and hardened: it can neither replace its own
-// binary nor restart its unit, and nothing here tries. It writes one file,
-// the request flag in its systemd runtime directory
-// (/run/hangar/update-request). A systemd path unit watches that path and
-// starts hangar-update.service, a root oneshot that runs `hangar update
-// --requested`: the same verified, health-checked, rolling-back update the
-// terminal runs. The helper records what it did in update-status.json
-// beside the config, which this file reads back to the panel.
+// The service can neither replace its own binary nor restart its unit, and
+// nothing here tries. It asks hangar-update.service, a root oneshot that
+// runs `hangar update --requested` (the same verified, health-checked,
+// rolling-back update the terminal runs), and asks twice, either way being
+// enough: it starts the helper's unit itself (systemctl start --no-block),
+// which answers at once wherever the service user may do that, and it
+// writes the request flag in its systemd runtime directory
+// (/run/hangar/update-request), which a systemd path unit watches on
+// installs where the service user may not start units. A path unit that
+// has died fails silently, which is why the service no longer relies on
+// it alone. The helper records what it did in update-status.json beside
+// the config, which this file reads back to the panel.
 //
 // The flag names nothing the helper trusts. Which release gets installed is
 // decided by the helper from its own unit file, so the service user (who
@@ -38,7 +44,7 @@ import (
 // Three things can go wrong around the files, and each is answered rather
 // than left to hang:
 //
-//   - nothing comes for a request (the path unit is not running): after
+//   - nothing comes for a request (neither way reached the helper): after
 //     updateFlagStale the flag is dropped and the request is answered
 //     "never picked up", with the sentence that says what to run;
 //   - a run is recorded as started and never ends (the helper was killed):
@@ -85,20 +91,23 @@ type UpdatePaths struct {
 	FlagDir string // the runtime directory the request flag is written to
 	Status  string // the helper's status file
 	DataDir string // the release check's cache and the carried session
+	// Systemctl is the systemctl the request is handed to; empty is the
+	// one on PATH.
+	Systemctl string
 }
 
 // updateFiles is UpdatePaths resolved to concrete paths.
 type updateFiles struct {
-	unit       string // the bare unit name: hangar
-	flagDir    string
-	flag       string
-	systemd    string
-	helperDir  string
-	helperPath string
-	helperSvc  string
-	status     string
-	cache      string
-	session    string
+	unit      string // the bare unit name: hangar
+	flagDir   string
+	flag      string
+	systemd   string
+	helperDir string
+	helperSvc string
+	systemctl string
+	status    string
+	cache     string
+	session   string
 }
 
 func resolveUpdatePaths(p *UpdatePaths, configPath, dataDir string) updateFiles {
@@ -114,6 +123,7 @@ func resolveUpdatePaths(p *UpdatePaths, configPath, dataDir string) updateFiles 
 		flagDir:   release.RuntimeDir(unit),
 		systemd:   "/run/systemd/system",
 		helperDir: "/etc/systemd/system",
+		systemctl: "systemctl",
 		status:    release.StatusPath(configPath),
 		cache:     filepath.Join(dataDir, updateCacheFile),
 		session:   filepath.Join(dataDir, updateSessionFile),
@@ -128,6 +138,9 @@ func resolveUpdatePaths(p *UpdatePaths, configPath, dataDir string) updateFiles 
 		if p.UnitDir != "" {
 			f.helperDir = p.UnitDir
 		}
+		if p.Systemctl != "" {
+			f.systemctl = p.Systemctl
+		}
 		if p.Status != "" {
 			f.status = p.Status
 		}
@@ -137,7 +150,6 @@ func resolveUpdatePaths(p *UpdatePaths, configPath, dataDir string) updateFiles 
 		}
 	}
 	f.flag = filepath.Join(f.flagDir, release.FlagFile)
-	f.helperPath = filepath.Join(f.helperDir, release.HelperPath(unit))
 	f.helperSvc = filepath.Join(f.helperDir, release.HelperService(unit))
 	return f
 }
@@ -170,9 +182,10 @@ type updateFlow struct {
 	logger  *slog.Logger
 	now     func() time.Time
 
-	mu     sync.Mutex
-	note   *release.Status // an outcome only the service saw
-	noteAt time.Time
+	mu       sync.Mutex
+	note     *release.Status // an outcome only the service saw
+	noteAt   time.Time
+	startErr string // why the last request could not start the helper itself; "" when it could
 }
 
 func newUpdateFlow(opts Options, version string, logger *slog.Logger) *updateFlow {
@@ -277,12 +290,61 @@ func (s *Server) handleAdminUpdatePost(w http.ResponseWriter, r *http.Request) {
 			"The update request could not be written. "+f.cant()+notWritten(err), "server_error")
 		return
 	}
+	// The helper is started outright where the service may do that; the
+	// flag stays for installs where only a path unit may.
+	f.startHelper()
 	// The restart ends every session; the one that asked is carried across
 	// it, so the page that waits is also the page that sees the outcome.
 	s.carryAdminSession(r)
 	s.auditAdminChange(r, auditObjectUpdate, auditActionRequest, v.Latest)
 	s.logger.Info("update_requested", "to", v.Latest, "from", f.version)
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "id": req.ID, "state": "requested", "to": v.Latest})
+}
+
+// startHelper starts the helper's unit outright, so a request does not
+// wait on a path unit being alive to notice the flag. Where the service
+// user may not start units (an install.sh box) systemd refuses, the flag
+// is what starts the helper there, and the refusal is only kept for the
+// case that nothing comes for the request at all.
+func (f *updateFlow) startHelper() {
+	unit := filepath.Base(f.files.helperSvc)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := exec.CommandContext(ctx, f.files.systemctl, "start", "--no-block", unit).Run()
+	refusal := ""
+	if err != nil {
+		refusal = startRefusal(err, unit)
+		f.logger.Warn("update_helper_not_started", "reason", startReason(err))
+	} else {
+		f.logger.Info("update_helper_started", "unit", unit)
+	}
+	f.mu.Lock()
+	f.startErr = refusal
+	f.mu.Unlock()
+}
+
+// startReason is the bounded reason for a log line: an exit status or
+// not_run, never a path or systemd's prose.
+func startReason(err error) string {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return "exit_" + strconv.Itoa(ee.ExitCode())
+	}
+	return "not_run"
+}
+
+// startRefusal is the refusal in the panel's words. Exit 5 is systemd's
+// "no such unit loaded"; anything else is most often a service user that
+// may not start units, which an install.sh box expects.
+func startRefusal(err error, unit string) string {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return "The panel could not run systemctl here."
+	}
+	if ee.ExitCode() == 5 {
+		return "systemd has no " + unit + " loaded (its unit file is missing or was not daemon-reloaded)."
+	}
+	return "The service user may not start " + unit + " (systemctl exit " + strconv.Itoa(ee.ExitCode()) + "), which an install.sh box expects."
 }
 
 // notWritten names the two ways the flag write fails for the operator.
@@ -426,7 +488,7 @@ func (f *updateFlow) cant() string {
 	if fi, err := os.Stat(f.files.systemd); err != nil || !fi.IsDir() {
 		return "Hangar isn't running as a systemd service here, so it can't update itself. Run `hangar update` in a terminal instead."
 	}
-	if !isRegular(f.files.helperPath) || !isRegular(f.files.helperSvc) {
+	if !isRegular(f.files.helperSvc) {
 		return "This install has no update helper yet. Run `sudo hangar update` once in a terminal to add it."
 	}
 	if !dirWritable(f.files.flagDir) {
@@ -465,10 +527,17 @@ func (f *updateFlow) pinned() string {
 
 // notPickedUp is the answer to a request nothing came for.
 func (f *updateFlow) notPickedUp() string {
-	if reason := f.cant(); reason != "" {
-		return "Nothing started the update. " + reason
+	msg := "Nothing started the update."
+	f.mu.Lock()
+	refusal := f.startErr
+	f.mu.Unlock()
+	if refusal != "" {
+		msg += " " + refusal
 	}
-	return "Nothing started the update. Run `sudo hangar update` once in a terminal, then try again."
+	if reason := f.cant(); reason != "" {
+		return msg + " " + reason
+	}
+	return msg + " Run `sudo hangar update` once in a terminal, then try again."
 }
 
 // neverFinished is a run recorded as started that never recorded an end.

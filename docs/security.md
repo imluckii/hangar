@@ -225,15 +225,21 @@ panel cannot swap the same binary at once.
 
 The dashboard can ask for an update to the newest release. The service
 itself stays unprivileged and cannot swap its binary or restart its unit;
-what it can do is write one file:
+what it can do is ask the helper for it, two ways, either one being enough:
 
-- **The request flag.** `POST /api/admin/update` writes
+- **The direct start.** `POST /api/admin/update` runs
+  `systemctl start --no-block hangar-update.service` as its own user. Where
+  the service user may start that unit the helper is on its way at once; on
+  an install.sh box systemd refuses (no polkit rule is granted), the
+  refusal is logged, and the flag below is what starts the helper there.
+- **The request flag.** The same request writes
   `/run/hangar/update-request`, inside the runtime directory systemd gives
   the service. The file names only an id and what the panel saw when it
   asked; nothing in it decides what gets installed.
 - **The path unit.** `hangar-update.path` (`PathExists=/run/hangar/update-request`)
   starts `hangar-update.service` the moment the flag exists. systemd does
-  the watching and the starting: no polkit, no sudo, no setuid.
+  the watching and the starting: no polkit, no sudo, no setuid. A path unit
+  that has died fails silently, which is why it is no longer the only way.
 - **The helper.** `hangar-update.service` is a root oneshot that runs the
   binary the main unit's `ExecStart` names, as `hangar update --requested`:
   the same checksum-verified, health-checked, rolling-back update the
@@ -271,8 +277,8 @@ has a hangar on it): install, a panel-requested update through the restart,
 a rollback, a request nothing picks up, and the uninstall.
 
 Three failure modes are answered rather than left to hang: a request nothing
-comes for (no path unit running) is dropped after 30 seconds and reported as
-never picked up; a run recorded as started and never finished is reported as
+comes for (the direct start was refused and no path unit is running) is
+dropped after 30 seconds and reported as never picked up, with the refusal; a run recorded as started and never finished is reported as
 such after 15 minutes; and a request filed twice within a minute is dropped
 by the helper, with the reason written under the second request's id.
 
