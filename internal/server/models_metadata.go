@@ -4,6 +4,7 @@ package server
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/imluckii/hangar/internal/config"
 )
@@ -27,22 +28,14 @@ type modelDetails struct {
 // supported_reasoning_levels, context_window) and the OpenAI-compatible one
 // (name, capabilities.reasoning.effort, limit.context), so every row carries
 // the name a picker shows and the figures the relay already publishes.
-// gateCapabilities suppresses reasoning levels for a provider whose Responses
+// Reasoning levels come from catalogReasoning, the one reader every surface
+// shares. gateCapabilities suppresses them for a provider whose Responses
 // face is the legacy chat translation, because that path refuses reasoning
 // controls; the context figure still follows the shared precedence.
 func detailsFromCatalog(raw json.RawMessage, gateCapabilities bool) modelDetails {
 	var source struct {
 		DisplayName string `json:"display_name"`
 		Name        string `json:"name"`
-		Reasoning   []struct {
-			Effort string `json:"effort"`
-		} `json:"supported_reasoning_levels"`
-		Capabilities *struct {
-			Reasoning struct {
-				Supported *bool    `json:"supported"`
-				Effort    []string `json:"effort"`
-			} `json:"reasoning"`
-		} `json:"capabilities"`
 	}
 	if json.Unmarshal(raw, &source) != nil {
 		return modelDetails{}
@@ -55,28 +48,108 @@ func detailsFromCatalog(raw json.RawMessage, gateCapabilities bool) modelDetails
 	if gateCapabilities {
 		return details
 	}
-	seen := make(map[string]bool)
-	for _, level := range source.Reasoning {
-		if level.Effort != "" && !seen[level.Effort] {
-			details.ReasoningLevels = append(details.ReasoningLevels, level.Effort)
-			seen[level.Effort] = true
-		}
-	}
-	if len(details.ReasoningLevels) > 0 || source.Capabilities == nil {
-		return details
-	}
-	// The OpenAI-compatible catalogs publish the efforts under capabilities.
-	// An explicit "supported": false wins over a leftover effort list.
-	if source.Capabilities.Reasoning.Supported != nil && !*source.Capabilities.Reasoning.Supported {
-		return details
-	}
-	for _, effort := range source.Capabilities.Reasoning.Effort {
-		if effort != "" && !seen[effort] {
-			details.ReasoningLevels = append(details.ReasoningLevels, effort)
-			seen[effort] = true
-		}
-	}
+	details.ReasoningLevels = catalogReasoning(raw).Efforts
 	return details
+}
+
+// catalogReasoningFacts is what one catalog entry says about reasoning.
+type catalogReasoningFacts struct {
+	// Efforts lists the published effort values in catalog order, without
+	// blanks or repeats. nil when the entry offers none.
+	Efforts []string
+	// Stated is true when the entry answered the reasoning question in some
+	// dialect, including an explicit "supported": false. A caller that
+	// falls back to another source (models.dev inheritance) must not do so
+	// for a stated entry.
+	Stated bool
+	// Supported is the explicit capabilities.reasoning.supported flag, nil
+	// when the dialect does not publish one.
+	Supported *bool
+}
+
+// catalogReasoning reads the reasoning controls a catalog entry publishes, in
+// every dialect Hangar serves, so the panel projection and the picker sync
+// read one answer and cannot disagree:
+//
+//   - codex native:     supported_reasoning_levels[].effort
+//   - models.dev / Go:  capabilities.reasoning.{supported, effort[]}
+//   - OpenRouter-style (Neon AI Gateway): reasoning.supported_efforts[]
+//     and reasoning_options[] entries of type "effort"
+//
+// Precedence follows specificity: codex levels, then capabilities.effort,
+// then the OpenRouter fields. An explicit "supported": false publishes no
+// efforts but still counts as stated. A reasoning_options entry of type
+// "toggle" says reasoning can be switched off; it names no effort, so it
+// adds no variant: the sync publishes exactly the listed efforts.
+func catalogReasoning(raw json.RawMessage) catalogReasoningFacts {
+	var source struct {
+		Levels []json.RawMessage `json:"supported_reasoning_levels"`
+		Capabilities *struct {
+			Reasoning struct {
+				Supported *bool    `json:"supported"`
+				Effort    []string `json:"effort"`
+			} `json:"reasoning"`
+		} `json:"capabilities"`
+		Reasoning struct {
+			SupportedEfforts []string `json:"supported_efforts"`
+		} `json:"reasoning"`
+		ReasoningOptions []struct {
+			Type   string   `json:"type"`
+			Values []string `json:"values"`
+		} `json:"reasoning_options"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &source) != nil {
+		return catalogReasoningFacts{}
+	}
+	facts := catalogReasoningFacts{}
+	add := func(efforts ...string) {
+		for _, effort := range efforts {
+			if effort == "" || slices.Contains(facts.Efforts, effort) {
+				continue
+			}
+			facts.Efforts = append(facts.Efforts, effort)
+		}
+	}
+	for _, level := range source.Levels {
+		var effort string
+		if json.Unmarshal(level, &effort) == nil {
+			add(effort)
+			continue
+		}
+		var entry struct {
+			Effort string `json:"effort"`
+		}
+		if json.Unmarshal(level, &entry) == nil {
+			add(entry.Effort)
+		}
+	}
+	if facts.Stated = len(source.Levels) > 0; len(facts.Efforts) > 0 {
+		return facts
+	}
+	if source.Capabilities != nil {
+		capabilities := source.Capabilities.Reasoning
+		facts.Stated = capabilities.Supported != nil || len(capabilities.Effort) > 0
+		facts.Supported = capabilities.Supported
+		if capabilities.Supported != nil && !*capabilities.Supported {
+			return facts
+		}
+		add(capabilities.Effort...)
+		if len(facts.Efforts) > 0 {
+			return facts
+		}
+	}
+	if len(source.Reasoning.SupportedEfforts) > 0 {
+		facts.Stated = true
+		add(source.Reasoning.SupportedEfforts...)
+	}
+	for _, option := range source.ReasoningOptions {
+		if option.Type != "effort" {
+			continue
+		}
+		facts.Stated = true
+		add(option.Values...)
+	}
+	return facts
 }
 
 // catalogKind reads what a catalog entry is: chat, embedding, decision, or

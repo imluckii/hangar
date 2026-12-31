@@ -34,6 +34,34 @@ const fullOpencodeEntry = `{"name":"Beam Contributor","limit":{"context":1048576
 	"cost":{"input":0,"output":0.6,"cache_read":0.003},"tool_call":true,
 	"temperature":false,"reasoning":true,"variants":{"low":{"reasoningEffort":"low"},"max":{"reasoningEffort":"max"}}}`
 
+// neonFlashRaw is the live Neon AI Gateway entry for DeepSeek V4.1 Flash
+// (1017), trimmed to the fields the projections read. The dialect is
+// OpenRouter's: no capabilities block, efforts under reasoning and
+// reasoning_options. models.dev carries no row for this id.
+const neonFlashRaw = `{"id":"deepseek-v4-1-flash-1017","object":"model","type":"model","model_type":"language","name":"DeepSeek V4.1 Flash (1017)","context_length":1048576,"supported_parameters":["include_reasoning","max_tokens","reasoning","reasoning_effort"],"reasoning":{"supported_efforts":["low","high","xhigh","max"],"mandatory":false},"reasoning_options":[{"type":"toggle"},{"type":"effort","values":["low","high","xhigh","max"]}],"features":{"chat":true,"tool_call":true}}`
+
+// An OpenRouter-style entry states its own efforts, so a models.dev-backed
+// block must publish them instead of relying on models.dev inheritance,
+// which has no row for the id and would leave OpenCode's generic efforts
+// (low, medium, high) in place. A bare entry keeps inheriting.
+func TestDeriveOpencodeModelOpenRouterDialect(t *testing.T) {
+	const want = `{"name":"DeepSeek V4.1 Flash (1017)","reasoning":true,"variants":{"low":{"reasoningEffort":"low"},"high":{"reasoningEffort":"high"},"xhigh":{"reasoningEffort":"xhigh"},"max":{"reasoningEffort":"max"}}}`
+	for _, modelsDevBacked := range []bool{false, true} {
+		got, ok := deriveOpencodeModel(provider.Model{ID: "deepseek-v4-1-flash-1017", Raw: json.RawMessage(neonFlashRaw)}, modelsDevBacked, false)
+		if !ok || !equalOpencodeJSON([]byte(mustJSON(got)), []byte(want)) {
+			t.Fatalf("modelsDevBacked=%v: got %s, want %s", modelsDevBacked, mustJSON(got), want)
+		}
+	}
+	gated, ok := deriveOpencodeModel(provider.Model{ID: "deepseek-v4-1-flash-1017", Raw: json.RawMessage(neonFlashRaw)}, false, true)
+	if !ok || gated.Reasoning == nil || *gated.Reasoning || gated.Variants == nil || len(*gated.Variants) != 0 {
+		t.Fatalf("gated neon entry advertises reasoning: %s", mustJSON(gated))
+	}
+	bare, ok := deriveOpencodeModel(provider.Model{ID: "bare", Raw: json.RawMessage(`{"id":"bare","object":"model"}`)}, true, false)
+	if !ok || bare.Variants != nil {
+		t.Fatalf("models.dev-backed bare entry must keep inheriting: %s", mustJSON(bare))
+	}
+}
+
 func TestDeriveOpencodeModel(t *testing.T) {
 	for _, tt := range []struct {
 		name, raw, want string

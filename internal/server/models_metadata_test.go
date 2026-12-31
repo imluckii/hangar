@@ -40,6 +40,12 @@ func TestCatalogDetailsProjectSuppliedFactsOnly(t *testing.T) {
 		{"explicitly unsupported wins over a leftover effort list", `{"name":"N","capabilities":{"reasoning":{"supported":false,"effort":["high"]}}}`, modelDetails{DisplayName: "N"}},
 		{"codex levels win over capabilities", `{"display_name":"C","supported_reasoning_levels":[{"effort":"low"}],"capabilities":{"reasoning":{"effort":["max"]}}}`, modelDetails{DisplayName: "C", ReasoningLevels: []string{"low"}}},
 		{"limit.context is the window", `{"name":"L","limit":{"context":262144,"output":8192}}`, modelDetails{DisplayName: "L", ContextWindow: 262144}},
+		// The OpenRouter-style dialect (Neon AI Gateway): efforts under
+		// reasoning.supported_efforts and reasoning_options, no capabilities.
+		{"neon entry", neonFlashRaw, modelDetails{DisplayName: "DeepSeek V4.1 Flash (1017)", ContextWindow: 1048576, ReasoningLevels: []string{"low", "high", "xhigh", "max"}}},
+		{"reasoning_options only", `{"name":"O","reasoning_options":[{"type":"toggle"},{"type":"effort","values":["high","max","high"]}]}`, modelDetails{DisplayName: "O", ReasoningLevels: []string{"high", "max"}}},
+		{"capabilities effort wins over supported_efforts", `{"name":"M","capabilities":{"reasoning":{"supported":true,"effort":["low"]}},"reasoning":{"supported_efforts":["max"]}}`, modelDetails{DisplayName: "M", ReasoningLevels: []string{"low"}}},
+		{"toggle alone states no level", `{"name":"T","reasoning_options":[{"type":"toggle"}]}`, modelDetails{DisplayName: "T"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

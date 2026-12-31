@@ -100,29 +100,35 @@ func deriveOpencodeModel(model provider.Model, modelsDevBacked, gateCapabilities
 		out.Cost = &cost
 	}
 	caps := raw.Capabilities
-	if caps == nil {
-		// Omission lets OpenCode inherit the models.dev variants by model ID.
-		// Other blocks use an empty map to suppress generic effort levels.
-		if gateCapabilities {
-			out.ToolCall, out.Reasoning = ptr(false), ptr(false)
-			out.Variants = &map[string]opencodeVariant{}
-		} else if !modelsDevBacked {
-			out.Variants = &map[string]opencodeVariant{}
-		}
-		return out, true
-	}
-	out.ToolCall = caps.Tools.Supported
-	out.Temperature = caps.Temperature
-	out.Reasoning = caps.Reasoning.Supported
-	if out.Reasoning != nil && *out.Reasoning {
-		variants := make(map[string]opencodeVariant, len(caps.Reasoning.Effort))
-		for _, effort := range caps.Reasoning.Effort {
-			variants[effort] = opencodeVariant{ReasoningEffort: effort}
-		}
-		out.Variants = &variants
+	if caps != nil {
+		out.ToolCall, out.Temperature = caps.Tools.Supported, caps.Temperature
 	}
 	if gateCapabilities {
 		out.ToolCall, out.Reasoning = ptr(false), ptr(false)
+		out.Variants = &map[string]opencodeVariant{}
+		return out, true
+	}
+	// Reasoning variants come from the entry itself in whichever dialect it
+	// publishes them. Only an entry that says nothing about reasoning may
+	// let OpenCode inherit the models.dev variants by model ID (a
+	// models.dev-backed block); for such an entry models.dev carries the row.
+	// An OpenRouter-style entry (Neon AI Gateway) states its efforts under
+	// reasoning.supported_efforts / reasoning_options with no capabilities
+	// block at all, and models.dev has no row for its ids, so inheriting
+	// there would leave OpenCode's generic efforts in place of the real ones.
+	facts := catalogReasoning(model.Raw)
+	switch {
+	case facts.Stated:
+		on := facts.Supported != nil && *facts.Supported || len(facts.Efforts) > 0
+		out.Reasoning = ptr(on)
+		if on {
+			variants := make(map[string]opencodeVariant, len(facts.Efforts))
+			for _, effort := range facts.Efforts {
+				variants[effort] = opencodeVariant{ReasoningEffort: effort}
+			}
+			out.Variants = &variants
+		}
+	case caps == nil && !modelsDevBacked:
 		out.Variants = &map[string]opencodeVariant{}
 	}
 	return out, true
