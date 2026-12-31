@@ -433,6 +433,9 @@ func (s *Server) syncOpencodeModels(ctx context.Context, reason string) bool {
 		if len(res.sized) > 0 {
 			attrs = append(attrs, "sized", res.sized)
 		}
+		if len(res.efforts) > 0 {
+			attrs = append(attrs, "efforts", res.efforts)
+		}
 		s.logger.Info("opencode models synced", attrs...)
 		state.recordBlock(res.block, blockSyncRecord{status: res.status, cause: res.cause, lastAttempt: now, lastWrite: now})
 	}
@@ -486,16 +489,17 @@ type opencodeBlockEdit struct {
 	// cause says why a block was skipped, when it was.
 	cause string
 	// Lists of ids: rows added, hidden entries removed, stray entries
-	// removed as unknown to the catalog, strays marked deprecated, and
-	// existing entries whose limit was written. strays lists every stray
+	// removed as unknown to the catalog, strays marked deprecated,
+	// existing entries whose limit was written, and existing entries whose
+	// stated reasoning efforts were written. strays lists every stray
 	// found, whatever the block's outcome for it.
-	added, removed, notInCatalog, deprecated, sized, strays []string
+	added, removed, notInCatalog, deprecated, sized, efforts, strays []string
 }
 
 // changed reports whether this attempt wrote to the block. A deferred
 // block lists the edits it is waiting to make; it made none.
 func (e *opencodeBlockEdit) changed() bool {
-	return e.status == opencodeSynced && len(e.added)+len(e.removed)+len(e.notInCatalog)+len(e.deprecated)+len(e.sized) > 0
+	return e.status == opencodeSynced && len(e.added)+len(e.removed)+len(e.notInCatalog)+len(e.deprecated)+len(e.sized)+len(e.efforts) > 0
 }
 
 // plainRelayEntry reports whether hangar may edit the entry: an object
@@ -547,13 +551,112 @@ func limitEdits(raw []byte, entry *jsoncValue, want *opencodeLimit) ([]jsoncEdit
 	return edits, nil
 }
 
+// reasoningEdits brings a plain entry's reasoning metadata up to what its
+// catalog row states: the reasoning flag, and one variant per published
+// effort. Only a row that states its efforts is managed here; a row that
+// says nothing leaves the entry to the models.dev inheritance (or to the
+// operator). The operator's additions survive: a variant under a name the
+// catalog does not list stays whole, and a listed variant keeps its extra
+// fields, only its reasoningEffort is ensured. An entry that already
+// matches yields no edit.
+func reasoningEdits(raw []byte, entry *jsoncValue, want opencodeModel) ([]jsoncEdit, error) {
+	if want.Reasoning == nil {
+		return nil, nil
+	}
+	var edits []jsoncEdit
+	// Fields the entry lacks are added in one insert, so the object's
+	// commas stay right; fields it carries are corrected in place.
+	added := map[string]any{}
+	if field := entry.field("reasoning"); field == nil {
+		added["reasoning"] = *want.Reasoning
+	} else {
+		var current bool
+		if json.Unmarshal(raw[field.start:field.end], &current) != nil || current != *want.Reasoning {
+			edits = append(edits, jsoncEdit{start: field.start, end: field.end, text: []byte(strconv.FormatBool(*want.Reasoning))})
+		}
+	}
+	if want.Variants == nil || len(*want.Variants) == 0 {
+		if len(added) > 0 {
+			insert, err := entry.insert(raw, added)
+			if err != nil {
+				return nil, err
+			}
+			edits = append(edits, insert...)
+		}
+		return edits, nil
+	}
+	wanted := *want.Variants
+	variants := entry.field("variants")
+	if variants == nil {
+		added["variants"] = wanted
+		insert, err := entry.insert(raw, added)
+		if err != nil {
+			return nil, err
+		}
+		return append(edits, insert...), nil
+	}
+	if len(added) > 0 {
+		insert, err := entry.insert(raw, added)
+		if err != nil {
+			return nil, err
+		}
+		edits = append(edits, insert...)
+	}
+	if variants.kind != '{' {
+		return edits, nil // a non-object variants value belongs to the operator
+	}
+	keys := make([]string, 0, len(wanted))
+	for effort := range wanted {
+		keys = append(keys, effort)
+	}
+	slices.Sort(keys)
+	missing := map[string]any{}
+	for _, effort := range keys {
+		field := variants.field(effort)
+		if field == nil {
+			missing[effort] = wanted[effort]
+			continue
+		}
+		if field.kind != '{' {
+			continue // a non-object variant belongs to the operator
+		}
+		current := field.field("reasoningEffort")
+		if current == nil {
+			insert, err := field.insert(raw, map[string]any{"reasoningEffort": effort})
+			if err != nil {
+				return nil, err
+			}
+			edits = append(edits, insert...)
+			continue
+		}
+		var value string
+		if json.Unmarshal(raw[current.start:current.end], &value) != nil || value != effort {
+			text, err := json.Marshal(effort)
+			if err != nil {
+				return nil, err
+			}
+			edits = append(edits, jsoncEdit{start: current.start, end: current.end, text: text})
+		}
+	}
+	if len(missing) > 0 {
+		// One insert for every missing variant keeps the object's commas right.
+		insert, err := variants.insert(raw, missing)
+		if err != nil {
+			return nil, err
+		}
+		edits = append(edits, insert...)
+	}
+	return edits, nil
+}
+
 // editOpencodeModels brings each hangar-fronted block in line with want:
 // adds every visible chat row missing from it, removes the hidden rows and
 // the entries the fresh catalog no longer serves, marks the latter
-// deprecated under a models.dev-backed block instead, and gives an entry
-// with no context limit the window hangar resolved for its row. Existing
-// bytes, other blocks and marked entries are never touched. A block whose
-// listing is not fresh is reported and skipped.
+// deprecated under a models.dev-backed block instead, gives an entry
+// with no context limit the window hangar resolved for its row, and states
+// on an existing entry the reasoning efforts its catalog row publishes.
+// Existing bytes, other blocks and marked entries are never touched. A
+// block whose listing is not fresh is reported and skipped.
 func editOpencodeModels(raw []byte, blocks []t3Block) ([]byte, []opencodeBlockEdit, error) {
 	doc, err := parseJSONC(raw)
 	if err != nil {
@@ -696,6 +799,31 @@ func editOpencodeModels(raw []byte, blocks []t3Block) ([]byte, []opencodeBlockEd
 		if len(sizeEdits) > 0 {
 			raw = applyJSONCEdits(raw, sizeEdits)
 			if block, models, err = reparse("sizing", name); err != nil {
+				return nil, nil, err
+			}
+		}
+		// The same ownership holds for the reasoning a row states: an entry
+		// written before its catalog published efforts (or by an older sync)
+		// gains them, and one that drifted from the catalog is brought back.
+		// A row that states nothing is left to the models.dev inheritance.
+		var effortEdits []jsoncEdit
+		for _, m := range want.Models {
+			entry := models.field(m.ID)
+			if hidden[m.ID] || !plainRelayEntry(entry) {
+				continue
+			}
+			insert, err := reasoningEdits(raw, entry, m.opencodeModel)
+			if err != nil {
+				return nil, nil, fmt.Errorf("stating efforts for %s/%s: %w", name, m.ID, err)
+			}
+			if len(insert) > 0 {
+				effortEdits = append(effortEdits, insert...)
+				res.efforts = append(res.efforts, m.ID)
+			}
+		}
+		if len(effortEdits) > 0 {
+			raw = applyJSONCEdits(raw, effortEdits)
+			if block, models, err = reparse("stating efforts for", name); err != nil {
 				return nil, nil, err
 			}
 		}

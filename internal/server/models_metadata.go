@@ -83,7 +83,7 @@ type catalogReasoningFacts struct {
 // adds no variant: the sync publishes exactly the listed efforts.
 func catalogReasoning(raw json.RawMessage) catalogReasoningFacts {
 	var source struct {
-		Levels []json.RawMessage `json:"supported_reasoning_levels"`
+		Levels       []json.RawMessage `json:"supported_reasoning_levels"`
 		Capabilities *struct {
 			Reasoning struct {
 				Supported *bool    `json:"supported"`

@@ -62,6 +62,95 @@ func TestDeriveOpencodeModelOpenRouterDialect(t *testing.T) {
 	}
 }
 
+// A block whose catalog rows state their own efforts (Neon AI Gateway)
+// publishes them on existing entries too: an entry written before the
+// catalog said so gains the flag and a variant per effort, the operator's
+// variant and a listed variant's extra fields survive, a drifted
+// reasoningEffort is corrected, a marked entry and a row that states
+// nothing are left alone, and a second run is a no-op.
+func TestEditOpencodeModelsStatesEfforts(t *testing.T) {
+	const raw = `{
+  "provider": {
+    "neon": {
+      "models": {
+        "plain": {"name": "Plain", "limit": {"context": 1048576}},
+        "custom": {"name": "Custom", "variants": {"high": {"chat_template_kwargs": {"thinking": true}}, "none": {"reasoningEffort": "none"}}},
+        "drifted": {"name": "Drifted", "reasoning": true, "variants": {"high": {"reasoningEffort": "medium"}}},
+        "marked": {"name": "Marked", "status": "deprecated"},
+        "bare": {"name": "Bare"}
+      }
+    }
+  }
+}
+`
+	variants := func(efforts ...string) *map[string]opencodeVariant {
+		m := map[string]opencodeVariant{}
+		for _, effort := range efforts {
+			m[effort] = opencodeVariant{ReasoningEffort: effort}
+		}
+		return &m
+	}
+	on := true
+	stated := opencodeModel{Reasoning: &on, Variants: variants("low", "high", "xhigh", "max")}
+	blocks := []t3Block{{Prefix: "neon/", ModelsDevBacked: true,
+		Catalog: []string{"plain", "custom", "drifted", "marked", "bare"},
+		Models: []t3Model{
+			{ID: "plain", opencodeModel: stated}, {ID: "custom", opencodeModel: stated},
+			{ID: "drifted", opencodeModel: stated}, {ID: "marked", opencodeModel: stated},
+			{ID: "bare", opencodeModel: opencodeModel{Name: "Bare"}},
+		}}}
+	got, results, err := editOpencodeModels([]byte(raw), blocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].status != opencodeSynced || !reflect.DeepEqual(results[0].efforts, []string{"plain", "custom", "drifted"}) {
+		t.Fatalf("results = %+v", results)
+	}
+	var doc struct {
+		Provider struct {
+			Neon struct {
+				Models map[string]json.RawMessage `json:"models"`
+			} `json:"neon"`
+		} `json:"provider"`
+	}
+	if err := json.Unmarshal(got, &doc); err != nil {
+		t.Fatal(err)
+	}
+	entry := func(id string) map[string]json.RawMessage {
+		t.Helper()
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(doc.Provider.Neon.Models[id], &fields); err != nil {
+			t.Fatal(err)
+		}
+		return fields
+	}
+	check := func(id, field, want string) {
+		t.Helper()
+		if got := entry(id)[field]; !equalOpencodeJSON(got, []byte(want)) {
+			t.Errorf("%s.%s = %s, want %s", id, field, got, want)
+		}
+	}
+	check("plain", "reasoning", `true`)
+	check("plain", "variants", `{"low":{"reasoningEffort":"low"},"high":{"reasoningEffort":"high"},"xhigh":{"reasoningEffort":"xhigh"},"max":{"reasoningEffort":"max"}}`)
+	check("custom", "variants", `{"high":{"chat_template_kwargs":{"thinking":true},"reasoningEffort":"high"},"none":{"reasoningEffort":"none"},"low":{"reasoningEffort":"low"},"xhigh":{"reasoningEffort":"xhigh"},"max":{"reasoningEffort":"max"}}`)
+	check("drifted", "variants", `{"high":{"reasoningEffort":"high"},"low":{"reasoningEffort":"low"},"xhigh":{"reasoningEffort":"xhigh"},"max":{"reasoningEffort":"max"}}`)
+	for id, want := range map[string]string{
+		"marked": `{"name":"Marked","status":"deprecated"}`,
+		"bare":   `{"name":"Bare"}`,
+	} {
+		if !equalOpencodeJSON(doc.Provider.Neon.Models[id], []byte(want)) {
+			t.Errorf("%s was touched: %s", id, doc.Provider.Neon.Models[id])
+		}
+	}
+	next, results, err := editOpencodeModels(got, blocks)
+	if err != nil || string(next) != string(got) {
+		t.Fatalf("second run = %s, %v", next, err)
+	}
+	if results[0].changed() {
+		t.Fatalf("second run changed the block: %+v", results[0])
+	}
+}
+
 func TestDeriveOpencodeModel(t *testing.T) {
 	for _, tt := range []struct {
 		name, raw, want string
