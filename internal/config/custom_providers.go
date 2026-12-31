@@ -101,6 +101,12 @@ type CustomProvider struct {
 	// or chat-passthrough (the tinygrad compatibility translation, accepted
 	// for the tinygrad identity alone).
 	ResponsesCompat string `yaml:"responses_compat,omitempty"`
+	// ResponsesBaseURL is the API prefix of the gateway's Responses
+	// endpoint when it does not live under the chat base. Neon AI Gateway
+	// serves chat under /v1 and Responses under /openai/v1. Empty means
+	// Responses forwards to base_url/responses. Read only with
+	// responses_compat: native, and YAML-only like it.
+	ResponsesBaseURL string `yaml:"responses_base_url,omitempty"`
 }
 
 // Normalized returns a copy with display defaults and canonical base/model
@@ -112,6 +118,7 @@ func (p CustomProvider) Normalized(id string) CustomProvider {
 		out.Label = id
 	}
 	out.BaseURL = strings.TrimSuffix(strings.TrimSpace(out.BaseURL), "/")
+	out.ResponsesBaseURL = strings.TrimSuffix(strings.TrimSpace(out.ResponsesBaseURL), "/")
 	if out.Auth == "" {
 		out.Auth = CustomProviderAuthBearer
 	}
@@ -163,6 +170,14 @@ func (p CustomProvider) Validate(id string) error {
 		}
 	default:
 		return fmt.Errorf("responses_compat %q: want %q or %q (or leave it unset)", p.ResponsesCompat, ResponsesCompatNative, ResponsesCompatChatPassthru)
+	}
+	if p.ResponsesBaseURL != "" {
+		if p.ResponsesCompat != ResponsesCompatNative {
+			return fmt.Errorf("responses_base_url is only read with responses_compat: %q", ResponsesCompatNative)
+		}
+		if err := validateCustomProviderBaseURL(p.ResponsesBaseURL, p.AllowPrivate); err != nil {
+			return fmt.Errorf("responses_%w", err)
+		}
 	}
 	for i, model := range p.Models {
 		model = strings.TrimSpace(model)

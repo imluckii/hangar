@@ -68,7 +68,10 @@ type Client struct {
 	id       string
 	settings config.CustomProvider
 	baseURL  string
-	dataDir  string
+	// responsesBaseURL is the Responses face's own prefix when the gateway
+	// keeps it apart from the chat base; empty means baseURL.
+	responsesBaseURL string
+	dataDir          string
 
 	httpClient *http.Client
 
@@ -112,16 +115,17 @@ func (c *Client) InvalidateCredentials(authFile string) {
 func New(id string, settings config.CustomProvider, dataDir string) *Client {
 	def := settings.Normalized(id)
 	c := &Client{
-		id:             id,
-		settings:       def,
-		baseURL:        def.BaseURL,
-		dataDir:        dataDir,
-		catalogs:       make(map[string]catalogCacheEntry),
-		catalogTTL:     defaultCatalogTTL,
-		catalogTimeout: defaultCatalogTimeout,
-		ownershipGrace: defaultOwnershipGrace,
-		now:            time.Now,
-		quotaHeaders:   def.Quota == config.CustomProviderQuotaHeaders,
+		id:               id,
+		settings:         def,
+		baseURL:          def.BaseURL,
+		responsesBaseURL: def.ResponsesBaseURL,
+		dataDir:          dataDir,
+		catalogs:         make(map[string]catalogCacheEntry),
+		catalogTTL:       defaultCatalogTTL,
+		catalogTimeout:   defaultCatalogTimeout,
+		ownershipGrace:   defaultOwnershipGrace,
+		now:              time.Now,
+		quotaHeaders:     def.Quota == config.CustomProviderQuotaHeaders,
 	}
 	c.httpClient = &http.Client{
 		Transport:     c.transport(),
@@ -198,11 +202,16 @@ func (c *Client) Execute(ctx context.Context, acct provider.Account, req *provid
 		return nil, errorResponse(http.StatusBadRequest, fmt.Sprintf("provider %q does not serve the %s API", c.id, req.Face))
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
+	// Each face has its own prefix when the gateway keeps them apart.
+	base := c.baseURL
+	if req.Face == provider.FaceResponses && c.responsesBaseURL != "" {
+		base = c.responsesBaseURL
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	if err := c.checkDestination(); err != nil {
+	if err := c.checkDestination(base); err != nil {
 		return nil, err
 	}
 	// CopyRequestHeaders already drops client credentials (Authorization,
@@ -248,13 +257,14 @@ func scrubCredentialHeaders(h http.Header) {
 }
 
 // checkDestination enforces the definition's destination rule at request
-// time: without allow_private the base must be HTTPS, exactly as config
-// validation requires. The dial policy below covers the resolved address.
-func (c *Client) checkDestination() error {
+// time: without allow_private the base the request goes to must be HTTPS,
+// exactly as config validation requires. The dial policy below covers the
+// resolved address.
+func (c *Client) checkDestination(base string) error {
 	if c.settings.AllowPrivate {
 		return nil
 	}
-	u, err := url.Parse(c.baseURL)
+	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "https" {
 		return fmt.Errorf("custom: a public provider must use https")
 	}

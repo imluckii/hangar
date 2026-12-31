@@ -122,6 +122,7 @@ Supported options:
 - `quota: none` or `quota: openai-headers`
 - `allow_private: true` (YAML only) for a trusted private HTTPS endpoint or loopback HTTP
 - `responses_compat: native` (YAML only) when the gateway serves the OpenAI Responses API itself: Hangar forwards `/v1/responses` to it byte for byte, so Responses-native agents (Codex CLI, OpenCode's `@ai-sdk/openai` driver) work through the gateway's own policy. An example is OpenHands' `llm-proxy.app.all-hands.dev`, which refuses chat completions and accepts Responses only in the shape its clients send.
+- `responses_base_url` (YAML only, with `responses_compat: native`) when the gateway keeps its Responses API under another prefix than chat. Neon AI Gateway serves chat under `/v1` and Responses under `/openai/v1`; set it to that second prefix and leave `base_url` on the chat one.
 
 Adding a custom provider requires a restart; the panel notes when one is needed.
 

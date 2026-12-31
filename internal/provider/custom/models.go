@@ -138,7 +138,7 @@ func (c *Client) fetchCatalog(ctx context.Context, key string) ([]provider.Model
 	if err != nil {
 		return nil, err
 	}
-	if err := c.checkDestination(); err != nil {
+	if err := c.checkDestination(c.baseURL); err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")

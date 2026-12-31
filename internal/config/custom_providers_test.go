@@ -135,6 +135,34 @@ func TestResponsesCompatNativeAcceptedForAnyID(t *testing.T) {
 	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "tinygrad") {
 		t.Errorf("chat-passthrough on acme should be refused with the migration hint, got %v", err)
 	}
+	// A gateway may keep its Responses API under another prefix (Neon AI
+	// Gateway: chat /v1, Responses /openai/v1); the prefix is read only in
+	// native mode and must be a destination like base_url.
+	split := strings.Replace(raw, "    responses_compat: native\n",
+		"    responses_compat: native\n    responses_base_url: \"https://gateway.example/openai/v1/\"\n", 1)
+	splitCfg := mustParse(t, split)
+	if got := splitCfg.EffectiveCustomProviders()["acme"].ResponsesBaseURL; got != "https://gateway.example/openai/v1" {
+		t.Errorf("responses_base_url = %q, want the trimmed prefix", got)
+	}
+	splitPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := Save(splitPath, splitCfg); err != nil {
+		t.Fatal(err)
+	}
+	splitDisk, err := Load(splitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := splitDisk.EffectiveCustomProviders()["acme"].ResponsesBaseURL; got != "https://gateway.example/openai/v1" {
+		t.Errorf("round trip: responses_base_url = %q", got)
+	}
+	plain := strings.Replace(split, "    responses_compat: native\n", "", 1)
+	if _, err := Parse([]byte(plain)); err == nil || !strings.Contains(err.Error(), "only read with responses_compat") {
+		t.Errorf("responses_base_url without native should be refused, got %v", err)
+	}
+	insecure := strings.Replace(split, "https://gateway.example/openai/v1/", "http://gateway.example/openai/v1/", 1)
+	if _, err := Parse([]byte(insecure)); err == nil || !strings.Contains(err.Error(), "responses_base_url") {
+		t.Errorf("plain http responses_base_url should be refused as responses_base_url, got %v", err)
+	}
 }
 
 func TestProductionShapeCustomOnlyMigrationOmitsLegacy(t *testing.T) {

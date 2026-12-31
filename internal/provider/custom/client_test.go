@@ -213,6 +213,48 @@ func responsesNative(t *testing.T, baseURL string) (*Client, string) {
 	return c, testAuth(t, dir, "acme", "native-key", "Acme")
 }
 
+// TestExecuteResponsesNativeSeparateBase pins a gateway that keeps the
+// Responses API under its own prefix (Neon AI Gateway: chat under /v1,
+// Responses under /openai/v1): the Responses face goes to the configured
+// responses_base_url, chat stays on base_url, and both carry the credential.
+func TestExecuteResponsesNativeSeparateBase(t *testing.T) {
+	var paths []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path == "/openai/v1/responses" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","model":"gpt-x","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-x","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+	}))
+	defer up.Close()
+
+	settings := testSettings(up.URL + "/v1")
+	settings.ResponsesCompat = config.ResponsesCompatNative
+	settings.ResponsesBaseURL = up.URL + "/openai/v1"
+	dir := t.TempDir()
+	c := New("acme", settings, dir)
+	authPath := testAuth(t, dir, "acme", "native-key", "Acme")
+
+	resp, err := c.Execute(context.Background(), provider.Account{AuthFile: authPath},
+		&provider.Request{Face: provider.FaceResponses, Model: "gpt-x", Body: []byte(`{"model":"gpt-x","input":"hi","stream":false}`)})
+	if err != nil {
+		t.Fatalf("responses: %v", err)
+	}
+	resp.Body.Close()
+	chat, err := c.Execute(context.Background(), provider.Account{AuthFile: authPath},
+		&provider.Request{Face: provider.FaceChatCompletions, Model: "gpt-x", Body: []byte(`{"model":"gpt-x","messages":[{"role":"user","content":"hi"}]}`)})
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	chat.Body.Close()
+	if len(paths) != 2 || paths[0] != "/openai/v1/responses" || paths[1] != "/v1/chat/completions" {
+		t.Errorf("paths = %v, want [/openai/v1/responses /v1/chat/completions]", paths)
+	}
+}
+
 // TestExecuteResponsesNativeForwardsUntouched pins the native mode: the
 // client's Responses body reaches the gateway's own /responses byte for
 // byte (tools, developer message, reasoning, no rewrite), under the
