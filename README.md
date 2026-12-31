@@ -69,6 +69,7 @@ Hangar does not grant access to an upstream service. Connecting a subscription a
 - Usage history is a local SQLite file (30-day default retention).
 - Consumer keys are stored as SHA-256 hashes and can be scoped to specific accounts.
 - The panel listens only on loopback until an admin password is set. Put TLS in front before reaching it from another network.
+- Log lines never contain prompt or response bodies, tokens, cookies or authorization headers.
 
 More in [docs/security.md](docs/security.md).
 
@@ -101,9 +102,7 @@ Releases are built by CI from a pushed `vX.Y.Z` tag.
 
 ## Docs
 
-- [Configuration](docs/configuration.md): `config.yaml` reference
 - [Providers](docs/providers.md): sign-in, restrictions and API-key alternatives
 - [Operations](docs/operations.md): verified installs, other machines, updates, backups and T3 Code
 - [Security](docs/security.md): trust boundaries, TLS, keys and rotation
-- [Observability](docs/observability.md): structured logs, request IDs and journal queries
 - [Third-party notices](THIRD-PARTY.md), [Security policy](SECURITY.md)

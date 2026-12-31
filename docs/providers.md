@@ -113,7 +113,7 @@ custom_providers:
 
 ## Custom providers
 
-Add any OpenAI-compatible gateway in **Settings -> Accounts -> Add account -> Custom provider…**, or under `custom_providers` in `config.yaml` (full schema in [configuration.md](configuration.md#custom_providers)).
+Add any OpenAI-compatible gateway in **Settings -> Accounts -> Add account -> Custom provider…**, or under `custom_providers` in `config.yaml`; the panel's form writes the same entry.
 
 Supported options:
 
@@ -127,4 +127,4 @@ Adding a custom provider requires a restart; the panel notes when one is needed.
 
 ### Migrating Tinygrad
 
-Tinygrad is no longer a built-in provider. Legacy `providers.tinygrad` blocks, account rows and usage history still parse so existing installs keep booting. To keep using it, migrate to an explicit `custom_providers.tinygrad` entry with `responses_compat: chat-passthrough` (see [configuration.md](configuration.md#migrating-tinygrad)). Do not route to that gateway unless you have independently confirmed its terms allow the use.
+Tinygrad is no longer a built-in provider. Legacy `providers.tinygrad` blocks, account rows and usage history still parse so existing installs keep booting. To keep using it, migrate to an explicit `custom_providers.tinygrad` entry with `responses_compat: chat-passthrough`. Do not route to that gateway unless you have independently confirmed its terms allow the use.

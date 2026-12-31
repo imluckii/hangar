@@ -35,10 +35,8 @@ func TestDocumentationConfigs(t *testing.T) {
 	documents := []string{
 		"README.md",
 		"SECURITY.md",
-		"docs/configuration.md",
 		"docs/providers.md",
 		"docs/security.md",
-		"docs/observability.md",
 	}
 	blocks := 0
 	for _, rel := range documents {
@@ -58,7 +56,10 @@ func TestDocumentationConfigs(t *testing.T) {
 			}
 		}
 	}
-	if blocks < 7 {
+	// The README, the providers guide and the security guide carry three
+	// runnable examples between them; a config reference that restated the
+	// schema was removed (the Go structs and the panel's form are the schema).
+	if blocks < 3 {
 		t.Fatalf("found only %d yaml blocks; the documentation lost its runnable examples", blocks)
 	}
 

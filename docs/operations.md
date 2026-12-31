@@ -169,7 +169,7 @@ sudo hangar update             # verified download, atomic swap, health check, r
 sudo hangar uninstall          # stop and remove; keeps config and data unless --purge
 ```
 
-`hangar status` reads the installed unit's config; `--health-url-only` prints the health URL polled by `install.sh` and `hangar update`. `hangar logs` accepts `[n]`, `-f|--follow`, `-p|--priority debug|info|notice|warning|err|crit|alert|emerg` and `--since <journalctl time>`, passing arguments directly to `journalctl` without a shell. See [observability.md](observability.md) for the log format.
+`hangar status` reads the installed unit's config; `--health-url-only` prints the health URL polled by `install.sh` and `hangar update`. `hangar logs` accepts `[n]`, `-f|--follow`, `-p|--priority debug|info|notice|warning|err|crit|alert|emerg` and `--since <journalctl time>`, passing arguments directly to `journalctl` without a shell. Every request carries an `X-Request-Id` that also appears in the panel's Live feed and on each of its log lines, so one call can be followed across the journal. Log lines never contain prompt or response bodies, tokens, cookies, authorization headers, URLs with credentials, source addresses or tool arguments.
 
 ### Updates
 

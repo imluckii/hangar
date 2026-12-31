@@ -3,7 +3,7 @@
  * above the views, and the two small things a tab remembers across a
  * reload. Pure — no timers, no storage, no fetching; those live in
  * useUpdate.ts. The engine does the release check and decides what can be
- * updated (docs/configuration.md, `updates`); this only reads its answer.
+ * updated (the `updates` block of config.yaml); this only reads its answer.
  */
 import type { UpdateOutcome, UpdateStatus } from "../api/types.ts";
 import { fmtAgo } from "./format.ts";
