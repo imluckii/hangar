@@ -38,10 +38,7 @@ func TestDocumentationConfigs(t *testing.T) {
 		"docs/configuration.md",
 		"docs/providers.md",
 		"docs/security.md",
-		"docs/releasing.md",
 		"docs/observability.md",
-		"docs/design-system.md",
-		"internal/server/PARITY.md",
 	}
 	blocks := 0
 	for _, rel := range documents {

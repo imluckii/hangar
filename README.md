@@ -95,7 +95,9 @@ make build       # panel + binary
 make test vet fmt
 ```
 
-Releases are built by CI from a tag; see [docs/releasing.md](docs/releasing.md).
+For the panel alone, `npm --prefix web run dev` starts Vite with `/api`, `/v1` and `/health` forwarded to a development engine on `http://127.0.0.1:8099` (`HANGAR_DEV_ENGINE` selects another). `npm --prefix web run lint`, `test` and `build` are the panel checks. The browser suites under `web/tests/` need Python Playwright with its Chromium build (`python3 -m pip install playwright && python3 -m playwright install chromium`; `HANGAR_TEST_CHROME` reuses an existing Chromium) and run against the built panel with disposable accounts: `HANGAR_TEST_OUTPUT=.work/<suite> python3 web/tests/<suite>.py`.
+
+Releases are built by CI from a pushed `vX.Y.Z` tag.
 
 ## Docs
 
@@ -104,6 +106,4 @@ Releases are built by CI from a tag; see [docs/releasing.md](docs/releasing.md).
 - [Operations](docs/operations.md): verified installs, other machines, updates, backups and T3 Code
 - [Security](docs/security.md): trust boundaries, TLS, keys and rotation
 - [Observability](docs/observability.md): structured logs, request IDs and journal queries
-- [Releasing](docs/releasing.md): maintainer release process
-- [Design system](docs/design-system.md): panel styling guide for contributors
 - [Third-party notices](THIRD-PARTY.md), [Security policy](SECURITY.md)

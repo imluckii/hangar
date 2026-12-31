@@ -40,4 +40,4 @@ Include, where you can:
 
 ## Hardening references
 
-Trust boundaries, TLS termination, gateway header handling, key storage, backups and secret rotation are in [docs/security.md](docs/security.md). Installer and updater SHA-256 verification are in [docs/releasing.md](docs/releasing.md).
+Trust boundaries, TLS termination, gateway header handling, key storage, backups and secret rotation are in [docs/security.md](docs/security.md). Installer and updater SHA-256 verification are in [docs/operations.md](docs/operations.md).

@@ -2,7 +2,7 @@
 
 For operators connecting AI accounts to Hangar: how to sign in to each provider, what upstream restrictions apply, and what API-key alternative exists.
 
-Each provider owns its login flow, token refresh and wire translation; the pool only sees accounts. Status below is kept honest, with no aspirational checkmarks. Detailed capture notes live in [PARITY.md](../internal/server/PARITY.md).
+Each provider owns its login flow, token refresh and wire translation; the pool only sees accounts. Status below is kept honest, with no aspirational checkmarks. The native captures behind these verdicts are described in `internal/server/testdata/parity/README.md`.
 
 ## Defaults and terms
 

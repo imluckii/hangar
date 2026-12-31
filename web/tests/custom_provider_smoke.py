@@ -8,7 +8,8 @@ provider directory and the custom-provider create the engine is being given
 in this release. Nothing here talks to a real engine: a completion is never
 sent and no real key is ever read.
 
-Build the panel and install Playwright Chromium as described in web/README.md.
+Build the panel and install Playwright Chromium as described under Build from
+source in README.md.
 
     python3 web/tests/custom_provider_smoke.py
 
