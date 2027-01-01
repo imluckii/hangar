@@ -315,8 +315,9 @@ func TestAttemptCountTwoOnFailover(t *testing.T) {
 }
 
 // TestCoolingResponseShape: a typed pool cooling refusal maps to 429 for a
-// quota bench and 503 for an auth bench, with a positive whole-second
-// Retry-After.
+// quota bench, with a positive whole-second Retry-After, and to 503 for an
+// auth bench, with no Retry-After: a client that honours it would sleep the
+// bench in silence instead of surfacing the refusal.
 func TestCoolingResponseShape(t *testing.T) {
 	until := time.Now().Add(1500 * time.Millisecond)
 	status, retry, ok := coolingResponse(&pool.CoolingError{RetryAt: until, Quota: true})
@@ -324,8 +325,8 @@ func TestCoolingResponseShape(t *testing.T) {
 		t.Fatalf("quota cooling = %d/%d/%v, want 429 with 1..2s", status, retry, ok)
 	}
 	status, retry, ok = coolingResponse(&pool.CoolingError{RetryAt: until})
-	if !ok || status != http.StatusServiceUnavailable || retry < 1 {
-		t.Fatalf("auth cooling = %d/%d/%v, want 503 with Retry-After", status, retry, ok)
+	if !ok || status != http.StatusServiceUnavailable || retry != 0 {
+		t.Fatalf("auth cooling = %d/%d/%v, want 503 with no Retry-After", status, retry, ok)
 	}
 	if _, _, ok := coolingResponse(errors.New("plain")); ok {
 		t.Fatal("plain error mapped to a cooling refusal")
@@ -371,7 +372,8 @@ func TestCoolingResponseEndToEnd(t *testing.T) {
 }
 
 // TestAuthCoolingResponseEndToEnd: an auth refusal benches the account and a
-// later request that finds only benched accounts is a 503, not a retry storm.
+// later request that finds only benched accounts is a 503 without Retry-After
+// (so a client surfaces it rather than sleeping the bench), not a retry storm.
 func TestAuthCoolingResponseEndToEnd(t *testing.T) {
 	s, _ := relayHarness(t, "codex", func(provider.Account, *provider.Request) (*provider.Response, error) {
 		return nil, &provider.StatusError{Code: http.StatusUnauthorized, Body: `{"error":{"type":"invalid_token"}}`}
@@ -385,8 +387,8 @@ func TestAuthCoolingResponseEndToEnd(t *testing.T) {
 	if second.Code != http.StatusServiceUnavailable {
 		t.Fatalf("auth cooling status = %d, want 503", second.Code)
 	}
-	if retry := second.Header().Get("Retry-After"); retry == "" {
-		t.Fatal("auth cooling 503 lost Retry-After")
+	if retry := second.Header().Get("Retry-After"); retry != "" {
+		t.Fatalf("auth cooling 503 advertised Retry-After %q; a client that honours it sleeps the bench in silence", retry)
 	}
 }
 

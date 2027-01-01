@@ -2486,6 +2486,15 @@ const noAccountsMessage = "no eligible accounts are available; add or resume an 
 // coolingResponse maps a typed pool cooling refusal to its HTTP status and
 // positive whole-second Retry-After. The pool refused before execution, so
 // this is not an upstream error: quota is 429, auth-only is 503.
+//
+// Only the quota refusal advertises Retry-After: its end is a window opening
+// the client can wait for. An auth bench is not one - nothing resets when it
+// ends, the pool re-tests the account on the next request - and a client that
+// honours Retry-After on a 5xx waits it out in silence: codex's HTTP layer
+// sleeps the advised seconds in full (hours, at the top of the auth ladder)
+// before any event reaches the app, so the turn reads as running with no
+// output. Without the header a client falls back to its own bounded backoff
+// and surfaces the refusal at once.
 func coolingResponse(err error) (status int, retryAfter int, ok bool) {
 	var ce *pool.CoolingError
 	if !errors.As(err, &ce) {
@@ -2494,7 +2503,7 @@ func coolingResponse(err error) (status int, retryAfter int, ok bool) {
 	if ce.Quota {
 		status = http.StatusTooManyRequests
 	} else {
-		status = http.StatusServiceUnavailable
+		return http.StatusServiceUnavailable, 0, true
 	}
 	if wait := time.Until(ce.RetryAt); wait > 0 {
 		retryAfter = int((wait + time.Second - 1) / time.Second)
@@ -2513,8 +2522,9 @@ func coolingResponse(err error) (status int, retryAfter int, ok bool) {
 // then resume on a stale window of the account that happened to fail, which
 // is how a thread idled hours past the moment the pool could serve again.
 // The instant is the pool's earliest reset, the same one quotaResetError
-// advertises on an upstream 429. An auth bench keeps the plain server_error:
-// no quota window opens there.
+// advertised on an upstream 429. An auth bench keeps the plain server_error
+// with no Retry-After: no quota window opens there, and a client that honours
+// the header would sleep the bench in silence (see coolingResponse).
 func writeCoolingRefusal(w http.ResponseWriter, cause *pool.CoolingError, status, retry int) {
 	if retry > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(retry))

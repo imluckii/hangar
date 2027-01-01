@@ -304,7 +304,8 @@ func TestAuthRefusalsNeverReachTheClientEndToEnd(t *testing.T) {
 		t.Fatalf("Retry-After = %q, want the window's reset", retry)
 	}
 
-	// Only dead credentials: a 503 cooling answer with a Retry-After.
+	// Only dead credentials: a 503 cooling answer, with no Retry-After for a
+	// client to sleep on.
 	k := newScriptedHarness(t, []string{"a", "b"}, nil, func(provider.Account, *provider.Request) (*provider.Response, error) {
 		return nil, dead
 	})
@@ -312,8 +313,8 @@ func TestAuthRefusalsNeverReachTheClientEndToEnd(t *testing.T) {
 	if code != http.StatusServiceUnavailable || !strings.Contains(body, "all eligible accounts are cooling down") {
 		t.Fatalf("code=%d body=%s, want the cooling answer", code, body)
 	}
-	if strings.Contains(body, "Invalid or missing API key") || header.Get("Retry-After") == "" {
-		t.Fatalf("the upstream 401 leaked: body=%s headers=%v", body, header)
+	if strings.Contains(body, "Invalid or missing API key") || header.Get("Retry-After") != "" {
+		t.Fatalf("the upstream 401 leaked, or the bench was advertised as Retry-After: body=%s headers=%v", body, header)
 	}
 }
 
