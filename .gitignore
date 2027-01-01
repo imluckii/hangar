@@ -9,6 +9,9 @@
 # `hangar update` run from a checkout only flocks this carrier; it stays behind
 # by design and is never removed, so keep it out of every commit.
 /.hangar-update.lock
+# The same helper records what it did in update-status.json beside the
+# binary; for a checkout install that is the repository root.
+/update-status.json
 /data/
 /.work/
 .admin-secret
